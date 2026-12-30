@@ -169,6 +169,14 @@ incomplete, refuse. Do not infer dispatch from a pending tree.
    cancellation. Explain before abandonment that it can permanently
    prevent recovery after reboot. Serialize abandonment against commit.
    No user action can supply evidence.
+   On a missing response, offer an explicit retry after 15 seconds. After
+   invalidation, offer it immediately. A retry names only the snapshot and
+   preflight phase. Revalidate the signed-in owner, work and negotiated route.
+   Bind the wakeup to this connection and the prior challenge count. Under
+   lock, require the same generation, no live review and no outstanding
+   challenge before sending a fresh probe. A retry never confirms a review,
+   extends a deadline or creates a new preparation. A passive read only
+   shows progress. Do not contact the device in response to a page view.
 5. Revalidate the full set, authority, clock, session and proof in one
    transaction. Write an audited restart decision, consume the attempt
    and owe delivery through the outbox. Use deterministic job IDs. A

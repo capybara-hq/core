@@ -37,7 +37,7 @@ export type RestartStatus =
   | { state: "none" | "unresolved" | "delivering" | "finishing" }
   | { state: "eligible"; count: number }
   | (Snapshot & { state: "preparing" | "preparationRecorded" })
-  | (Snapshot & { state: "awaitingObservation" | "observationRecorded" });
+  | (Snapshot & { state: "awaitingObservation" | "observationNeeded" | "observationRecorded" });
 export type RestartReview = {
   reviewId: string;
   deadline: number;
@@ -66,6 +66,8 @@ export function restartActions(org: string, id: string, signal: AbortSignal) {
     });
   return {
     prepare: () => post<{ state: "preparing"; snapshotId: string }>("prepare", {}),
+    recheck: (snapshotId: string, phase: "prepare" | "observe") =>
+      post<void>("recheck", { snapshotId, phase }),
     check: (snapshotId: string) => post<Check>("check", { snapshotId }),
     abandon: (snapshotId: string) => post<void>("abandon", { snapshotId, acknowledged: true }),
     review: () => post<RestartReview>("review", {}),

@@ -3,6 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { abandonRestart } from "../device-access/restart/abandon.js";
 import { prepareRestartIntent } from "../device-access/restart/intent.js";
 import { checkRestartReadiness } from "../device-access/restart/readiness.js";
+import { requestRestartRecheck } from "../device-access/restart/recheck.js";
 import {
   cancelRestartReview,
   confirmRestartReview,
@@ -47,6 +48,10 @@ export class LocalRestartService {
     const result = await checkRestartReadiness(this, p, deviceId, snapshotId);
     if (!result) throw staleDecision();
     return result;
+  }
+
+  async recheck(p: Principal, deviceId: string, snapshotId: string, phase: "prepare" | "observe") {
+    if (!(await requestRestartRecheck(this, p, deviceId, snapshotId, phase))) throw staleDecision();
   }
 
   async abandon(p: Principal, deviceId: string, snapshotId: string) {

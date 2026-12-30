@@ -2553,6 +2553,9 @@
       "acknowledge": "I understand the consequences and want to abandon this record"
     },
     "restartFlow": {
+      "observationNeeded": "The previous review has ended. Request a fresh record from this Mac before reviewing again. Do not restart again.",
+      "noEvidence": "No usable record has arrived. Keep this Mac online and do not restart it.",
+      "retryEvidence": "Request device record again",
       "awaitingObservation": "Waiting for this Mac to report its restart. Do not restart again.",
       "observationRecorded": "Restart detected. Review the device and conversations before confirming.",
       "unresolved": "The saved record could not be verified. Do not restart again. Contact support.",

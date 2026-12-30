@@ -41,7 +41,11 @@ function setup(initial: string, online = true, other = false, failed = () => fal
         conversations: [{ id: "1", title: "Test" }],
       }),
     [`POST ${base}/confirm`]: () => json(202, { state: "confirming" }),
-    [`POST ${base}/cancel`]: () => noContent(),
+    [`POST ${base}/cancel`]: () => {
+      state = "observationNeeded";
+      return noContent();
+    },
+    [`POST ${base}/recheck`]: () => noContent(),
   });
   const client = testQueryClient();
   client.setQueryData(deviceQuery("o1", "mac").queryKey, { device: { online } });
@@ -259,3 +263,54 @@ it("withdraws instructions when the Mac disconnects while the browser stays onli
   expect(screen.queryByText(/Apple menu/)).toBeNull();
   expect(sent()).toHaveLength(2);
 });
+
+it("offers a fresh check after cancellation without sending or restoring a review", async () => {
+  const sent = setup("observationRecorded");
+  fireEvent.click(await button("Review conversations"));
+  fireEvent.click(await button("Cancel"));
+  const retry = await button("Request device record again");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Review conversations" })).toBeNull();
+  expect(sent()).toEqual([
+    ["/review", {}],
+    ["/cancel", { reviewId: "review" }],
+  ]);
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect(sent()).toEqual([
+      ["/review", {}],
+      ["/cancel", { reviewId: "review" }],
+      ["/recheck", { snapshotId: "snapshot", phase: "observe" }],
+    ]),
+  );
+});
+it.each([
+  ["preparing", "prepare"],
+  ["awaitingObservation", "observe"],
+] as const)(
+  "waits for an explicit retry on %s without giving restart instructions",
+  async (state, phase) => {
+    vi.useFakeTimers();
+    try {
+      const sent = setup(state);
+      const tick = async (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await tick(10);
+      const retry = () => screen.queryByRole("button", { name: "Request device record again" });
+      expect(retry()).toBeNull();
+      await tick(15000);
+      expect(sent()).toEqual([]);
+      const action = retry();
+      if (!action) throw Error("missing retry");
+      fireEvent.click(action);
+      await tick(10);
+      expect(sent()).toEqual([["/recheck", { snapshotId: "snapshot", phase }]]);
+      expect(retry()).toBeNull();
+      expect(screen.queryByText(/Apple menu/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

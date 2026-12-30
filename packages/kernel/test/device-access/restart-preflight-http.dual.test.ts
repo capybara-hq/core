@@ -67,7 +67,12 @@ it("requires an interactive owner to prepare or abandon and never trusts a clien
       url: `${url}/abandon`,
       payload: { snapshotId, acknowledged: true },
     } as const;
-    for (const action of [prepare, check, abandon]) {
+    const retry = {
+      method: "POST",
+      url: `${url}/recheck`,
+      payload: { snapshotId, phase: "prepare" },
+    } as const;
+    for (const action of [prepare, check, abandon, retry]) {
       expect((await req({ ...action, csrf: false })).statusCode).toBe(403);
       expect(
         (await req({ ...action, payload: { ...action.payload, bootId: route.bootId } })).statusCode,
@@ -79,6 +84,8 @@ it("requires an interactive owner to prepare or abandon and never trusts a clien
       });
       expect(denied.json().error.code).toBe("auth.session_required");
     }
+    expect((await req(retry)).statusCode).toBe(204);
+    expect((await status()).json().state).toBe("preparing");
     expect((await req(check)).statusCode).toBe(409);
     expect((await req({ ...abandon, payload: { snapshotId } })).statusCode).toBe(400);
     expect(

@@ -12,6 +12,10 @@ class CheckDto extends createZodDto(
   z.strictObject({ snapshotId: z.uuidv4() }),
   "CheckLocalRestart",
 ) {}
+class RecheckDto extends createZodDto(
+  z.strictObject({ snapshotId: z.uuidv4(), phase: z.enum(["prepare", "observe"]) }),
+  "RecheckLocalRestart",
+) {}
 class AbandonDto extends createZodDto(
   z.strictObject({ snapshotId: z.uuidv4(), acknowledged: z.literal(true) }),
   "AbandonLocalRestart",
@@ -60,6 +64,19 @@ export class LocalRestartController {
     @ZBody(CheckDto) body: CheckDto,
   ): ReturnType<LocalRestartService["check"]> {
     return this.service.check(p, params.id, body.snapshotId);
+  }
+
+  @Post("recheck")
+  @HttpCode(204)
+  @Header("Cache-Control", "no-store")
+  @SessionOnly()
+  @OrgAction("approvals.decide")
+  recheck(
+    @CurrentPrincipal() p: Principal,
+    @ZParam(DeviceParamsDto) params: DeviceParamsDto,
+    @ZBody(RecheckDto) body: RecheckDto,
+  ): ReturnType<LocalRestartService["recheck"]> {
+    return this.service.recheck(p, params.id, body.snapshotId, body.phase);
   }
 
   @Post("abandon")

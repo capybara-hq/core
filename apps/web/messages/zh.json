@@ -2541,6 +2541,9 @@
       "acknowledge": "我了解后果，仍要放弃这份恢复记录"
     },
     "restartFlow": {
+      "observationNeeded": "上次核对已结束。请重新获取这台 Mac 的记录，再核对会话。无需再次重启。",
+      "noEvidence": "尚未收到可用的设备记录。请保持这台 Mac 在线，暂时不要重启。",
+      "retryEvidence": "重新获取设备记录",
       "awaitingObservation": "正在等待这台 Mac 报告重启结果。请勿再次重启。",
       "observationRecorded": "已检测到系统重启。请先核对设备和会话，再确认恢复。",
       "unresolved": "无法核对已保存的记录。请勿再次重启，请联系支持人员。",

@@ -13,6 +13,7 @@ import {
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { RestartRetry } from "./RestartRetry";
 
 type Saved = { snapshotId: string; expiresAt: number };
 type Check = Saved & { state: "ready" | "tooLate"; checkedAt: number };
@@ -28,6 +29,7 @@ type Props = {
   busy: boolean;
   disconnected?: boolean;
   onPrepare(): void;
+  onRetry?(id: string): void;
   onCheck(id: string): Promise<Check>;
   onAbandon(id: string): void;
 };
@@ -94,6 +96,7 @@ function Preparation({
   firstSave,
   onCheck,
   onAbandon,
+  onRetry,
   deviceId,
   deviceName,
   serviceLabel,
@@ -228,6 +231,9 @@ function Preparation({
           {failure && <Text tone="warn">{t("failure")}</Text>}
         </Stack>
       </div>
+      {!saved && onRetry && !disconnected && !open && !tooLate && (
+        <RestartRetry busy={writing} onRetry={() => onRetry(snapshotId)} />
+      )}
       {saved && !ready && !tooLate && (
         <Button variant="primary" disabled={busy || checking} onClick={() => void check()}>
           {t("check")}

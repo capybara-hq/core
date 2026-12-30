@@ -7,6 +7,7 @@ import { retryOnMountOf } from "../lib/query/client";
 import { deviceQuery } from "../lib/query/devices";
 import {
   type RestartReview,
+  type RestartStatus,
   restartActions,
   restartStatusQuery,
   restartService as service,
@@ -15,6 +16,7 @@ import { useAppMutation } from "../lib/query/mutation";
 import { meQuery } from "../lib/query/shell";
 import type { Me } from "../lib/session";
 import { RestartPreparation } from "./RestartPreparation";
+import { RestartRetry } from "./RestartRetry";
 import { RestartReviewDialog } from "./RestartReviewDialog";
 
 type Props = {
@@ -26,6 +28,7 @@ type Props = {
 };
 type Write =
   | { kind: "prepare" | "review" }
+  | { kind: "recheck"; id: string; phase: "prepare" | "observe" }
   | { kind: "abandon" | "confirm" | "cancel"; id: string };
 
 export function OwnerRestart(props: Props) {
@@ -163,6 +166,8 @@ function Flow({
     fn: async ({ action, started }: { action: Write; started: number }) => {
       const api = actions(started);
       switch (action.kind) {
+        case "recheck":
+          return api.recheck(action.id, action.phase);
         case "prepare":
           return api.prepare();
         case "review":
@@ -250,6 +255,7 @@ function Flow({
           {...(firstSave ? { firstSave } : {})}
           busy={busy}
           disconnected={!online}
+          onRetry={(id) => void send({ kind: "recheck", id, phase: "prepare" })}
           onPrepare={() => void send({ kind: "prepare" })}
           onCheck={(id) => {
             setFirstSave(undefined);
@@ -264,6 +270,13 @@ function Flow({
             <div role="status">
               <Text variant="prose">{t(checking ? "confirming" : progress.state)}</Text>
             </div>
+            <ObservationRetry
+              progress={progress}
+              enabled={online && !checking && !review}
+              failed={failed}
+              busy={busy}
+              send={send}
+            />
             {checking && (
               <Button
                 disabled={busy || status.isFetching}
@@ -302,5 +315,36 @@ function Flow({
         />
       )}
     </>
+  );
+}
+
+function ObservationRetry({
+  progress,
+  enabled,
+  failed,
+  busy,
+  send,
+}: {
+  progress: RestartStatus;
+  enabled: boolean;
+  failed: boolean;
+  busy: boolean;
+  send: (action: Write) => Promise<void>;
+}) {
+  if (!enabled || !("snapshotId" in progress)) return null;
+  const { state, snapshotId } = progress;
+  if (
+    state !== "observationNeeded" &&
+    state !== "awaitingObservation" &&
+    !(state === "observationRecorded" && failed)
+  )
+    return null;
+  return (
+    <RestartRetry
+      key={JSON.stringify([snapshotId, state])}
+      immediate={state === "observationNeeded"}
+      busy={busy}
+      onRetry={() => void send({ kind: "recheck", id: snapshotId, phase: "observe" })}
+    />
   );
 }

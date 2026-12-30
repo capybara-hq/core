@@ -31,8 +31,20 @@ it("reads saved progress without a relay and binds review decisions to the brows
       .execute();
   });
   const { link, first } = await observed();
+  const { boot_id } = await run(() =>
+    host.db.db
+      .selectFrom("device_machines")
+      .select("boot_id")
+      .where("org_id", "=", owner.orgId)
+      .where("id", "=", first.machineId)
+      .executeTakeFirstOrThrow(),
+  );
+  if (!boot_id) throw Error("missing boot");
   const peer = await secondReplica();
   const { app, http } = peer.replica;
+  const route = vi
+    .spyOn(app.get(DeviceTargets), "restart")
+    .mockResolvedValue({ ...link, machineId: first.machineId, bootId: boot_id });
   const target = vi.spyOn(app.get(DeviceTargets), "cleanup").mockResolvedValue(link);
   try {
     const url = `/api/v1/orgs/${owner.orgId}/devices/${owner.deviceId}/local-restart`;
@@ -56,6 +68,19 @@ it("reads saved progress without a relay and binds review decisions to the brows
     });
     expect(target).not.toHaveBeenCalled();
     expect(await reviews()).toHaveLength(0);
+    const retry = {
+      method: "POST",
+      url: `${url}/recheck`,
+      payload: { snapshotId: first.scope.snapshotId, phase: "observe" },
+    } as const;
+    expect((await req({ ...retry, csrf: false })).statusCode).toBe(403);
+    expect(
+      (await req({ ...retry, payload: { ...retry.payload, proof: "client" } })).statusCode,
+    ).toBe(400);
+    expect(
+      (await req({ ...retry, payload: { ...retry.payload, phase: "confirm" } })).statusCode,
+    ).toBe(400);
+    expect((await req(retry)).statusCode).toBe(409);
     const review = { method: "POST", url: `${url}/review`, payload: {} } as const;
     expect((await req({ ...review, csrf: false })).statusCode).toBe(403);
     expect((await req({ ...review, payload: { machineId: first.machineId } })).statusCode).toBe(
@@ -84,7 +109,7 @@ it("reads saved progress without a relay and binds review decisions to the brows
     ] as const) {
       const hidden = await request({ method: "GET", url: path });
       expect(hidden.json()).toEqual({ state: "none" });
-      for (const action of [review, confirm, cancel]) {
+      for (const action of [review, confirm, cancel, retry]) {
         const denied = await request({ ...action, url: action.url.replace(url, path) });
         expect([404, 409]).toContain(denied.statusCode);
         expect(denied.body).not.toContain(reviewId);
@@ -94,7 +119,7 @@ it("reads saved progress without a relay and binds review decisions to the brows
     const { token } = await app
       .get(ApiTokenService)
       .createPersonal(owner.accountId, { name: "fixture" });
-    for (const action of [{ method: "GET", url } as const, review, confirm, cancel]) {
+    for (const action of [{ method: "GET", url } as const, review, confirm, cancel, retry]) {
       const result = await http.inject({
         ...action,
         headers: { authorization: `Bearer ${token}` },
@@ -111,8 +136,13 @@ it("reads saved progress without a relay and binds review decisions to the brows
     expect((await req(confirm)).statusCode).toBe(409);
     expect((await req(cancel)).statusCode).toBe(204);
     expect((await reviews())[0]?.invalidated_at).toBeInstanceOf(Date);
+    expect((await req({ method: "GET", url })).json().state).toBe("observationNeeded");
+    const requested = await req(retry);
+    expect(requested.statusCode).toBe(204);
+    expect(requested.headers["cache-control"]).toContain("no-store");
     expect(await obligations()).toEqual(before);
   } finally {
+    route.mockRestore();
     target.mockRestore();
     await peer.close();
   }
