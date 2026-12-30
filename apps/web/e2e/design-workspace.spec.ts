@@ -214,6 +214,55 @@ test("pinned and scrolling cells share the hover transition on entry and exit", 
   }
 });
 
+for (const width of [390, 840]) {
+  test(`list facet focus follows the visible rail and Filter button at ${width}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openTemplate(page, "list", 1440);
+    const filter = page.locator('.cb-body [data-rail-fit="button"] button');
+    const rail = page.locator('.cb-body [data-rail-fit="inline"]');
+    const sheet = page.getByRole("dialog");
+    const draft = (root: Locator) => root.getByRole("checkbox", { name: "草稿" });
+    await draft(rail).press("Space");
+    await expect(draft(rail)).toBeChecked();
+    await page.setViewportSize({ width, height: 800 });
+    await expect(filter).toBeVisible();
+    await expect(filter).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(draft(sheet)).toBeChecked();
+    await draft(sheet).focus();
+    await page.setViewportSize({ width: 1440, height: 800 });
+    await expect(rail).toBeVisible();
+    await expect(draft(sheet)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(draft(rail)).toBeFocused();
+    await expect(draft(rail)).toBeChecked();
+  });
+
+  test(`list facet focus stays in the open Filter sheet when resizing to ${width}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await openTemplate(page, "list", width === 390 ? 840 : 390);
+    const filter = page.locator('.cb-body [data-rail-fit="button"] button');
+    const sheet = page.getByRole("dialog");
+    const draft = sheet.getByRole("checkbox", { name: "草稿" });
+    await filter.press("Enter");
+    await draft.press("Space");
+    await page.setViewportSize({ width, height: 800 });
+    await expect(sheet).toHaveClass(width === 390 ? /cb-bsheet/ : /cb-sheet/);
+    await expect(draft).toBeFocused();
+    await expect(draft).toBeChecked();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(filter).toBeVisible();
+    await expect(filter).toBeFocused();
+  });
+}
+
 test("list facets survive reopening the sheet and switching between sheet and rail", async ({
   page,
 }) => {

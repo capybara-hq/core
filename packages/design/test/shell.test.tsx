@@ -1055,6 +1055,44 @@ describe("Body", () => {
     expect(screen.getByRole("dialog", { name: "筛选" })).toBeTruthy();
   });
 
+  it.each([
+    [390, 840],
+    [840, 390],
+  ])(
+    "keeps facet focus inside the replacement sheet from %i to %i until Escape",
+    async (from, to) => {
+      const media = matchMediaFor(from);
+      window.matchMedia = media.matchMedia;
+      zh(
+        <Body
+          layout="rail"
+          rail={
+            <>
+              <input type="checkbox" aria-label="Active" />
+              <input type="checkbox" aria-label="Draft" />
+            </>
+          }
+        >
+          <button type="button">Records</button>
+        </Body>,
+      );
+      const filter = screen.getByRole("button", { name: "筛选" });
+      const draft = () =>
+        within(screen.getByRole("dialog")).getByRole("checkbox", { name: "Draft" });
+      await userEvent.click(filter);
+      draft().focus();
+      act(() => media.resize(to));
+      await waitFor(() => expect(document.activeElement).toBe(draft()));
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(filter));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const records = screen.getByRole("button", { name: "Records" });
+      records.focus();
+      act(() => media.resize(from));
+      expect(document.activeElement).toBe(records);
+    },
+  );
+
   it("centered: no anchor navigation; content at the content width", () => {
     zh(
       <Body layout="centered" loose width="content">
