@@ -1,5 +1,35 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.86
+
+### Patch Changes
+
+- cfbd9e2: Keep focus rings visible when tabbing through sign-in controls in short windows.
+- 41cda22: Align the language and theme controls on sign-in and handoff pages while keeping 44px touch targets.
+- 4931dee: Keep keyboard focus outlines visible on actions above a page's name band at widths of 600px and up.
+- 9c7282b: Improve contrast for completed checklist items and inline card badges.
+- c826996: Let keyboard users tab to overflowing code blocks and scroll with the left and right arrow keys.
+- 5d5edb1: Keep the parent link readable and its keyboard focus outline visible when a narrow web page has a long title.
+- 0f18ab3: Keep button focus rings visible when tabbing forward or backward through device details.
+- 40f0cec: Keep long device names within the nameplate on narrow screens.
+- aeff27e: Keep switches, radio buttons and checkbox marks visible in forced colors, including disabled states and keyboard focus.
+- 0673fcf: Keep embedded previews at least 240px tall in the file library and skill files. Compact the previewer switch on touch screens while preserving its 44px targets.
+- 03ee17c: Keep the keyboard focus ring visible on all four edges of scrollable file previews.
+- 9d00498: Return keyboard focus to a visible search or navigation control when closing search
+  with Escape after the window changes layout.
+- 17f8bee: Keep a searchable Select's filter and results visible together when a landscape keyboard leaves too little room to stack them.
+- 7cfb8a5: Keep an open select and its search field in view when resizing a window reflows the form.
+- 52506c8: Draw a 32px search field in touch Select menus while keeping the full 44px input tappable.
+- a4d71f0: Stack the shared file name and sharing details on narrow screens to keep both readable beside Download.
+- 549ab40: Keep the current draft intact when Ctrl+K opens search from the composer on macOS.
+  Escape returns to the original caret or selection in an unchanged draft.
+- d7cf1ee: Keep the brand and account in place while the organization, navigation and conversations scroll together in the full web workspace sidebar below 480px high.
+- 5cbca2b: Keep standalone extension page titles visible while long embeds scroll inside their frames. Short embeds keep their requested height.
+- 10c909b: Keep the keyboard focus ring visible on table sort buttons at the sticky header edge, including in forced colors.
+- bd4f415: Keep keyboard focus and its outline visible between sticky navigation and template actions.
+- eb6df44: Make linked checklist rows easier to tap on touch screens with a compact full-row target and a visible keyboard focus ring.
+- 78acd99: Keep keyboard focus visible on the navigation path and its buttons in narrow web windows.
+
 ## 0.2.0-rc.85
 
 ### Patch Changes

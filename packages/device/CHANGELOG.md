@@ -1,5 +1,23 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.85
+
+### Patch Changes
+
+- 479f531: Strip stale restart capability flags from device reports before fitting the connection hello.
+- dff826e: Respect exact restart preparation cancellation on the private device connection. Keep committed delivery and ordinary stop evidence intact. Live negotiation remains disabled.
+- c16f916: Recheck the captured exit before replying to a session-bound restart confirmation. Live recovery remains disabled.
+- ddb3f0a: Persist a committed restart decision and all captured work before returning a device receipt. The private protocol remains disabled and does not release pending work.
+- 622f1f1: Checkpoint authorized restart completion before releasing the exact captured trees. Preserve independent retirement and reject stale ordinary stop requests. Live negotiation remains disabled.
+- 8591b7b: Order restart preparation after preceding cancellations on the same connection without extending a challenge deadline.
+- f161e2e: Check local service occupancy and consent before recording restart evidence. Live recovery remains disabled.
+- a2a4419: Report boot UUIDs in lowercase on device connections and matching debt receipts while preserving local boot records.
+- b0684eb: Check preparation and observation probes against the device's durable restart evidence. Live recovery remains disabled.
+- 0dcc42a: Bind local restart preparation and observation proofs to the current enrolled device connection. Live negotiation remains disabled.
+- 7851901: Track placement changes across host cleanup so restart evidence can distinguish an expected exit from intervening work.
+- 0bd09f1: Recognize a machine-bound restart capability echo in the dial-in ready frame. Reject unsolicited acceptance on the device before admitting the connection.
+- 52812b0: Negotiate private restart controls on enrolled Mac connections with matching host consent and gateway acceptance.
+
 ## 0.1.0-rc.84
 
 ### Patch Changes

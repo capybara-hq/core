@@ -1,5 +1,12 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.166
+
+### Patch Changes
+
+- 13b4231: Add bounded message codecs and proof inputs for an owner-reviewed local service restart. No live connection negotiates recovery yet.
+- 0bd09f1: Recognize a machine-bound restart capability echo in the dial-in ready frame. Reject unsolicited acceptance on the device before admitting the connection.
+
 ## 0.1.0-rc.165
 
 ### Patch Changes
