@@ -44,6 +44,17 @@ function evidence(c: RestartProbe): LocalRestartEvidence {
     nonce,
     attempt,
   } as const;
+  if (c.phase === "finish") {
+    return {
+      ...base,
+      type: "restart.receipt",
+      phase: c.phase,
+      decisionId: c.decisionId,
+      observedBootId: c.observedBootId,
+      status: "finished",
+      treeIds: c.work.treeIds,
+    };
+  }
   if (c.phase === "deliver") {
     return {
       ...base,
@@ -64,7 +75,11 @@ function evidence(c: RestartProbe): LocalRestartEvidence {
 
 function supported(c: LocalRestartChallenge): c is RestartProbe {
   return (
-    c.phase === "prepare" || c.phase === "observe" || c.phase === "confirm" || c.phase === "deliver"
+    c.phase === "prepare" ||
+    c.phase === "observe" ||
+    c.phase === "confirm" ||
+    c.phase === "deliver" ||
+    c.phase === "finish"
   );
 }
 

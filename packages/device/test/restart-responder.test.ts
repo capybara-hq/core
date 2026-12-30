@@ -407,7 +407,11 @@ it("reissues only the committed complete receipt on a fresh authenticated connec
   });
   for (const c of [challenge(), challenge()]) {
     const next = f.bind({ ...link, connectionId: c.connectionId });
-    expect(await next(wire({ ...c, phase: "finish" }))).toBeUndefined();
+    if (!f.read().row.delivery) {
+      expect(
+        await next(wire({ ...c, phase: "finish", attempt: randomUUID(), nonce: randomUUID() })),
+      ).toBeUndefined();
+    }
     const raw = await next(wire(c));
     if (!raw) throw Error("Missing durable receipt");
     const receipt = decodeLocalRestartMachineFrame(raw, cap);
@@ -431,5 +435,38 @@ it("reissues only the committed complete receipt on a fresh authenticated connec
       await next(wire({ ...challenge(), connectionId: c.connectionId, decisionId: randomUUID() })),
     ).toBeUndefined();
     expect(readFileSync(placement)).toEqual(before);
+  }
+
+  let saved: string | undefined;
+  for (const lease of [challenge(), challenge()]) {
+    const finish = { ...lease, phase: "finish" as const };
+    const next = f.bind({ ...link, connectionId: finish.connectionId });
+    const raw = await next(wire(finish));
+    if (!raw) throw Error("Missing terminal receipt");
+    const receipt = decodeLocalRestartMachineFrame(raw, cap);
+    if (receipt.type !== "restart.receipt") throw Error("Not a receipt");
+    expect(receipt).toMatchObject({
+      phase: "finish",
+      decisionId,
+      status: "finished",
+      treeIds: finish.work.treeIds,
+    });
+    expect(
+      verify(
+        null,
+        localRestartProofBytes(finish, receipt, pin),
+        publicKey,
+        Buffer.from(receipt.proof, "hex"),
+      ),
+    ).toBe(true);
+    expect(await next(wire(finish))).toBeUndefined();
+    expect(JSON.parse(readFileSync(placement, "utf8"))).toMatchObject({
+      restartDecision: decisionId,
+      pending: [],
+      stopping: [],
+      stopped: [],
+    });
+    if (saved) expect(f.text()).toBe(saved);
+    saved = f.text();
   }
 });

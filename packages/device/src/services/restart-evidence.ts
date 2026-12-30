@@ -16,7 +16,7 @@ import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
 import { deviceDir } from "../state.js";
 import { HOST_DIGEST_RE } from "./host-consent.js";
 import { BOOT_UUID_RE, type HostProcessRecord, TOKEN_RE } from "./host-launcher/records.js";
-import { exitBytes, nextMutation } from "./placement-mutation.js";
+import { encodeMutation, exitBytes, nextMutation } from "./placement-mutation.js";
 import { checkRelativePath } from "./supervisor/fs.js";
 import { serviceCodeRoot } from "./supervisor/types.js";
 
@@ -201,6 +201,7 @@ function matchWork(value: unknown, w: RestartWork) {
     "retired",
     "retiredMachineId",
     "retiredBootId",
+    "retiredByRestart",
   ]);
   requireEvidence(
     b.machineId === w.machineId && b.placementId === w.placementId && b.generation === w.generation,
@@ -210,6 +211,8 @@ function matchWork(value: unknown, w: RestartWork) {
     requireEvidence(
       typeof b.retired === "string" && ID.test(b.retired) && b.retired !== w.placementId,
     );
+  if (b.retiredByRestart !== undefined)
+    requireEvidence(b.retiredByRestart === true && b.retired !== undefined);
   if (b.retiredMachineId !== undefined)
     requireEvidence(
       b.retired !== undefined &&
@@ -231,8 +234,9 @@ function matchWork(value: unknown, w: RestartWork) {
 
 function matchPlacement(value: unknown, w: RestartWork) {
   const b = matchWork(value, w);
-  // Reserve one write for exit and another for a separately authorized finish.
-  nextMutation(nextMutation(b.mutation));
+  // Reserve writes for exit, finish, independent retirement and replacement.
+  const finished = nextMutation(nextMutation(b.mutation));
+  nextMutation(nextMutation(finished));
   const { token } = record(b.launch, ["token"]);
   requireEvidence(typeof token === "string" && TOKEN_RE.test(token));
   return { token, exitDigest: hash(exitBytes(b)) };
@@ -455,4 +459,54 @@ export function inspectRestartExit(
   } catch {
     return undefined;
   }
+}
+
+/** Compare the old checkpoint or its exact authorized successor, never infer
+ * release from an empty pending list. The caller holds both service and state locks. */
+export function inspectFinishProjection(
+  input: Pick<Inspection, "deviceDir" | "stateDir" | "platform" | "currentBootId">,
+  candidate: RestartCandidate,
+  observedBootId: string,
+  decisionId: string,
+  exitIdentity: string,
+  staged: string,
+  afterDigest?: string,
+) {
+  requireEvidence(
+    input.platform === "darwin" &&
+      boot(input.currentBootId) === observedBootId &&
+      observedBootId !== candidate.bootId,
+  );
+  requireEvidence(
+    input.deviceDir === deviceDir(machineDirOfConnection(input.stateDir), basename(input.stateDir)),
+  );
+  const verify = absentLauncher(input.stateDir);
+  const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
+  const identity = hash(JSON.stringify(placement.identity));
+  const digest = hash(placement.text);
+  const projection = () => {
+    if (afterDigest && digest === afterDigest) {
+      requireEvidence(
+        (placement.value as { restartDecision?: unknown }).restartDecision === decisionId,
+      );
+      return { side: "after", identity, staged: placement.staged, afterDigest } as const;
+    }
+    requireEvidence(
+      digest === candidate.exitDigest && identity === exitIdentity && placement.staged === staged,
+    );
+    const b = matchWork(placement.value, candidate);
+    requireEvidence(b.launch === "exited" && b.mutation !== undefined);
+    const bytes = encodeMutation(
+      { ...b, pending: [], stopping: [], restartDecision: decisionId },
+      b.mutation,
+    );
+    const expected = hash(bytes);
+    requireEvidence(afterDigest === undefined || afterDigest === expected);
+    return { side: "before", bytes, afterDigest: expected } as const;
+  };
+  const result = projection();
+  noReceipts(input.deviceDir, candidate);
+  placement.verify();
+  verify();
+  return result;
 }

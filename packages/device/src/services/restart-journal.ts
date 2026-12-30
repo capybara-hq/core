@@ -26,6 +26,7 @@ import {
   stagedIdentity,
   validateWork,
 } from "./restart-evidence.js";
+import { finishRestart } from "./restart-finish.js";
 import {
   type Base,
   check,
@@ -117,8 +118,18 @@ function update(
         const now = c.now ?? Date.now;
         const time = now();
         check(positive(time));
-        if (existing?.phase === "captured" && existing.delivery) check(deliver);
         const next = change({ existing, enrollment, time });
+        if (existing?.phase === "captured" && existing.delivery && !deliver) {
+          // Only a fresh preparation on a verified successor can replace the terminal fence.
+          check(
+            existing.finish?.identity &&
+              next.phase === "prepared" &&
+              next.enrollment === existing.enrollment &&
+              next.candidate.machineId === existing.candidate.machineId &&
+              next.candidate.generation > existing.candidate.generation &&
+              next.candidate.placementId !== existing.candidate.placementId,
+          );
+        }
         const valid = () => {
           if (next.phase === "cancelled") return;
           const at = now();
@@ -153,7 +164,11 @@ function same(a: Base, b: Base) {
 }
 
 function successor(old: Journal, next: Base, time: number) {
-  check(old.phase === "cancelled" || old.scope.expiresAt <= time);
+  check(
+    old.phase === "cancelled" ||
+      old.scope.expiresAt <= time ||
+      (old.phase === "captured" && old.finish?.identity),
+  );
   check(old.scope.sequence < next.scope.sequence && old.scope.snapshotId !== next.scope.snapshotId);
 }
 
@@ -356,7 +371,8 @@ function verifyCaptured(
       check(identity === existing.exitIdentity);
       syncDir(join(input.stateDir, HOST_RECORD_DIR_NAME));
       if (decisionId !== undefined) {
-        if (existing.delivery) check(existing.delivery.decisionId === decisionId);
+        if (existing.delivery)
+          check(!existing.finish && existing.delivery.decisionId === decisionId);
         else
           return {
             ...existing,
@@ -372,7 +388,8 @@ function verifyCaptured(
 
 type Probe =
   | Extract<LocalRestartChallenge, { phase: "prepare" | "observe" | "confirm" }>
-  | DeliveryChallenge;
+  | DeliveryChallenge
+  | (Extract<LocalRestartChallenge, { decisionId: string }> & { phase: "finish" });
 
 /** Called synchronously under service serialization. Recheck the live
  * enrollment, closed admission and absence of occupants inside the state lock
@@ -395,6 +412,25 @@ export function recordRestartProbe(
       ...source,
       expected: { ...probe.work, machineId: probe.machineId, bootId: probe.bootId },
     });
+  }
+  if (probe.phase === "finish") {
+    try {
+      checkRoot(source);
+      return withStateLock(
+        source.stateDir,
+        () => {
+          finishRestart(source, probe, join(source.stateDir, fileName), () => {
+            checkRoot(source);
+            return login(source);
+          });
+          source.recorded?.();
+          return true;
+        },
+        { waitMs: 0 },
+      );
+    } catch {
+      return false;
+    }
   }
   if (probe.phase === "deliver") {
     if (probe.observedBootId !== input.currentBootId?.toLowerCase()) return false;

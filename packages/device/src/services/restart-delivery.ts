@@ -27,7 +27,10 @@ export function decodeDelivery(d: Delivery, exitedAt: number, length: number): D
   return { decisionId, recordedAt, rows };
 }
 
-export function matchesDelivery(c: DeliveryChallenge, candidate: RestartCandidate) {
+export function matchesDelivery(
+  c: Extract<LocalRestartChallenge, { decisionId: string }>,
+  candidate: RestartCandidate,
+) {
   const work = validateWork({ ...c.work, machineId: c.machineId, bootId: c.bootId });
   return JSON.stringify(work) === JSON.stringify(validateWork(candidate));
 }
