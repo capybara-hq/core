@@ -102,3 +102,20 @@ it("stacks again when either side fits and keeps the query across rotation", asy
   expect(trigger.getAttribute("value")).toBe("80");
   expect(screen.queryByRole("listbox")).toBeNull();
 });
+
+it.each([156, 180])("uses the room on both sides of the trigger at %ipx", async (height) => {
+  const { viewport, wrapper, rect } = await openLandscapeSelect();
+  viewport.height = height;
+  vi.stubGlobal("innerHeight", height);
+  rect.mockReturnValue(new DOMRect(12, 4, 417, 44));
+  viewport.dispatchEvent(new Event("resize"));
+  await waitFor(() => expect(wrapper?.dataset.selectSplit).toBeUndefined());
+
+  rect.mockReturnValue(new DOMRect(12, (height - 44) / 2, 417, 44));
+  viewport.dispatchEvent(new Event("scroll"));
+  await waitFor(() => expect(wrapper?.dataset.selectSplit).toBe("true"));
+
+  rect.mockReturnValue(new DOMRect(12, height - 48, 417, 44));
+  viewport.dispatchEvent(new Event("scroll"));
+  await waitFor(() => expect(wrapper?.dataset.selectSplit).toBeUndefined());
+});

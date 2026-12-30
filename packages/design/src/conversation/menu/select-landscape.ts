@@ -3,19 +3,11 @@ import { readTouch } from "../../shell/touch";
 
 type Insets = Record<"top" | "right" | "bottom" | "left", number>;
 
-const SHORT_HEIGHT = 156;
-
 function needsColumns(vv: VisualViewport, anchor: DOMRect, pad: Insets, gap: number) {
   // Safari can shrink innerHeight to the keyboard-reduced height too. The short
   // screen edge still gives a lower bound on the unoccluded landscape height.
   const fullHeight = Math.max(window.innerHeight, Math.min(screen.width, screen.height));
-  if (
-    vv.scale !== 1 ||
-    vv.width < 480 ||
-    vv.width <= fullHeight ||
-    vv.height >= SHORT_HEIGHT ||
-    fullHeight - vv.height < 120
-  )
+  if (vv.scale !== 1 || vv.width < 480 || vv.width <= fullHeight || fullHeight - vv.height < 120)
     return false;
 
   // A touch filter (44), one web option (36, or 44 in native navigation),
@@ -63,7 +55,7 @@ export function followSelectKeyboard(
       // Rotation can restore the old scroll position after the layout viewport resizes.
       if (
         filter === document.activeElement &&
-        vv.height >= SHORT_HEIGHT &&
+        vv.scale === 1 &&
         (anchor.top < vv.offsetTop || anchor.bottom > vv.offsetTop + vv.height)
       ) {
         trigger.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
