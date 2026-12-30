@@ -199,3 +199,78 @@ export async function readRestartProbe(
   const probe = material(snapshot, link, prior);
   if (probe && isLocalRestartChallengeCurrent(probe, now)) return probe;
 }
+
+// A committed wakeup carries no review, session or wire evidence. Resolve the
+// original interactive session under a share lock using the stored binding.
+export async function readRestartConfirmation(
+  host: RestartProjectionHost,
+  link: RestartLink,
+  snapshotId: string,
+  attempt: string,
+) {
+  const state = await locked(host, link, snapshotId);
+  if (!state?.prior) return;
+  const { snapshot, db, prior } = state;
+  if (
+    snapshot.phase !== "observed" ||
+    !snapshot.observedBootId ||
+    prior.phase !== "confirm" ||
+    !prior.review_id ||
+    !prior.aligned ||
+    prior.attempt !== attempt ||
+    prior.connection_id !== link.connectionId ||
+    prior.observed_boot_id !== snapshot.observedBootId ||
+    prior.account_id !== link.accountId ||
+    prior.device_id !== link.deviceId
+  )
+    return;
+  const review = await db
+    .selectFrom("device_restart_reviews")
+    .select(["session_hash", "deadline", "consumed_at"])
+    .where("org_id", "=", link.orgId)
+    .where("snapshot_id", "=", snapshotId)
+    .where("review_id", "=", prior.review_id)
+    .where("account_id", "=", link.accountId)
+    .where("device_id", "=", link.deviceId)
+    .where("connection_id", "=", link.connectionId)
+    .where("observed_boot_id", "=", snapshot.observedBootId)
+    .where("invalidated_at", "is", null)
+    .forUpdate()
+    .executeTakeFirst();
+  if (
+    !review ||
+    review.consumed_at?.getTime() !== prior.issued_at.getTime() ||
+    review.deadline < prior.deadline
+  )
+    return;
+  const session = await db
+    .selectFrom("sessions")
+    .select("expires_at")
+    .where("account_id", "=", link.accountId)
+    .where("revoked_at", "is", null)
+    .where(
+      sql<boolean>`encode(sha256(convert_to('["capybara/localRestartV1/review-session/v1",' || to_json(id)::text || ']', 'UTF8')), 'hex')=${review.session_hash}`,
+    )
+    .forShare()
+    .executeTakeFirst();
+  if (!session || !(await link.current())) return;
+  const now = await restartClock(db);
+  if (now < state.now || session.expires_at.getTime() <= now) return;
+  const frame = {
+    type: "restart.challenge",
+    phase: "confirm",
+    scope: snapshot.scope,
+    machineId: snapshot.machineId,
+    bootId: snapshot.bootId,
+    observedBootId: snapshot.observedBootId,
+    connectionId: link.connectionId,
+    reviewId: prior.review_id,
+    attempt,
+    nonce: prior.nonce,
+    issuedAt: prior.issued_at.getTime(),
+    deadline: prior.deadline.getTime(),
+  } as const;
+  if (!isLocalRestartChallengeCurrent(frame, now)) return;
+  encodeLocalRestartKernelFrame(frame, link.maxBytes);
+  return frame;
+}

@@ -254,8 +254,8 @@ describe("role modules", () => {
     expect(a.get(ChannelSupervisor)).toBeInstanceOf(ChannelSupervisor);
     expect(a.get(GatewayRole)).toBeInstanceOf(GatewayRole);
     const devices = a.get(DialInGateway);
-    const delivery = vi.spyOn(devices, "restartPreparation");
-    const topic = "device.restart-prepare";
+    const delivery = vi.spyOn(devices, "restartWakeup");
+    const topic = "device.restart-wakeup";
     const notice = { orgId: "o", snapshotId: "a2de160c-9244-464d-be45-c12f7b3f2718" };
     await devices.bus.publish(topic, notice);
     await vi.waitFor(() => expect(delivery).toHaveBeenCalledWith(notice));

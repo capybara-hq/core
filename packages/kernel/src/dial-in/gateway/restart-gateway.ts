@@ -3,6 +3,7 @@ import type { RestartProjectionHost } from "../../device-access/restart/locked.j
 import {
   issueRestartProbe,
   type RestartLink,
+  readRestartConfirmation,
   readRestartProbe,
 } from "../../device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../device-access/restart/proof.js";
@@ -17,7 +18,9 @@ interface RestartSocketBinding {
   readonly pin: string;
   live(): boolean;
   publish(
-    probe: NonNullable<Awaited<ReturnType<typeof readRestartProbe>>>,
+    probe: NonNullable<
+      Awaited<ReturnType<typeof readRestartProbe | typeof readRestartConfirmation>>
+    >,
     start: number,
   ): Promise<boolean>;
 }
@@ -108,6 +111,18 @@ export function restartChannel(binding: RestartSocketBinding) {
     live: binding.live,
     send: (host: RestartGatewayHost, snapshotId: string, phase: "prepare" | "observe") =>
       sendRestartProbe(host, binding, snapshotId, phase),
+    confirm: async (host: RestartGatewayHost, snapshotId: string, attempt: string) => {
+      if (!admitted(binding)) return false;
+      const link = checkedLink(host, binding);
+      return withOrgScope(link.orgId, async () => {
+        const start = performance.now();
+        const frame = await host.transactions.run(() =>
+          readRestartConfirmation(host, link, snapshotId, attempt),
+        );
+        if (!frame || currentStore()) return false;
+        return binding.publish(frame, start);
+      });
+    },
     receive: (host: RestartGatewayHost, wire: Uint8Array) =>
       receiveRestartProof(host, binding, wire),
   });

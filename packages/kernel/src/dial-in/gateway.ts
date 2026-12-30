@@ -207,9 +207,9 @@ export class DialInGateway implements GatewayHost {
     return `http://${host}:${port}`;
   }
 
-  restartPreparation(payload: unknown): void {
+  restartWakeup(payload: unknown): void {
     void dispatchRestartNotice(this.restarts, this.connections, payload).catch(() => {
-      this.log.warn("Restart preparation dispatch unavailable");
+      this.log.warn("Restart wakeup dispatch unavailable");
     });
   }
 
