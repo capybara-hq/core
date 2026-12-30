@@ -573,3 +573,32 @@ it.each([false, true])(
     expect(f.read().row.phase).toBe(lost ? "prepared" : "cancelled");
   },
 );
+
+it("replaces a disconnected queued cancellation with the exact fresh connection", async () => {
+  const f = responder();
+  const { scope, machineId } = f.request;
+  const pending: Promise<Uint8Array | undefined>[] = [];
+  const send = (current: () => boolean) => {
+    const connectionId = randomUUID();
+    const cancel = f.bind({ ...f.link, connectionId, current });
+    pending.push(
+      cancel(
+        encodeLocalRestartKernelFrame(
+          { type: "restart.cancel", scope, machineId, connectionId },
+          cap,
+        ),
+      ),
+    );
+  };
+  vi.mocked(hostSessions).mockImplementationOnce(async () => {
+    let connected = true;
+    send(() => connected);
+    connected = false;
+    send(() => true);
+    return [row];
+  });
+  const response = await f.respond(wire(f.request));
+  expect(await Promise.all(pending)).toEqual([undefined, undefined]);
+  expect(f.read().row.phase).toBe("cancelled");
+  expect(response).toBeUndefined();
+});

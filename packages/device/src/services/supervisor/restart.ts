@@ -95,3 +95,71 @@ export async function recordSupervisedRestart(
     return false;
   }
 }
+
+type Cancellation = {
+  probe: Extract<RestartOperation, { type: "restart.cancel" }>;
+  input: RestartInput;
+  resolve: (ok: boolean) => void;
+};
+
+function connected(input: RestartInput) {
+  try {
+    return !input.signal.aborted && input.current() === true;
+  } catch {
+    return false;
+  }
+}
+
+/** A one-way cancellation has no retry acknowledgment. Keep at most one
+ * matching successor while the current probe holds the host sweep. */
+export class RestartRead {
+  readonly ctl = new AbortController();
+  private pending?: Cancellation;
+
+  constructor(
+    private input: RestartInput,
+    private probe: RestartOperation,
+  ) {}
+
+  queue(input: RestartInput, probe: RestartOperation) {
+    if (
+      probe.type !== "restart.cancel" ||
+      this.ctl.signal.aborted ||
+      this.probe.machineId !== probe.machineId ||
+      JSON.stringify(this.probe.scope) !== JSON.stringify(probe.scope) ||
+      !connected(input) ||
+      (this.probe.type === "restart.cancel" && connected(this.input)) ||
+      (this.pending && connected(this.pending.input))
+    )
+      return false;
+    this.pending?.resolve(false);
+    return new Promise<boolean>((resolve) => {
+      this.pending = { input, probe, resolve };
+    });
+  }
+
+  get hasPending() {
+    return this.pending !== undefined;
+  }
+
+  async drainOne(ctx: SupervisorContext) {
+    if (!this.pending) return false;
+    const { input, probe, resolve } = this.pending;
+    delete this.pending;
+    if (!connected(input)) {
+      resolve(false);
+      return false;
+    }
+    // A failed sync may have published the cancellation. Suppress the
+    // earlier proof unless we know the request was dropped before entry.
+    this.input = input;
+    this.probe = probe;
+    resolve(await recordSupervisedRestart(ctx, input, probe, this.ctl.signal));
+    return true;
+  }
+
+  close() {
+    this.pending?.resolve(false);
+    delete this.pending;
+  }
+}

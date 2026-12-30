@@ -45,6 +45,7 @@ import {
   RESTART_SERVICE,
   type RestartInput,
   type RestartOperation,
+  RestartRead,
   recordSupervisedRestart,
 } from "./supervisor/restart.js";
 import {
@@ -287,50 +288,21 @@ export class ServiceSupervisor {
     return launcher?.networkKey ? await launcher.networkKey(network) : networkKey(network);
   }
 
-  private restartRead?: {
-    ctl: AbortController;
-    probe: RestartOperation;
-    cancel?: () => Promise<boolean>;
-  };
+  private restartRead?: RestartRead;
 
   async recordRestart(input: RestartInput, probe: RestartOperation): Promise<boolean> {
-    const active = this.restartRead;
-    if (active) {
-      // A one-way cancel cannot ask the peer to retry after an occupancy scan.
-      // Retain one matching request and recheck its own authority after the scan.
-      if (
-        probe.type !== "restart.cancel" ||
-        active.probe.type === "restart.cancel" ||
-        active.cancel ||
-        active.probe.machineId !== probe.machineId ||
-        JSON.stringify(active.probe.scope) !== JSON.stringify(probe.scope)
-      )
-        return false;
-      return new Promise<boolean>((resolve) => {
-        active.cancel = async () => {
-          try {
-            if (input.signal.aborted || !input.current()) {
-              resolve(false);
-              return false;
-            }
-            resolve(await recordSupervisedRestart(this.ctx, input, probe, active.ctl.signal));
-          } catch {
-            resolve(false);
-          }
-          // Even a failed sync may have published the cancellation. Suppress
-          // an older proof unless we know the request was dropped before entry.
-          return true;
-        };
-      });
-    }
-    const ctl = new AbortController();
-    this.restartRead = { ctl, probe };
+    if (this.restartRead) return this.restartRead.queue(input, probe);
+    const read = new RestartRead(input, probe);
+    this.restartRead = read;
     try {
-      const recorded = await recordSupervisedRestart(this.ctx, input, probe, ctl.signal);
-      const cancel = this.restartRead.cancel;
-      if (cancel && (await cancel())) return false;
+      let recorded = await recordSupervisedRestart(this.ctx, input, probe, read.ctl.signal);
+      // Do not yield between observing an empty queue and releasing this slot.
+      while (read.hasPending) {
+        if (await read.drainOne(this.ctx)) recorded = false;
+      }
       return recorded;
     } finally {
+      read.close();
       delete this.restartRead;
     }
   }
