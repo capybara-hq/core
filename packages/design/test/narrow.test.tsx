@@ -165,12 +165,12 @@ describe("size-class widths in the stylesheets", () => {
     const templates = css("templates.css");
     const shell = css("shell.css");
     expect(decls(shell, ".cb-body-content")).toContain("container: cb-body / inline-size;");
-    // FormSection: stacked by default, columns (by count) only from a body of 792 and above 840
+    // FormSection: stacked by default, columns (by count) only from a body of 792 and at least 841
     expect(templates).toContain("@container cb-body (min-width: 792px) {");
-    expect(media(templates, "(max-width: 840px)")).toContain(".cb-form-section");
+    expect(media(templates, "not all and (min-width: 841px)")).toContain(".cb-form-section");
     // SettingsPage: the sub-nav stacks by container and below 841
-    expect(media(templates, "(max-width: 840px)")).toContain(".cb-settings-grid");
-    expect(media(templates, "(max-width: 840px)")).not.toContain("959");
+    expect(media(templates, "not all and (min-width: 841px)")).toContain(".cb-settings-grid");
+    expect(media(templates, "not all and (min-width: 841px)")).not.toContain("959");
     expect(templates).toContain("@container cb-body (max-width: 751px) {");
   });
 

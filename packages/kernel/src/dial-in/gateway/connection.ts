@@ -19,6 +19,7 @@ import type { ConnectedCallbacks } from "../isolated-connections.js";
 import { deviceHolderAddrKey, deviceLeaseKey, deviceTransportKey } from "../keys.js";
 import type { MachineIdentity } from "../machines.js";
 import type { ObservationController } from "../observation-connection.js";
+import { publishRestartTransport } from "../restart-transport.js";
 import { DEVICES_STOP_MS } from "../stop-budget.js";
 import { DialInStreams } from "../streams.js";
 import { drainRequestQueue, storeDeviceResult } from "./dispatch.js";
@@ -216,6 +217,7 @@ export class DeviceConnection implements ConnectionHandle, ConnectionContext {
       ttl,
     );
     await this.writeAddress();
+    if (this.restart) await publishRestartTransport(this).catch(() => {});
   }
 
   /**

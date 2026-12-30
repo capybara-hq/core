@@ -9,7 +9,7 @@ type DesignProviderProps = ComponentProps<typeof DesignProvider>;
 /**
  * A `window.matchMedia` stand-in for a window `width` CSS px wide (and `height` high): evaluates
  * `min-` / `max-` `width` / `height` features joined by `and` and `,`, each comma part optionally
- * negated by a leading `not all and` (the compact query); other queries do not match.
+ * negated by a leading `not all and`. A single feature can also be negated with `(not (…))`.
  * Listeners are kept so a test can resize the window with `resize()`.
  */
 export function matchMediaFor(width: number, height = 900) {
@@ -21,11 +21,13 @@ export function matchMediaFor(width: number, height = 900) {
     return plain(part);
   };
   const plain = (q: string): boolean => {
-    const features = [...q.matchAll(/\((min|max)-(width|height):\s*(\d+(?:\.\d+)?)px\)/g)];
+    const feature = /(\(not\s+)?\((min|max)-(width|height):\s*(\d+(?:\.\d+)?)px\)/g;
+    const features = [...q.matchAll(feature)];
     if (features.length === 0) return false;
-    return features.every(([, kind, dim, n]) => {
+    return features.every(([, negated, kind, dim, n]) => {
       const v = dim === "width" ? state.width : state.height;
-      return kind === "min" ? v >= Number(n) : v <= Number(n);
+      const hit = kind === "min" ? v >= Number(n) : v <= Number(n);
+      return negated ? !hit : hit;
     });
   };
   const matches = (q: string) =>

@@ -7,6 +7,7 @@ import { resetNavigation } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import type { Routes } from "./support/server";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -18,25 +19,6 @@ vi.mock("next/navigation", () => ({
     throw new Error("NOT_FOUND");
   },
 }));
-
-/** A `matchMedia` for a window `width` px wide: min-/max-width features, `not all and` negation. */
-const mediaFor = (width: number) => (q: string) => {
-  const plain = (s: string) => {
-    const features = [...s.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
-    return (
-      features.length > 0 &&
-      features.every(([, k, n]) => (k === "min" ? width >= Number(n) : width <= Number(n)))
-    );
-  };
-  const matches = q
-    .split(",")
-    .map((s) => s.trim())
-    .some((part) => {
-      const neg = /^not\s+all\s+and\s+/.exec(part);
-      return neg ? !plain(part.slice(neg[0].length)) : plain(part);
-    });
-  return { matches, media: q, addEventListener: () => {}, removeEventListener: () => {} };
-};
 
 beforeEach(() => {
   vi.stubGlobal(
@@ -79,7 +61,7 @@ const labels = [zh.agents.tabs.all, zh.agents.tabs.mine, zh.agents.tabs.shared];
 
 describe("/agents scope", () => {
   it("at 390 the 全部 / 我的 / 组织共享 choice is three chips with aria-checked", async () => {
-    vi.stubGlobal("matchMedia", mediaFor(390));
+    stubWindowWidth(390);
     resetNavigation("/agents");
     await renderRouteWithCache("/agents", served(), { locale: "zh", me: ME });
     await screen.findByText("Agent ag1");
@@ -90,7 +72,7 @@ describe("/agents scope", () => {
   });
 
   it("at 390 the scope options remain visible while the agents load", async () => {
-    vi.stubGlobal("matchMedia", mediaFor(390));
+    stubWindowWidth(390);
     resetNavigation("/agents");
     const held = () => new Promise<Response>(() => {});
     await renderRouteEmptyCache("/agents", { ...served(), [`GET ${O}/agents`]: held }, { me: ME });
@@ -102,7 +84,7 @@ describe("/agents scope", () => {
   });
 
   it("at 1440 it is a Segmented", async () => {
-    vi.stubGlobal("matchMedia", mediaFor(1440));
+    stubWindowWidth(1440);
     resetNavigation("/agents");
     await renderRouteWithCache("/agents", served(), { locale: "zh", me: ME });
     await screen.findByText("Agent ag1");

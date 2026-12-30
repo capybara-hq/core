@@ -49,6 +49,10 @@ export const deviceRevokedTopic = (deviceId: string): string => `device.revoked.
 export const deviceTransportKey = (deviceId: string, connectionId: string): string =>
   `capk:device-transport:${deviceId}:${connectionId}`;
 
+/** Private restart negotiation, valid only alongside this lease's ordinary transport. */
+export const deviceRestartKey = (deviceId: string, token: string): string =>
+  `capk:device-restart-transport:${deviceId}:${token}`;
+
 /** Best-effort nudge only. Stream delivery always rereads the durable authority epoch. */
 export const deviceStreamCheckTopic = (deviceId: string): string =>
   `device.stream-check.${deviceId}`;

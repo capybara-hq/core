@@ -349,7 +349,7 @@ describe("FormPage", () => {
     expect(wide).toContain("margin-left: calc(240px + var(--cb-space-7))");
     const narrow =
       css.match(
-        /@media \(max-width: 840px\) \{[^@]*\.cb-form-section:not\(\[data-layout="stacked"\]\)\s*~ \.cb-danger-zone \{[^}]*\}/,
+        /@media not all and \(min-width: 841px\) \{[^@]*\.cb-form-section:not\(\[data-layout="stacked"\]\)\s*~ \.cb-danger-zone \{[^}]*\}/,
       )?.[0] ?? "";
     expect(narrow).toContain("margin-left: 0");
     // after stacked sections (one or two, every SettingsPage) no rule indents it

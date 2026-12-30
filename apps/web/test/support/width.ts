@@ -2,15 +2,18 @@ import { act } from "@testing-library/react";
 import { vi } from "vitest";
 
 /**
- * Whether media query `q` matches a window `width` px wide (min-/max-width, `not all and`). Other
- * features (pointer, hover, orientation, ...) are ignored: a part with none of them never matches.
+ * Whether media query `q` matches a window `width` px wide (min-/max-width, `not all and`,
+ * `(not (…))`). Other features (pointer, hover, orientation, ...) are ignored.
  */
 const matchesAt = (q: string, width: number) => {
   const plain = (s: string) => {
-    const features = [...s.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
+    const features = [...s.matchAll(/(\(not\s+)?\((min|max)-width:\s*(\d+)px\)/g)];
     return (
       features.length > 0 &&
-      features.every(([, k, n]) => (k === "min" ? width >= Number(n) : width <= Number(n)))
+      features.every(([, negated, k, n]) => {
+        const hit = k === "min" ? width >= Number(n) : width <= Number(n);
+        return negated ? !hit : hit;
+      })
     );
   };
   return q

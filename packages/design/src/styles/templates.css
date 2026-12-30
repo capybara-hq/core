@@ -219,7 +219,7 @@
     margin-left: calc(240px + var(--cb-space-7));
   }
 }
-@media (max-width: 840px) {
+@media not all and (min-width: 841px) {
   .cb-template:not([data-template="SettingsPage"])
     :has(> :nth-child(3 of .cb-form-section:not([hidden])))
     > .cb-form-section:not([data-layout="stacked"]) {
@@ -348,7 +348,7 @@
     outline-offset: -2px;
   }
 }
-@media (max-width: 840px) {
+@media not all and (min-width: 841px) {
   .cb-settings-grid {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--cb-space-4);
@@ -454,7 +454,7 @@
    scroller's space.1 top padding and `top` sticks it at the same place, the scrollport's top, so
    it never moves before it sticks (#1785); the row clips, so focus rings are drawn inside the
    items. The phones' rules below take the same properties at the touch sizes. */
-@media (max-width: 840px) {
+@media not all and (min-width: 841px) {
   .cb-settings-nav {
     --cb-nav-fade: "";
     position: sticky;

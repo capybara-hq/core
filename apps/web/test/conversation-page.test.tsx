@@ -1233,6 +1233,133 @@ describe("the conversation page (ConversationPage)", () => {
     expect(draftText()).toBe("newer");
   });
 
+  describe("pending message focus", () => {
+    async function unconfirmed() {
+      let id = "";
+      let reply!: (response: Response) => void;
+      const response = new Promise<Response>((resolve) => {
+        reply = resolve;
+      });
+      api({
+        [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+        [`POST ${BASE}/messages`]: (c) => {
+          const { clientMessageId } = bodyOf(c) as { clientMessageId: string };
+          if (id === clientMessageId) return response;
+          if (!id) id = clientMessageId;
+          throw new TypeError("Connection reset");
+        },
+      });
+      await renderChat();
+      await screen.findByText("hi");
+      sendComposer("original");
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      typeComposer("draft");
+      retry.focus();
+      return {
+        user: userEvent.setup(),
+        retry,
+        event: userMsg(2, "original", { clientMessageId: id }),
+        reject: () => reply(json(403, { error: { code: "forbidden", message: "Forbidden" } })),
+        reply,
+      };
+    }
+
+    it("returns to the composer after a successful keyboard retry", async () => {
+      const { user, event, reply } = await unconfirmed();
+      await user.keyboard("{Enter}");
+      expect(document.activeElement).toBe(document.querySelector("[data-pending]"));
+      reply(json(202, { event }));
+      await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+      expect(document.activeElement).toBe(input());
+      expect(draftText()).toBe("draft");
+    });
+
+    it("returns to Retry after rejection and to the composer after dismissal", async () => {
+      const { user, reject } = await unconfirmed();
+      await user.keyboard("{Enter}");
+      reject();
+      const dismiss = await screen.findByRole("button", { name: "Dismiss failed message" });
+      expect(screen.getByText(en.errors.forbidden).closest('[role="alert"]')).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry" }));
+      await user.tab();
+      expect(document.activeElement).toBe(dismiss);
+      await user.keyboard(" ");
+      expect(document.activeElement).toBe(input());
+      expect(draftText()).toBe("draft");
+    });
+
+    it("leaves the composer focused if typing resumes before rejection", async () => {
+      const { user, reject } = await unconfirmed();
+      await user.keyboard("{Enter}");
+      typeComposer(" continued");
+      reject();
+      await screen.findByRole("button", { name: "Dismiss failed message" });
+      expect(document.activeElement).toBe(input());
+      expect(draftText()).toBe("draft continued");
+    });
+
+    it.each(["retry", "elsewhere"])("handles a late receipt with focus on %s", async (target) => {
+      const { user, event } = await unconfirmed();
+      if (target === "elsewhere") await user.tab();
+      const expected = target === "retry" ? input() : document.activeElement;
+      act(() => FakeEventSource.instances[0]?.emit("event", event));
+      await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+      expect(document.activeElement).toBe(expected);
+      expect(draftText()).toBe("draft");
+    });
+
+    it("leaves another pending message focused when the first retry fails", async () => {
+      const { user, retry, reject } = await unconfirmed();
+      sendComposer();
+      await waitFor(() => expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(2));
+      retry.focus();
+      await user.keyboard("{Enter}");
+      expect(document.activeElement).toBe(screen.getByText("original").closest("[data-pending]"));
+      const other = screen.getByRole("button", { name: "Retry" });
+      other.focus();
+      reject();
+      await screen.findByRole("button", { name: "Dismiss failed message" });
+      expect(document.activeElement).toBe(other);
+    });
+
+    it.each(["held", "dragged away"])(
+      "does not open the composer on a late receipt when the pointer is %s",
+      async (gesture) => {
+        const { user, event, retry } = await unconfirmed();
+        if (gesture === "held") input().focus();
+        await user.pointer({ target: retry, keys: "[MouseLeft>]" });
+        if (gesture === "dragged away") {
+          await user.pointer({ target: document.body, keys: "[/MouseLeft]" });
+        }
+        expect(document.activeElement).toBe(retry);
+        act(() => FakeEventSource.instances[0]?.emit("event", event));
+        await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+        expect(document.activeElement).not.toBe(input());
+        expect(draftText()).toBe("draft");
+      },
+    );
+
+    it("does not resume keyboard recovery after clicking the waiting message", async () => {
+      const { user, reject } = await unconfirmed();
+      await user.keyboard("{Enter}");
+      typeComposer(" continued");
+      await user.click(screen.getByText("original"));
+      const previous = document.activeElement;
+      reject();
+      await screen.findByRole("button", { name: "Dismiss failed message" });
+      expect(document.activeElement).toBe(previous);
+      expect(draftText()).toBe("draft continued");
+    });
+
+    it("does not open the composer for a pointer activation", async () => {
+      const { user, retry, event, reply } = await unconfirmed();
+      await user.click(retry);
+      reply(json(202, { event }));
+      await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+      expect(document.activeElement).not.toBe(input());
+    });
+  });
+
   it("an unconfirmed submission retries with the original id and leaves later text alone", async () => {
     let received = false;
     const calls = api({

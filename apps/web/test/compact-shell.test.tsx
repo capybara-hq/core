@@ -24,32 +24,13 @@ import {
   shellClient,
   shellOf,
 } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
 /** A compact window (390 wide); `coarse` adds the touch query (the overlays' history entries). */
 function phone(coarse: boolean, windowWidth = 390) {
-  vi.stubGlobal("matchMedia", (q: string) => {
-    const t = q.trim();
-    const width = [...t.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
-    let matches: boolean;
-    if (/pointer/.test(t)) {
-      matches = t.includes("not (any-pointer: fine)")
-        ? coarse
-        : t === "(any-pointer: fine)"
-          ? !coarse
-          : coarse;
-    } else {
-      matches =
-        width.length > 0 &&
-        width.every(([, k, n]) =>
-          k === "min" ? windowWidth >= Number(n) : windowWidth <= Number(n),
-        );
-      // the compact query is the complement of (min-width: 600px)
-      if (t.startsWith("not all and ")) matches = !matches;
-    }
-    return { matches, media: q, addEventListener() {}, removeEventListener() {} };
-  });
+  stubPointer(coarse, windowWidth);
 }
 
 beforeEach(() => {

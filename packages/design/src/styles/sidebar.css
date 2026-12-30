@@ -1175,7 +1175,7 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
  * collapsed, neither below 600 (the chat-first shell's drawer holds its content). The rail's expand
  * button is for the expanded class only, its sidebar toggle (the drawer) for medium only.
  */
-@media (max-width: 840px) {
+@media not all and (min-width: 841px) {
   .cb-sidebar[data-responsive="true"][data-mode="full"] {
     display: none;
   }
