@@ -7,8 +7,8 @@ import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import {
   gatewayHost,
   host,
-  limit,
   owner,
+  preparationRoute,
   run,
   secondReplica,
   waitForRestartWriters,
@@ -52,6 +52,7 @@ it("commits the first cursor separately and defers delivery past an older writer
         .execute(),
     ).toEqual([]);
   });
+  const route = await run(preparationRoute);
   const peer = await secondReplica();
   const prepare = (base: ReturnType<typeof gatewayHost>) =>
     withOrgScope(owner.orgId, () =>
@@ -59,7 +60,7 @@ it("commits the first cursor separately and defers delivery past an older writer
         {
           ...base,
           outbox: new OutboxService(base.transactions, base.db, async () => {}),
-          maxBytes: limit,
+          targets: { restart: async () => route },
         },
         user,
         owner.deviceId,
@@ -91,10 +92,9 @@ it("commits the first cursor separately and defers delivery past an older writer
     }
     await waitForRestartWriters();
     const other = { ...peer.host, transactions: peer.transactions };
-    expect(await Promise.all([prepare(other), prepare(gatewayHost())])).toEqual([
-      "preparing",
-      "preparing",
-    ]);
+    const [first, second] = await Promise.all([prepare(other), prepare(gatewayHost())]);
+    expect(first).toEqual({ state: "preparing", snapshotId: expect.any(String) });
+    expect(second).toEqual(first);
     expect(await active()).toEqual([{ phase: "preparing" }]);
   } finally {
     await peer.close();

@@ -1,9 +1,12 @@
 import { sql } from "kysely";
 import type { Principal } from "../../identity/principal.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
+import type { TransactionHost } from "../../infra/database/transaction-host.js";
 import { LOCAL_SERVICE } from "../host-decisions.js";
+import { readRestartEnrollment } from "./enrollment.js";
 import { restartActor } from "./review.js";
 import { restartSnapshotPhase } from "./snapshot-material.js";
+import { readRestartWork } from "./work.js";
 
 type Progress =
   | { state: "none" | "unresolved" | "delivering" | "finishing" }
@@ -13,18 +16,51 @@ type Progress =
       expiresAt: number;
     };
 
-// One passive read after SessionOnly and approvals.decide. Never initialize
-// authority epochs, contact the gateway or open a review on page load.
-// Even a recorded preparation is not permission to recommend a reboot.
+// A saved attempt always takes precedence. The fallback only offers an
+// explicit check. Never contact a device, initialize authority, or advise a
+// reboot from this read. Keep work, consent and any recorded attempt in the
+// same snapshot, and return no machine evidence or conversation identifiers.
 export async function readRestartStatus(
-  { db }: { db: KernelDb },
+  { db, transactions }: { db: KernelDb; transactions: TransactionHost },
   principal: Principal,
   deviceId: string,
+) {
+  const who = restartActor(principal, deviceId);
+  return transactions.run(
+    async () => {
+      const saved = await readSaved(db, who);
+      if (saved.state !== "none") return saved;
+      const { owner, sessionId } = who;
+      const session = await db
+        .selectFrom("sessions as s")
+        .innerJoin("accounts as u", "u.id", "s.account_id")
+        .select("s.expires_at")
+        .where("s.id", "=", sessionId)
+        .where("s.account_id", "=", owner.accountId)
+        .where("s.revoked_at", "is", null)
+        .where("s.expires_at", ">", sql<Date>`statement_timestamp()`)
+        .where("u.status", "=", "active")
+        .where("u.must_change_password", "=", false)
+        .executeTakeFirst();
+      if (!session) return saved;
+      const enrollment = await readRestartEnrollment(db.db, owner);
+      if (!enrollment) return saved;
+      const work = await readRestartWork(db.db, { ...owner, ...enrollment });
+      if (!work?.length) return saved;
+      const { now } = await db
+        .selectNoFrom(sql<Date>`clock_timestamp()`.as("now"))
+        .executeTakeFirstOrThrow();
+      if (session.expires_at <= now) return saved;
+      return { state: "eligible" as const, count: work.length };
+    },
+    { accessMode: "read only", isolationLevel: "repeatable read" },
+  );
+}
+
+async function readSaved(
+  db: KernelDb,
+  { owner: { orgId, accountId, deviceId }, sessionId }: ReturnType<typeof restartActor>,
 ): Promise<Progress> {
-  const {
-    owner: { orgId, accountId },
-    sessionId,
-  } = restartActor(principal, deviceId);
   const rows = await db
     .selectFrom("device_restart_attempts as a")
     .innerJoin("device_restart_cursors as c", (j) =>

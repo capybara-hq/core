@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { sql } from "kysely";
 import { staleDecision } from "../../devices/owner-consent.js";
 import type { Principal } from "../../identity/principal.js";
@@ -6,6 +7,7 @@ import { currentStore, type TransactionHost } from "../../infra/database/transac
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../runtime/maintenance-queue.js";
 import { provisionRestartCursor, type RestartProjectionHost } from "./locked.js";
+import type { RestartTargets } from "./route.js";
 import { reserveRestartSnapshot } from "./snapshot.js";
 import { markRestartVisibility } from "./visibility.js";
 
@@ -15,7 +17,7 @@ export type RestartPrepareNotice = { orgId: string; snapshotId: string };
 type IntentHost = RestartProjectionHost & {
   transactions: TransactionHost;
   outbox: Pick<OutboxService, "add">;
-  maxBytes: number;
+  targets: RestartTargets;
 };
 
 // Controller entry only, after SessionOnly and approvals.decide. No request
@@ -38,13 +40,37 @@ export async function prepareRestartIntent(
   const { sessionId } = principal;
   const accountId = principal.account.id;
   const owner = { orgId, accountId, deviceId };
-  const { transactions, maxBytes } = host;
+  const { transactions } = host;
+
+  // Both callers hold the machine lock. Match the negotiated route to the
+  // current hello, even if the previous lease has not yet expired in Redis.
+  async function currentRoute(machineId: string) {
+    const machine = await host.db.db
+      .selectFrom("device_machines")
+      .select(["program_run_id", "boot_id"])
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", machineId)
+      .where("revoked_at", "is", null)
+      .executeTakeFirst();
+    const route = await host.targets.restart(deviceId, machineId);
+    if (
+      !route ||
+      !machine ||
+      route.machineId !== machineId ||
+      route.programRunId !== machine.program_run_id ||
+      route.bootId !== machine.boot_id
+    )
+      throw staleDecision();
+    return route;
+  }
 
   // Acquire the session lock last, after the owner and work locks. Read
   // the database clock again after any wait, including an outbox conflict.
   async function checked<T>(
     action: () => Promise<T>,
-    deadline?: (result: T) => number | undefined,
+    deadline?: (result: T) => Promise<number | undefined>,
   ) {
     return transactions.run(async () => {
       const result = await action();
@@ -57,11 +83,12 @@ export async function prepareRestartIntent(
         .where("revoked_at", "is", null)
         .forShare()
         .executeTakeFirst();
+      if (!session) throw staleDecision();
+      const until = await deadline?.(result);
       const { now } = await db
         .selectNoFrom(sql<Date>`clock_timestamp()`.as("now"))
         .executeTakeFirstOrThrow();
-      const until = deadline?.(result);
-      if (!session || session.expires_at <= now || (until !== undefined && until <= now.getTime()))
+      if (session.expires_at <= now || (until !== undefined && until <= now.getTime()))
         throw staleDecision();
       return result;
     });
@@ -69,12 +96,22 @@ export async function prepareRestartIntent(
 
   // Visibility must use a new transaction without an assigned xid. A
   // prior writer may still pin the horizon, so leave retry to the owner.
-  await checked(() => provisionRestartCursor(host, owner));
+  const route = await checked(async () => {
+    const machineId = await provisionRestartCursor(host, owner);
+    if (!machineId) throw staleDecision();
+    return currentRoute(machineId);
+  });
   if (!(await checked(() => markRestartVisibility(host, owner)))) return;
-  const expires = await checked(
+  const saved = await checked(
     async () => {
-      const snapshot = await reserveRestartSnapshot(host, owner, maxBytes);
+      const snapshot = await reserveRestartSnapshot(host, owner, route.maxFrameBytes);
       if (!snapshot) return;
+      if (
+        snapshot.machineId !== route.machineId ||
+        snapshot.bootId !== route.bootId ||
+        snapshot.currentBootId !== route.bootId
+      )
+        throw staleDecision();
       const { snapshotId } = snapshot.scope;
       await host.outbox.add<RestartPrepareNotice>({
         name: RESTART_PREPARE_JOB,
@@ -83,9 +120,13 @@ export async function prepareRestartIntent(
         orgId,
         data: { orgId, snapshotId },
       });
-      return snapshot.scope.expiresAt;
+      return { snapshotId, expiresAt: snapshot.scope.expiresAt };
     },
-    (value) => value,
+    async (value) => {
+      if (!value) return;
+      if (!isDeepStrictEqual(await currentRoute(route.machineId), route)) throw staleDecision();
+      return value.expiresAt;
+    },
   );
-  if (expires !== undefined) return "preparing" as const;
+  if (saved) return { state: "preparing" as const, snapshotId: saved.snapshotId };
 }

@@ -226,6 +226,23 @@ export {
   run,
 };
 
+export async function preparationRoute() {
+  const row = await host.db.db
+    .selectFrom("device_machines")
+    .select(["id", "program_run_id", "boot_id"])
+    .where("org_id", "=", owner.orgId)
+    .where("device_id", "=", owner.deviceId)
+    .executeTakeFirstOrThrow();
+  if (!row.program_run_id || !row.boot_id) throw Error("Missing fixture run");
+  return {
+    machineId: row.id,
+    programRunId: row.program_run_id,
+    bootId: row.boot_id,
+    connectionId: "test-connection",
+    maxFrameBytes: limit,
+  };
+}
+
 export function gatewayHost() {
   return { ...host, transactions: kernel.app.get(TransactionHost) };
 }

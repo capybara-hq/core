@@ -1,0 +1,13 @@
+// Negotiation and lease validation belong to the gateway transport. A
+// matching route alone cannot authorize a restart or discharge any work.
+type Route = Readonly<{
+  machineId: string;
+  connectionId: string;
+  programRunId: string;
+  bootId: string;
+  maxFrameBytes: number;
+}>;
+
+export interface RestartTargets {
+  restart(deviceId: string, machineId: string): Promise<Route | null>;
+}

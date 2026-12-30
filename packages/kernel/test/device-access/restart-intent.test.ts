@@ -12,14 +12,15 @@ import {
   gatewayHost,
   host,
   kernel,
-  limit,
   owner,
+  preparationRoute,
   run,
   withVisibleCursor,
 } from "./restart-snapshot-fixture.js";
 
 withVisibleCursor();
 const sessionId = randomUUID();
+let route: Awaited<ReturnType<typeof preparationRoute>>;
 const account = {
   id: owner.accountId,
   displayName: "Owner",
@@ -32,6 +33,7 @@ const account = {
 const user = { kind: "user", via: "session", account, sessionId } as const;
 beforeAll(() =>
   run(async () => {
+    route = await preparationRoute();
     await host.db.db
       .insertInto("sessions")
       .values({
@@ -49,7 +51,11 @@ function context() {
   return {
     ...base,
     outbox: new OutboxService(base.transactions, base.db, async () => {}),
-    maxBytes: limit,
+    targets: {
+      restart: vi.fn(
+        async (_deviceId: string, _machineId: string): Promise<typeof route | null> => route,
+      ),
+    },
   };
 }
 function prepare(ctx = context(), principal: Principal = user) {
@@ -103,8 +109,44 @@ it("refuses revoked sessions and never reserves oversized work", async () => {
       .execute();
   });
   await expect(prepare(context(), { ...user, sessionId: revoked })).rejects.toThrow();
-  expect(await prepare({ ...context(), maxBytes: 512 })).toBeUndefined();
+  const ctx = context();
+  ctx.targets.restart.mockResolvedValue({ ...route, maxFrameBytes: 512 });
+  expect(await prepare(ctx)).toBeUndefined();
   expect(await rows()).toEqual({ attempts: [], jobs: [] });
+});
+
+it("requires the live program and boot before saving", async () => {
+  for (const candidate of [
+    null,
+    { ...route, machineId: randomUUID() },
+    { ...route, programRunId: randomUUID() },
+    { ...route, bootId: randomUUID() },
+  ]) {
+    const ctx = context();
+    ctx.targets.restart.mockResolvedValue(candidate);
+    await expect(prepare(ctx)).rejects.toThrow();
+    expect(await rows()).toEqual({ attempts: [], jobs: [] });
+  }
+});
+
+it("rolls back the notice and snapshot on a lost or replaced route after the outbox write", async () => {
+  for (const candidate of [
+    null,
+    { ...route, connectionId: randomUUID() },
+    { ...route, maxFrameBytes: route.maxFrameBytes - 1 },
+  ]) {
+    const ctx = context();
+    const add = ctx.outbox.add.bind(ctx.outbox);
+    vi.spyOn(ctx.outbox, "add").mockImplementationOnce(async (notice) => {
+      const added = await add(notice);
+      ctx.targets.restart.mockResolvedValue(candidate);
+      return added;
+    });
+    await expect(prepare(ctx)).rejects.toThrow();
+    expect(ctx.outbox.add).toHaveBeenCalledTimes(1);
+    expect(ctx.targets.restart).toHaveBeenLastCalledWith(owner.deviceId, route.machineId);
+    expect(await rows()).toEqual({ attempts: [], jobs: [] });
+  }
 });
 
 it("rolls back the exact work and notice when delivery registration fails", async () => {
@@ -132,10 +174,10 @@ it("rechecks session lifetime after registering delivery", async () => {
 
 it("owes only a snapshot pointer once across concurrent owner requests", async () => {
   const calls = await Promise.all([prepare(), prepare()]);
-  expect(calls).toEqual(["preparing", "preparing"]);
   const { attempts, jobs } = await rows();
   expect(attempts).toHaveLength(1);
   const snapshotId = attempts[0]?.snapshot_id;
+  expect(calls).toEqual(Array(2).fill({ state: "preparing", snapshotId }));
   expect(attempts[0]?.phase).toBe("preparing");
   expect(jobs).toEqual([
     { job_id: `device-restart-prepare-${snapshotId}`, data: { orgId: "o", snapshotId } },
