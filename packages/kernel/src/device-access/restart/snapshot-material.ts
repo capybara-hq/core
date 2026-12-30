@@ -143,7 +143,18 @@ export function snapshotRows(p: Projection, snapshotId: string) {
   }));
 }
 
-type Attempt = Selectable<RestartAttempt>;
+type Attempt = Pick<
+  Selectable<RestartAttempt>,
+  | "phase"
+  | "boot_id"
+  | "observed_boot_id"
+  | "created_at"
+  | "expires_at"
+  | "committed_at"
+  | "decision_id"
+  | "review_id"
+  | "journal_complete_at"
+>;
 function phaseForBoot(a: Attempt, current: string) {
   if (a.phase === "preparing") return current === a.boot_id ? a.phase : undefined;
   if (a.phase === "prepared" && a.observed_boot_id === null) return a.phase;

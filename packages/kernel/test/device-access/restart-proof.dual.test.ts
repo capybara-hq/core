@@ -9,7 +9,9 @@ import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { issueRestartProbe, type RestartLink } from "../../src/device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
+import { readRestartStatus } from "../../src/device-access/restart/status.js";
 import { waitFor } from "../helpers/runs.js";
+import { asOwner, principal } from "./restart-review-fixture.js";
 import {
   host,
   limit,
@@ -53,6 +55,8 @@ function response(c: LocalRestartChallenge, key = privateKey) {
 it("rejects stale proof after a lock wait and consumes each valid response on only one replica", async () => {
   const b = await secondReplica();
   try {
+    const { user } = await principal();
+    const progress = () => asOwner(() => readRestartStatus(b.host, user, owner.deviceId));
     const first = await run(mustReserve);
     const snapshot = first.scope.snapshotId;
     const active: RestartLink = {
@@ -153,6 +157,8 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
     ]);
     expect(race.sort()).toEqual([false, true]);
     expect(await phase()).toBe("prepared");
+    const saved = { snapshotId: snapshot, expiresAt: first.scope.expiresAt };
+    expect(await progress()).toEqual({ state: "preparationRecorded", ...saved });
     expect(await accept(wire)).toBe(false);
 
     const changed = { ...active, bootId: randomUUID(), connectionId: randomUUID() };
@@ -161,6 +167,7 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
     expect(await accept(response(observation), active)).toBe(false);
     expect(await accept(response(observation), changed)).toBe(true);
     expect(await phase()).toBe("observed");
+    expect(await progress()).toEqual({ state: "observationRecorded", ...saved });
     expect(await accept(response(observation), changed)).toBe(false);
     const renewed = await issue(changed, "observe");
     expect(await accept(response(renewed), changed)).toBe(true);

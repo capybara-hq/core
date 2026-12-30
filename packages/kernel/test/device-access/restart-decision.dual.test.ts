@@ -16,6 +16,7 @@ import {
   openRestartReview,
 } from "../../src/device-access/restart/review.js";
 import * as settlement from "../../src/device-access/restart/settle.js";
+import { readRestartStatus } from "../../src/device-access/restart/status.js";
 import {
   dispatchRestartNotice,
   resumeRestart,
@@ -294,6 +295,8 @@ it("settles only the exact work after one authenticated finish across replicas",
       false,
     ]);
     const after = await state();
+    const savedProgress = () => asOwner(() => readRestartStatus(one, user, owner.deviceId));
+    expect(await savedProgress()).toEqual({ state: "delivering" });
     const decisionId = after.parent.decision_id;
     expect(decisionId).toBeTruthy();
     expect(after).toEqual({
@@ -455,6 +458,7 @@ it("settles only the exact work after one authenticated finish across replicas",
     expect(await reconnect.receive(one, full)).toBe(false);
     const completed = await state();
     expect(completed.parent).toEqual({ ...all.parent, phase: "finishing" });
+    expect(await savedProgress()).toEqual({ state: "finishing" });
     expect(completed.receipts).toHaveLength(3);
     expect(
       completed.jobs.filter((j) => j.job_id === `device-restart-finish-${decisionId}`),
@@ -545,6 +549,7 @@ it("settles only the exact work after one authenticated finish across replicas",
       (await Promise.all([last.receive(one, terminal), last.receive(two, terminal)])).sort(),
     ).toEqual([false, true]);
     expect(await state()).toEqual({ ...prior, parent: { ...prior.parent, phase: "finished" } });
+    expect(await savedProgress()).toEqual({ state: "none" });
     expect(await obligations()).toEqual(
       Array(3).fill({
         ...beforeFinish,
