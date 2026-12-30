@@ -11,7 +11,7 @@ import { expect, it, vi } from "vitest";
 import { currentBootId } from "../src/boot-id.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { DebtKeys } from "../src/debt-keys.js";
-import { createRestartResponder } from "../src/restart-responder.js";
+import { createRestartResponder, type RestartLink } from "../src/restart-responder.js";
 import { HostConsent } from "../src/services/host-consent.js";
 import { hostSessions, readProcesses } from "../src/services/host-launcher/process-scan.js";
 import { Placements } from "../src/services/placements.js";
@@ -82,7 +82,7 @@ function responder() {
   const f = fixture();
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const pin = Buffer.from(publicKey.export({ format: "jwk" }).x ?? "", "base64url").toString("hex");
-  const bind = (link = f.link) =>
+  const bind = (link: RestartLink = f.link) =>
     createRestartResponder(
       {
         stateDir: f.source.stateDir,
@@ -200,7 +200,7 @@ it("rejects wrong identities, unnegotiated, oversized and non-probe frames befor
   ).toBeUndefined();
   expect(await respond(Buffer.from('{"type":"debt.settle"}'))).toBeUndefined();
   expect(await bind({ ...link, maxBytes: 100 })(wire(request))).toBeUndefined();
-  expect(await bind({ ...link, negotiated: false as never })(wire(request))).toBeUndefined();
+  expect(await bind({ ...link, negotiated: false })(wire(request))).toBeUndefined();
   expect(vi.mocked(readProcesses)).not.toHaveBeenCalled();
   expect(existsSync(path)).toBe(false);
 });
