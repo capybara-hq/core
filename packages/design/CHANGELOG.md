@@ -1,5 +1,16 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.87
+
+### Patch Changes
+
+- 0fefeec: Keep the reading position steady when the conversation composer grows.
+  Avoid resize observer loops when the composer changes height or a message row is replaced.
+- ceed121: Return keyboard focus to the conversation title bar when closing a right panel opened from a link or restored after a reload.
+- b762d0d: Prevent the filter rail and Filter button from appearing together when zoom leaves the page body just under 792px wide.
+- 9ce599b: Keep the shell layout and right panel consistent at fractional window widths just below 841 and 1280 CSS pixels when zooming.
+- a305990: Keep keyboard focus on a pending message with a visible focus ring during a retry and return it to the composer when the message is confirmed or dismissed.
+
 ## 0.2.0-rc.86
 
 ### Patch Changes
