@@ -123,6 +123,11 @@ function routes(extra: Record<string, (c: Call) => Response | Promise<Response>>
   });
 }
 
+function expectWrappingConnection(key: HTMLElement) {
+  expect(key.closest('[data-part="key-value"]')?.getAttribute("data-wrap")).toBe("true");
+  expect(key.style.width).toBe("11ch");
+}
+
 async function open() {
   resetNavigation(PAGE);
   await renderRouteWithCache(PAGE, lastStubRoutes(), { locale: "en" });
@@ -130,11 +135,11 @@ async function open() {
 }
 
 describe("the org extension page of a multi-capability extension (spec §1, §2)", () => {
-  it("org tab shows this org's channel connections with 新建连接", async () => {
+  it("org admins see wrapping channel connections and a link to create one", async () => {
     routes();
     await open();
     const channels = screen.getByRole("region", { name: C.title.channel });
-    expect(await within(channels).findByText("Support bot")).toBeTruthy();
+    expectWrappingConnection(await within(channels).findByText("Support bot"));
     expect(within(channels).getByText("Sales bot")).toBeTruthy();
     // failing: a last error on a connection not switched off (its status stays active)
     expect(within(channels).getByText("invalid_auth")).toBeTruthy();
@@ -387,9 +392,9 @@ describe("a member's extension page (plugin package and extension spec §1, Revi
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
-  it("渠道: only the member's own connections, and connecting their own agent while the org allows it", async () => {
+  it("members see only their own connections and can connect while the org allows it", async () => {
     const { channels } = await openAsMember("on");
-    expect(await within(channels).findByText("My bot")).toBeTruthy();
+    expectWrappingConnection(await within(channels).findByText("My bot"));
     expect(within(channels).queryByText("Their bot")).toBeNull();
     expect(within(channels).getByText(en.extensionPage.member.channels)).toBeTruthy();
     expect(

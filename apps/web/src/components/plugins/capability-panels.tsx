@@ -259,7 +259,8 @@ function OrgChannelPanel(parts: OrgCapabilityParts) {
   } else {
     body = (
       <KeyValue
-        keyWidth="10ch"
+        keyWidth="11ch"
+        wrap
         rows={mine.map((c) => ({
           k: c.name,
           v: (

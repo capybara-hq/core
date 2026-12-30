@@ -1346,14 +1346,14 @@ a.cb-stat-card:focus-visible {
   }
 }
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
-  .cb-drawer > .cb-sidebar .cb-prefs-theme {
+  :is(.cb-drawer > .cb-sidebar, .cb-auth-prefs) .cb-prefs-theme {
     position: relative;
     gap: 0;
     padding: 0;
     border: none;
     isolation: isolate;
   }
-  .cb-drawer > .cb-sidebar .cb-prefs-theme::before {
+  :is(.cb-drawer > .cb-sidebar, .cb-auth-prefs) .cb-prefs-theme::before {
     content: "";
     position: absolute;
     inset: 7px 10px;
@@ -1362,19 +1362,19 @@ a.cb-stat-card:focus-visible {
     background: var(--cb-hover);
     pointer-events: none;
   }
-  .cb-drawer > .cb-sidebar .cb-prefs-theme-option {
+  :is(.cb-drawer > .cb-sidebar, .cb-auth-prefs) .cb-prefs-theme-option {
     width: var(--cb-touch-hit);
     height: var(--cb-touch-hit);
     background: none;
     box-shadow: none;
   }
-  .cb-drawer > .cb-sidebar .cb-prefs-theme-option:first-child {
+  :is(.cb-drawer > .cb-sidebar, .cb-auth-prefs) .cb-prefs-theme-option:first-child {
     padding-inline-start: 12px;
   }
-  .cb-drawer > .cb-sidebar .cb-prefs-theme-option:last-child {
+  :is(.cb-drawer > .cb-sidebar, .cb-auth-prefs) .cb-prefs-theme-option:last-child {
     padding-inline-end: 12px;
   }
-  .cb-drawer > .cb-sidebar .cb-prefs-theme-option::before {
+  :is(.cb-drawer > .cb-sidebar, .cb-auth-prefs) .cb-prefs-theme-option::before {
     content: "";
     position: absolute;
     inset-block: 10px;
@@ -1382,13 +1382,15 @@ a.cb-stat-card:focus-visible {
     border-radius: 4px;
     z-index: -1;
   }
-  .cb-drawer > .cb-sidebar .cb-prefs-theme-option:last-child::before {
+  :is(.cb-drawer > .cb-sidebar, .cb-auth-prefs) .cb-prefs-theme-option:last-child::before {
     inset-inline: 2px 13px;
   }
-  .cb-drawer > .cb-sidebar .cb-prefs-theme-option[data-state="checked"]::before {
+  :is(.cb-drawer > .cb-sidebar, .cb-auth-prefs)
+    .cb-prefs-theme-option[data-state="checked"]::before {
     background: var(--cb-selected);
   }
-  .cb-drawer > .cb-sidebar .cb-prefs-theme-option:has(input:focus-visible)::before {
+  :is(.cb-drawer > .cb-sidebar, .cb-auth-prefs)
+    .cb-prefs-theme-option:has(input:focus-visible)::before {
     outline: 2px solid var(--cb-accent);
   }
   .cb-sidebar-scroll .cb-sidebar-row {

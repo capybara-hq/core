@@ -586,7 +586,8 @@ function MemberChannelPanel({
   } else {
     channelContent = (
       <KeyValue
-        keyWidth="10ch"
+        keyWidth="11ch"
+        wrap
         rows={mine.map((c) => ({
           k: c.name,
           v: t("boundTo", {
