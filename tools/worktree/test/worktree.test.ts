@@ -6,6 +6,7 @@ import {
   cmdPrune,
   cmdRm,
   dirNameForBranch,
+  parseMergedPrJson,
   parseNewArgs,
   parsePruneArgs,
   parseRmArgs,
@@ -77,9 +78,21 @@ describe("parseRmArgs / parsePruneArgs / dirNameForBranch", () => {
     expect(() => parseRmArgs(["a", "-f"])).toThrow(/Unknown option/);
   });
 
-  it("prune accepts --dry-run and --no-fetch only", () => {
-    expect(parsePruneArgs([])).toEqual({ dryRun: false, fetch: true });
-    expect(parsePruneArgs(["--dry-run", "--no-fetch"])).toEqual({ dryRun: true, fetch: false });
+  it("prune accepts --dry-run, --no-fetch, --merged-prs, and --delete-branches", () => {
+    expect(parsePruneArgs([])).toEqual({
+      dryRun: false,
+      fetch: true,
+      mergedPrs: false,
+      deleteBranches: false,
+    });
+    expect(
+      parsePruneArgs(["--dry-run", "--no-fetch", "--merged-prs", "--delete-branches"]),
+    ).toEqual({
+      dryRun: true,
+      fetch: false,
+      mergedPrs: true,
+      deleteBranches: true,
+    });
     expect(() => parsePruneArgs(["--unknown"])).toThrow(/Unknown option/);
     expect(() => parsePruneArgs(["extra"])).toThrow(/Unexpected argument/);
   });
@@ -87,6 +100,20 @@ describe("parseRmArgs / parsePruneArgs / dirNameForBranch", () => {
   it("replaces slashes with hyphens in directory names", () => {
     expect(dirNameForBranch("feat/m7-release")).toBe("feat-m7-release");
     expect(dirNameForBranch("chore/a/b")).toBe("chore-a-b");
+  });
+
+  it("parses merged PR JSON safely and rejects malformed payloads", () => {
+    const map = parseMergedPrJson(
+      JSON.stringify([
+        { headRefName: "feat/a", headRefOid: "aaa" },
+        { headRefName: "feat/a", headRefOid: "bbb" },
+        null,
+        { headRefName: 123, headRefOid: "ccc" },
+      ]),
+    );
+    expect([...(map.get("feat/a") ?? [])].sort()).toEqual(["aaa", "bbb"]);
+    expect(() => parseMergedPrJson("{not json")).toThrow(/--merged-prs/);
+    expect(() => parseMergedPrJson("{}")).toThrow(/expected an array/);
   });
 });
 
@@ -153,6 +180,19 @@ describe("wt:new / wt:rm", () => {
     const cwd = repo.main;
     expect(() => cmdNew(["feat/x", "--no-install"], { cwd, log })).toThrow(/gitignore/);
     expect(existsSync(join(repo.main, WORKTREE_DIR))).toBe(false);
+  });
+
+  it("warns on wt:new when managed worktrees exceed warnThreshold", () => {
+    repo = makeRepo();
+    const outputs: string[] = [];
+    const capture = (line: string) => outputs.push(line);
+    cmdNew(["feat/one", "--no-install"], { cwd: repo.main, log: capture, warnThreshold: 1 });
+    expect(JSON.parse(outputs[0] as string).warning).toBeUndefined();
+
+    cmdNew(["feat/two", "--no-install"], { cwd: repo.main, log: capture, warnThreshold: 1 });
+    const second = JSON.parse(outputs[1] as string) as { warning?: string };
+    expect(second.warning).toContain("2 managed worktrees");
+    expect(second.warning).toContain("wt:prune --dry-run");
   });
 
   it("removes worktrees by branch or directory name, including legacy .claude/worktrees", () => {
@@ -268,5 +308,65 @@ describe("wt:prune", () => {
     expect(existsSync(dirtyWt)).toBe(true);
     expect(existsSync(unmergedWt)).toBe(true);
     expect(existsSync(lockedWt)).toBe(true);
+  });
+
+  it("prunes exact-head matches under --merged-prs and deletes local branches with --delete-branches", () => {
+    const driftedWt = join(repo.main, WORKTREE_DIR, "feat-drifted");
+    git(
+      repo.main,
+      "worktree",
+      "add",
+      "-q",
+      "--no-track",
+      "-b",
+      "feat/drifted",
+      driftedWt,
+      "origin/main",
+    );
+    writeFileSync(join(driftedWt, "drifted.txt"), "diverged from main\n");
+    git(driftedWt, "add", ".");
+    git(driftedWt, "commit", "-q", "-m", "feat: diverged work");
+    const driftedHead = git(driftedWt, "rev-parse", "HEAD");
+
+    const reusedWt = join(repo.main, WORKTREE_DIR, "feat-reused");
+    git(
+      repo.main,
+      "worktree",
+      "add",
+      "-q",
+      "--no-track",
+      "-b",
+      "feat/reused",
+      reusedWt,
+      "origin/main",
+    );
+    writeFileSync(join(reusedWt, "reused.txt"), "new commits after merge\n");
+    git(reusedWt, "add", ".");
+    git(reusedWt, "commit", "-q", "-m", "feat: extra commit");
+
+    const lookup = () =>
+      new Map<string, Set<string>>([
+        ["feat/drifted", new Set([driftedHead])],
+        ["feat/reused", new Set(["0000000000000000000000000000000000000000"])],
+      ]);
+
+    const res = cmdPrune(["--no-fetch", "--merged-prs", "--delete-branches"], {
+      cwd: repo.main,
+      log,
+      backgroundRm: false,
+      mergedPrLookup: lookup,
+    });
+
+    expect(res.pruned.map((p) => p.branch)).toEqual(["feat/drifted"]);
+    expect(res.deletedBranches).toEqual(["feat/drifted"]);
+    expect(existsSync(driftedWt)).toBe(false);
+    expect(git(repo.main, "branch", "--list", "feat/drifted")).toBe("");
+    // Reused branch with a different HEAD than the merged PR must NOT be pruned.
+    expect(existsSync(reusedWt)).toBe(true);
+    expect(res.skipped).toContainEqual({
+      path: reusedWt,
+      branch: "feat/reused",
+      reason: "unmerged",
+    });
   });
 });
