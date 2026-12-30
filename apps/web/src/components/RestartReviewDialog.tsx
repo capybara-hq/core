@@ -13,6 +13,7 @@ type Props = {
     service: string;
     conversations: readonly { id: string; title: string | null }[];
   };
+  serviceName(service: string): string;
   onConfirm(reviewId: string): void;
   onCancel(reviewId: string): void;
 };
@@ -20,10 +21,17 @@ type Props = {
 // The owner must acknowledge exactly the review displayed, even when a
 // refresh preserves the opaque ID but replaces the visible conversation list.
 export function RestartReviewDialog(props: Props) {
-  return <Review key={JSON.stringify(props.review)} {...props} />;
+  const serviceLabel = props.serviceName(props.review.service);
+  return (
+    <Review
+      key={JSON.stringify([props.review, serviceLabel])}
+      {...props}
+      serviceLabel={serviceLabel}
+    />
+  );
 }
 
-function Review({ review, onConfirm, onCancel }: Props) {
+function Review({ review, onConfirm, onCancel, serviceLabel }: Props & { serviceLabel: string }) {
   const t = useTranslations("devices.restartReview");
   const [checked, setChecked] = useState(false);
   const [closed, setClosed] = useState(false);
@@ -32,6 +40,7 @@ function Review({ review, onConfirm, onCancel }: Props) {
   const { reviewId, deadline, deviceName, deviceId, service, conversations } = review;
   const valid =
     service === "local-agents.agents" &&
+    !!serviceLabel.trim() &&
     !!deviceId &&
     !!deviceName.trim() &&
     !!reviewId &&
@@ -84,7 +93,7 @@ function Review({ review, onConfirm, onCancel }: Props) {
       <Stack gap={16}>
         <Stack gap={8}>
           <Text variant="small" tone="muted" pre>
-            {t("device", { name: deviceName })}
+            {t("device", { name: deviceName, service: serviceLabel })}
           </Text>
           <Text variant="small" tone="muted" pre>
             {deviceId}

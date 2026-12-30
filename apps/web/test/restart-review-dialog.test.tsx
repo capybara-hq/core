@@ -21,7 +21,12 @@ function fixture() {
       { id: "two", title: null },
     ],
   };
-  return { review, onCancel: vi.fn(), onConfirm: vi.fn() };
+  return {
+    review,
+    serviceName: vi.fn(() => "Local agents"),
+    onCancel: vi.fn(),
+    onConfirm: vi.fn(),
+  };
 }
 
 const checkbox = () => screen.getByRole<HTMLInputElement>("checkbox");
@@ -130,4 +135,15 @@ it("expires an unattended review once and clears its selection", () => {
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(props.onCancel.mock.calls).toEqual([["opaque-review"]]);
   expect(props.onConfirm).not.toHaveBeenCalled();
+});
+
+it("rechecks consent if the localized service name changes", () => {
+  const props = fixture();
+  const { rerender } = renderPage(<RestartReviewDialog {...props} />);
+  expect(props.serviceName).toHaveBeenCalledWith("local-agents.agents");
+  fireEvent.click(checkbox());
+  rerender(pageElement(<RestartReviewDialog {...props} serviceName={() => "Updated label"} />));
+  expect(screen.getByRole("dialog").textContent).toContain("Updated label");
+  expect(checkbox().checked).toBe(false);
+  expect(confirm().disabled).toBe(true);
 });
