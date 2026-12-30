@@ -177,6 +177,7 @@ export class DebtKeys {
       }
     }
     return {
+      restartMachine: undefined,
       program: {} as { debtCommitment?: string; debtOrigins?: string[] },
       ready: (machineId: string | undefined, _link?: RestartLink) => {
         this.bind(machineId);
@@ -274,16 +275,12 @@ export class DebtKeys {
         return current;
       };
       let admitted = false;
+      const restartMachine =
+        prior === fingerprint && own.bootId && !own.pending && !("refused" in login)
+          ? own.machineId
+          : undefined;
       const restart = (machineId: string, link: RestartLink) => {
-        if (
-          !link.negotiated ||
-          prior !== fingerprint ||
-          own.machineId !== machineId ||
-          !own.bootId ||
-          own.pending ||
-          "refused" in login
-        )
-          return;
+        if (!link.negotiated || restartMachine !== machineId || "refused" in login) return;
         let lost = false;
         const valid = () => {
           if (lost || generation !== this.latest || this.bound !== machineId) return false;
@@ -320,6 +317,7 @@ export class DebtKeys {
         );
       };
       return {
+        restartMachine,
         program: { debtCommitment, ...(debtOrigins.length ? { debtOrigins } : {}) },
         ready: (machineId: string | undefined, link?: RestartLink) => {
           if (machineId && target && target !== machineId) throw Error("Mismatched enrollment");

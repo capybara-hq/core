@@ -19,6 +19,7 @@ import { DialInStreamBridge, isKernelStreamFrame } from "./services/stream-bridg
 import type { ServiceSupervisor } from "./services/supervisor.js";
 import { ServiceUploads } from "./services/uploads.js";
 import { StagedObservation, type StagedObservationBroker } from "./staged-observation.js";
+import { StagedRestart } from "./staged-restart.js";
 import {
   type HandshakeState,
   handleDebtSettle,
@@ -96,6 +97,7 @@ export function serveStagedSession(
   proofs = new DeliveryProofs(),
   debtKeys?: DebtKeys,
   observations?: StagedObservationBroker,
+  restartPlatform?: NodeJS.Platform,
 ): StagedSession {
   if (!state || state.discarded)
     throw new Error("Serve the session with the current credential's session state");
@@ -129,10 +131,19 @@ export function serveStagedSession(
     () => state.current === deliverHere && !state.draining && !state.discarded,
     launches.signal,
   );
+  const restart = new StagedRestart(
+    socket,
+    debt,
+    services,
+    restartPlatform,
+    launches.signal,
+    () => state.current === deliverHere && !state.draining && !state.discarded && !state.settling,
+  );
   /** This connection's capacity: the kernel's effective one once ready, the credential's before. */
   const limit = () => handshake.ready?.maxFrameBytes ?? cap;
   /** Sends an event body once the connection is ready; false when it is not or does not fit. */
   const sendEvent = (body: StagedEvent | ServiceNetworkAccess): boolean => {
+    if ("type" in body && body.type === "consent") restart.consent(body.consent);
     if (handshake.ready === undefined || socket.readyState !== socket.OPEN) return false;
     if (
       "type" in body &&
@@ -256,15 +267,14 @@ export function serveStagedSession(
   const onReady = (
     envelope: Extract<ReturnType<typeof parseDialInKernelFrame>, { type: "ready" }>,
   ) => {
-    if (envelope.localRestartV1) throw Error("Restart recovery not negotiated");
     if (envelope.localSessionReadV1) throw Error("Session reads not negotiated");
     if (state.settling || (handshake.challenged && !handshake.verified))
       throw Error("Settlement incomplete");
-    state.admitted = true;
     // the effective capacity is at most what this program announced
     if (handshake.ready || envelope.maxFrameBytes > cap)
       throw new Error("Invalid ready capacity; reconnect");
-    debt?.ready(envelope.machineId);
+    restart.ready(envelope, state.draining);
+    state.admitted = true;
     handshake.ready = {
       connectionId: envelope.connectionId,
       maxFrameBytes: envelope.maxFrameBytes,
@@ -314,6 +324,7 @@ export function serveStagedSession(
       return;
     }
     if (envelope.type === "stop") {
+      restart.close();
       // a session served without the machine lifecycle (tests) has nothing to stop
       machine?.kernelStop?.(envelope.reason);
       return;
@@ -343,7 +354,15 @@ export function serveStagedSession(
         observation.binary(data, limit(), handshake.ready?.binary === true, streams);
         return;
       }
-      onEnvelope(parseDialInKernelFrame(data.toString(), limit()));
+      const text = data.toString();
+      let frame: ReturnType<typeof parseDialInKernelFrame>;
+      try {
+        frame = parseDialInKernelFrame(text, limit());
+      } catch (error) {
+        if (restart.receive(text)) return;
+        throw error;
+      }
+      onEnvelope(frame);
     } catch (error) {
       fail(error);
     }
@@ -365,7 +384,8 @@ export function serveStagedSession(
       if (CONNECTION_FENCED.has(op)) ctl.abort(new Error("Connection closed; retry the read"));
   });
   try {
-    send(observation.hello(hello));
+    const base = observation.hello(hello);
+    send(state.draining || state.settling ? base : restart.hello(base));
   } catch (error) {
     fail(error);
   }
