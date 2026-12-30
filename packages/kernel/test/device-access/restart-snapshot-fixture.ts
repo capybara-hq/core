@@ -51,11 +51,12 @@ function projectionHost({ app }: TestKernel): RestartProjectionHost & { outbox: 
     epochs: app.get(PermissionAuthorityEpochStore),
   };
 }
-export async function secondReplica() {
+export async function secondReplica(gateway = false) {
   const replica = await startKernel(
-    runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }),
+    runConfig({ pg: pg.url, redis: redis.url }, { roles: gateway ? ["api", "gateway"] : ["api"] }),
   );
   return {
+    replica,
     host: projectionHost(replica),
     transactions: replica.app.get(TransactionHost),
     close: () => replica.close(),
@@ -227,4 +228,23 @@ export {
 
 export function gatewayHost() {
   return { ...host, transactions: kernel.app.get(TransactionHost) };
+}
+
+export function obligations() {
+  return run(async () => {
+    const { orgId, deviceId } = owner;
+    const { rows } = await sql`
+      SELECT b.status, b.stopped_at IS NOT NULL AS stopped,
+        s.settled_at IS NOT NULL AS settled, s.retired_at IS NOT NULL AS retired,
+        l.stop_acknowledged, l.death_reported,
+        (SELECT count(*)::int FROM capybara.device_work_dependencies d
+          WHERE d.org_id=b.org_id AND d.binding_id=b.id) AS dependencies
+      FROM capybara.device_work_bindings b
+      JOIN capybara.device_provider_stop_evidence s
+        ON s.org_id=b.org_id AND s.device_id=b.device_id AND s.source_kind='binding' AND s.source_id=b.id
+      JOIN capybara.device_local_launches l ON l.org_id=b.org_id AND l.binding_id=b.id
+      WHERE b.org_id=${orgId} AND b.device_id=${deviceId}
+      ORDER BY b.tree_id`.execute(host.db.db);
+    return rows;
+  });
 }
