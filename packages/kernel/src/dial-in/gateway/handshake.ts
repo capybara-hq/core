@@ -257,6 +257,7 @@ async function sendReadyFrame(
     maxFrameBytes: conn.effectiveCap ?? 0,
     ...(conn.binaryStreamData && { binaryStreamData: true as const }),
     ...(observe && { localObservationV1: true as const }),
+    ...(restart && { localRestartV1: true as const }),
   };
   const raw = JSON.stringify(ready);
   if (conn.effectiveCap === undefined || Buffer.byteLength(raw) > conn.effectiveCap)
@@ -266,6 +267,7 @@ async function sendReadyFrame(
   if (conn.isolated && !(await conn.isolated.confirm()))
     throw new Error("Connection changed before ready");
   await conn.publishCapacity();
+  if (restart && !(await conn.ownsLease())) throw new Error("Connection changed before ready");
   if (conn.state !== "holding") return;
   conn.gw.log.info("device connected", {
     deviceId: conn.deviceId,
@@ -274,7 +276,6 @@ async function sendReadyFrame(
   conn.socket.send(raw);
   conn.ready = true;
   // Only a capability explicitly sent in this ready can create a channel.
-  // Until every phase is available the offer alone grants nothing.
   conn.restart = restart?.(ready);
   if (conn.restart) conn.gw.resumeRestart(conn.restart);
   if (observe) conn.startObservations(conn.effectiveCap);
@@ -396,6 +397,17 @@ export async function runWelcome(
   consent: MachineConsent | undefined,
 ): Promise<void> {
   if (!(await claimDeviceLease(conn))) return;
+  const offer = captureRestartOffer(conn, hello);
+  const pin = hello.program.debtCommitment;
+  const returning =
+    offer &&
+    pin &&
+    (await conn.gw.hasRestartPin(conn.identity, pin).catch(() => {
+      // No recovery channel without a prior pin. Ordinary enrollment checks still run.
+      conn.gw.log.warn("Restart enrollment lookup unavailable");
+      return false;
+    }));
+  if (conn.state !== "holding") return;
   const recorded = await recordHelloConnect(conn, hello, consent);
   if (!recorded.ok) return;
   if (conn.state !== "holding") return;
@@ -408,7 +420,8 @@ export async function runWelcome(
   // Capture the original transport offer before the provider normalizes hello features.
   const observe =
     serving.plugin === conn.provider && offersLocalObservationV1(conn.provider, hello);
-  const restart = captureRestartOffer(conn, hello);
+  const restart =
+    returning && recorded.canSettleDebt && serving.plugin === conn.provider ? offer : undefined;
   const verdict = await askProviderHello(conn, serving, hello.body);
   if (conn.state !== "holding") return;
   if (!verdict.ok) {

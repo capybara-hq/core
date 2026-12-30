@@ -389,7 +389,7 @@ describe("protocol 10 admission", () => {
       },
     };
   }
-  it("leaves restart delivery dormant even when the local device offers it", async () => {
+  it("never negotiates restart on the connection that establishes the original pin", async () => {
     const f = await fixture("device-local");
     const resume = vi.spyOn(f.gw, "resumeRestart");
     try {
@@ -405,6 +405,71 @@ describe("protocol 10 admission", () => {
       expect(ready).not.toHaveProperty("localRestartV1");
       expect(resume).not.toHaveBeenCalled();
     } finally {
+      resume.mockRestore();
+      f.cleanup();
+    }
+  });
+  it("negotiates only a returning Mac with an available matching original pin", async () => {
+    const f = await fixture("device-local");
+    const resume = vi.spyOn(f.gw, "resumeRestart");
+    const offered = { ...body, features: ["hostServices", "localObservationV1", "localRestartV1"] };
+    const pin = settlementKeys().debtCommitment;
+    const lookup = vi.spyOn(f.gw, "hasRestartPin");
+    async function dial(hello: unknown, debtCommitment = pin, boot = prior) {
+      const c = await f.dial(hello, true, boot, undefined, { os: "darwin", debtCommitment });
+      const ready = await c.frame();
+      expect(ready.type).toBe("ready");
+      return { ...c, ready };
+    }
+    try {
+      for (const hello of [body, { ...body, features: ["hostServices", "localObservationV1"] }]) {
+        const legacy = await dial(hello);
+        expect(legacy.ready).not.toHaveProperty("localRestartV1");
+        legacy.ws.close();
+        await legacy.closed;
+      }
+      expect(resume).not.toHaveBeenCalled();
+      expect(lookup).not.toHaveBeenCalled();
+      lookup.mockRejectedValueOnce(Error("lookup unavailable"));
+      const degraded = await dial(offered);
+      expect(degraded.ready.localObservationV1).toBe(true);
+      expect(degraded.ready).not.toHaveProperty("localRestartV1");
+      degraded.ws.close();
+      await degraded.closed;
+      const current = await dial(offered);
+      expect(current.ready).toMatchObject({
+        localObservationV1: true,
+        localRestartV1: true,
+        machineId: f.machineId,
+      });
+      expect(resume).toHaveBeenCalledOnce();
+      const channel = resume.mock.calls[0]?.[0];
+      expect(channel?.link.connectionId).toBe(current.ready.connectionId);
+      expect(await channel?.link.current()).toBe(true);
+      current.ws.close();
+      await current.closed;
+      const boot = randomUUID();
+      const rebooted = await dial(offered, pin, boot);
+      expect(rebooted.ready.localRestartV1).toBe(true);
+      expect(resume.mock.calls[1]?.[0].link).toMatchObject({
+        bootId: boot,
+        connectionId: rebooted.ready.connectionId,
+        machineId: f.machineId,
+      });
+      expect(channel?.live()).toBe(false);
+      rebooted.ws.close();
+      await rebooted.closed;
+      for (const key of [settlementKeys().debtCommitment, pin]) {
+        const next = await dial(offered, key, boot);
+        expect(next.ready.localObservationV1).toBe(true);
+        expect(next.ready).not.toHaveProperty("localRestartV1");
+        expect(channel?.live()).toBe(false);
+        next.ws.close();
+        await next.closed;
+      }
+      expect(resume).toHaveBeenCalledTimes(2);
+    } finally {
+      lookup.mockRestore();
       resume.mockRestore();
       f.cleanup();
     }

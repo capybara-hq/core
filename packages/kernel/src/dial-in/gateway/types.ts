@@ -68,6 +68,7 @@ export interface ConnectionHandle {
 
 /** Narrow live host surface `DeviceConnection` reads from `DialInGateway`. */
 export interface GatewayHost {
+  hasRestartPin(identity: MachineIdentity, pin: string): Promise<boolean>;
   resumeRestart(channel: RestartChannel): void;
   receiveRestart(channel: RestartChannel, wire: Uint8Array): Promise<boolean>;
   readonly callbackBytes: CallbackBytes;
