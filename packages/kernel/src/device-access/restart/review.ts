@@ -126,7 +126,11 @@ async function checkLease(
 
 type Observed = NonNullable<Awaited<ReturnType<typeof observed>>>;
 
-async function observation(host: ReviewHost, owner: DeviceOwner, target: Observed) {
+export async function observation(
+  host: RestartProjectionHost,
+  owner: DeviceOwner,
+  target: Pick<Observed, "snapshotId" | "bootId"> & { link: Pick<Connection, "connectionId"> },
+) {
   const db = host.db.db;
   // Equal timestamps are ambiguous. Never fall back to a prior success
   // after a failed or pending observation, or a later failed confirmation.

@@ -4,6 +4,7 @@ import { sql } from "kysely";
 import { beforeAll, expect, it, vi } from "vitest";
 import { HostServiceAccess } from "../../src/device-access/host-services.js";
 import { prepareRestartIntent } from "../../src/device-access/restart/intent.js";
+import { requestRestartRecheck } from "../../src/device-access/restart/recheck.js";
 import type { Principal } from "../../src/identity/principal.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -184,6 +185,60 @@ it("owes only a snapshot pointer once across concurrent owner requests", async (
   ]);
 });
 
+it("retries a missing preparation wakeup only for the exact owner, snapshot and live route", async () => {
+  const ctx = context();
+  const snapshotId = (await prepare(ctx))?.snapshotId;
+  if (!snapshotId) throw Error("missing preparation");
+  const retry = (
+    id = snapshotId,
+    actor: Principal = user,
+    phase: "prepare" | "observe" = "prepare",
+  ) =>
+    withOrgScope(owner.orgId, () => requestRestartRecheck(ctx, actor, owner.deviceId, id, phase));
+  const jobs = () =>
+    run(() =>
+      ctx.db.db
+        .selectFrom("outbox")
+        .select("data")
+        .where("org_id", "=", owner.orgId)
+        .where("job_name", "=", "device-restart-recheck")
+        .execute(),
+    );
+  expect(await retry(randomUUID())).toBe(false);
+  expect(await retry(snapshotId, user, "observe")).toBe(false);
+  await expect(retry(snapshotId, { ...user, sessionId: randomUUID() })).rejects.toThrow();
+  ctx.targets.restart
+    .mockResolvedValueOnce(route)
+    .mockResolvedValueOnce({ ...route, connectionId: randomUUID() });
+  await expect(retry()).rejects.toThrow();
+  expect(await jobs()).toEqual([]);
+  expect(await retry()).toBe(true);
+  expect(await jobs()).toEqual([
+    {
+      data: {
+        orgId: owner.orgId,
+        snapshotId,
+        recheck: {
+          phase: "prepare",
+          connectionId: route.connectionId,
+          generation: 0,
+          issuedAt: expect.any(Number),
+        },
+      },
+    },
+  ]);
+  expect(await Promise.all([retry(), retry()])).toEqual([true, true]);
+  const replacement = randomUUID();
+  ctx.targets.restart.mockResolvedValue({ ...route, connectionId: replacement });
+  expect(await retry()).toBe(true);
+  expect(await jobs()).toContainEqual({
+    data: expect.objectContaining({
+      recheck: expect.objectContaining({ connectionId: replacement }),
+    }),
+  });
+  expect((await rows()).attempts).toEqual([{ phase: "preparing", snapshot_id: snapshotId }]);
+});
+
 it("publishes only the pointer and leaves a failed publish retryable", async () => {
   const bus = kernel.app.get<ExtensionContext["bus"]>(KERNEL_BUS);
   const services = kernel.app.get(HostServiceAccess);
@@ -202,11 +257,18 @@ it("publishes only the pointer and leaves a failed publish retryable", async () 
     const delivery = { ...pointer, decisionId: randomUUID() };
     const deliveryJob = { ...delivery, extra: "untrusted" };
     await services.announceRestartDelivery(deliveryJob);
+    const retry = {
+      ...pointer,
+      recheck: { phase: "observe", connectionId: randomUUID(), generation: 1, issuedAt: 1 },
+    };
+    await expect(services.announceRestartRecheck({ ...retry, extra: true })).rejects.toThrow();
+    await services.announceRestartRecheck(retry);
     expect(publish.mock.calls).toEqual([
       ["device.restart-wakeup", pointer],
       ["device.restart-wakeup", pointer],
       ["device.restart-wakeup", confirmation],
       ["device.restart-wakeup", delivery],
+      ["device.restart-wakeup", retry],
     ]);
   } finally {
     publish.mockRestore();

@@ -8,6 +8,7 @@ import { type Selectable, sql } from "kysely";
 import type { KernelSchemaDb, RestartChallenge } from "../../db/kernel-schema.js";
 import type { DeviceOwner } from "../../devices/owner-consent.js";
 import type { RestartProjectionHost } from "./locked.js";
+import { type Recheck, recheckGeneration } from "./recheck-fence.js";
 import { readRestartSnapshot } from "./snapshot.js";
 
 /** Internal gateway binding only. The caller must derive these immutable facts
@@ -105,10 +106,20 @@ export async function issueRestartProbe(
   link: RestartLink,
   snapshotId: string,
   phase: Probe["phase"],
+  retry?: Recheck,
 ) {
   const state = await lockRestartChallenge(host, link, snapshotId);
   if (!state) return;
   const { snapshot, db, prior, now } = state;
+  if (
+    retry &&
+    (retry.phase !== phase ||
+      retry.connectionId !== link.connectionId ||
+      now < retry.issuedAt ||
+      now >= retry.issuedAt + 15000 ||
+      (await recheckGeneration(db, link.orgId, snapshotId, now)) !== retry.generation)
+  )
+    return;
   if (
     prior &&
     (prior.phase !== phase ||

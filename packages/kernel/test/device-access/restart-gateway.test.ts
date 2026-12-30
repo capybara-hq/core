@@ -4,7 +4,10 @@ import {
   encodeLocalRestartMachineFrame,
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as clocks from "../../src/device-access/restart/probe.js";
+import { requestRestartRecheck } from "../../src/device-access/restart/recheck.js";
+import { cancelRestartReview, openRestartReview } from "../../src/device-access/restart/review.js";
 import { handleTextFrame } from "../../src/dial-in/gateway/frames.js";
 import { captureRestartOffer } from "../../src/dial-in/gateway/restart-binding.js";
 import {
@@ -15,6 +18,7 @@ import type { ConnectionContext } from "../../src/dial-in/gateway/types.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { currentStore } from "../../src/infra/database/transaction-host.js";
 import { restartSocket } from "../dial-in/restart-binding-fixture.js";
+import { asOwner, principal } from "./restart-review-fixture.js";
 import {
   gatewayHost,
   host,
@@ -229,4 +233,89 @@ it("sends only committed work to the captured socket and checks the enrollment a
     bootId,
     observedBootId: newBoot,
   });
+
+  const { user } = await principal();
+  const connection = {
+    connectionId: next.conn.connectionId,
+    maxFrameBytes: limit,
+    programRunId: nextRun,
+  };
+  const targets = {
+    cleanup: async () => connection,
+    restart: async () => ({ ...connection, machineId, bootId: newBoot }),
+  };
+  const messages: unknown[] = [];
+  const ctx = { ...g, targets };
+  const retry = () =>
+    asOwner(() =>
+      requestRestartRecheck(
+        {
+          ...ctx,
+          outbox: {
+            add: async (job) => {
+              messages.push(job.data);
+              return true;
+            },
+          },
+        },
+        user,
+        owner.deviceId,
+        id,
+        "observe",
+      ),
+    );
+  const open = () => asOwner(() => openRestartReview(ctx, user, owner.deviceId));
+  expect(await retry()).toBe(false);
+  const review = await open();
+  if (!review) throw Error("missing review");
+  expect(await retry()).toBe(false);
+  expect(messages).toEqual([]);
+  expect(await asOwner(() => cancelRestartReview(ctx, user, owner.deviceId, review.reviewId))).toBe(
+    true,
+  );
+  expect(await open()).toBeUndefined();
+  expect(await retry()).toBe(true);
+  const wake = () => dispatchRestartNotice(g, [{ restart: connected }], messages[0]);
+  expect(await notify(messages[0])).toBe(false);
+  expect(
+    await dispatchRestartNotice(g, [{ restart: connected }, { restart: connected }], messages[0]),
+  ).toBe(false);
+  expect(await withOrgScope("other", wake)).toBe(false);
+  expect((await Promise.all([wake(), wake()])).sort()).toEqual([false, true]);
+  expect(sent).toHaveLength(3);
+  expect(await retry()).toBe(false);
+  expect(await wake()).toBe(false);
+  expect(await open()).toBeUndefined();
+  const proof = decodeLocalRestartKernelFrame(new TextEncoder().encode(sent[2]), limit);
+  if (proof.type !== "restart.challenge" || proof.phase !== "observe")
+    throw Error("missing fresh challenge");
+  expect(proof.attempt).not.toBe(observation.attempt);
+  const evidence2 = { ...observed, attempt: proof.attempt, nonce: proof.nonce };
+  const reply = encodeLocalRestartMachineFrame(
+    {
+      ...evidence2,
+      proof: sign(null, localRestartProofBytes(proof, evidence2, pin), privateKey).toString("hex"),
+    },
+    limit,
+  );
+  expect(await connected.receive(g, result)).toBe(false);
+  expect(await connected.receive(g, reply)).toBe(true);
+  expect(await wake()).toBe(false);
+  const reopened = await open();
+  expect(reopened?.reviewId).toBeDefined();
+  expect(reopened?.reviewId).not.toBe(review.reviewId);
+  expect(sent).toHaveLength(3);
+  if (!reopened) throw Error("missing replacement review");
+  // Only the review clock advances. The evidence dates remain immutable.
+  expect(await retry()).toBe(false);
+  const clock = vi.spyOn(clocks, "restartClock").mockResolvedValue(reopened.deadline);
+  try {
+    expect(await open()).toBeUndefined();
+  } finally {
+    clock.mockRestore();
+  }
+  expect(await retry()).toBe(true);
+  expect(await wake()).toBe(false);
+  expect(await dispatchRestartNotice(g, [{ restart: connected }], messages[1])).toBe(true);
+  expect(sent).toHaveLength(4);
 });

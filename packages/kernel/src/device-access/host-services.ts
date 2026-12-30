@@ -65,6 +65,7 @@ import { LocalAdmissions } from "./local-admissions.js";
 import { issuePersonHandle, personOf, revokePersonHandle } from "./person-handles.js";
 import type { RestartPrepareNotice } from "./restart/intent.js";
 import type { RestartDeliveryNotice } from "./restart/proof.js";
+import { recheckNotice } from "./restart/recheck-fence.js";
 import type { RestartConfirmNotice } from "./restart/review.js";
 import { HOST_SCOPE_TEXT } from "./scope-text.js";
 
@@ -415,6 +416,9 @@ export class HostServiceAccess {
 
   /** A wakeup only. The gateway must load the committed work and check its
    * own lease before issuing a challenge. Propagate publication failures. */
+  async announceRestartRecheck(data: unknown) {
+    await this.bus.publish("device.restart-wakeup", recheckNotice.parse(data));
+  }
   async announceRestartPreparation({ orgId, snapshotId }: RestartPrepareNotice): Promise<void> {
     await this.bus.publish("device.restart-wakeup", { orgId, snapshotId });
   }

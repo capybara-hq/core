@@ -660,6 +660,13 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: EXP_2S_5_CLEAN_OPTS,
   },
+  "device-restart-recheck": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "A live socket can reserve at most one new challenge per snapshot and previous challenge count. Superseded or stale wakeups cannot change a review.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: EXP_2S_5_CLEAN_OPTS,
+  },
   "device-restart-prepare": {
     queue: "cap-kernel-maintenance",
     idempotent:

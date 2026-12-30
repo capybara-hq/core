@@ -2,7 +2,6 @@ import type { LocalRestartKernelFrame } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { readRestartCancellation } from "../../device-access/restart/cancellation.js";
 import { issueRestartDelivery, readRestartDelivery } from "../../device-access/restart/delivery.js";
-
 import {
   issueRestartProbe,
   type RestartLink,
@@ -10,6 +9,7 @@ import {
   readRestartProbe,
 } from "../../device-access/restart/probe.js";
 import { acceptRestartProbe, type RestartProofHost } from "../../device-access/restart/proof.js";
+import type { Recheck } from "../../device-access/restart/recheck-fence.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { currentStore, type TransactionHost } from "../../infra/database/transaction-host.js";
 
@@ -80,13 +80,14 @@ async function sendRestartProbe(
   binding: RestartSocketBinding,
   snapshotId: string,
   phase: "prepare" | "observe",
+  retry?: Recheck,
 ) {
   if (!admitted(binding)) return false;
   const link = checkedLink(host, binding);
   return withOrgScope(link.orgId, async () => {
     const start = performance.now();
     const issued = await host.transactions.run(() =>
-      issueRestartProbe(host, link, snapshotId, phase),
+      issueRestartProbe(host, link, snapshotId, phase, retry),
     );
     if (!issued) return false;
     const probe = await host.transactions.run(() =>
@@ -129,8 +130,12 @@ export function restartChannel(binding: RestartSocketBinding) {
         return binding.publishCancel(result.frame, start + result.remaining);
       });
     },
-    send: (host: RestartGatewayHost, snapshotId: string, phase: "prepare" | "observe") =>
-      sendRestartProbe(host, binding, snapshotId, phase),
+    send: (
+      host: RestartGatewayHost,
+      snapshotId: string,
+      phase: "prepare" | "observe",
+      retry?: Recheck,
+    ) => sendRestartProbe(host, binding, snapshotId, phase, retry),
     deliver: async (host: RestartGatewayHost, snapshotId: string, decisionId: string) => {
       if (!admitted(binding)) return false;
       const link = checkedLink(host, binding);

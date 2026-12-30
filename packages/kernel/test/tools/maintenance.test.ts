@@ -302,6 +302,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
         announceRestartDelivery: async (d) => void calls.push(["device-restart-deliver", d]),
         announceRestartConfirmation: async (d) => void calls.push(["device-restart-confirm", d]),
         announceRestartPreparation: async (d) => void calls.push(["device-restart-prepare", d]),
+        announceRestartRecheck: async (d) => void calls.push(["device-restart-recheck", d]),
         announceProviderOff: async (d) => void calls.push(["device-provider-off", d]),
         retryHostIntent: async (d) => void calls.push(["device-host-intent", d, currentScope()]),
       },
@@ -400,6 +401,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("device-restart-deliver", delivery));
     await processor.process(job("device-restart-confirm", confirm));
     await processor.process(job("device-restart-prepare", restart));
+    await processor.process(job("device-restart-recheck", restart));
     await processor.process(job("git-fetch-audit", { runId: run }));
     const kill = { plugin: "p", version: "1.0.0", sha512: "f".repeat(128), generation: 2 };
     await processor.process(job("client-kill", kill));
@@ -466,6 +468,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["device-restart-deliver", delivery],
       ["device-restart-confirm", confirm],
       ["device-restart-prepare", restart],
+      ["device-restart-recheck", restart],
       // in the run's org scope, read from the run
       ["git-fetch-audit", run, { kind: "org", orgId: seed.orgId }],
       ["client-kill", kill],
