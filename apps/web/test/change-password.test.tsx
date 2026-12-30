@@ -32,6 +32,7 @@ const pending = { ...ME, account: { ...ME.account, mustChangePassword: true } };
 beforeEach(() => navigateBrowser.mockReset());
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -75,13 +76,53 @@ async function fill(
 }
 
 describe("the change-password form", () => {
-  it("refuses two different new passwords without asking the kernel", async () => {
+  it.each([
+    { focus: "submit", bottom: 345, scroll: true },
+    { focus: "submit", bottom: 310, scroll: false },
+    { focus: "confirm", bottom: 345, scroll: false },
+  ])("keeps $focus focused after Enter (bottom $bottom)", async ({ focus, bottom, scroll }) => {
+    vi.stubGlobal("innerWidth", 640);
+    vi.stubGlobal("innerHeight", 320);
     const calls = stubApi({});
     renderPage(<ChangePasswordView />, { locale: "en" });
     const user = userEvent.setup({ delay: null });
     await fill(user, "Gen3ratedPassw0rdXyz", "my own passphrase", "my own passphrasf");
-    await user.click(screen.getByRole("button", { name: en.changePassword.submit }));
+    const confirm = screen.getByLabelText(en.changePassword.confirm);
+    const submit = screen.getByRole("button", { name: en.changePassword.submit });
+    // jsdom has no layout. The inline error adds a line and a gap above the button.
+    vi.spyOn(submit, "getBoundingClientRect").mockImplementation(() => {
+      const edge = screen.queryByText(en.changePassword.mismatch) ? bottom : bottom - 36;
+      return new DOMRect(160, edge - 44, 320, 44);
+    });
+    if (focus === "submit") await user.tab();
+    const focused = focus === "submit" ? submit : confirm;
+    expect(document.activeElement).toBe(focused);
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView");
+    await user.keyboard("{Enter}");
     expect(await screen.findByText(en.changePassword.mismatch)).toBeTruthy();
+    expect(document.activeElement).toBe(focused);
+    expect(calls).toEqual([]);
+    if (scroll) {
+      expect(reveal).toHaveBeenCalledTimes(1);
+      expect(reveal.mock.contexts[0]).toBe(submit);
+      expect(reveal).toHaveBeenCalledWith(expect.objectContaining({ block: "nearest" }));
+    } else {
+      expect(reveal).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects a pointer submission with mismatched passwords without scrolling", async () => {
+    vi.stubGlobal("innerHeight", 320);
+    const calls = stubApi({});
+    renderPage(<ChangePasswordView />, { locale: "en" });
+    const user = userEvent.setup({ delay: null });
+    await fill(user, "Gen3ratedPassw0rdXyz", "my own passphrase", "my own passphrasf");
+    const submit = screen.getByRole("button", { name: en.changePassword.submit });
+    vi.spyOn(submit, "getBoundingClientRect").mockReturnValue(new DOMRect(160, 301, 320, 44));
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView");
+    await user.click(submit);
+    expect(await screen.findByText(en.changePassword.mismatch)).toBeTruthy();
+    expect(reveal).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
   });
 

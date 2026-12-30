@@ -3,7 +3,7 @@
 import { AuthPage, Button, Field, Input, Stack } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import { FormError } from "../../../components/form-error";
 import { navigateBrowser } from "../../../lib/browser";
 import { usePreferences } from "../../../lib/preferences";
@@ -30,6 +30,18 @@ export default function ChangePasswordView() {
   const [again, setAgain] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
+  const keyboardSubmit = useRef<HTMLButtonElement | null>(null);
+
+  // The inline error can push the focused button below a short viewport.
+  useLayoutEffect(() => {
+    const button = keyboardSubmit.current;
+    keyboardSubmit.current = null;
+    if (pending || error === undefined || !button || button !== document.activeElement) return;
+    if (button.getBoundingClientRect().bottom > window.innerHeight) {
+      button.scrollIntoView({ block: "nearest" });
+    }
+  }, [error, pending]);
+
   // the page loads a new document afterwards: nothing to invalidate
   const { mutateAsync } = useAppMutation({
     fn: (v: { current: string; next: string }) => changePassword(v.current, v.next),
@@ -87,7 +99,15 @@ export default function ChangePasswordView() {
             />
           </Field>
           {error !== undefined && <FormError message={error} />}
-          <Button type="submit" variant="primary" density="prominent" loading={pending}>
+          <Button
+            type="submit"
+            variant="primary"
+            density="prominent"
+            loading={pending}
+            onClick={(event) => {
+              keyboardSubmit.current = event.detail === 0 ? event.currentTarget : null;
+            }}
+          >
             {t("submit")}
           </Button>
         </Stack>
