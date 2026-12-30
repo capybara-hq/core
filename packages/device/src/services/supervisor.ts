@@ -42,6 +42,12 @@ import {
 } from "./supervisor/lifecycle.js";
 import { syncServiceNetwork } from "./supervisor/network.js";
 import {
+  RESTART_SERVICE,
+  type RestartInput,
+  type RestartProbe,
+  recordSupervisedRestart,
+} from "./supervisor/restart.js";
+import {
   connectToService,
   dialSocket,
   exchangeMessage,
@@ -281,7 +287,21 @@ export class ServiceSupervisor {
     return launcher?.networkKey ? await launcher.networkKey(network) : networkKey(network);
   }
 
+  private restartRead?: AbortController;
+
+  async recordRestart(input: RestartInput, probe: RestartProbe): Promise<boolean> {
+    if (this.restartRead) return false;
+    const ctl = new AbortController();
+    this.restartRead = ctl;
+    try {
+      return await recordSupervisedRestart(this.ctx, input, probe, ctl.signal);
+    } finally {
+      delete this.restartRead;
+    }
+  }
+
   private serialize<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    if (name === RESTART_SERVICE) this.restartRead?.abort();
     const previous = this.starting.get(name);
     const run = (async () => {
       await previous?.catch(() => {});

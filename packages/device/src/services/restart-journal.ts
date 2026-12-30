@@ -49,6 +49,7 @@ interface Connection {
   cred: Credential;
   platform: NodeJS.Platform;
   now?: () => number;
+  nonBlocking?: boolean;
 }
 
 interface Source extends Connection {
@@ -267,7 +268,7 @@ function update(c: Connection, change: (u: Update) => Journal, passive = false):
         valid();
         return true;
       },
-      passive ? { waitMs: 0 } : {},
+      passive || c.nonBlocking ? { waitMs: 0 } : {},
     );
   } catch {
     // Never convey private file contents or obstruct ordinary launcher cleanup.
@@ -501,7 +502,7 @@ export function recordRestartProbe(
     if (probe.phase === "prepare") check(probe.scope.expiresAt - at >= 3600000);
     return at;
   };
-  const source = { ...input, scope: probe.scope, now };
+  const source = { ...input, scope: probe.scope, now, nonBlocking: true };
   if (probe.phase === "prepare") {
     return prepareRestartEvidence({
       ...source,

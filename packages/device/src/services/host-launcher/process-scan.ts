@@ -106,11 +106,21 @@ export function readSweepProcesses(): SweepProcess[] {
 
 // Legacy callers have no independent session scan. Only track() can exclude
 // an unrelated process whose environment Linux protects (e.g. non-dumpable).
-export async function readProcesses(o: HostScanOptions = {}): Promise<SweepProcess[]> {
+export async function readProcesses(
+  o: HostScanOptions = {},
+  failOnStderr = false,
+): Promise<SweepProcess[]> {
   o.signal?.throwIfAborted();
   if (process.platform === "linux") return linuxProcesses("with-sessions");
   return parseSweepProcesses(
-    await scanOutput("/bin/ps", SWEEP_PS_ARGS(), { LC_ALL: "C" }, 64 * 1024 * 1024, o, false),
+    await scanOutput(
+      "/bin/ps",
+      SWEEP_PS_ARGS(),
+      { LC_ALL: "C" },
+      64 * 1024 * 1024,
+      o,
+      failOnStderr,
+    ),
   );
 }
 

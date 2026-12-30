@@ -15,7 +15,7 @@ import { machineDirOfConnection } from "../connections.js";
 import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
 import { deviceDir } from "../state.js";
 import { HOST_DIGEST_RE } from "./host-consent.js";
-import { BOOT_UUID_RE, TOKEN_RE } from "./host-launcher/records.js";
+import { BOOT_UUID_RE, type HostProcessRecord, TOKEN_RE } from "./host-launcher/records.js";
 import { exitBytes, nextMutation } from "./placement-mutation.js";
 import { checkRelativePath } from "./supervisor/fs.js";
 import { serviceCodeRoot } from "./supervisor/types.js";
@@ -119,6 +119,7 @@ function readRecord(root: string, directory: string, limit: number) {
       // A same-content replacement is a different record. A mount's dev
       // number, unlike a persisted inode, need not survive a reboot.
       text,
+      stamp: stamp(st),
       staged: stagedIdentity(st),
       identity: [st.ino.toString(), st.ctimeNs.toString(), text],
       value,
@@ -258,7 +259,12 @@ function checkDescendants(h: Record<string, unknown>) {
   }
 }
 
-function matchLauncher(value: unknown, w: RestartWork, deviceDir: string, token: string) {
+function matchLauncher(
+  value: unknown,
+  w: RestartWork,
+  deviceDir: string,
+  token: string,
+): asserts value is HostProcessRecord {
   const h = record(value, [
     "pid",
     "pgid",
@@ -301,6 +307,43 @@ function noReceipts(deviceDir: string, w: RestartWork) {
     requireEvidence(!lstatSync(join(dir, hash(id)), { throwIfNoEntry: false }));
 }
 
+function checkedLaunch(input: Inspection) {
+  requireEvidence(input.platform === "darwin");
+  const machineDir = machineDirOfConnection(input.stateDir);
+  requireEvidence(input.deviceDir === deviceDir(machineDir, basename(input.stateDir)));
+  const w = validateWork(input.expected);
+  const current = boot(input.currentBootId);
+  if (input.phase === "prepare")
+    requireEvidence(input.prepared === undefined && current === w.bootId);
+  else requireEvidence(input.phase === "capture" && current !== w.bootId);
+  const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
+  const { token, exitDigest } = matchPlacement(placement.value, w);
+  const host = readRecord(input.stateDir, HOST_RECORD_DIR_NAME, MAX_LAUNCH);
+  matchLauncher(host.value, w, input.deviceDir, token);
+  noReceipts(input.deviceDir, w);
+  placement.verify();
+  host.verify();
+  return { w, placement, host, exitDigest, record: host.value };
+}
+
+/** Pin both files before the asynchronous observation. Never return this record over the wire. */
+export function pinRestartLaunch(input: Extract<Inspection, { phase: "prepare" }>) {
+  requireEvidence(input.phase === "prepare");
+  const { placement, host, record } = checkedLaunch(input);
+  // Lock-file creation and removal change the parent directory between
+  // observations. Reopen under the same strict checks and pin the files themselves.
+  return {
+    record,
+    verify() {
+      const next = checkedLaunch(input);
+      requireEvidence(
+        placement.stamp === next.placement.stamp && placement.text === next.placement.text,
+      );
+      requireEvidence(host.stamp === next.host.stamp && host.text === next.host.text);
+    },
+  };
+}
+
 /**
  * Called only under the device state and service locks, before launcher cleanup.
  * The caller checks occupants, live admission, enrollment and the platform's accepted
@@ -309,21 +352,7 @@ function noReceipts(deviceDir: string, w: RestartWork) {
  */
 export function inspectRestartEvidence(input: Inspection): RestartCandidate | undefined {
   try {
-    requireEvidence(input.platform === "darwin");
-    const machineDir = machineDirOfConnection(input.stateDir);
-    requireEvidence(input.deviceDir === deviceDir(machineDir, basename(input.stateDir)));
-    const w = validateWork(input.expected);
-    const current = boot(input.currentBootId);
-    if (input.phase === "prepare")
-      requireEvidence(input.prepared === undefined && current === w.bootId);
-    else requireEvidence(input.phase === "capture" && current !== w.bootId);
-    const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
-    const { token, exitDigest } = matchPlacement(placement.value, w);
-    const host = readRecord(input.stateDir, HOST_RECORD_DIR_NAME, MAX_LAUNCH);
-    matchLauncher(host.value, w, input.deviceDir, token);
-    noReceipts(input.deviceDir, w);
-    placement.verify();
-    host.verify();
+    const { w, placement, host, exitDigest } = checkedLaunch(input);
     const candidate = projection(
       w,
       hash(JSON.stringify(placement.identity)),

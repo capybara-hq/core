@@ -294,6 +294,7 @@ export interface ServiceSupervisorOptions {
    */
   verifyHostExit?: (service?: string) => boolean | Promise<boolean>;
   enrollment?: { orgId: string; deviceId: string };
+  restartInitialized?: () => boolean;
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
   deviceDir: string;
   /** The device's workspace root: `<workspace>/downloads` is the service's other write root. */
