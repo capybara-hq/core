@@ -1,4 +1,5 @@
 import { type MouseEvent, useEffect, useLayoutEffect, useRef } from "react";
+import { useFocusReturn } from "../../overlays/focus-return";
 
 // The overflow's modal focus scope and the shell Back button can outlive a panel change
 // until the next frame. Hand off focus once they release it, without interrupting a new focus.
@@ -16,38 +17,92 @@ function focusArea(target: HTMLElement, from: Element | null) {
   return () => cancelAnimationFrame(frame);
 }
 
-/**
- * Focus for the inline right area (m11; the sheet has Radix's): when it opens or changes (Back
- * to the properties panel), the new area takes focus unless focus is already inside it, and when
- * it closes focus returns to what opened it, so × and Back never drop focus to the page.
- */
-export function useInlineFocus(
+const pressedIcon = '[data-part="title-bar-button"][aria-pressed="true"]:not([aria-haspopup])';
+
+function usable(el: Element | null): el is HTMLElement {
+  return (
+    el instanceof HTMLElement &&
+    el.isConnected &&
+    !el.closest("[hidden], [inert], :disabled") &&
+    !el.matches("body, main")
+  );
+}
+
+function titleTarget(page: HTMLElement | null, icon: HTMLElement | null) {
+  if (!icon || usable(icon)) return icon;
+  // A pressed icon can temporarily take the last visible slot, then move back into More.
+  return (
+    page?.querySelector<HTMLElement>(
+      '[data-part="title-bar"] [data-part="title-bar-button"][aria-haspopup="menu"]',
+    ) ?? null
+  );
+}
+
+/** Keep Radix's menu origin unless the sheet opened without a usable control. */
+function useSheetFocus(
+  root: { readonly current: HTMLElement | null },
+  fallback: { readonly current: HTMLElement | null },
+  opener: { current: HTMLElement | null },
+) {
+  const origin = useFocusReturn();
+  const useOrigin = useRef(false);
+  return {
+    capture() {
+      origin.capture();
+      useOrigin.current = usable(document.activeElement) && !opener.current?.matches(pressedIcon);
+      opener.current = null;
+    },
+    restore(event: Event) {
+      // The sheet can unmount for navigation, a layout change, or another overlay.
+      event.preventDefault();
+      if (root.current?.dataset.right !== "none" || document.activeElement !== document.body)
+        return;
+      if (useOrigin.current) origin.restore(event);
+      const target = titleTarget(root.current, fallback.current);
+      if (document.activeElement === document.body && usable(target)) {
+        target.focus({ preventScroll: true });
+      }
+    },
+  };
+}
+
+/** Remember the pressed icon before closing clears aria-pressed, including after a reload. */
+export function useRightFocus(
   root: { readonly current: HTMLElement | null },
   shown: "none" | "sheet" | "properties" | "panel",
 ) {
   const opener = useRef<HTMLElement | null>(null);
   const last = useRef(shown);
   const fallback = useRef<HTMLElement | null>(null);
+  const focusReturn = useSheetFocus(root, fallback, opener);
+  useLayoutEffect(() => {
+    const page = root.current;
+    if (!page || shown === "none" || page.dataset.right === "pushed") return;
+    fallback.current = page.querySelector<HTMLElement>(`[data-part="title-bar"] ${pressedIcon}`);
+  });
   useEffect(() => {
     if (last.current === shown) return;
+    const previous = last.current;
     last.current = shown;
-    if (shown === "sheet") {
+    if (shown === "sheet") return;
+    if (previous === "sheet" && shown === "none") {
       opener.current = null;
-      fallback.current = null;
       return;
     }
     if (shown === "none") {
-      const el = opener.current?.isConnected ? opener.current : fallback.current;
+      const el = usable(opener.current)
+        ? opener.current
+        : titleTarget(root.current, fallback.current);
       fallback.current = null;
       opener.current = null;
       // only when focus was lost with the area (not when the person moved it elsewhere)
       const focus = document.activeElement;
       const lost = !focus || focus === document.body || focus.closest('[data-lead="back"]');
-      if (el?.isConnected && lost) return focusArea(el, focus);
+      if (usable(el) && lost) return focusArea(el, focus);
       return;
     }
     const active = document.activeElement;
-    if (opener.current === null && active instanceof HTMLElement && active !== document.body) {
+    if (opener.current === null && usable(active)) {
       opener.current = active;
     }
     // A compact overflow item lives in a portal and disappears on selection. Its trigger
@@ -67,12 +122,13 @@ export function useInlineFocus(
   }, [root, shown]);
   // WebKit does not focus a tapped button. Capture the button before the conversation
   // becomes inert. A portal menu item will instead return to the surviving overflow button.
-  return (event: MouseEvent<HTMLDivElement>) => {
+  const rememberOpener = (event: MouseEvent<HTMLDivElement>) => {
     if (shown !== "none") return;
     const button =
       event.target instanceof Element ? event.target.closest<HTMLElement>("button, a[href]") : null;
     opener.current = button && event.currentTarget.contains(button) ? button : null;
   };
+  return { rememberOpener, focusReturn };
 }
 
 /** Measures the maximised panel placeholder onto the panel slot element. */

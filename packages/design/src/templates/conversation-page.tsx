@@ -5,13 +5,12 @@ import { NewTitleBar, TitleBar } from "../conversation/title-bar";
 import { WorkingLine } from "../conversation/working-line";
 import { SkeletonGroup } from "../display/skeleton";
 import { Icon } from "../icons/icon";
-import { useFocusReturn } from "../overlays/focus-return";
 import { useDesignT } from "../provider";
 import { useViewportSegments } from "../shell/segments";
 import { useHasShell, useRegisterShellPage } from "../shell/shell-page";
 import { INLINE_RIGHT_AREA_BELOW, useSizeClass } from "../shell/size-class";
 import { useMediaQuery } from "../shell/use-media-query";
-import { useEscapeKey, useFullSlotBounds, useInlineFocus } from "./conversation-page/focus";
+import { useEscapeKey, useFullSlotBounds, useRightFocus } from "./conversation-page/focus";
 import { NewConversationCenter } from "./conversation-page/new-conversation-body";
 import { usePanelResize } from "./conversation-page/panel-width";
 import { LoadingThread, PromptPreview } from "./conversation-page/prompt-preview";
@@ -238,7 +237,6 @@ export function ConversationPage({
   const narrowWindow = useMediaQuery(INLINE_RIGHT_AREA_BELOW) && !segments;
   const compact = useSizeClass() === "compact";
   const root = useRef<HTMLDivElement>(null);
-  const focusReturn = useFocusReturn();
   const resize = usePanelResize(root);
 
   const composerNode =
@@ -272,7 +270,7 @@ export function ConversationPage({
   const pushedTitle = right === "properties" ? t("props.label") : t("panel.label");
   useRegisterShellPage(pushed ? { onBack: pushedBack, title: pushedTitle } : {});
   useEscapeKey(pushed, pushedBack);
-  const rememberOpener = useInlineFocus(root, focusTarget);
+  const { rememberOpener, focusReturn } = useRightFocus(root, focusTarget);
 
   const slot = useRef<HTMLDivElement | null>(null);
   const fullArea = useRef<HTMLDivElement | null>(null);
