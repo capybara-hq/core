@@ -9,6 +9,7 @@ import { sql } from "kysely";
 import { expect, it } from "vitest";
 import { issueRestartProbe, type RestartLink } from "../../src/device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
+import { checkRestartReadiness, restartWindow } from "../../src/device-access/restart/readiness.js";
 import { readRestartStatus } from "../../src/device-access/restart/status.js";
 import { waitFor } from "../helpers/runs.js";
 import { asOwner, principal } from "./restart-review-fixture.js";
@@ -79,6 +80,36 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
     const accept = (raw: Uint8Array, link = active) =>
       b.run(() => acceptRestartProbe(b.host, link, raw, () => true));
     const phase = async () => (await run(() => read(snapshot)))?.phase;
+    const machine = await run(() =>
+      host.db.db
+        .selectFrom("device_machines")
+        .select("program_run_id")
+        .where("org_id", "=", owner.orgId)
+        .where("id", "=", first.machineId)
+        .executeTakeFirstOrThrow(),
+    );
+    if (!machine.program_run_id) throw Error("Missing fixture run");
+    const route = {
+      machineId: first.machineId,
+      bootId: first.bootId,
+      programRunId: machine.program_run_id,
+      connectionId: active.connectionId,
+      maxFrameBytes: limit,
+    };
+    const readiness = (
+      restart: () => Promise<typeof route | null> = async () => route,
+      id = snapshot,
+      principal = user,
+    ) =>
+      asOwner(() =>
+        checkRestartReadiness(
+          { ...b.host, transactions: b.transactions, targets: { restart } },
+          principal,
+          owner.deviceId,
+          id,
+        ),
+      );
+    expect(await readiness()).toBeUndefined();
     const expired = await issue();
     const expiredBytes = response(expired);
     let pending: Promise<unknown> | undefined;
@@ -164,8 +195,33 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
     expect(await progress()).toEqual({ state: "preparationRecorded", ...saved });
     expect(await accept(wire)).toBe(false);
 
+    expect(await readiness()).toMatchObject({ state: "ready", ...saved });
+    expect(await readiness(async () => null)).toBeUndefined();
+    expect(await readiness(undefined, randomUUID())).toBeUndefined();
+    expect(await readiness(undefined, "not-a-snapshot")).toBeUndefined();
+    await expect(
+      readiness(undefined, snapshot, { ...user, sessionId: randomUUID() }),
+    ).rejects.toThrow();
+    for (const mismatch of [
+      { machineId: randomUUID() },
+      { bootId: randomUUID() },
+      { programRunId: randomUUID() },
+      { connectionId: randomUUID() },
+      { maxFrameBytes: 1 },
+    ]) {
+      expect(await readiness(async () => ({ ...route, ...mismatch }))).toBeUndefined();
+    }
+    let reads = 0;
+    expect(
+      await readiness(async () =>
+        ++reads === 1 ? route : { ...route, connectionId: randomUUID() },
+      ),
+    ).toBeUndefined();
+    expect(reads).toBe(2);
+    expect(await progress()).toEqual({ state: "preparationRecorded", ...saved });
     const changed = { ...active, bootId: randomUUID(), connectionId: randomUUID() };
     await run(() => reboot(changed.bootId));
+    expect(await readiness()).toBeUndefined();
     const observation = await issue(changed, "observe");
     expect(await accept(response(observation), active)).toBe(false);
     expect(await accept(response(observation), changed)).toBe(true);
@@ -178,4 +234,15 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
   } finally {
     await b.close();
   }
+});
+
+it("never recommends reboot inside the last hour or outside a verified preparation", () => {
+  const at = 1000;
+  const until = at + 3600000;
+  expect(restartWindow(at, at, at, until)).toBe("ready");
+  expect(restartWindow(at, at, at + 1, until)).toBe("tooLate");
+  expect(restartWindow(at, at, until, until)).toBeUndefined();
+  expect(restartWindow(at, at - 1, at, until)).toBeUndefined();
+  // The lease read straddles a clock rollback over the one-hour boundary.
+  expect(restartWindow(at - 1, at + 1, at, until)).toBeUndefined();
 });
