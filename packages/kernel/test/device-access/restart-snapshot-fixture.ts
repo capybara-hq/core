@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, expect } from "vitest";
 import {
   provisionRestartCursor,
@@ -18,7 +19,7 @@ import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OrgLock } from "../../src/orgs/org-lock.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
-import { runConfig, startKernel, type TestKernel } from "../helpers/runs.js";
+import { runConfig, startKernel, type TestKernel, waitFor } from "../helpers/runs.js";
 import { seedRestartEnrollment } from "./restart-enrollment-fixture.js";
 import { seedRestartWork } from "./restart-work-fixture.js";
 
@@ -61,6 +62,29 @@ export async function secondReplica() {
       ),
   };
 }
+// Other test databases on the same PostgreSQL server can hold an older
+// transaction ID. Wait outside the marking transaction and without taking
+// owner locks. Never retry the reservation or any product assertion.
+export async function restartWritersDrained() {
+  const { ready } = await host.db.db
+    .selectFrom("device_restart_cursors")
+    .select(
+      sql<boolean>`pg_snapshot_xmin(pg_current_snapshot())::text::bigint > writer_horizon`.as(
+        "ready",
+      ),
+    )
+    .where("org_id", "=", owner.orgId)
+    .where("account_id", "=", owner.accountId)
+    .where("device_id", "=", owner.deviceId)
+    .where("service", "=", "local-agents.agents")
+    .where("writer_horizon", "is not", null)
+    .executeTakeFirstOrThrow();
+  return ready;
+}
+
+export async function waitForRestartWriters() {
+  await waitFor(() => run(restartWritersDrained), 30000, "older PostgreSQL transactions to finish");
+}
 export function withVisibleCursor(pin?: string) {
   fixturePin = pin;
   beforeAll(async () => {
@@ -75,6 +99,7 @@ export function withVisibleCursor(pin?: string) {
         .executeTakeFirstOrThrow();
     });
     expect(await run(() => markRestartVisibility(host, owner))).toBe(true);
+    await waitForRestartWriters();
   });
 }
 export function independent<T>(fn: () => Promise<T>) {
@@ -195,3 +220,7 @@ export {
   reserve,
   run,
 };
+
+export function gatewayHost() {
+  return { ...host, transactions: kernel.app.get(TransactionHost) };
+}
