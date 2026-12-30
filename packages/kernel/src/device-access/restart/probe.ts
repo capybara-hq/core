@@ -113,6 +113,28 @@ export async function issueRestartProbe(
       (prior.connection_id === link.connectionId && now < prior.deadline.getTime()))
   )
     return;
+  // The review picks the newest observation by issue time. Under the
+  // parent lock, refuse ties and clock rollback even after a lease closed.
+  if (phase === "observe") {
+    const at = new Date(now);
+    const newer = await db
+      .selectFrom("device_restart_challenges")
+      .select("attempt")
+      .where("org_id", "=", link.orgId)
+      .where("snapshot_id", "=", snapshotId)
+      .where("phase", "in", ["observe", "confirm"])
+      .where((eb) => eb.or([eb("issued_at", ">=", at), eb("closed_at", ">", at)]))
+      .executeTakeFirst();
+    if (newer) return;
+    const invalidation = await db
+      .selectFrom("device_restart_reviews")
+      .select("review_id")
+      .where("org_id", "=", link.orgId)
+      .where("snapshot_id", "=", snapshotId)
+      .where("invalidated_at", ">=", at)
+      .executeTakeFirst();
+    if (invalidation) return;
+  }
   const row = {
     org_id: link.orgId,
     device_id: link.deviceId,
