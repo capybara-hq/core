@@ -106,8 +106,16 @@ export function PendingBubbles({
   const t = useTranslations();
   const removedFocus = useRef(false);
   const focused = useRef<HTMLElement | null>(null);
+  // Pointer focus precedes click, which a drag may cancel entirely. A press also
+  // ends any earlier keyboard recovery, even when it lands on the waiting message.
+  const pressed = useRef<HTMLDivElement | null>(null);
+  const endPress = () => {
+    pressed.current = null;
+  };
   const rememberAction = (event: FocusEvent<HTMLButtonElement>) => {
-    focused.current = event.currentTarget;
+    const button = event.currentTarget;
+    focused.current = pressed.current?.contains(button) ? null : button;
+    endPress();
   };
 
   // The keyed bubble survives a retry while its actions disappear. Keep keyboard focus
@@ -131,6 +139,7 @@ export function PendingBubbles({
   const watchRemoval = useCallback((bubble: HTMLDivElement | null) => {
     if (!bubble) return;
     return () => {
+      if (pressed.current === bubble) pressed.current = null;
       if (!bubble.contains(focused.current)) return;
       removedFocus.current = focused.current === document.activeElement;
       focused.current = null;
@@ -153,6 +162,13 @@ export function PendingBubbles({
           data-pending={p.clientMessageId}
           ref={watchRemoval}
           tabIndex={-1}
+          onPointerDownCapture={(event) => {
+            focused.current = null;
+            pressed.current = event.currentTarget;
+          }}
+          onPointerUp={endPress}
+          onPointerCancel={endPress}
+          onPointerLeave={endPress}
         >
           <UserBubble
             {...(p.segments !== undefined ? { segments: p.segments } : { text: p.text })}

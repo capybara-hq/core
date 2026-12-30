@@ -1322,6 +1322,35 @@ describe("the conversation page (ConversationPage)", () => {
       expect(document.activeElement).toBe(other);
     });
 
+    it.each(["held", "dragged away"])(
+      "does not open the composer on a late receipt when the pointer is %s",
+      async (gesture) => {
+        const { user, event, retry } = await unconfirmed();
+        if (gesture === "held") input().focus();
+        await user.pointer({ target: retry, keys: "[MouseLeft>]" });
+        if (gesture === "dragged away") {
+          await user.pointer({ target: document.body, keys: "[/MouseLeft]" });
+        }
+        expect(document.activeElement).toBe(retry);
+        act(() => FakeEventSource.instances[0]?.emit("event", event));
+        await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+        expect(document.activeElement).not.toBe(input());
+        expect(draftText()).toBe("draft");
+      },
+    );
+
+    it("does not resume keyboard recovery after clicking the waiting message", async () => {
+      const { user, reject } = await unconfirmed();
+      await user.keyboard("{Enter}");
+      typeComposer(" continued");
+      await user.click(screen.getByText("original"));
+      const previous = document.activeElement;
+      reject();
+      await screen.findByRole("button", { name: "Dismiss failed message" });
+      expect(document.activeElement).toBe(previous);
+      expect(draftText()).toBe("draft continued");
+    });
+
     it("does not open the composer for a pointer activation", async () => {
       const { user, retry, event, reply } = await unconfirmed();
       await user.click(retry);
