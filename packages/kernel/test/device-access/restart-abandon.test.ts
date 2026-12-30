@@ -105,8 +105,26 @@ it("fences the original prepare challenge, rolls back at expiry and never abando
     dispatchRestartNotice(ctx, [{ restart }], { orgId: owner.orgId, snapshotId });
   expect.soft(await send(id)).toBe(true);
   expect.soft(wire.splice(0)).toEqual([cancellation]);
-  expect(await send(next.scope.snapshotId)).toBe(true);
-  expect.soft(wire.splice(0)).toEqual([cancellation, prepare]);
+  const retryNotice = {
+    orgId: owner.orgId,
+    snapshotId: next.scope.snapshotId,
+    recheck: {
+      phase: "prepare",
+      generation: 0,
+      issuedAt: await run(() => probe.restartClock(host.db.db)),
+      connectionId: restart.link.connectionId,
+    },
+  };
+  expect(await dispatchRestartNotice(ctx, [{ restart }], retryNotice)).toBe(true);
+  expect(wire.splice(0)).toEqual([cancellation, prepare]);
+  const other = connect();
+  expect(
+    await dispatchRestartNotice(ctx, [{ restart: other.restart }], {
+      orgId: owner.orgId,
+      snapshotId: next.scope.snapshotId,
+    }),
+  ).toBe(true);
+  expect.soft(wire.splice(0)).toEqual([other.cancellation, prepare]);
   const reconnected = connect();
   expect(await resumeRestart(ctx, reconnected.restart)).toBe(true);
   expect.soft(wire.splice(0)).toEqual([reconnected.cancellation, prepare]);

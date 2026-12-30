@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import { LOCAL_SERVICE } from "../../device-access/host-decisions.js";
 import type { RestartPrepareNotice } from "../../device-access/restart/intent.js";
 import type { RestartDeliveryNotice } from "../../device-access/restart/proof.js";
+import { type Recheck, recheckNotice } from "../../device-access/restart/recheck-fence.js";
 import type { RestartConfirmNotice } from "../../device-access/restart/review.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { currentStore } from "../../infra/database/transaction-host.js";
@@ -96,6 +97,28 @@ export async function dispatchRestartNotice(
   sockets: Iterable<Socket>,
   payload: unknown,
 ) {
+  if (payload && typeof payload === "object" && "recheck" in payload) {
+    const parsed = recheckNotice.safeParse(payload);
+    if (!parsed.success || !admitted(parsed.data.orgId)) return false;
+    const { orgId, snapshotId, recheck } = parsed.data;
+    const matching = [...sockets]
+      .map((s) => s.restart)
+      .filter(
+        (c) => c?.link.orgId === orgId && c.link.connectionId === recheck.connectionId && c.live(),
+      );
+    const [channel] = matching;
+    if (matching.length !== 1 || !channel) return false;
+    if (recheck.phase === "observe") return channel.send(host, snapshotId, recheck.phase, recheck);
+    return dispatchSaved(host, [{ restart: channel }], { orgId, snapshotId }, recheck);
+  }
+  return dispatchSaved(host, sockets, payload);
+}
+async function dispatchSaved(
+  host: RestartGatewayHost,
+  sockets: Iterable<Socket>,
+  payload: unknown,
+  retry?: Recheck,
+) {
   if (!notice(payload) || !admitted(payload.orgId)) return false;
   const { snapshotId } = payload;
   const channels: RestartChannel[] = [];
@@ -129,7 +152,7 @@ export async function dispatchRestartNotice(
       .$if(!deliver, (q) => q.where("expires_at", ">", sql<Date>`clock_timestamp()`))
       .executeTakeFirst(),
   );
-  if (!row) return false;
+  if (!row || (retry && row.phase !== "preparing")) return false;
   const matches = channels.filter(
     ({ link, live }) =>
       link.deviceId === row.device_id &&
@@ -146,7 +169,7 @@ export async function dispatchRestartNotice(
   if (deliver) return channel.deliver(host, snapshotId, decisionId);
   return confirm
     ? channel.confirm(host, snapshotId, attempt)
-    : channel.send(host, snapshotId, "prepare");
+    : channel.send(host, snapshotId, "prepare", retry);
 }
 
 // Recover missed wakeups on negotiated ready. The lookup only selects a
