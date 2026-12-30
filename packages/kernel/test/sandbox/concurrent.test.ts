@@ -625,20 +625,44 @@ describe("concurrent commands (fake sandbox)", () => {
 
   it("maxRunningMinutes: the sweep's intent lets the suspension in when running commands end", async () => {
     withCap(3);
-    const s = service();
+    const leases = sandboxLeasesFor({ redis, log, pollMs: 20 });
+    const s = service(undefined, { leases });
     await run(s, "true");
     await sql`UPDATE capybara.device_instances SET running_since = now() - interval '3 hours'`.execute(
       raw,
     );
     const id = (await ops("create"))[0]?.[1] as string;
-    const busy = run(s, "sleep 0.1");
-    await until(
-      "the running command",
-      async () => (await fakeSandboxRunningTags(root, id)).length > 0,
+    const release = join(fakeWorkspaceDir(root, id), ".release-sweep");
+    // Release the command only after the real sweep has registered a blocked exclusive intent.
+    const tryExclusive = leases.tryExclusive.bind(leases);
+    let sawIntent = false;
+    leases.tryExclusive = async (device, options) => {
+      const lease = await tryExclusive(device, options);
+      if (!lease && device === envId && options?.intent && !sawIntent) {
+        sawIntent = (await redis.get(`capk:sandbox-intent:${envId}`)) === options.token;
+        if (sawIntent) await writeFile(release, "");
+      }
+      return lease;
+    };
+    const busy = run(
+      s,
+      "i=0; until [ -f .release-sweep ]; do i=$((i+1)); [ $i -gt 2000 ] && exit 9; sleep 0.01; done",
     );
-    expect(await s.suspendIdle(new Date())).toBe(1);
-    await busy;
-    expect(await ops("suspend")).toHaveLength(1);
+    // Attach a handler immediately in case the provider rejects before its tag is observed.
+    const settled = Promise.allSettled([busy]);
+    try {
+      await until(
+        "the running command",
+        async () => (await fakeSandboxRunningTags(root, id)).length > 0,
+      );
+      expect(await s.suspendIdle(new Date())).toBe(1);
+      expect(sawIntent).toBe(true);
+      expect((await busy).r.exitCode).toBe(0);
+      expect(await ops("suspend")).toHaveLength(1);
+    } finally {
+      await writeFile(release, "").catch(() => {});
+      await settled;
+    }
   });
 });
 
