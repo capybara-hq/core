@@ -48,6 +48,7 @@ export async function acceptRestartProbe(
   host: RestartProofHost,
   link: RestartLink,
   wire: Uint8Array,
+  live: () => boolean,
 ): Promise<boolean> {
   let reply: LocalRestartMachineFrame;
   try {
@@ -64,7 +65,7 @@ export async function acceptRestartProbe(
     reply.connectionId !== link.connectionId
   )
     return false;
-  if (reply.phase === "confirm") return decide(host, link, reply);
+  if (reply.phase === "confirm") return decide(host, link, reply, live);
   const snapshotId = reply.scope.snapshotId;
   const probe = await readRestartProbe(host, link, snapshotId, reply.attempt);
   if (!probe) return false;
@@ -108,7 +109,11 @@ export async function acceptRestartProbe(
       .returning("snapshot_id")
       .executeTakeFirstOrThrow();
   }
-  if (!(await link.current()) || !isLocalRestartChallengeCurrent(probe, await restartClock(db)))
+  if (
+    !(await link.current()) ||
+    !isLocalRestartChallengeCurrent(probe, await restartClock(db)) ||
+    !live()
+  )
     throw Error("Restart probe lost before acceptance");
   return true;
 }
@@ -117,7 +122,12 @@ export const RESTART_DELIVERY_JOB = "device-restart-deliver";
 export type RestartDeliveryNotice = { orgId: string; snapshotId: string; decisionId: string };
 type Confirmation = Extract<LocalRestartMachineFrame, { type: "restart.proof"; phase: "confirm" }>;
 
-async function decide(host: RestartProofHost, link: RestartLink, reply: Confirmation) {
+async function decide(
+  host: RestartProofHost,
+  link: RestartLink,
+  reply: Confirmation,
+  live: () => boolean,
+) {
   const { orgId, accountId, deviceId } = link;
   const { snapshotId } = reply.scope;
   const current = await readRestartConfirmation(host, link, snapshotId, reply.attempt);
@@ -206,9 +216,9 @@ async function decide(host: RestartProofHost, link: RestartLink, reply: Confirma
     jobId: `device-restart-deliver-${decisionId}`,
     data: { orgId, snapshotId, decisionId },
   });
-  const live = await link.current();
+  const lease = await link.current();
   const final = await restartClock(db);
-  if (!live || final < now || final >= until || performance.now() >= sendBy)
+  if (!lease || !live() || final < now || final >= until || performance.now() >= sendBy)
     throw Error("Restart confirmation expired before commit");
   return true;
 }

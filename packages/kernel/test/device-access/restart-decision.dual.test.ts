@@ -5,12 +5,17 @@ import {
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
+import * as clock from "../../src/device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
 import {
   cancelRestartReview,
   confirmRestartReview,
   openRestartReview,
 } from "../../src/device-access/restart/review.js";
+import {
+  dispatchRestartNotice,
+  resumeRestart,
+} from "../../src/dial-in/gateway/restart-dispatch.js";
 import { restartChannel } from "../../src/dial-in/gateway/restart-gateway.js";
 import * as auditLog from "../../src/identity/audit.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
@@ -143,8 +148,8 @@ it("commits one audited owner decision and one durable delivery across replicas 
         { ...evidence, proof: "0".repeat(128) },
         link.maxFrameBytes,
       );
-      expect(await acceptRestartProbe(one, binding.link, bad)).toBe(false);
-      expect(await acceptRestartProbe(one, binding.link, wire)).toBe(false);
+      expect(await acceptRestartProbe(one, binding.link, bad, binding.live)).toBe(false);
+      expect(await acceptRestartProbe(one, binding.link, wire, binding.live)).toBe(false);
       const review = await host.db.db
         .selectFrom("device_restart_reviews")
         .select("invalidated_at")
@@ -159,7 +164,7 @@ it("commits one audited owner decision and one durable delivery across replicas 
         .set({ revoked_at: new Date() })
         .where("id", "=", user.sessionId)
         .execute();
-      expect(await acceptRestartProbe(one, binding.link, wire)).toBe(false);
+      expect(await acceptRestartProbe(one, binding.link, wire, binding.live)).toBe(false);
     });
     const audit = vi.spyOn(auditLog, "audit").mockRejectedValueOnce(Error("audit failure"));
     try {
@@ -178,6 +183,23 @@ it("commits one audited owner decision and one durable delivery across replicas 
     });
     await expect(channel.receive(one, wire)).rejects.toThrow();
     live = true;
+    expect(await state()).toEqual(before);
+    const realClock = clock.restartClock;
+    add.mockImplementationOnce(async () => {
+      vi.spyOn(clock, "restartClock").mockImplementationOnce(async (db) => {
+        const value = await realClock(db);
+        live = false;
+        return value;
+      });
+      return true;
+    });
+    try {
+      await expect(channel.receive(one, wire)).rejects.toThrow();
+      expect(live).toBe(false);
+    } finally {
+      vi.mocked(clock.restartClock).mockRestore();
+      live = true;
+    }
     expect(await state()).toEqual(before);
     expect(
       (await Promise.all([channel.receive(one, wire), channel.receive(two, wire)])).sort(),
@@ -206,6 +228,42 @@ it("commits one audited owner decision and one durable delivery across replicas 
       false,
     );
     expect(await channel.receive(one, wire)).toBe(false);
+    expect(await state()).toEqual(after);
+    if (!decisionId) throw Error("Missing decision");
+    const notice = { orgId: owner.orgId, snapshotId: id, decisionId };
+    const send = (data: unknown) => dispatchRestartNotice(one, [{ restart: channel }], data);
+    expect(await send({ ...notice, decisionId: randomUUID() })).toBe(false);
+    expect(await send({ ...notice, attempt })).toBe(false);
+    expect(await send({ ...notice, treeIds: [] })).toBe(false);
+    expect(await send(notice)).toBe(true);
+    const firstDelivery = sent[1];
+    expect(firstDelivery).toMatchObject({
+      phase: "deliver",
+      decisionId,
+      scope,
+      observedBootId,
+      bootId,
+      work: first.work,
+    });
+    expect(await send(notice)).toBe(false);
+    live = false;
+    const reconnect = restartChannel({
+      ...binding,
+      live: () => true,
+      link: { ...binding.link, current: () => true, connectionId: randomUUID() },
+    });
+    expect(await resumeRestart(two, reconnect)).toBe(true);
+    expect(sent[2]).toMatchObject({
+      phase: "deliver",
+      decisionId,
+      scope,
+      observedBootId,
+      bootId,
+      work: first.work,
+      connectionId: reconnect.link.connectionId,
+    });
+    expect(sent[2]?.nonce).not.toBe(firstDelivery?.nonce);
+    expect(sent).toHaveLength(3);
     expect(await state()).toEqual(after);
   } finally {
     await peer.close();

@@ -157,10 +157,14 @@ it("publishes only the pointer and leaves a failed publish retryable", async () 
     const confirmation = { ...pointer, attempt: randomUUID() };
     const withExtra = { ...confirmation, extra: "untrusted" };
     await services.announceRestartConfirmation(withExtra);
+    const delivery = { ...pointer, decisionId: randomUUID() };
+    const deliveryJob = { ...delivery, extra: "untrusted" };
+    await services.announceRestartDelivery(deliveryJob);
     expect(publish.mock.calls).toEqual([
       ["device.restart-wakeup", pointer],
       ["device.restart-wakeup", pointer],
       ["device.restart-wakeup", confirmation],
+      ["device.restart-wakeup", delivery],
     ]);
   } finally {
     publish.mockRestore();

@@ -35,7 +35,11 @@ export async function restartClock(db: KernelSchemaDb) {
   return at.getTime();
 }
 
-async function locked(host: RestartProjectionHost, link: RestartLink, snapshotId: string) {
+export async function lockRestartChallenge(
+  host: RestartProjectionHost,
+  link: RestartLink,
+  snapshotId: string,
+) {
   if (link.negotiated !== true || !(await link.current())) return;
   const snapshot = await readRestartSnapshot(host, link, snapshotId, link.maxBytes);
   if (!snapshot || snapshot.machineId !== link.machineId || snapshot.currentBootId !== link.bootId)
@@ -102,7 +106,7 @@ export async function issueRestartProbe(
   snapshotId: string,
   phase: Probe["phase"],
 ) {
-  const state = await locked(host, link, snapshotId);
+  const state = await lockRestartChallenge(host, link, snapshotId);
   if (!state) return;
   const { snapshot, db, prior, now } = state;
   if (
@@ -184,7 +188,7 @@ export async function readRestartProbe(
   snapshotId: string,
   attempt: string,
 ) {
-  const state = await locked(host, link, snapshotId);
+  const state = await lockRestartChallenge(host, link, snapshotId);
   if (!state?.prior) return;
   const { snapshot, prior, now } = state;
   if (
@@ -208,7 +212,7 @@ export async function readRestartConfirmation(
   snapshotId: string,
   attempt: string,
 ) {
-  const state = await locked(host, link, snapshotId);
+  const state = await lockRestartChallenge(host, link, snapshotId);
   if (!state?.prior) return;
   const { snapshot, db, prior } = state;
   if (

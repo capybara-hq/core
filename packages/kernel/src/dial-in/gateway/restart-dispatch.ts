@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import { LOCAL_SERVICE } from "../../device-access/host-decisions.js";
 import type { RestartPrepareNotice } from "../../device-access/restart/intent.js";
+import type { RestartDeliveryNotice } from "../../device-access/restart/proof.js";
 import type { RestartConfirmNotice } from "../../device-access/restart/review.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { currentStore } from "../../infra/database/transaction-host.js";
@@ -12,23 +13,37 @@ interface Socket {
   readonly restart?: RestartChannel | undefined;
 }
 
-function notice(value: unknown): value is RestartPrepareNotice | RestartConfirmNotice {
+function notice(
+  value: unknown,
+): value is RestartPrepareNotice | RestartConfirmNotice | RestartDeliveryNotice {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const { orgId, snapshotId } = value as Partial<RestartPrepareNotice>;
-  return (
-    ("attempt" in value
-      ? Object.keys(value).length === 3 &&
-        Object.hasOwn(value, "attempt") &&
-        typeof value.attempt === "string" &&
-        isUuidV4(value.attempt)
-      : Object.keys(value).length === 2) &&
-    Object.hasOwn(value, "orgId") &&
-    Object.hasOwn(value, "snapshotId") &&
-    typeof orgId === "string" &&
-    orgId.length > 0 &&
-    typeof snapshotId === "string" &&
-    isUuidV4(snapshotId)
-  );
+  if (
+    !Object.hasOwn(value, "orgId") ||
+    !Object.hasOwn(value, "snapshotId") ||
+    typeof orgId !== "string" ||
+    !orgId ||
+    typeof snapshotId !== "string" ||
+    !isUuidV4(snapshotId)
+  )
+    return false;
+  const size = Object.keys(value).length;
+  if ("attempt" in value)
+    return (
+      !("decisionId" in value) &&
+      size === 3 &&
+      Object.hasOwn(value, "attempt") &&
+      typeof value.attempt === "string" &&
+      isUuidV4(value.attempt)
+    );
+  if ("decisionId" in value)
+    return (
+      size === 3 &&
+      Object.hasOwn(value, "decisionId") &&
+      typeof value.decisionId === "string" &&
+      isUuidV4(value.decisionId)
+    );
+  return size === 2;
 }
 
 function admitted(orgId: string) {
@@ -53,6 +68,9 @@ export async function dispatchRestartNotice(
   if (!first) return false;
   const { orgId } = first.link;
   const confirm = "attempt" in payload;
+  const deliver = "decisionId" in payload;
+  let phase: "preparing" | "observed" | "delivering" = confirm ? "observed" : "preparing";
+  if (deliver) phase = "delivering";
   const row = await withOrgScope(orgId, () =>
     host.db.db
       .selectFrom("device_restart_attempts")
@@ -60,8 +78,8 @@ export async function dispatchRestartNotice(
       .where("org_id", "=", orgId)
       .where("service", "=", LOCAL_SERVICE)
       .where("snapshot_id", "=", snapshotId)
-      .where("phase", "=", confirm ? "observed" : "preparing")
-      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .where("phase", "=", phase)
+      .$if(!deliver, (q) => q.where("expires_at", ">", sql<Date>`clock_timestamp()`))
       .executeTakeFirst(),
   );
   if (!row) return false;
@@ -70,11 +88,12 @@ export async function dispatchRestartNotice(
       link.deviceId === row.device_id &&
       link.accountId === row.account_id &&
       link.machineId === row.machine_id &&
-      link.bootId === (confirm ? row.observed_boot_id : row.boot_id) &&
+      link.bootId === (confirm || deliver ? row.observed_boot_id : row.boot_id) &&
       live(),
   );
   const [channel] = matches;
   if (matches.length !== 1 || !channel) return false;
+  if (deliver) return channel.deliver(host, snapshotId, payload.decisionId);
   return confirm
     ? channel.confirm(host, snapshotId, payload.attempt)
     : channel.send(host, snapshotId, "prepare");
@@ -88,14 +107,19 @@ export async function resumeRestart(host: RestartGatewayHost, channel: RestartCh
   const row = await withOrgScope(orgId, () =>
     host.db.db
       .selectFrom("device_restart_attempts")
-      .select(["snapshot_id", "phase", "boot_id", "observed_boot_id"])
+      .select(["snapshot_id", "decision_id", "phase", "boot_id", "observed_boot_id"])
       .where("org_id", "=", orgId)
       .where("account_id", "=", accountId)
       .where("device_id", "=", deviceId)
       .where("machine_id", "=", machineId)
       .where("service", "=", LOCAL_SERVICE)
-      .where("phase", "in", ["preparing", "prepared", "observed"])
-      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .where("phase", "in", ["preparing", "prepared", "observed", "delivering"])
+      .where((eb) =>
+        eb.or([
+          eb("phase", "=", "delivering"),
+          eb("expires_at", ">", sql<Date>`clock_timestamp()`),
+        ]),
+      )
       .executeTakeFirst(),
   );
   if (!row || !channel.live()) return false;
@@ -103,5 +127,7 @@ export async function resumeRestart(host: RestartGatewayHost, channel: RestartCh
     return row.boot_id === bootId && channel.send(host, row.snapshot_id, "prepare");
   if (row.boot_id === bootId || (row.observed_boot_id !== null && row.observed_boot_id !== bootId))
     return false;
+  if (row.phase === "delivering")
+    return !!row.decision_id && channel.deliver(host, row.snapshot_id, row.decision_id);
   return channel.send(host, row.snapshot_id, "observe");
 }

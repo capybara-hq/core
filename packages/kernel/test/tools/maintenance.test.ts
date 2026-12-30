@@ -299,6 +299,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       { refresh: async (d) => void calls.push(["loopback-refresh", d]) },
       {
         deliverOwedStops: async (d) => void calls.push(["host-services-stop", d]),
+        announceRestartDelivery: async (d) => void calls.push(["device-restart-deliver", d]),
         announceRestartConfirmation: async (d) => void calls.push(["device-restart-confirm", d]),
         announceRestartPreparation: async (d) => void calls.push(["device-restart-prepare", d]),
         announceProviderOff: async (d) => void calls.push(["device-provider-off", d]),
@@ -395,6 +396,8 @@ describe("MaintenanceProcessor (the one consumer)", () => {
     await processor.process(job("device-provider-off", providerOff));
     const restart = { orgId: "o", snapshotId: "snapshot" };
     const confirm = { ...restart, attempt: "attempt" };
+    const delivery = { ...restart, decisionId: "decision" };
+    await processor.process(job("device-restart-deliver", delivery));
     await processor.process(job("device-restart-confirm", confirm));
     await processor.process(job("device-restart-prepare", restart));
     await processor.process(job("git-fetch-audit", { runId: run }));
@@ -460,6 +463,7 @@ describe("MaintenanceProcessor (the one consumer)", () => {
       ["loopback-refresh", loopback],
       ["host-services-stop", hostStop],
       ["device-provider-off", providerOff],
+      ["device-restart-deliver", delivery],
       ["device-restart-confirm", confirm],
       ["device-restart-prepare", restart],
       // in the run's org scope, read from the run
