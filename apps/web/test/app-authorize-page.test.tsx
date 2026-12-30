@@ -103,6 +103,8 @@ describe("/apps/authorize", () => {
       const value = await screen.findByText(email);
       const details = value.closest("dl");
       expect(details?.dataset.wrap).toBe("true");
+      const version = screen.getByText(msgs[locale].appAuth.appVersion);
+      expect(version.style.width).toBe(locale === "zh" ? "10ch" : "11ch");
       expect(value.textContent).toBe(email);
       expect(value.title).toBe(email);
       expect(value.querySelector("wbr")?.nextSibling?.textContent).toBe(

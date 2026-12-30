@@ -2,7 +2,7 @@
 
 import { AuthPage, Button, KeyValue, Stack, versionLabel } from "@capybara-hq/design";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FormError } from "../../../../components/form-error";
 import { ReauthenticateDialog } from "../../../../components/ReauthenticateDialog";
@@ -43,6 +43,10 @@ function consentSearch(request: AuthorizeAppBody): string {
     name: request.name,
     app_version: request.appVersion,
   }).toString();
+}
+
+function useConsentKeyWidth(): "10ch" | "11ch" {
+  return useLocale() === "zh" ? "10ch" : "11ch";
 }
 
 function accountLabel({ email, displayName }: Me["account"]) {
@@ -124,6 +128,7 @@ export default function AppAuthorizeView({ query }: { query: Query }) {
       : undefined;
   const request = original ?? resume?.request ?? null;
   const t = useTranslations("appAuth");
+  const keyWidth = useConsentKeyWidth();
   const preferences = usePreferences();
   if (request === null) {
     if (attempt !== undefined && me.isPending) {
@@ -131,7 +136,7 @@ export default function AppAuthorizeView({ query }: { query: Query }) {
         <AuthPage
           title={t("invalidTitle")}
           preferences={preferences}
-          loading={{ fields: [{ control: "key-value", rows: 3, keyWidth: "10ch" }], buttons: 2 }}
+          loading={{ fields: [{ control: "key-value", rows: 3, keyWidth }], buttons: 2 }}
         />
       );
     }
@@ -158,6 +163,7 @@ function Consent({
   me: UseQueryResult<Me | null>;
 }) {
   const t = useTranslations("appAuth");
+  const keyWidth = useConsentKeyWidth();
   const tc = useTranslations("common");
   const tr = useTranslations("reauthentication");
   const router = useRouter();
@@ -233,7 +239,7 @@ function Consent({
       <AuthPage
         title={t("invalidTitle")}
         preferences={preferences}
-        loading={{ fields: [{ control: "key-value", rows: 3, keyWidth: "10ch" }], buttons: 2 }}
+        loading={{ fields: [{ control: "key-value", rows: 3, keyWidth }], buttons: 2 }}
       />
     );
   }
@@ -260,7 +266,7 @@ function Consent({
       <Stack gap={16}>
         <KeyValue
           wrap
-          keyWidth="10ch"
+          keyWidth={keyWidth}
           rows={[
             { k: t("account"), v: accountLabel(account) },
             { k: t(`clients.${request.client}.machine`), v: request.name },
