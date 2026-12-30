@@ -412,7 +412,7 @@ function AutomationForm({
           error={networkError}
           onAdd={(k) => {
             setNetworkError(null);
-            addGrant.mutateAsync(k).then(
+            return addGrant.mutateAsync(k).then(
               () => toast.success(t("actions.domainAdded")),
               (e: unknown) => setNetworkError(e),
             );

@@ -12,7 +12,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { type AutomationGrant, connectionOf, type GrantableTool } from "../../lib/automations";
 import {
   allowHostProblem,
@@ -208,7 +208,7 @@ export function NetworkAccessSection({
   readOnly?: boolean;
   pending?: boolean;
   error?: unknown;
-  onAdd(key: string): void;
+  onAdd(key: string): Promise<unknown> | undefined;
   onRemove(key: string): void;
 }) {
   const t = useTranslations("automations.form");
@@ -216,9 +216,25 @@ export function NetworkAccessSection({
   const [problem, setProblem] = useState<string>();
   const keys = granted.filter((k) => networkGrantHost(k) !== null);
   const missing = refused.filter((k) => networkGrantHost(k) !== null && !keys.includes(k));
-  const addDisabled = pending || host.trim() === "";
+  // The observer can publish pending after the next Enter. Staged grants return synchronously.
+  const inFlight = useRef(false);
+  const [adding, setAdding] = useState(false);
+  const busy = pending || adding;
+  const addDisabled = busy || host.trim() === "";
+  const grant = (key: string) => {
+    if (busy || inFlight.current) return;
+    const request = onAdd(key);
+    if (!request) return;
+    inFlight.current = true;
+    setAdding(true);
+    const release = () => {
+      inFlight.current = false;
+      setAdding(false);
+    };
+    void request.then(release, release);
+  };
   const add = () => {
-    if (addDisabled) return;
+    if (addDisabled || inFlight.current) return;
     const h = normalizeHost(host);
     const why = allowHostProblem(h, { wildcard: false });
     if (why !== null) {
@@ -227,7 +243,7 @@ export function NetworkAccessSection({
     }
     setProblem(undefined);
     setHost("");
-    if (!keys.includes(NETWORK_GRANT_PREFIX + h)) onAdd(NETWORK_GRANT_PREFIX + h);
+    if (!keys.includes(NETWORK_GRANT_PREFIX + h)) grant(NETWORK_GRANT_PREFIX + h);
   };
   return (
     <FormSection id="network" title={t("network")} description={t("networkHint")}>
@@ -242,7 +258,7 @@ export function NetworkAccessSection({
               ? {}
               : {
                   actions: (
-                    <Button density="dense" disabled={pending} onClick={() => onRemove(k)}>
+                    <Button density="dense" disabled={busy} onClick={() => onRemove(k)}>
                       {t("remove")}
                     </Button>
                   ),
@@ -287,7 +303,7 @@ export function NetworkAccessSection({
                 ? {}
                 : {
                     actions: (
-                      <Button density="dense" disabled={pending} onClick={() => onAdd(k)}>
+                      <Button density="dense" disabled={busy} onClick={() => grant(k)}>
                         {t("addMissing")}
                       </Button>
                     ),

@@ -1,8 +1,9 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { NetworkAccessSection } from "../src/components/automation-form/GrantsSections";
 import type { Me } from "../src/lib/session";
 import {
   bodyOf,
@@ -18,7 +19,7 @@ import { resetNavigation, router } from "./support/navigation";
 import { grantRoutes } from "./support/owner";
 import { personAvatarSrc } from "./support/person";
 import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
-import { ME } from "./support/render";
+import { ME, renderPage } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { expectTimeZoneHydration } from "./support/time-zone-hydration";
@@ -853,6 +854,34 @@ describe("/automations/[id]", () => {
     expect(bodyOf(calls.find((c) => c.url.endsWith("/grants") && c.method === "POST"))).toEqual({
       grants: [{ toolKey: "Bash" }],
     });
+  });
+
+  it("guards consecutive domain submissions before mutation notifications and unlocks on failure", async () => {
+    let reject: () => void = () => {};
+    const held = new Promise<void>((_, fail) => {
+      reject = () => fail(new Error("Host not allowed"));
+    });
+    const add = vi.fn().mockReturnValueOnce(held);
+    // Keep pending false to model the gap before the mutation observer notifies the page.
+    renderPage(<NetworkAccessSection granted={[]} refused={[]} onAdd={add} onRemove={vi.fn()} />);
+    const domain = screen.getByRole("textbox", { name: E.form.domain });
+    fireEvent.change(domain, { target: { value: "api.example.com" } });
+    const button = screen.getByRole("button", { name: E.form.addDomain });
+    fireEvent.click(button);
+    fireEvent.change(domain, { target: { value: "files.example.com" } });
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(domain).toHaveProperty("value", "files.example.com");
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(button).toHaveProperty("disabled", true);
+    await act(async () => reject());
+    expect(button).toHaveProperty("disabled", false);
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(add).toHaveBeenLastCalledWith("network:files.example.com");
+    expect(domain).toHaveProperty("value", "");
+    // The creation form stages grants synchronously, without a mutation.
+    fireEvent.change(domain, { target: { value: "third.example.com" } });
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(add).toHaveBeenCalledTimes(3);
   });
 
   it("Enter keeps the next domain intact while a grant is pending and ignores blank input", async () => {
