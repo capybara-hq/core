@@ -259,8 +259,19 @@ it("withdraws instructions when the Mac disconnects while the browser stays onli
   act(() => {
     currentPageClient().setQueryData(key, { device: { online: true } });
   });
-  await button("Check restart conditions");
+  const check = await button("Check restart conditions");
   expect(screen.queryByText(/Apple menu/)).toBeNull();
+  expect(sent()).toHaveLength(2);
+  const original = globalThis.fetch;
+  vi.stubGlobal("fetch", (path: RequestInfo | URL, init?: RequestInit) =>
+    String(path) === `${base}/check`
+      ? json(409, { error: { code: "conflict" } })
+      : original(path, init),
+  );
+  fireEvent.click(check);
+  await screen.findByText(/prepare again after it expires/);
+  expect(screen.queryByText(/Apple menu/)).toBeNull();
+  expect(screen.queryByRole("checkbox")).toBeNull();
   expect(sent()).toHaveLength(2);
 });
 
@@ -314,3 +325,58 @@ it.each([
     }
   },
 );
+
+it("bounds an unanswered readiness check without recommending abandonment", async () => {
+  setup("preparationRecorded");
+  const check = await button("Check restart conditions");
+  const original = globalThis.fetch;
+  const signals: AbortSignal[] = [];
+  vi.stubGlobal("fetch", (url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url) !== `${base}/check`) return original(url, init);
+    if (init?.signal) signals.push(init.signal);
+    return new Promise<Response>(() => {});
+  });
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(check);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15010);
+    });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(screen.queryByText(/prepare again after it expires/)).toBeNull();
+    expect(screen.getByText(/Could not verify the device/)).toBeTruthy();
+    expect(screen.queryByText(/Apple menu/)).toBeNull();
+    expect((check as HTMLButtonElement).disabled).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reads back a lost confirmation without replaying it even when the read also stalls", async () => {
+  setup("observationRecorded");
+  fireEvent.click(await button("Review conversations"));
+  fireEvent.click(await screen.findByRole("checkbox"));
+  const confirm = await button("Confirm and recover");
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", (url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url) !== base && String(url) !== `${base}/confirm`) return original(url, init);
+    calls.push(String(url));
+    return new Promise<Response>(() => {});
+  });
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(confirm);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30030);
+    });
+    expect(calls.filter((x) => x === `${base}/confirm`)).toHaveLength(1);
+    expect(calls).toContain(base);
+    expect(currentPageClient().isMutating()).toBe(0);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh status" })).toBeTruthy();
+  } finally {
+    vi.useRealTimers();
+  }
+});

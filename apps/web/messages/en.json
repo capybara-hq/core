@@ -2529,6 +2529,7 @@
       "blocked": "No public access"
     },
     "restartPreparation": {
+      "reconnectHelp": "After reconnection, the old connection cannot authorize a restart. Only if you know this Mac has not restarted, abandon this preparation and start over or prepare again after it expires. Otherwise keep the record and contact support.",
       "missing": "Stop records are missing for the previous service",
       "summary": "The new service cannot start yet. Check {count, plural, one {# conversation} other {# conversations}} on this Mac and save the recovery record.",
       "wait": "This step will not restart your computer. Wait for preparation to finish before taking further action.",

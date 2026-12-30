@@ -213,7 +213,7 @@ function Flow({
     }
   }
   async function refresh() {
-    await client.invalidateQueries({
+    void client.invalidateQueries({
       queryKey: deviceQuery(orgId, deviceId).queryKey,
       exact: true,
     });

@@ -1,4 +1,4 @@
-import { apiFetch } from "../api";
+import { apiFetch, clientError } from "../api";
 import type { Device } from "../devices";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
@@ -50,17 +50,38 @@ type Check = Snapshot & { state: "ready" | "tooLate"; checkedAt: number };
 const endpoint = (org: string, id: string) =>
   `/api/v1/orgs/${encodeURIComponent(org)}/devices/${encodeURIComponent(id)}/local-restart`;
 
+// Bound both the action and its passive reconciliation. A lost response
+// never tells us whether an owner action committed. Do not replay it.
+async function bounded<T>(path: string, parent: AbortSignal, init: RequestInit = {}) {
+  const request = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancel = () => request.abort();
+  if (parent.aborted) throw clientError("network");
+  parent.addEventListener("abort", cancel, { once: true });
+  try {
+    const stopped = new Promise<never>((_, reject) => {
+      request.signal.addEventListener("abort", () => reject(clientError("network")), {
+        once: true,
+      });
+      timer = setTimeout(cancel, 15000);
+    });
+    return await Promise.race([apiFetch<T>(path, { ...init, signal: request.signal }), stopped]);
+  } finally {
+    clearTimeout(timer);
+    parent.removeEventListener("abort", cancel);
+  }
+}
+
 export const restartStatusQuery = (org: string, id: string, accountId: string, binding: string) =>
   defineQuery({
     key: keys.org(org).deviceRestart(id, accountId, binding),
     freshness: "live",
-    fn: ({ signal }) => apiFetch<RestartStatus>(endpoint(org, id), { signal }),
+    fn: ({ signal }) => bounded<RestartStatus>(endpoint(org, id), signal),
   });
 
 export function restartActions(org: string, id: string, signal: AbortSignal) {
   const post = <T>(action: string, body: object) =>
-    apiFetch<T>(`${endpoint(org, id)}/${action}`, {
-      signal,
+    bounded<T>(`${endpoint(org, id)}/${action}`, signal, {
       method: "POST",
       body: JSON.stringify(body),
     });

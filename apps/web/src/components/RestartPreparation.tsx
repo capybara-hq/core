@@ -112,7 +112,7 @@ function Preparation({
   const { snapshotId, expiresAt } = progress;
   const saved = progress.state === "preparationRecorded";
   const [checking, setChecking] = useState(false);
-  const [failure, setFailure] = useState(false);
+  const [failure, setFailure] = useState<false | true | "conflict">(false);
   const [result, setResult] = useState<Check & { atReceipt: number; received: number }>();
   const [open, setOpen] = useState(false);
   const [checked, setChecked] = useState(false);
@@ -168,8 +168,13 @@ function Preparation({
         atReceipt,
         received: Math.max(received, response.checkedAt + (atReceipt - start)),
       });
-    } catch {
-      if (request === generation.current) setFailure(true);
+    } catch (error) {
+      if (request === generation.current)
+        setFailure(
+          error && typeof error === "object" && "status" in error && error.status === 409
+            ? "conflict"
+            : true,
+        );
     } finally {
       if (request === generation.current) setChecking(false);
     }
@@ -228,7 +233,16 @@ function Preparation({
           <Text variant="small" tone="muted">
             {t("deadline", { date: formatDateTime(at, "full", zone), zone })}
           </Text>
-          {failure && <Text tone="warn">{t("failure")}</Text>}
+          {failure && (
+            <>
+              <Text tone="warn">{t("failure")}</Text>
+              {failure === "conflict" && (
+                <Text variant="small" tone="muted">
+                  {t("reconnectHelp")}
+                </Text>
+              )}
+            </>
+          )}
         </Stack>
       </div>
       {!saved && onRetry && !disconnected && !open && !tooLate && (
