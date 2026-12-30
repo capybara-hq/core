@@ -43,6 +43,7 @@ import {
   type HostServicesStopJobData,
 } from "../device-access/host-service-stop.js";
 import { HostServiceAccess } from "../device-access/host-services.js";
+import { RESTART_CANCEL_JOB } from "../device-access/restart/abandon.js";
 import { RESTART_PREPARE_JOB, type RestartPrepareNotice } from "../device-access/restart/intent.js";
 import {
   RESTART_DELIVERY_JOB,
@@ -542,6 +543,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
       case RESTART_CONFIRM_JOB:
         await this.hostServices.announceRestartConfirmation(job.data as RestartConfirmNotice);
         return;
+      // Both notices carry only a snapshot pointer. The authenticated
+      // gateway reads the committed phase, never a requested operation.
+      case RESTART_CANCEL_JOB:
       case RESTART_PREPARE_JOB:
         await this.hostServices.announceRestartPreparation(job.data as RestartPrepareNotice);
         return;

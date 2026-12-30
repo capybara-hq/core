@@ -2,7 +2,7 @@ import {
   type DialInKernelFrame,
   encodeLocalRestartKernelFrame,
   isLocalRestartChallengeCurrent,
-  type LocalRestartChallenge,
+  type LocalRestartKernelFrame,
   offersLocalRestartV1,
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -119,7 +119,7 @@ export function captureRestartOffer(conn: Socket, hello: HelloFrame) {
       negotiated: true,
       current: async () => live() && (await conn.ownsLease()) && live(),
     });
-    const publish = async (probe: LocalRestartChallenge, sendBy: number) => {
+    const publish = async (probe: LocalRestartKernelFrame, sendBy: number) => {
       if (
         probe.connectionId !== connectionId ||
         probe.machineId !== machineId ||
@@ -127,13 +127,16 @@ export function captureRestartOffer(conn: Socket, hello: HelloFrame) {
         probe.scope.deviceId !== deviceId ||
         probe.scope.ownerId !== accountId ||
         probe.scope.epoch !== epoch ||
-        (probe.phase === "prepare" ? probe.bootId : probe.observedBootId) !== bootId
+        (probe.type === "restart.challenge" &&
+          (probe.phase === "prepare" ? probe.bootId : probe.observedBootId) !== bootId)
       )
         return false;
       const text = Buffer.from(encodeLocalRestartKernelFrame(probe, maxBytes)).toString("utf8");
       if (
         !(await link.current()) ||
-        !isLocalRestartChallengeCurrent(probe, Date.now()) ||
+        (probe.type === "restart.challenge"
+          ? !isLocalRestartChallengeCurrent(probe, Date.now())
+          : Date.now() >= probe.scope.expiresAt) ||
         performance.now() >= sendBy ||
         !live()
       )
@@ -141,6 +144,15 @@ export function captureRestartOffer(conn: Socket, hello: HelloFrame) {
       socket.send(text);
       return true;
     };
-    return restartChannel({ link, programRunId, epoch, revision, pin, live, publish });
+    return restartChannel({
+      link,
+      programRunId,
+      epoch,
+      revision,
+      pin,
+      live,
+      publish,
+      publishCancel: publish,
+    });
   };
 }

@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
+import { abandonRestart } from "../../src/device-access/restart/abandon.js";
 import * as clock from "../../src/device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
 import { reoweRestartDeliveries } from "../../src/device-access/restart/retry.js";
@@ -288,10 +289,10 @@ it("settles only the exact work after one authenticated finish across replicas",
           UNION
           SELECT l.pid FROM blocked b JOIN pg_locks l ON b.pid=ANY(pg_blocking_pids(l.pid)) WHERE NOT l.granted
         ) SELECT pid FROM blocked WHERE pid<>pg_backend_pid()`.execute(one.db.db);
-          return rows.length >= 2;
+          return rows.length >= 3;
         },
         8000,
-        "both duplicate and cancellation waiting for decision",
+        "duplicate, review dismissal and abandonment waiting for decision",
       );
       return inserted;
     });
@@ -301,7 +302,15 @@ it("settles only the exact work after one authenticated finish across replicas",
     const cancel = asOwner(() =>
       cancelRestartReview({ ...two, targets: ctx.targets }, user, owner.deviceId, reviewId),
     );
-    expect(await Promise.all([committing, duplicate, cancel])).toEqual([true, false, false]);
+    const abandon = asOwner(() =>
+      abandonRestart({ ...two, maxBytes: link.maxFrameBytes }, user, owner.deviceId, id),
+    );
+    expect(await Promise.all([committing, duplicate, cancel, abandon])).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
     const after = await state();
     const decisionId = after.parent.decision_id;
     expect(decisionId).toBeTruthy();

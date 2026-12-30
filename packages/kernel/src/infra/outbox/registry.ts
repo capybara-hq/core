@@ -653,6 +653,13 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: EXP_2S_5_CLEAN_OPTS,
   },
+  "device-restart-cancel": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Only the exact abandoned preparation can be cancelled. Its sequence remains fenced on the enrolled machine.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: EXP_2S_5_CLEAN_OPTS,
+  },
   "device-restart-prepare": {
     queue: "cap-kernel-maintenance",
     idempotent:

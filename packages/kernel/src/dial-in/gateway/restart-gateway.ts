@@ -1,4 +1,6 @@
+import type { LocalRestartKernelFrame } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
+import { readRestartCancellation } from "../../device-access/restart/cancellation.js";
 import { issueRestartDelivery, readRestartDelivery } from "../../device-access/restart/delivery.js";
 
 import {
@@ -18,6 +20,10 @@ interface RestartSocketBinding {
   readonly programRunId: string;
   readonly pin: string;
   live(): boolean;
+  publishCancel?(
+    frame: Extract<LocalRestartKernelFrame, { type: "restart.cancel" }>,
+    sendBy: number,
+  ): Promise<boolean>;
   publish(
     probe:
       | NonNullable<Awaited<ReturnType<typeof readRestartProbe | typeof readRestartDelivery>>>
@@ -110,6 +116,18 @@ export function restartChannel(binding: RestartSocketBinding) {
   return Object.freeze({
     link: binding.link,
     live: binding.live,
+    cancel: async (host: RestartGatewayHost, snapshotId: string) => {
+      if (!admitted(binding) || !binding.publishCancel) return false;
+      const link = checkedLink(host, binding);
+      return withOrgScope(link.orgId, async () => {
+        const start = performance.now();
+        const result = await host.transactions.run(() =>
+          readRestartCancellation(host, link, snapshotId, binding.pin, binding.epoch),
+        );
+        if (!result || currentStore() || !binding.publishCancel || !binding.live()) return false;
+        return binding.publishCancel(result.frame, start + result.remaining);
+      });
+    },
     send: (host: RestartGatewayHost, snapshotId: string, phase: "prepare" | "observe") =>
       sendRestartProbe(host, binding, snapshotId, phase),
     deliver: async (host: RestartGatewayHost, snapshotId: string, decisionId: string) => {

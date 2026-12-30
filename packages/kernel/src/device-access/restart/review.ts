@@ -23,7 +23,7 @@ type ReviewHost = RestartProjectionHost & {
 };
 type Connection = NonNullable<Awaited<ReturnType<DeviceTargets["cleanup"]>>>;
 
-function actor(p: Principal, deviceId: string) {
+export function restartActor(p: Principal, deviceId: string) {
   const scope = currentScope();
   if (
     currentStore() ||
@@ -40,7 +40,10 @@ function actor(p: Principal, deviceId: string) {
   return { owner, sessionId: p.sessionId, sessionHash };
 }
 
-async function lockSession(host: ReviewHost, who: ReturnType<typeof actor>) {
+export async function lockRestartSession(
+  host: RestartProjectionHost,
+  who: ReturnType<typeof restartActor>,
+) {
   const session = await host.db.db
     .selectFrom("sessions")
     .select("expires_at")
@@ -177,7 +180,7 @@ async function display(host: ReviewHost, owner: DeviceOwner, target: Observed) {
 // Explicit owner action only. Opening another tab does not extend the
 // deadline or create a second review. No scope or evidence comes from UI.
 export async function openRestartReview(host: ReviewHost, p: Principal, deviceId: string) {
-  const who = actor(p, deviceId);
+  const who = restartActor(p, deviceId);
   const { owner, sessionHash } = who;
   return host.transactions.run(async () => {
     const target = await observed(host, owner);
@@ -208,7 +211,7 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
           .executeTakeFirst()
       : undefined;
     const fields = await display(host, owner, target);
-    const expires = await lockSession(host, who);
+    const expires = await lockRestartSession(host, who);
     const now = await restartClock(db);
     if (now >= target.expiresAt || now >= expires) throw staleDecision();
     if (
@@ -300,7 +303,7 @@ export async function cancelRestartReview(
   deviceId: string,
   reviewId: string,
 ) {
-  const who = actor(p, deviceId);
+  const who = restartActor(p, deviceId);
   if (!z.uuidv4().safeParse(reviewId).success || reviewId !== reviewId.toLowerCase()) return false;
   const { orgId, accountId } = who.owner;
   return host.transactions.run(async () => {
@@ -331,7 +334,7 @@ export async function cancelRestartReview(
       !(await review.where("snapshot_id", "=", parent.snapshot_id).forUpdate().executeTakeFirst())
     )
       return false;
-    const expires = await lockSession(host, who);
+    const expires = await lockRestartSession(host, who);
     await invalidateRestartReview(host, orgId, parent.snapshot_id, reviewId);
     if ((await restartClock(db)) >= expires) throw staleDecision();
     return true;
@@ -349,7 +352,7 @@ export async function confirmRestartReview(
   deviceId: string,
   reviewId: string,
 ) {
-  const who = actor(p, deviceId);
+  const who = restartActor(p, deviceId);
   if (!z.uuidv4().safeParse(reviewId).success || reviewId !== reviewId.toLowerCase()) return false;
   const { owner, sessionHash } = who;
   const { orgId, accountId } = owner;
@@ -373,7 +376,7 @@ export async function confirmRestartReview(
       .executeTakeFirst();
     if (!review) return false;
     const proofAt = await observation(host, owner, target);
-    const expires = await lockSession(host, who);
+    const expires = await lockRestartSession(host, who);
     const now = await restartClock(db);
     const deadline = Math.min(now + 15000, target.expiresAt, review.deadline.getTime(), expires);
     if (
