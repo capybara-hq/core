@@ -10,6 +10,10 @@ import {
   realpathSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import {
+  isLocalRestartChallengeCurrent,
+  type LocalRestartChallenge,
+} from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "../boot-id.js";
 import { DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
 import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
@@ -45,6 +49,7 @@ interface Connection {
   cred: Credential;
   platform: NodeJS.Platform;
   now?: () => number;
+  guard?: (at: number) => boolean;
 }
 
 interface Source extends Connection {
@@ -250,11 +255,13 @@ function update(c: Connection, change: (u: Update) => Journal, passive = false):
         const now = c.now ?? Date.now;
         const time = now();
         check(positive(time));
+        if (c.guard) check(c.guard(time));
         const next = change({ existing, enrollment, time });
         const valid = () => {
           if (next.phase === "cancelled") return;
           const at = now();
           check(positive(at) && at >= time && at < next.scope.expiresAt);
+          if (c.guard) check(c.guard(at));
         };
         valid();
         // Also sync on retry. A failed directory fsync can leave the rename visible.
@@ -442,16 +449,26 @@ export function checkpointRestartExit(
 export function verifyRestartExit(
   input: Source & { scope: RestartScope; expected: RestartWork; unoccupied: boolean },
 ) {
+  if (input.unoccupied !== true) return false;
+  return verifyCaptured(
+    input,
+    (candidate) =>
+      JSON.stringify(validateWork(input.expected)) === JSON.stringify(validateWork(candidate)),
+  );
+}
+
+function verifyCaptured(
+  input: Source & { scope: RestartScope },
+  matches: (candidate: RestartCandidate) => boolean,
+) {
   return update(
     input,
     (u) => {
       const existing = captured(u);
-      check(input.unoccupied === true && existing.exitIdentity);
+      check(existing.exitIdentity);
       check(same(existing, { scope: scopeOf(input.scope, input.cred), enrollment: u.enrollment }));
       const { candidate, observedBootId } = existing;
-      check(
-        JSON.stringify(validateWork(input.expected)) === JSON.stringify(validateWork(candidate)),
-      );
+      check(matches(candidate));
       check(existing.staged);
       const identity = inspectRestartExit({
         staged: existing.staged,
@@ -467,6 +484,36 @@ export function verifyRestartExit(
       return existing;
     },
     true,
+  );
+}
+
+type Probe = Extract<LocalRestartChallenge, { phase: "prepare" | "observe" }>;
+
+/** Called synchronously under service serialization. Recheck the live
+ * enrollment, closed admission and absence of occupants inside the state lock
+ * before examining evidence, before persistence and after the directory sync. */
+export function recordRestartProbe(
+  input: Source & { current: () => boolean; idle: () => boolean },
+  probe: Probe,
+) {
+  const guard = (at: number) =>
+    input.current() === true &&
+    input.idle() === true &&
+    isLocalRestartChallengeCurrent(probe, at) &&
+    (probe.phase !== "prepare" || probe.scope.expiresAt - at >= 3600000);
+  const source = { ...input, scope: probe.scope, guard };
+  if (probe.phase === "prepare") {
+    return prepareRestartEvidence({
+      ...source,
+      expected: { ...probe.work, machineId: probe.machineId, bootId: probe.bootId },
+    });
+  }
+  // Observation carries no work. The exact scope identifies the immutable
+  // candidate read under this same lock. Never infer a set from the new boot.
+  if (probe.phase !== "observe" || probe.observedBootId !== input.currentBootId) return false;
+  return verifyCaptured(
+    source,
+    (candidate) => candidate.machineId === probe.machineId && candidate.bootId === probe.bootId,
   );
 }
 
