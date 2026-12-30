@@ -63,6 +63,7 @@ import type {
 } from "./host-services/types.js";
 import { LocalAdmissions } from "./local-admissions.js";
 import { issuePersonHandle, personOf, revokePersonHandle } from "./person-handles.js";
+import type { RestartPrepareNotice } from "./restart/intent.js";
 import { HOST_SCOPE_TEXT } from "./scope-text.js";
 
 export {
@@ -408,6 +409,12 @@ export class HostServiceAccess {
     args: { orgId: string; accountId: string },
   ): Promise<PersonalDeviceView[]> {
     return admissionOps.listPersonalDevices(this.host(), caller, args);
+  }
+
+  /** A wakeup only. The gateway must load the committed work and check its
+   * own lease before issuing a challenge. Propagate publication failures. */
+  async announceRestartPreparation({ orgId, snapshotId }: RestartPrepareNotice): Promise<void> {
+    await this.bus.publish("device.restart-prepare", { orgId, snapshotId });
   }
 
   /**

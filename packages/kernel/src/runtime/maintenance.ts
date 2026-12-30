@@ -43,6 +43,7 @@ import {
   type HostServicesStopJobData,
 } from "../device-access/host-service-stop.js";
 import { HostServiceAccess } from "../device-access/host-services.js";
+import { RESTART_PREPARE_JOB, type RestartPrepareNotice } from "../device-access/restart/intent.js";
 import { GrantRepair } from "../devices/grant-repair.js";
 import { GrantWorker } from "../devices/grant-worker.js";
 import { DialInRelayModule } from "../dial-in/relay.module.js";
@@ -215,7 +216,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
     @Inject(HostServiceAccess)
     private readonly hostServices: Pick<
       HostServiceAccess,
-      "deliverOwedStops" | "announceProviderOff" | "retryHostIntent"
+      "deliverOwedStops" | "announceProviderOff" | "retryHostIntent" | "announceRestartPreparation"
     >,
     @Inject(RetentionWorker) private readonly retention: Pick<RetentionWorker, "run">,
     @Inject(ErasureWorker)
@@ -524,6 +525,9 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
           job.data as HostServicesStopJobData,
           this.emergency,
         );
+        return;
+      case RESTART_PREPARE_JOB:
+        await this.hostServices.announceRestartPreparation(job.data as RestartPrepareNotice);
         return;
       // a device provider switched off: every gateway closes its machines (4004)
       case DEVICE_PROVIDER_OFF_JOB:
