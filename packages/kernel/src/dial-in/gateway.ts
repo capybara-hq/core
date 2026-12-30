@@ -213,6 +213,24 @@ export class DialInGateway implements GatewayHost {
     });
   }
 
+  // Read before recordConnect can establish the first pin. This check only
+  // negotiates transport. Every challenge still revalidates its own authority.
+  async hasRestartPin(identity: MachineIdentity, pin: string): Promise<boolean> {
+    const row = await this.kdb.db
+      .selectFrom("device_machines")
+      .select("id")
+      .where("org_id", "=", identity.orgId)
+      .where("account_id", "=", identity.accountId)
+      .where("device_id", "=", identity.deviceId)
+      .where("id", "=", identity.machineId)
+      .where("revoked_at", "is", null)
+      .where("program_run_id", "is not", null)
+      .where("debt_key_unavailable", "=", false)
+      .where("debt_commitment", "=", pin)
+      .executeTakeFirst();
+    return row !== undefined;
+  }
+
   receiveRestart(channel: RestartChannel, wire: Uint8Array): Promise<boolean> {
     return channel.receive(this.restarts, wire);
   }
