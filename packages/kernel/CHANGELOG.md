@@ -1,5 +1,21 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.243
+
+### Patch Changes
+
+- 0a7e12f: Read saved local restart progress for the device owner without contacting a device or initiating recovery.
+- f947cca: Expose saved local restart progress and session-bound review, confirmation and cancellation to the device owner. Confirmation requests fresh device evidence and does not settle stops by itself.
+- 1d7e1ed: Identify negotiated local restart channels on the current device lease without changing normal delivery or granting recovery.
+- 3941baf: Allow an owner to request fresh preflight evidence for an existing recovery attempt after a missed response or cancelled review.
+- 2f0824f: Let Mac owners prepare recovery when a local agent service is missing stop records. The device page checks readiness before a restart and asks the owner to review the affected conversations afterwards. Abandoning a preparation requires separate confirmation and leaves pending stops in place.
+- 8fbd3a0: Allow the device owner to start a new recovery preparation after the previous one expired on the original Mac boot. Keep all outstanding stops in place and require new evidence.
+- 6233766: Bind an owner's local restart preparation to the current negotiated device connection before saving the request.
+  
+  Only show the preparation candidate count for an owner with matching outstanding local work. Reading the count never contacts the device.
+  
+  Check an owner's saved preparation against the original system boot, current connection and remaining recovery window before recommending a restart.
+
 ## 0.1.0-rc.242
 
 ### Patch Changes
