@@ -6,6 +6,10 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { expect, it } from "vitest";
 import { captureRestartOffer } from "../../src/dial-in/gateway/restart-binding.js";
+import {
+  dispatchRestartNotice,
+  resumeRestart,
+} from "../../src/dial-in/gateway/restart-dispatch.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { currentStore } from "../../src/infra/database/transaction-host.js";
 import { restartSocket } from "../dial-in/restart-binding-fixture.js";
@@ -84,7 +88,24 @@ it("sends only committed work to the captured socket and checks the enrollment a
   stale.conn.ownsLease = async () => Boolean(currentStore());
   expect(await send(stale.bind())).toBe(false);
   expect(sent).toEqual([]);
-  expect(await send()).toBe(true);
+  const payload = { orgId: owner.orgId, snapshotId: id };
+  const notify = (message: unknown) => dispatchRestartNotice(g, [{ restart: binding }], message);
+  for (const bad of [
+    null,
+    [],
+    { ...payload, orgId: "other" },
+    { ...payload, snapshotId: randomUUID() },
+    { ...payload, phase: "observe" },
+    { ...payload, snapshotId: "bad" },
+  ])
+    expect(await notify(bad)).toBe(false);
+  expect(await withOrgScope("other", () => notify(payload))).toBe(false);
+  expect(await run(() => notify(payload))).toBe(false);
+  expect(await dispatchRestartNotice(g, [], payload)).toBe(false);
+  expect(await dispatchRestartNotice(g, [{ restart: stale.bind() }], payload)).toBe(false);
+  expect(sent).toEqual([]);
+  expect((await Promise.all([notify(payload), notify(payload)])).sort()).toEqual([false, true]);
+  expect(await resumeRestart(g, binding)).toBe(false);
   expect(await send()).toBe(false);
   expect(sent).toHaveLength(1);
   const probe = decodeLocalRestartKernelFrame(new TextEncoder().encode(sent[0]), limit);
@@ -130,6 +151,8 @@ it("sends only committed work to the captured socket and checks the enrollment a
   expect(await receive()).toBe(false);
   expect((await run(() => read(id)))?.phase).toBe("prepared");
 
+  expect(await notify(payload)).toBe(false);
+  expect(await resumeRestart(g, binding)).toBe(false);
   const next = socket();
   const newBoot = randomUUID();
   next.hello.program.bootId = newBoot;
@@ -139,7 +162,9 @@ it("sends only committed work to the captured socket and checks the enrollment a
   await changeRun(nextRun);
   const connected = next.bind();
   expect(await binding.send(g, id, "observe")).toBe(false);
-  expect(await connected.send(g, id, "observe")).toBe(true);
+  expect(await dispatchRestartNotice(g, [{ restart: connected }], payload)).toBe(false);
+  expect(await resumeRestart(g, connected)).toBe(true);
+  expect(await connected.send(g, id, "observe")).toBe(false);
   expect(sent).toHaveLength(2);
   const observation = decodeLocalRestartKernelFrame(new TextEncoder().encode(sent[1]), limit);
   if (observation.type !== "restart.challenge" || observation.phase !== "observe")
