@@ -659,6 +659,9 @@ it("checks a durable probe against the private captured work without accepting c
   rmSync(host);
   const prior = text();
   expect(recordRestartProbe(next, observe)).toBe(true);
+  expect(recordRestartProbe({ ...next, currentBootId: nextBoot.toUpperCase() }, observe)).toBe(
+    true,
+  );
   expect(recordRestartProbe({ ...next, current: () => false }, observe)).toBe(false);
   expect(recordRestartProbe({ ...next, idle: () => false }, observe)).toBe(false);
   expect(recordRestartProbe(source, observe)).toBe(false);

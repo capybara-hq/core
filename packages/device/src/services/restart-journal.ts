@@ -510,7 +510,8 @@ export function recordRestartProbe(
   }
   // Observation carries no work. The exact scope identifies the immutable
   // candidate read under this same lock. Never infer a set from the new boot.
-  if (probe.phase !== "observe" || probe.observedBootId !== input.currentBootId) return false;
+  if (probe.phase !== "observe" || probe.observedBootId !== input.currentBootId?.toLowerCase())
+    return false;
   return verifyCaptured(
     source,
     (candidate) => candidate.machineId === probe.machineId && candidate.bootId === probe.bootId,
