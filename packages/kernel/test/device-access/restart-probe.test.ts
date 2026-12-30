@@ -179,6 +179,44 @@ it("closes an expired probe before retrying and keeps its nonce", () =>
     expect(prior.nonce).toBe(nonce);
   }));
 
+it("refuses to backdate a new observation behind an already closed proof", () =>
+  isolated(async () => {
+    const first = await mustReserve();
+    await observe(first);
+    const db = host.db.db;
+    const id = first.scope.snapshotId;
+    const proof = await db
+      .selectFrom("device_restart_challenges")
+      .selectAll()
+      .where("org_id", "=", owner.orgId)
+      .where("snapshot_id", "=", id)
+      .where("phase", "=", "observe")
+      .executeTakeFirstOrThrow();
+    const at = first.scope.expiresAt - 60000;
+    const attempt = randomUUID();
+    await db
+      .insertInto("device_restart_challenges")
+      .values({
+        ...proof,
+        attempt,
+        nonce: randomUUID(),
+        issued_at: new Date(at),
+        deadline: new Date(at + 15000),
+        closed_at: null,
+        verified_outcome: null,
+      })
+      .execute();
+    await db
+      .updateTable("device_restart_challenges")
+      .set({ closed_at: new Date(at + 1), verified_outcome: "proof" })
+      .where("org_id", "=", owner.orgId)
+      .where("attempt", "=", attempt)
+      .execute();
+    if (!proof.observed_boot_id) throw Error("Missing observed boot");
+    const active = { ...link(first), bootId: proof.observed_boot_id };
+    expect(await issueRestartProbe(host, active, id, "observe")).toBeUndefined();
+  }));
+
 it("rolls back a lost lease and serializes simultaneous attempts on one live connection", async () => {
   const first = await run(mustReserve);
   const id = first.scope.snapshotId;
