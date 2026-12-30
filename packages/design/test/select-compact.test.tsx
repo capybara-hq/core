@@ -34,6 +34,31 @@ describe("Select on compact", () => {
     expect(options[0]?.decls.height).toBe("36px");
   });
 
+  it("paints a 32px field inside the full touch target of a searchable Select", async () => {
+    const user = userEvent.setup();
+    renderAtClass(390, <Select aria-label="Model" options={MODELS} searchable />);
+    await user.click(screen.getByRole("combobox"));
+    const input = within(await screen.findByRole("listbox")).getByRole("textbox");
+    const frame = input.parentElement;
+    expect(frame?.className).toBe("cb-select-filter");
+    const rules = parseCss(css("conversation-page.css")).filter((rule) =>
+      rule.at?.includes("(pointer: coarse)"),
+    );
+    const style = (selector: string) => rules.find((rule) => rule.selector === selector)?.decls;
+    expect(style(".cb-select-filter")).toMatchObject({
+      height: "var(--cb-touch-hit)",
+      flex: "none",
+    });
+    expect(style(".cb-select-filter::before")).toMatchObject({
+      height: "var(--cb-space-7)",
+      "pointer-events": "none",
+    });
+    expect(style(".cb-select-filter > .cb-cmenu-filter")).toMatchObject({
+      height: "100%",
+      background: "transparent",
+    });
+  });
+
   it("opens a list with options", async () => {
     const user = userEvent.setup();
     renderAtClass(

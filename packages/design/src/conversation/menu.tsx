@@ -22,6 +22,7 @@ import {
   useMenuPadding,
 } from "./menu/anchored-helpers";
 import { Entry } from "./menu/entries";
+import { followSelectKeyboard } from "./menu/select-landscape";
 import {
   type ConvMenuEntry,
   type ConvMenuProps,
@@ -123,6 +124,16 @@ function AnchoredContent({
 
   useAnchoredOpenFocus({ inline, listbox, filterable, touchOpen, filterRef, listRef });
 
+  // Insets update on rotation, so remember the layout across observer restarts.
+  const wasSplit = useRef(false);
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    const input = filterRef.current;
+    if (listbox && !inline && filterable && trigger && input)
+      return followSelectKeyboard(trigger, input, collisionPadding, sideOffset, wasSplit);
+    wasSplit.current = false;
+  }, [listbox, inline, filterable, triggerRef, collisionPadding, sideOffset]);
+
   const focusFilter = () => {
     const f = filterRef.current;
     if (!f) return;
@@ -183,6 +194,24 @@ function AnchoredContent({
     }
   };
 
+  const filterInput = filterable ? (
+    <input
+      ref={filterRef}
+      className="cb-cmenu-filter"
+      data-part="menu-filter"
+      type="text"
+      value={query}
+      placeholder={filterLabel}
+      aria-label={filterLabel}
+      aria-controls={listId}
+      aria-describedby={countId}
+      autoComplete="off"
+      spellCheck={false}
+      onChange={(e) => setQuery(e.target.value)}
+      onKeyDown={onFilterKey}
+    />
+  ) : null;
+
   return (
     <RM.Content
       ref={ref}
@@ -198,23 +227,7 @@ function AnchoredContent({
       {...(listbox ? { role: "listbox" } : {})}
       {...shared}
     >
-      {filterable ? (
-        <input
-          ref={filterRef}
-          className="cb-cmenu-filter"
-          data-part="menu-filter"
-          type="text"
-          value={query}
-          placeholder={filterLabel}
-          aria-label={filterLabel}
-          aria-controls={listId}
-          aria-describedby={countId}
-          autoComplete="off"
-          spellCheck={false}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={onFilterKey}
-        />
-      ) : null}
+      {listbox && filterInput ? <div className="cb-select-filter">{filterInput}</div> : filterInput}
       {filterable ? (
         // always mounted, so a change of the count is announced
         <div id={countId} className="cb-sr-only" role="status" data-part="menu-count">

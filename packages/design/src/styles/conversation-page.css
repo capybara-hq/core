@@ -572,6 +572,9 @@ span.cb-title-btn {
 .cb-cmenu[data-anchored="true"] .cb-cmenu-item {
   min-width: 0;
 }
+.cb-select-filter {
+  display: contents;
+}
 .cb-cmenu-filter {
   flex: none;
   box-sizing: border-box;
@@ -2796,6 +2799,76 @@ button.cb-property-row {
     .cb-cmenu:not([data-compact-sheet])
     .cb-cmenu-item[role="option"]:not([data-described]) {
     height: 36px;
+  }
+
+  /* The input owns the full touch row. Only its painted frame is shorter. */
+  .cb-select-filter {
+    display: block;
+    position: relative;
+    flex: none;
+    height: var(--cb-touch-hit);
+    margin-bottom: var(--cb-space-1);
+  }
+  .cb-select-filter::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    box-sizing: border-box;
+    height: var(--cb-space-7);
+    max-height: 100%;
+    border: 1px solid var(--cb-line);
+    border-radius: var(--cb-radius-sm);
+    background: var(--cb-bg);
+    pointer-events: none;
+  }
+  .cb-select-filter:has(:focus-visible)::before {
+    border-color: var(--cb-accent);
+  }
+  .cb-select-filter > .cb-cmenu-filter {
+    position: relative;
+    display: block;
+    height: 100%;
+    margin-bottom: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  /* The keyboard leaves too little room above and below a searchable Select. */
+  [data-radix-popper-content-wrapper][data-select-split] {
+    /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline anchor offset. */
+    transform: translate(var(--cb-select-left), var(--cb-select-top)) !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline intrinsic width. */
+    min-width: 0 !important;
+    width: var(--cb-select-width);
+  }
+  [data-select-split] > .cb-cmenu[data-anchored="true"] {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    grid-template-rows: minmax(0, 1fr);
+    align-items: center;
+    gap: var(--cb-space-2);
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    height: var(--cb-select-height);
+    max-height: none;
+    /* Give up the frame before shrinking either touch target. */
+    --cb-select-frame: calc((var(--cb-select-height) - var(--cb-touch-hit)) / 2);
+    padding-block: clamp(0px, var(--cb-select-frame) - 1px, var(--cb-space-1));
+    border-block-width: clamp(0px, var(--cb-select-frame), 1px);
+  }
+  [data-select-split] .cb-cmenu-item {
+    min-height: min(var(--cb-touch-hit), var(--cb-select-height));
+  }
+  [data-select-split] .cb-select-filter {
+    max-height: 100%;
+    min-width: 0;
+    margin-bottom: 0;
+  }
+  [data-select-split] .cb-cmenu-list {
+    min-width: 0;
+    max-height: 100%;
   }
 
   /* Dock the same Radix menu at the viewport edge so focus and dismissal stay menu-native. */

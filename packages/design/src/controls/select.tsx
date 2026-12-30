@@ -6,6 +6,7 @@ import { useHaptics } from "../native";
 import { useOverlayHistory } from "../overlays/use-overlay-history";
 import { useDesignT } from "../provider";
 import { useClassForm } from "../shell/class-forms";
+import { readTouch } from "../shell/touch";
 import { type Density, useDensity } from "./density";
 
 export type SelectOption = {
@@ -199,6 +200,34 @@ function buildSelectMenuEntries(
   );
 }
 
+// The open list has focus in a portal. A reflow can move the field out of the
+// viewport without the browser scrolling the field back into view.
+function followSelectAnchor(trigger: HTMLButtonElement, crossed: boolean, compact: boolean) {
+  let frame = 0;
+  const reveal = () => {
+    frame = 0;
+    const rect = trigger.getBoundingClientRect();
+    if (rect.bottom <= 0 || rect.top >= window.innerHeight) {
+      trigger.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    }
+  };
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(reveal);
+  };
+  if (crossed) {
+    // Entering compact must scroll before the overlay records the position in history.
+    // Leaving compact touch can restore the previous position just after popstate.
+    reveal();
+    if (!compact && readTouch()) window.addEventListener("popstate", schedule, { once: true });
+  }
+  window.addEventListener("resize", schedule);
+  return () => {
+    window.removeEventListener("resize", schedule);
+    window.removeEventListener("popstate", schedule);
+    cancelAnimationFrame(frame);
+  };
+}
+
 /**
  * A form select (spec §6.2): a field-like button (`combobox`) that opens the design system's own
  * list instead of the browser's popup: the anchored menu of §6.16.3 as a `listbox` (below the
@@ -254,6 +283,14 @@ export function Select({
 
   const t = useDesignT();
   const compact = useClassForm() === "compact";
+  const anchored = open && !referenceOpen;
+  const wasAnchored = useRef(false);
+  useLayoutEffect(() => {
+    const crossed = wasAnchored.current && anchored;
+    wasAnchored.current = anchored;
+    const trigger = triggerRef.current;
+    if (anchored && trigger) return followSelectAnchor(trigger, crossed, compact);
+  }, [anchored, compact]);
   useOverlayHistory(compact && open, () => setOpen(false));
   const fallbackLabel = placeholder || chosen?.label || t("select.title");
 
