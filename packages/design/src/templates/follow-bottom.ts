@@ -131,11 +131,6 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
   };
 }
 
-function reserveComposerHeight(composer: Element) {
-  const height = Math.ceil(composer.getBoundingClientRect().height);
-  composer.parentElement?.style.setProperty("--cb-composer-h", `${height}px`);
-}
-
 /**
  * A thread that follows the newest message. The thread's scroll container is anchored at the
  * bottom by CSS (`flex-direction: column-reverse` around one content wrapper, so its scroll origin,
@@ -183,7 +178,7 @@ export function useFollowBottom<T extends HTMLElement>(
       report.current?.(v);
     };
     let fromTop = range() - gap();
-    /** The topmost visible item and its offset from the scroller's top (no scroll anchoring). */
+    /** The item to hold still and its offset from the scroller's top. */
     let anchor: HTMLElement | null = null;
     let anchorAt = 0;
     const offsetOf = (a: HTMLElement) =>
@@ -215,7 +210,7 @@ export function useFollowBottom<T extends HTMLElement>(
       if (following) {
         el.scrollTop = reversed ? 0 : el.scrollHeight;
       } else if (reversed && (!anchoring || anchor?.isConnected)) {
-        // No scroll anchoring: a reversed container keeps the distance from the bottom, so growth
+        // Without effective anchoring a reversed container keeps the bottom gap, so growth
         // below would push what the reader looks at up while history prepended above leaves it
         // still. Keep the topmost visible item where it was; without layout, the distance from
         // the top.
@@ -238,6 +233,20 @@ export function useFollowBottom<T extends HTMLElement>(
     // When a keyboard leaves less space than the reserve, padding grows even the
     // scroller's border box. The column is sized independently of that write.
     const viewportTarget = composer?.parentElement ?? el;
+    const reserveComposerHeight = (editor: Element) => {
+      const height = `${Math.ceil(editor.getBoundingClientRect().height)}px`;
+      const style = editor.parentElement?.style;
+      if (!style || style.getPropertyValue("--cb-composer-h") === height) return;
+      // Even with native anchoring, a padding change can shift the entire thread.
+      // Snapshot its wrapper just for this write. The next onGrow corrects only
+      // residual movement and keeps any more precise row anchor already in use.
+      const thread = el.firstElementChild;
+      if (reversed && !following && anchoring && !anchor && thread instanceof HTMLElement) {
+        anchor = thread;
+        anchorAt = offsetOf(thread);
+      }
+      style.setProperty("--cb-composer-h", height);
+    };
     if (composer && typeof ResizeObserver !== "undefined") reserveComposerHeight(composer);
     el.addEventListener("scroll", remember, { passive: true });
     // Keyboard expansion scrolls to the beginning of a tool result before focusing it.
