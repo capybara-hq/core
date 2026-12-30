@@ -38,7 +38,7 @@ function restoreFocus(list: HTMLElement, saved: Focus) {
   if (el instanceof HTMLInputElement && saved.selection) el.setSelectionRange(...saved.selection);
 }
 
-type Position = { height: number; top: number; focus: Focus | undefined };
+type Position = { scroller: HTMLElement; height: number; top: number; focus: Focus | undefined };
 
 /** Snapshot geometry before React removes unverified rows. Keep their space, never their
  * DOM or labels. Restore focus only if the viewer stayed here and the row came back. */
@@ -49,15 +49,21 @@ export class SidebarList extends Component<Props, object, Position | null> {
   getSnapshotBeforeUpdate(previous: Props) {
     const list = this.list.current;
     if (
-      !list ||
+      !list?.parentElement ||
       !this.props.rechecking ||
       previous.rechecking ||
       this.props.scope !== previous.scope
     )
       return null;
+    // CSS moves scrolling to the workspace middle on short windows. Read the current
+    // layout on each recheck so resizing never requires a second breakpoint in JS.
+    const middle = list.closest<HTMLElement>(".cb-sidebar-work-scroll");
+    const scroller =
+      middle && getComputedStyle(middle).overflowY === "auto" ? middle : list.parentElement;
     return {
+      scroller,
       height: list.getBoundingClientRect().height,
-      top: list.parentElement?.scrollTop ?? 0,
+      top: scroller.scrollTop,
       focus: focusIn(list),
     };
   }
@@ -68,7 +74,7 @@ export class SidebarList extends Component<Props, object, Position | null> {
     if (position) {
       this.position = position;
       list.style.minHeight = `${position.height}px`;
-      if (list.parentElement) list.parentElement.scrollTop = position.top;
+      position.scroller.scrollTop = position.top;
     }
     if (previous.scope !== this.props.scope || !this.props.rechecking) {
       const saved = this.position;

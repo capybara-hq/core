@@ -337,6 +337,48 @@ test.describe("short windows: the nav scrolls, the account stays pinned (#1705)"
     expect((await account.boundingBox())?.y).toBe(foot?.y);
   });
 
+  for (const hasTouch of [false, true]) {
+    test.describe(hasTouch ? "touch" : "mouse", () => {
+      test.use({ hasTouch });
+      test("the full workspace shares one scroller below 480px and keeps row actions reachable", async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 932, height: 320 });
+        await openInteractive(page, "/dev/ui/templates/list");
+        const sidebar = full(page);
+        const middle = sidebar.locator(".cb-sidebar-work-scroll");
+        const nav = sidebar.locator(".cb-sidebar-nav");
+        const list = sidebar.locator(".cb-sidebar-convs");
+        const brand = sidebar.locator('[data-part="brand-row"]');
+        const account = sidebar.locator('[data-part="account"]');
+        const trigger = list.locator('[data-part="row-menu"]').last();
+        for (const height of [320, 479]) {
+          await page.setViewportSize({ width: 932, height });
+          await expect(sidebar).toHaveCSS("height", `${height}px`);
+          await expect(middle).toHaveCSS("overflow-y", "auto");
+          await expect(nav).toHaveCSS("overflow-y", "visible");
+          await expect(list).toHaveCSS("overflow-y", "visible");
+          await nav.locator(".cb-sidebar-item").first().focus();
+          const top = await brand.boundingBox();
+          const bottom = await account.boundingBox();
+          await trigger.focus();
+          await expect(trigger).toBeInViewport({ ratio: 1 });
+          await page.keyboard.press("Enter");
+          await expect(page.getByRole("menu")).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(trigger).toBeFocused();
+          expect(await middle.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+          expect(await brand.boundingBox()).toEqual(top);
+          expect(await account.boundingBox()).toEqual(bottom);
+        }
+        await page.setViewportSize({ width: 932, height: 480 });
+        await expect(middle).toHaveCSS("display", "contents");
+        await expect(nav).toHaveCSS("overflow-y", "auto");
+        await expect(list).toHaveCSS("overflow-y", "auto");
+      });
+    });
+  }
+
   test("workspace at 1280x700: the nav keeps its height, the conversations take the rest", async ({
     page,
   }) => {

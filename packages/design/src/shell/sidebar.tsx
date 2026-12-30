@@ -262,7 +262,11 @@ export function SidebarPanel({
       compactDrawer={compactDrawer}
     />
   );
-  const fullBody = compactDrawer ? <div className="cb-sidebar-scroll">{body}</div> : body;
+  let fullBody = body;
+  if (compactDrawer) fullBody = <div className="cb-sidebar-scroll">{body}</div>;
+  else if (!rail && !inDrawer && ctx.kind === "work") {
+    fullBody = <div className="cb-sidebar-work-scroll">{body}</div>;
+  }
   const adminEntry =
     ctx.kind !== "admin" && ctx.adminHref !== undefined ? (
       <AdminEntry href={ctx.adminHref} rail={rail} />

@@ -976,6 +976,52 @@ describe("Sidebar conversations", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it.each([true, false])(
+    "keeps the scrolling region and row menu through a recheck (shared=%s)",
+    async (shared) => {
+      const p = props();
+      const sidebar = (rechecking: boolean) => (
+        <DesignProvider locale="zh">
+          <Sidebar
+            {...p}
+            mode="full"
+            conversations={
+              rechecking
+                ? { ...p.conversations, state: "loading", groups: [], rechecking }
+                : p.conversations
+            }
+          />
+        </DesignProvider>
+      );
+      const { rerender } = render(sidebar(false));
+      const region = convSection();
+      const middle = region.closest<HTMLElement>(".cb-sidebar-work-scroll");
+      if (!middle) throw new Error("Missing workspace scroll region");
+      expect(middle.contains(mainNav())).toBe(true);
+      expect(middle.querySelector('[data-part="org-switcher"]')).toBeTruthy();
+      expect(middle.querySelector('[data-part="brand-row"], [data-part="account"]')).toBeNull();
+      middle.style.overflowY = shared ? "auto" : "visible";
+      // jsdom has no layout. Observe the write that restores the offset after removing rows.
+      const restore = vi.fn();
+      Object.defineProperty(shared ? middle : region, "scrollTop", {
+        get: () => 236,
+        set: restore,
+      });
+      const trigger = () => region.querySelector<HTMLElement>('[data-part="row-menu"]');
+      trigger()?.focus();
+      rerender(sidebar(true));
+      expect(restore).toHaveBeenCalledWith(236);
+      rerender(sidebar(false));
+      expect(document.activeElement).toBe(trigger());
+      await userEvent.keyboard("{Enter}");
+      expect(await screen.findByRole("menu")).toBeTruthy();
+      await userEvent.keyboard("{Escape}");
+      await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
+      await userEvent.click(within(region).getByRole("button", { name: "显示更多" }));
+      expect(p.conversations.groups[0]?.onMore).toHaveBeenCalledOnce();
+    },
+  );
+
   it("group ＋ starts at that location; More loads the group; More groups pages groups", async () => {
     const p = props({});
     p.conversations.moreGroups = true;
