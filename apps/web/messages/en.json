@@ -5772,7 +5772,7 @@
         "devicePrivateHostRevoked": "Revoked a private address on a device",
         "deviceLocalAgentMode": "Set the mode for an agent on a device",
         "deviceLocalAgentAnswer": "Answered a request from an agent on a device",
-        "deviceLocalAgentRestartDecision": "Confirmed local agent recovery after a device restart",
+        "deviceLocalAgentRestartDecision": "Confirmed agent recovery after a device restart",
         "deviceHostServiceDecision": "Reviewed a host service request",
         "deviceEnrollmentDebtSettled": "Verified that work from a previous device login stopped",
         "deviceProjectConfirmed": "Confirmed a device project",
