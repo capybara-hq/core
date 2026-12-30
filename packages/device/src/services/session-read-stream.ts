@@ -39,34 +39,38 @@ export class SessionReadStream {
     try {
       if (!(chunk instanceof Uint8Array)) return this.fail();
       const bytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-      let replies = 0;
-      let stale = 0;
-      let offset = 0;
-      while (offset < bytes.byteLength) {
-        if (replies >= MAX_REPLIES_PER_PUSH) return this.fail();
-        // A replacement connection may have a smaller cap than an old partial frame.
-        if (this.used === 0) this.frameLimit = this.limit();
-        const count = Math.min(this.frame.byteLength - this.used, bytes.byteLength - offset);
-        this.frame.set(bytes.subarray(offset, offset + count), this.used);
-        this.used += count;
-        offset += count;
-        if (this.used < this.frame.byteLength) break;
-        if (this.used === HEADER) {
-          if (!this.beginBody()) return this.fail();
-        } else {
-          const accepted = this.deliver();
-          if (!accepted) return this.fail();
-          if (accepted === "stale") {
-            if (++stale > MAX_STALE_PER_PUSH) return this.fail();
-          } else replies++;
-        }
-      }
-      return true;
+      return this.consume(bytes);
     } catch {
       return this.fail();
     } finally {
       this.busy = false;
     }
+  }
+
+  private consume(bytes: Uint8Array): boolean {
+    let replies = 0;
+    let stale = 0;
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      if (replies >= MAX_REPLIES_PER_PUSH) return this.fail();
+      // A replacement connection may have a smaller cap than an old partial frame.
+      if (this.used === 0) this.frameLimit = this.limit();
+      const count = Math.min(this.frame.byteLength - this.used, bytes.byteLength - offset);
+      this.frame.set(bytes.subarray(offset, offset + count), this.used);
+      this.used += count;
+      offset += count;
+      if (this.used < this.frame.byteLength) break;
+      if (this.used === HEADER) {
+        if (!this.beginBody()) return this.fail();
+      } else {
+        const accepted = this.deliver();
+        if (!accepted) return this.fail();
+        if (accepted === "stale") {
+          if (++stale > MAX_STALE_PER_PUSH) return this.fail();
+        } else replies++;
+      }
+    }
+    return true;
   }
 
   private limit() {
