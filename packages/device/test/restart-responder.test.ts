@@ -602,3 +602,88 @@ it("replaces a disconnected queued cancellation with the exact fresh connection"
   expect(f.read().row.phase).toBe("cancelled");
   expect(response).toBeUndefined();
 });
+
+it.each(["current", "lost", "deadline", "enrollment"] as const)(
+  "orders predecessor cancellation before a back-to-back preparation (%s)",
+  async (status) => {
+    const f = responder();
+    const { request, respond } = f;
+    const { scope, machineId, connectionId } = request;
+    expect(await respond(wire(request))).toBeDefined();
+    const next = {
+      ...request,
+      scope: { ...scope, snapshotId: randomUUID(), sequence: scope.sequence + 1 },
+      attempt: randomUUID(),
+      nonce: randomUUID(),
+    };
+    const cancellation = respond(
+      encodeLocalRestartKernelFrame(
+        { type: "restart.cancel", scope, machineId, connectionId },
+        cap,
+      ),
+    );
+    const preparation = respond(wire(next));
+    if (status === "lost") f.state.connected = false;
+    if (status === "enrollment") f.state.valid = false;
+    if (status === "deadline") f.state.tick += request.deadline - f.state.at;
+    expect(await cancellation).toBeUndefined();
+    const result = await preparation;
+    if (status === "current") {
+      expect(result).toBeDefined();
+      expect(f.read().row).toMatchObject({ phase: "prepared", scope: next.scope });
+    } else {
+      expect(result).toBeUndefined();
+      expect(f.read().row.scope).toEqual(scope);
+    }
+  },
+);
+
+it("bounds a burst of cancellations and accepts the missed frame on retry", async () => {
+  const { request, respond, read } = responder();
+  const { scope, machineId, connectionId } = request;
+  const frames = Array.from({ length: 18 }, (_, index) =>
+    encodeLocalRestartKernelFrame(
+      {
+        type: "restart.cancel",
+        scope: { ...scope, sequence: scope.sequence + index, snapshotId: randomUUID() },
+        machineId,
+        connectionId,
+      },
+      cap,
+    ),
+  );
+  expect(await Promise.all(frames.map(respond))).toEqual(Array(18).fill(undefined));
+  expect(read().row.scope.sequence).toBe(scope.sequence + 16);
+  const last = frames.at(-1);
+  if (!last) throw Error("Missing cancellation");
+  expect(await respond(last)).toBeUndefined();
+  expect(read().row.scope.sequence).toBe(scope.sequence + 17);
+});
+
+it("suppresses a pending preparation proof when its cancellation follows a burst", async () => {
+  const { request, respond, read } = responder();
+  const { machineId, connectionId } = request;
+  const active = { ...request, scope: { ...request.scope, sequence: 17 } };
+  const pending: Promise<Uint8Array | undefined>[] = [];
+  vi.mocked(hostSessions).mockImplementationOnce(async () => {
+    for (let sequence = 1; sequence <= active.scope.sequence; sequence++) {
+      const scope =
+        sequence === active.scope.sequence
+          ? active.scope
+          : { ...active.scope, sequence, snapshotId: randomUUID() };
+      pending.push(
+        respond(
+          encodeLocalRestartKernelFrame(
+            { type: "restart.cancel", scope, machineId, connectionId },
+            cap,
+          ),
+        ),
+      );
+    }
+    return [row];
+  });
+  const proof = await respond(wire(active));
+  expect(await Promise.all(pending)).toEqual(Array(17).fill(undefined));
+  expect(read().row).toMatchObject({ phase: "cancelled", scope: active.scope });
+  expect(proof).toBeUndefined();
+});

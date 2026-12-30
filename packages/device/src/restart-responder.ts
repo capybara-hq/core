@@ -97,6 +97,33 @@ function bound(c: RestartOperation, e: Enrollment, l: RestartLink) {
 
 const realClock = { now: () => Date.now(), monotonic: () => performance.now() };
 
+// A gateway can replay 16 predecessor cancellations before the current
+// snapshot. Bound the backlog per connection. An exact cancellation during
+// an active scan must still reach the supervisor to suppress stale proof.
+class CancellationQueue {
+  private depth = 0;
+  pending?: Promise<void>;
+
+  async enqueue(record: () => Promise<boolean>) {
+    if (this.depth >= 17) return;
+    ++this.depth;
+    const prior = this.pending;
+    let release!: () => void;
+    const done = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.pending = done;
+    try {
+      if (prior) await prior;
+      await record();
+    } finally {
+      --this.depth;
+      if (this.pending === done) delete this.pending;
+      release();
+    }
+  }
+}
+
 /** Private to a single negotiated ready. No handler or feature is advertised here.
  * The gateway checks the owner against its authenticated identity. The device binds
  * that owner in the journal and signs the complete original scope. */
@@ -108,6 +135,9 @@ export function createRestartResponder(
   const link = { ...connection };
   const { maxBytes, services, signal, revision, platform } = link;
   const { cred, stateDir, bootId, pin, key } = enrollment;
+  const cancellations = new CancellationQueue();
+  type Proof = { scope: string; cancelled: boolean };
+  const pendingProofs = new Set<Proof>();
   // Never evict a used identity while its socket can still receive challenges.
   const attempts = new Set<string>();
   const nonces = new Set<string>();
@@ -123,6 +153,7 @@ export function createRestartResponder(
     return { wall, tick };
   }
   return async (wire: Uint8Array): Promise<Uint8Array | undefined> => {
+    let proof: Proof | undefined;
     try {
       if (
         link.negotiated !== true ||
@@ -136,20 +167,29 @@ export function createRestartResponder(
       if (c.type === "restart.cancel") {
         const current = () => !signal.aborted && link.current() && enrollment.valid();
         if (!bound(c, enrollment, link) || !current()) return;
+        // Suppress the exact in-flight proof immediately, even if earlier
+        // cancellations are still draining. Committed receipts are separate.
+        const scope = JSON.stringify(c.scope);
+        for (const pending of pendingProofs) {
+          if (pending.scope === scope) pending.cancelled = true;
+        }
         // A cancellation is a one-way sequence fence, never evidence of a stop.
-        await services.recordRestart(
-          {
-            stateDir,
-            cred,
-            currentBootId: bootId,
-            platform,
-            signal,
-            revision,
-            current,
-            now: () => sample().wall,
-          },
-          c,
-        );
+        await cancellations.enqueue(async () => {
+          if (!current()) return false;
+          return services.recordRestart(
+            {
+              stateDir,
+              cred,
+              currentBootId: bootId,
+              platform,
+              signal,
+              revision,
+              current,
+              now: () => sample().wall,
+            },
+            c,
+          );
+        });
         return;
       }
       if (!supported(c) || !bound(c, enrollment, link)) return;
@@ -170,14 +210,24 @@ export function createRestartResponder(
         return;
       attempts.add(c.attempt);
       nonces.add(c.nonce);
+      if (c.phase !== "deliver" && c.phase !== "finish") {
+        proof = { scope: JSON.stringify(c.scope), cancelled: false };
+        pendingProofs.add(proof);
+      }
+      // Consume the identities and sample both clocks before waiting.
+      // Queueing cannot extend the lease or preserve a lost enrollment.
+      if (cancellations.pending) {
+        await cancellations.pending;
+        if (!current()) return;
+      }
       const reply = evidence(c);
       encodeLocalRestartMachineFrame({ ...reply, proof: "0".repeat(128) }, maxBytes);
       const bytes = localRestartProofBytes(c, reply, pin);
       let result: Uint8Array | undefined;
       const recorded = () => {
         if (!current()) return;
-        const proof = sign(null, bytes, key).toString("hex");
-        result = encodeLocalRestartMachineFrame({ ...reply, proof }, maxBytes);
+        const signature = sign(null, bytes, key).toString("hex");
+        result = encodeLocalRestartMachineFrame({ ...reply, proof: signature }, maxBytes);
       };
       const ok = await services.recordRestart(
         {
@@ -193,10 +243,12 @@ export function createRestartResponder(
         },
         c,
       );
-      return ok && result && current() ? result : undefined;
+      return ok && result && current() && !proof?.cancelled ? result : undefined;
     } catch {
       // No private launcher, credential or parser detail is sent in a refusal.
       return;
+    } finally {
+      if (proof) pendingProofs.delete(proof);
     }
   };
 }
