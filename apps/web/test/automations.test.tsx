@@ -473,9 +473,18 @@ describe("/automations/new", () => {
     await enter(user, screen.getByRole("textbox", { name: E.form.name }), "Export");
     await enter(user, screen.getByRole("textbox", { name: E.form.prompt }), "Export it");
     const domain = screen.getByRole("textbox", { name: E.form.domain });
+    const addDomain = screen.getByRole("button", { name: E.form.addDomain });
+    const controls = domain.closest('[data-part="field-control"]');
+    expect(controls?.contains(addDomain)).toBe(true);
+    expect(domain.getAttribute("placeholder")).toBe("example.com");
+    const description = () =>
+      document.getElementById(domain.getAttribute("aria-describedby") ?? "");
+    expect(description()?.textContent).toBe(E.form.addDomainHelp);
+    expect(addDomain).toHaveProperty("disabled", true);
     await enter(user, domain, "*.example.com");
-    await user.click(screen.getByRole("button", { name: E.form.addDomain }));
-    expect(screen.getByText(E.form.networkWildcard)).toBeTruthy();
+    await user.click(addDomain);
+    expect(description()?.textContent).toBe(E.form.networkWildcard);
+    expect(controls?.contains(description())).toBe(false);
     await user.clear(domain);
     await enter(user, domain, "API.example.com");
     await user.keyboard("{Enter}");

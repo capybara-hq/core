@@ -248,32 +248,32 @@ export function NetworkAccessSection({
           }))}
         />
         {!readOnly && (
-          <Stack direction="row" gap={8} align="end">
-            <Field
-              label={t("domain")}
-              help={t("addDomainHelp")}
-              {...(problem !== undefined ? { error: problem } : {})}
-            >
-              <Input
-                value={host}
-                maxLength={253}
-                placeholder="files.example.com"
-                onChange={(e) => {
-                  setHost(e.target.value);
-                  setProblem(undefined);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    add();
-                  }
-                }}
-              />
-            </Field>
-            <Button disabled={host.trim() === "" || pending} onClick={add}>
-              {t("addDomain")}
-            </Button>
-          </Stack>
+          <Field
+            label={t("domain")}
+            help={t("addDomainHelp")}
+            action={
+              <Button disabled={host.trim() === "" || pending} onClick={add}>
+                {t("addDomain")}
+              </Button>
+            }
+            {...(problem !== undefined ? { error: problem } : {})}
+          >
+            <Input
+              value={host}
+              maxLength={253}
+              placeholder="example.com"
+              onChange={(e) => {
+                setHost(e.target.value);
+                setProblem(undefined);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  add();
+                }
+              }}
+            />
+          </Field>
         )}
         {missing.length > 0 && (
           <ItemList
