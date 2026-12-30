@@ -13,14 +13,23 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  type FocusEvent,
+  type MouseEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { type ConversationEvent, type QueueItem, resumeQueue } from "../../lib/conversations";
 import { retryOnMountOf } from "../../lib/query/client";
 import { queueQuery } from "../../lib/query/conversation";
 import { useAppMutation } from "../../lib/query/mutation";
 import { skillChipLabel } from "../../lib/skills";
 import { useErrorMessage } from "../../lib/use-error-message";
-import type { ComposerMessage } from "./ComposerBar";
+import type { ComposerControl, ComposerMessage } from "./ComposerBar";
 
 type Rejection = { reason: string; dismiss(): void };
 
@@ -87,13 +96,64 @@ export function usePendingSends(events: readonly ConversationEvent[] | undefined
 }
 
 /** The pending bubbles after the thread: the user bubble in the queued pattern's pending look. */
-export function PendingBubbles({ items }: { items: readonly PendingSend[] }) {
+export function PendingBubbles({
+  items,
+  composer,
+}: {
+  items: readonly PendingSend[];
+  composer?: RefObject<ComposerControl | null>;
+}) {
   const t = useTranslations();
+  const removedFocus = useRef(false);
+  const focused = useRef<HTMLElement | null>(null);
+  const rememberAction = (event: FocusEvent<HTMLButtonElement>) => {
+    focused.current = event.currentTarget;
+  };
+
+  // The keyed bubble survives a retry while its actions disappear. Keep keyboard focus
+  // there until Retry returns, unless the user has moved on. Taps must not open the keyboard.
+  const prepareAction = (event: MouseEvent<HTMLButtonElement>) => {
+    const button = event.currentTarget;
+    if (document.activeElement !== button) return;
+    focused.current = event.detail === 0 ? button.closest<HTMLElement>("[data-pending]") : null;
+    focused.current?.focus({ preventScroll: true });
+  };
+  const focusRetry = (button: HTMLButtonElement | null) => {
+    const bubble = focused.current;
+    if (
+      button &&
+      bubble === document.activeElement &&
+      button.closest("[data-pending]") === bubble
+    ) {
+      button.focus();
+    }
+  };
+  const watchRemoval = useCallback((bubble: HTMLDivElement | null) => {
+    if (!bubble) return;
+    return () => {
+      if (!bubble.contains(focused.current)) return;
+      removedFocus.current = focused.current === document.activeElement;
+      focused.current = null;
+    };
+  }, []);
+
+  // Capture focus before DOM removal (including a late receipt), but only hand it back
+  // after commit if this conversation is still mounted and nothing else has taken focus.
+  useEffect(() => {
+    if (!removedFocus.current) return;
+    removedFocus.current = false;
+    if (document.activeElement === document.body) composer?.current?.focus();
+  });
   if (items.length === 0) return null;
   return (
     <Stack gap={12}>
       {items.map((p) => (
-        <div key={p.clientMessageId} data-pending={p.clientMessageId}>
+        <div
+          key={p.clientMessageId}
+          data-pending={p.clientMessageId}
+          ref={watchRemoval}
+          tabIndex={-1}
+        >
           <UserBubble
             {...(p.segments !== undefined ? { segments: p.segments } : { text: p.text })}
             queued
@@ -125,11 +185,24 @@ export function PendingBubbles({ items }: { items: readonly PendingSend[] }) {
                   {p.rejected && <Text variant="small">{p.rejected.reason}</Text>}
                 </Stack>
               </div>
-              <Button variant="ghost" density="dense" onClick={p.retry}>
+              <Button
+                variant="ghost"
+                density="dense"
+                ref={focusRetry}
+                onFocus={rememberAction}
+                onClickCapture={prepareAction}
+                onClick={p.retry}
+              >
                 {t("common.retry")}
               </Button>
               {p.rejected && (
-                <Button variant="ghost" density="dense" onClick={p.rejected.dismiss}>
+                <Button
+                  variant="ghost"
+                  density="dense"
+                  onFocus={rememberAction}
+                  onClickCapture={prepareAction}
+                  onClick={p.rejected.dismiss}
+                >
                   {t("chat.dismissRejected")}
                 </Button>
               )}

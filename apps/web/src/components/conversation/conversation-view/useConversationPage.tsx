@@ -152,6 +152,7 @@ function ConversationThread({
   projectOpen,
   setProjectOpen,
   projectNotice,
+  composer,
   tl,
   reasoningOf,
   onRetry,
@@ -171,6 +172,7 @@ function ConversationThread({
   projectOpen: boolean;
   setProjectOpen: (open: boolean) => void;
   projectNotice: RefObject<HTMLDivElement | null>;
+  composer: RefObject<ComposerControl | null>;
   tl: ReturnType<typeof useConversationTimeline>;
   reasoningOf: ReturnType<typeof useSelection>["reasoningOf"];
   onRetry: ReturnType<typeof useConversationActions>["retry"];
@@ -217,7 +219,7 @@ function ConversationThread({
         {...(slotThread ?? {})}
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
-      <PendingBubbles items={tl.pending.shown} />
+      <PendingBubbles items={tl.pending.shown} composer={composer} />
       {tl.planningAfterPending ? <PlanningBlock /> : null}
     </>
   );
@@ -494,6 +496,7 @@ export function useConversationPage(
         projectOpen={projectOpen}
         setProjectOpen={setProjectOpen}
         projectNotice={projectNotice}
+        composer={composer}
         tl={tl}
         reasoningOf={selection.reasoningOf}
         onRetry={actions.retry}
