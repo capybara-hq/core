@@ -3,4 +3,5 @@
 "@capybara-hq/design": patch
 ---
 
-Prevent ResizeObserver loop errors in WebKit when the floating conversation composer changes height.
+Keep the reading position steady when the conversation composer grows.
+Avoid resize observer loops when the composer changes height or a message row is replaced.
