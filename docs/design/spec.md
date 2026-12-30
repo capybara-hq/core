@@ -271,10 +271,11 @@ The shell follows the window's **size class** (mobile and foldable layout spec `
 
 | Class | Window width | Media query | Typical windows |
 |---|---|---|---|
-| `compact` | below 600 | `(max-width: 599px)` | Phones in portrait, the iPhone Duo outer display (382), a narrow split screen |
-| `medium` | 600–840 | `(min-width: 600px) and (max-width: 840px)` | Tablets in portrait, unfolded foldables in portrait |
+| `compact` | below 600 | `not all and (min-width: 600px)` | Phones in portrait, the iPhone Duo outer display (382), a narrow split screen |
+| `medium` | 600 to below 841 | `(min-width: 600px) and (not (min-width: 841px))` | Tablets in portrait, unfolded foldables in portrait |
 | `expanded` | 841 and up | `(min-width: 841px)` | Tablets in landscape, the iPhone Duo inner display in landscape (951), desktops |
 
+- Browser zoom can produce fractional CSS pixels. Each upper bound excludes the next minimum, including the 1280 threshold for the inline right area.
 - A foldable opening or closing, split screen or a narrowed desktop window is just a class change, handled by CSS live, with no reload and no lost state.
 - **CSS is the authority.** Every structural difference between classes is a media query on exactly these widths (`SIZE_CLASS_QUERIES`, exported once from `shell/size-class.ts`; it replaces the sidebar's `SIDEBAR_RAIL_QUERY` / `SIDEBAR_DRAWER_QUERY`). The one other width threshold is **1280**, where the conversation's right area sits inline beside the thread (§5.4); the `design-breakpoint` check rejects any other `max-width` / `min-width` number in a width media query of the design CSS (mobile layout spec §3.1, §11.4). Component-level fits are container queries on the template frame (§4.3), which that check does not cover.
 - `useSizeClass()` returns `"compact" | "medium" | "expanded" | null` (`null` on the server and during hydration). Where a tree differs by class the server renders every variant and CSS shows one (§6.13 "First paint"); a page never branches on the width, the class or the shell.

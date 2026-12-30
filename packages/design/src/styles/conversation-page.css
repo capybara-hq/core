@@ -1213,8 +1213,8 @@ span.cb-title-btn {
 .cb-place-group + .cb-place-group {
   margin-top: var(--cb-touch-sheet-inset);
 }
-/* Medium (600 to 840): the mode shows its icon and chevron only; its tooltip names it. */
-@media (min-width: 600px) and (max-width: 840px) {
+/* Medium: the mode shows its icon and chevron only; its tooltip names it. */
+@media (min-width: 600px) and (not (min-width: 841px)) {
   .cb-composer-mode .cb-picker-value {
     display: none;
   }
@@ -2271,7 +2271,7 @@ button.cb-property-row {
  * window (useMediaQuery reads false there) and draw it inline until the first client render. Hide
  * the inline area until then, so it never widens the page (no horizontal scroll, no flash).
  */
-@media (max-width: 1279px) and (not (horizontal-viewport-segments: 2)) and (
+@media (not (min-width: 1280px)) and (not (horizontal-viewport-segments: 2)) and (
     not (vertical-viewport-segments: 2)
   ) {
   .cb-conv-page[data-layout="auto"]:not([data-sheet]) .cb-conv-panel,

@@ -8,24 +8,9 @@ import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as groups from "../src/components/shell/conversations";
 import { frameElement, locationHistory, renderFrame, shellOf } from "./support/shell";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
-
-const real = window.matchMedia;
-const widthStub = (width: number) =>
-  ((q: string) => {
-    const features = [...q.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
-    const hit =
-      features.length > 0 &&
-      features.every(([, k, n]) => (k === "min" ? width >= Number(n) : width <= Number(n)));
-    return {
-      // the compact query is the complement of (min-width: 600px)
-      matches: q.trim().startsWith("not all and ") ? !hit : hit,
-      media: q,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    };
-  }) as unknown as typeof window.matchMedia;
 
 const sidebar = () => document.querySelector('[data-part="sidebar"]') as HTMLElement | null;
 const clearCookie = () => {
@@ -34,13 +19,13 @@ const clearCookie = () => {
 };
 
 beforeEach(() => {
-  window.matchMedia = widthStub(1000);
+  stubWindowWidth(1000);
   clearCookie();
 });
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
-  window.matchMedia = real;
+  vi.unstubAllGlobals();
   clearCookie();
 });
 
@@ -57,7 +42,7 @@ describe("the collapsible sidebar", () => {
   });
 
   it("only counts a compact conversation list while the drawer is open", async () => {
-    window.matchMedia = widthStub(320);
+    stubWindowWidth(320);
     const reads = vi.spyOn(groups, "useConversationGroups");
     const visible = () => reads.mock.lastCall?.[3];
     renderFrame(shellOf());

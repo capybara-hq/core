@@ -54,7 +54,7 @@ import {
   testQueryClient,
 } from "./support/query";
 import { expectNoFirstPaintFetch } from "./support/server";
-import { stubWindowWidth } from "./support/width";
+import { stubPointer, stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -1278,20 +1278,7 @@ describe("the first send carries the permission choice (atomic first message, Ta
   });
 
   it("on a compact touch window the options sheet holds one history entry; back closes it", async () => {
-    // a 390 px touch phone: the size queries by width, the pointer queries coarse
-    vi.stubGlobal("matchMedia", (query: string) => {
-      const widths = [...query.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
-      const hit =
-        widths.length > 0 &&
-        widths.every(([, k, n]) => (k === "min" ? 390 >= Number(n) : 390 <= Number(n)));
-      // the compact query is the complement of (min-width: 600px)
-      const matches = /pointer/.test(query)
-        ? query.trim() !== "(any-pointer: fine)"
-        : query.trim().startsWith("not all and ")
-          ? !hit
-          : hit;
-      return { matches, media: query, addEventListener() {}, removeEventListener() {} };
-    });
+    stubPointer(true, 390);
     try {
       window.history.replaceState(null, "", "/");
       stubApi({});

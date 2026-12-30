@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AppShell,
   DesignProvider,
+  INLINE_RIGHT_AREA_BELOW,
   INLINE_RIGHT_AREA_QUERY,
   SHORT_WINDOW_QUERY,
   SIZE_CLASS_QUERIES,
@@ -14,7 +15,7 @@ import {
   sizeClassOf,
   useSizeClass,
 } from "../src/index";
-import { matchMediaFor } from "./width";
+import { matchMediaFor, renderAtClass } from "./width";
 
 const real = window.matchMedia;
 afterEach(() => {
@@ -63,6 +64,7 @@ describe("size classes", () => {
     expect(sizeClassOf(599)).toBe("compact");
     expect(sizeClassOf(600)).toBe("medium");
     expect(sizeClassOf(840)).toBe("medium");
+    expect(sizeClassOf(840.8)).toBe("medium");
     expect(sizeClassOf(841)).toBe("expanded");
     expect(sizeClassOf(2560)).toBe("expanded");
   });
@@ -70,21 +72,37 @@ describe("size classes", () => {
   it("the queries are exactly the ones the spec names", () => {
     expect(SIZE_CLASS_QUERIES).toEqual({
       compact: "not all and (min-width: 600px)",
-      medium: "(min-width: 600px) and (max-width: 840px)",
+      medium: "(min-width: 600px) and (not (min-width: 841px))",
       expanded: "(min-width: 841px)",
     });
+    expect(INLINE_RIGHT_AREA_BELOW).toBe("not all and (min-width: 1280px)");
     expect(INLINE_RIGHT_AREA_QUERY).toBe("(min-width: 1280px)");
     expect(SHORT_WINDOW_QUERY).toBe("(max-height: 479px)");
   });
 
   it("the queries agree with sizeClassOf at every edge", () => {
-    for (const w of [320, 599, 600, 700, 840, 841, 1000, 1280, 1920]) {
+    for (const w of [320, 599, 599.5, 600, 700, 840, 840.8, 841, 1000, 1280, 1920]) {
       window.matchMedia = matchMediaFor(w).matchMedia;
       const matching = (
         Object.keys(SIZE_CLASS_QUERIES) as (keyof typeof SIZE_CLASS_QUERIES)[]
       ).filter((c) => window.matchMedia(SIZE_CLASS_QUERIES[c]).matches);
       expect(matching).toEqual([sizeClassOf(w)]);
     }
+  });
+
+  it("switches from a sheet to the inline right area at exactly 1280", () => {
+    for (const width of [1279, 1279.5, 1280, 1280.5]) {
+      const { matchMedia } = matchMediaFor(width);
+      expect(matchMedia(INLINE_RIGHT_AREA_BELOW).matches).toBe(width < 1280);
+      expect(matchMedia(INLINE_RIGHT_AREA_QUERY).matches).toBe(width >= 1280);
+    }
+  });
+
+  it("useSizeClass resolves a fractional window after hydration", () => {
+    const { resize } = renderAtClass(840.8, <Probe />);
+    expect(screen.getByTestId("class").textContent).toBe("medium");
+    resize(841);
+    expect(screen.getByTestId("class").textContent).toBe("expanded");
   });
 
   it("useSizeClass is null in a server render", () => {
@@ -201,10 +219,17 @@ describe("the shell follows the class", () => {
 
 describe("the stylesheets use the class widths only", () => {
   const styles = resolve(import.meta.dirname, "../src/styles");
+  it("hides inline right areas below 1280 before hydration", () => {
+    const shell = readFileSync(resolve(styles, "shell.css"), "utf8");
+    expect(shell).toContain(`@media ${INLINE_RIGHT_AREA_BELOW} {`);
+    const conversation = readFileSync(resolve(styles, "conversation-page.css"), "utf8");
+    expect(conversation).toContain(`@media (not ${INLINE_RIGHT_AREA_QUERY}) and`);
+  });
+
   it("sidebar.css draws the first paint by the classes and the cookie's collapsed flag", () => {
     const css = readFileSync(resolve(styles, "sidebar.css"), "utf8");
     expect(css).toMatch(
-      /@media \(max-width: 840px\) \{[^@]*\.cb-sidebar\[data-responsive="true"\]\[data-mode="full"\] \{\s*display: none;/,
+      /@media not all and \(min-width: 841px\) \{[^@]*\.cb-sidebar\[data-responsive="true"\]\[data-mode="full"\] \{\s*display: none;/,
     );
     expect(css).toMatch(
       /@media \(min-width: 841px\) \{[^@]*\[data-mode="full"\]\[data-collapsed="true"\]/,

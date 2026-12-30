@@ -15,6 +15,7 @@ import { json, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { ME, renderPage } from "./support/render";
 import { renderFrame, shellOf } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -24,24 +25,6 @@ const install = (shell: unknown) => {
 
 function shellWith(capabilities: Record<string, object>) {
   return { version: 1, kind: "mobile", platform: "ios", capabilities, on: () => () => {} };
-}
-
-/** A window `width` wide with a coarse pointer (the iPhone Duo's outer display at 382). */
-function window_(width: number) {
-  vi.stubGlobal("matchMedia", (q: string) => {
-    const t = q.trim();
-    const features = [...t.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
-    const hit =
-      features.length > 0 &&
-      features.every(([, k, n]) => (k === "min" ? width >= Number(n) : width <= Number(n)));
-    // the compact query is the complement of (min-width: 600px)
-    const matches = /pointer/.test(t)
-      ? !t.startsWith("(any-pointer: fine)")
-      : t.startsWith("not all and ")
-        ? !hit
-        : hit;
-    return { matches, media: q, addEventListener() {}, removeEventListener() {} };
-  });
 }
 
 function fakeNav(side?: "left" | "right") {
@@ -90,7 +73,7 @@ const drawerEl = () => document.querySelector('[data-part="drawer"]') as HTMLEle
 beforeEach(() => {
   resetNavigation("/");
   window.history.replaceState(null, "", "/");
-  window_(382);
+  stubPointer(true, 382);
 });
 afterEach(() => {
   cleanup();
@@ -257,7 +240,7 @@ describe("profiles@1: 切换平台", () => {
   });
 
   it("the sidebar's account menu has it too on a wide window", async () => {
-    window_(1000);
+    stubPointer(true, 1000);
     const show = vi.fn(async () => {});
     install(shellWith({ "profiles@1": { show } }));
     renderFrame(shellOf(ME, pending));

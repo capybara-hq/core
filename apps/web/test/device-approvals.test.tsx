@@ -16,6 +16,7 @@ import { machine, ownerRoutes } from "./support/owner";
 import { hydrateRouteWithCache, renderRouteWithCache } from "./support/query";
 import { renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -1021,18 +1022,7 @@ it.each(["zh", "en"] as const)(
 it.each([390, 800, 1440])(
   "shows the grant title, scope, revision-bound off and offline stopping at %i px",
   async (width) => {
-    vi.stubGlobal("matchMedia", (media: string) => {
-      const features = [...media.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
-      const matches =
-        features.length > 0 &&
-        features.every(([, k, n]) => (k === "min" ? width >= Number(n) : width <= Number(n)));
-      return {
-        media,
-        matches: media.startsWith("not all and") ? !matches : matches,
-        addEventListener: () => {},
-        removeEventListener: () => {},
-      };
-    });
+    stubWindowWidth(width);
     const grant = {
       id: "g",
       revision: 4,

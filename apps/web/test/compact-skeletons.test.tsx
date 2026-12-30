@@ -7,6 +7,7 @@ import { FakeEventSource } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteEmptyCache } from "./support/query";
 import { ME, testQueryClient } from "./support/render";
+import { stubWindowWidth } from "./support/width";
 
 // `/automations` reads the remembered view's cookie on the server: none here.
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
@@ -20,20 +21,8 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
-const compact = (q: string) => {
-  const features = [...q.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
-  return {
-    matches:
-      features.length > 0 &&
-      features.every(([, k, n]) => (k === "min" ? 390 >= Number(n) : 390 <= Number(n))),
-    media: q,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  };
-};
-
 beforeEach(() => {
-  vi.stubGlobal("matchMedia", compact);
+  stubWindowWidth(390);
   vi.stubGlobal("innerWidth", 390);
   vi.stubGlobal("EventSource", FakeEventSource);
 });

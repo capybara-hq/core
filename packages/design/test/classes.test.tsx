@@ -27,9 +27,9 @@ describe("template forms per size class", () => {
     expect(
       decl("templates.css", columns, "grid-template-columns", "cb-body (min-width: 792px)"),
     ).toBe("240px minmax(0, 1fr)");
-    expect(decl("templates.css", columns, "grid-template-columns", "(max-width: 840px)")).toBe(
-      "minmax(0, 1fr)",
-    );
+    expect(
+      decl("templates.css", columns, "grid-template-columns", "not all and (min-width: 841px)"),
+    ).toBe("minmax(0, 1fr)");
   });
 
   it("SettingsPage: the 200 sub-nav stacks above the content by container; compact is a sticky row", () => {
@@ -75,7 +75,7 @@ describe("template forms per size class", () => {
     ).toBe("var(--cb-space-1)");
     // stacked above the content (medium, or a frame too narrow) it is a sticky sideways row on
     // the page ground, as on phones but at the desktop sizes
-    for (const stacked of ["(max-width: 840px)", "cb-body (max-width: 751px)"]) {
+    for (const stacked of ["not all and (min-width: 841px)", "cb-body (max-width: 751px)"]) {
       expect(nav("position", stacked)).toBe("sticky");
       // pulled over the scroller's space.1 top padding and stuck at the same place (#1785)
       expect(nav("top", stacked)).toBe("calc(-1 * var(--cb-space-1))");

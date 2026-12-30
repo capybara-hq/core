@@ -1011,7 +1011,7 @@ a.cb-stat-card:focus-visible {
 .cb-body-tool {
   display: contents;
 }
-@media (max-width: 1279px) {
+@media not all and (min-width: 1280px) {
   .cb-body [data-responsive="from-1280"] {
     display: none;
   }
