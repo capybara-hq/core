@@ -1,0 +1,179 @@
+import { randomUUID } from "node:crypto";
+import {
+  encodeLocalRestartKernelFrame,
+  isLocalRestartChallengeCurrent,
+  type LocalRestartChallenge,
+} from "@capybara-hq/plugin-sdk";
+import { type Selectable, sql } from "kysely";
+import type { KernelSchemaDb, RestartChallenge } from "../../db/kernel-schema.js";
+import type { DeviceOwner } from "../../devices/owner-consent.js";
+import type { RestartProjectionHost } from "./locked.js";
+import { readRestartSnapshot } from "./snapshot.js";
+
+/** Internal gateway binding only. The caller must derive these immutable facts
+ * from one authenticated socket and check its lease again immediately before send.
+ * current checks ownership without acquiring a lock or changing enrollment.
+ */
+export type RestartLink = Readonly<
+  DeviceOwner & {
+    machineId: string;
+    bootId: string;
+    connectionId: string;
+    maxBytes: number;
+    negotiated: boolean;
+    current: () => boolean | Promise<boolean>;
+  }
+>;
+type Snapshot = NonNullable<Awaited<ReturnType<typeof readRestartSnapshot>>>;
+type Probe = Extract<LocalRestartChallenge, { phase: "prepare" | "observe" }>;
+type Row = Selectable<RestartChallenge>;
+
+export async function restartClock(db: KernelSchemaDb) {
+  const { at } = await db
+    .selectNoFrom(sql<Date>`date_trunc('milliseconds',clock_timestamp())`.as("at"))
+    .executeTakeFirstOrThrow();
+  return at.getTime();
+}
+
+async function locked(host: RestartProjectionHost, link: RestartLink, snapshotId: string) {
+  if (link.negotiated !== true || !(await link.current())) return;
+  const snapshot = await readRestartSnapshot(host, link, snapshotId, link.maxBytes);
+  if (!snapshot || snapshot.machineId !== link.machineId || snapshot.currentBootId !== link.bootId)
+    return;
+  const db = host.db.db;
+  const prior = await db
+    .selectFrom("device_restart_challenges")
+    .selectAll()
+    .select(
+      sql<boolean>`issued_at=date_trunc('milliseconds',issued_at) AND deadline=date_trunc('milliseconds',deadline)`.as(
+        "aligned",
+      ),
+    )
+    .where("org_id", "=", link.orgId)
+    .where("snapshot_id", "=", snapshotId)
+    .where("closed_at", "is", null)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!(await link.current())) return;
+  return { snapshot, prior, db, now: await restartClock(db) };
+}
+
+function material(
+  s: Snapshot,
+  link: RestartLink,
+  row: Pick<Row, "attempt" | "nonce" | "issued_at" | "deadline" | "phase">,
+): Probe | undefined {
+  const { scope, machineId, bootId, currentBootId } = s;
+  const issuedAt = row.issued_at.getTime();
+  const base = {
+    type: "restart.challenge",
+    scope,
+    machineId,
+    bootId,
+    connectionId: link.connectionId,
+    attempt: row.attempt,
+    nonce: row.nonce,
+    issuedAt,
+    deadline: row.deadline.getTime(),
+  } as const;
+  let probe: Probe;
+  if (row.phase === "prepare" && s.phase === "preparing" && currentBootId === bootId)
+    probe = { ...base, phase: "prepare", work: s.work };
+  else if (
+    row.phase === "observe" &&
+    (s.phase === "prepared" || s.phase === "observed") &&
+    currentBootId !== bootId
+  )
+    probe = { ...base, phase: "observe", observedBootId: currentBootId };
+  else return;
+  try {
+    encodeLocalRestartKernelFrame(probe, link.maxBytes);
+    return probe;
+  } catch {
+    return;
+  }
+}
+
+/** Reserve in the owner transaction, never send the returned frame before commit.
+ * A duplicate on the same lease waits for expiry. A new live lease fences the old one. */
+export async function issueRestartProbe(
+  host: RestartProjectionHost,
+  link: RestartLink,
+  snapshotId: string,
+  phase: Probe["phase"],
+) {
+  const state = await locked(host, link, snapshotId);
+  if (!state) return;
+  const { snapshot, db, prior, now } = state;
+  if (
+    prior &&
+    (prior.phase !== phase ||
+      !prior.aligned ||
+      now < prior.issued_at.getTime() ||
+      (prior.connection_id === link.connectionId && now < prior.deadline.getTime()))
+  )
+    return;
+  const row = {
+    org_id: link.orgId,
+    device_id: link.deviceId,
+    account_id: link.accountId,
+    snapshot_id: snapshotId,
+    connection_id: link.connectionId,
+    phase,
+    attempt: randomUUID(),
+    nonce: randomUUID(),
+    issued_at: new Date(now),
+    deadline: new Date(Math.min(now + 15000, snapshot.scope.expiresAt)),
+    observed_boot_id: phase === "observe" ? snapshot.currentBootId : null,
+    review_id: null,
+    decision_id: null,
+  };
+  const probe = material(snapshot, link, row);
+  if (!probe) return;
+  if (prior)
+    await db
+      .updateTable("device_restart_challenges")
+      .set({ closed_at: new Date(now) })
+      .where("org_id", "=", link.orgId)
+      .where("attempt", "=", prior.attempt)
+      .where("closed_at", "is", null)
+      .returning("attempt")
+      .executeTakeFirstOrThrow();
+  if (phase === "observe" && snapshot.observedBootId === null)
+    await db
+      .updateTable("device_restart_attempts")
+      .set({ observed_boot_id: snapshot.currentBootId })
+      .where("org_id", "=", link.orgId)
+      .where("snapshot_id", "=", snapshotId)
+      .where("phase", "=", "prepared")
+      .where("observed_boot_id", "is", null)
+      .returning("snapshot_id")
+      .executeTakeFirstOrThrow();
+  await db.insertInto("device_restart_challenges").values(row).execute();
+  if (!(await link.current()) || !isLocalRestartChallengeCurrent(probe, await restartClock(db)))
+    throw Error("Restart probe lost before issue");
+  return probe;
+}
+
+/** Reconstruct solely from the locked authoritative attempt and challenge. */
+export async function readRestartProbe(
+  host: RestartProjectionHost,
+  link: RestartLink,
+  snapshotId: string,
+  attempt: string,
+) {
+  const state = await locked(host, link, snapshotId);
+  if (!state?.prior) return;
+  const { snapshot, prior, now } = state;
+  if (
+    !prior.aligned ||
+    prior.attempt !== attempt ||
+    prior.connection_id !== link.connectionId ||
+    prior.observed_boot_id !== snapshot.observedBootId ||
+    prior.account_id !== link.accountId ||
+    prior.device_id !== link.deviceId
+  )
+    return;
+  const probe = material(snapshot, link, prior);
+  if (probe && isLocalRestartChallengeCurrent(probe, now)) return probe;
+}

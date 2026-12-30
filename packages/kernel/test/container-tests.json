@@ -31,6 +31,7 @@
   "device-access/conversation-notices.test.ts",
   "device-access/host-stop-on-revocation.container.test.ts",
   "device-access/loopback-grants.dual.test.ts",
+  "device-access/restart-proof.dual.test.ts",
   "device-access/viewer.dual.test.ts",
   "devices/grant-debt.container.test.ts",
   "devices/grant-delivery.container.test.ts",

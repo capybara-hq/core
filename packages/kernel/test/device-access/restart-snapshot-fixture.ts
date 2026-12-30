@@ -24,6 +24,7 @@ import { seedRestartWork } from "./restart-work-fixture.js";
 
 let pg: TestContainer, redis: TestContainer, kernel: TestKernel;
 let host: RestartProjectionHost;
+let fixturePin: string | undefined;
 const generation = "9007199254740995";
 const owner: DeviceOwner = { orgId: "o", accountId: "a", deviceId: "d" };
 const limit = 524288;
@@ -32,20 +33,36 @@ const read = (id: string) => readRestartSnapshot(host, owner, id, limit);
 beforeAll(async () => {
   [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
   kernel = await startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }));
-  const { app } = kernel;
-  host = {
+  host = projectionHost(kernel);
+  await run(async () => {
+    const db = host.db.db;
+    await seedRestartWork(db, await seedRestartEnrollment(db, false, fixturePin));
+  });
+});
+function projectionHost({ app }: TestKernel): RestartProjectionHost {
+  return {
     db: app.get(KernelDb),
     owners: app.get(OwnerLock),
     orgs: app.get(OrgLock),
     publication: app.get(PermissionConfigPublication),
     epochs: app.get(PermissionAuthorityEpochStore),
   };
-  await run(async () => {
-    const db = host.db.db;
-    await seedRestartWork(db, await seedRestartEnrollment(db));
-  });
-});
-export function withVisibleCursor() {
+}
+export async function secondReplica() {
+  const replica = await startKernel(
+    runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }),
+  );
+  return {
+    host: projectionHost(replica),
+    close: () => replica.close(),
+    run: <T>(fn: () => Promise<T>) =>
+      withOrgScope(owner.orgId, () =>
+        replica.app.get(TransactionHost).run(fn, { propagation: "requires_new" }),
+      ),
+  };
+}
+export function withVisibleCursor(pin?: string) {
+  fixturePin = pin;
   beforeAll(async () => {
     await run(async () => {
       const db = host.db.db;
