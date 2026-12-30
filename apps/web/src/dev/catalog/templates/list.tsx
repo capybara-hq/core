@@ -80,8 +80,8 @@ const COLUMNS: Column<AgentRow>[] = [
   },
 ];
 
-/** 分面筛选：组标题 muted + 复选项 + 计数 faint（spec §5.1）。 */
-export function Facets() {
+// Keep the selection in ListBody so the inline rail and the filter sheet share it.
+function useFacetRail() {
   const [on, setOn] = useState<Set<string>>(
     () =>
       new Set(
@@ -138,6 +138,7 @@ const LIST_AGENTS = Array.from({ length: Math.ceil(128 / AGENTS.length) }, (_, b
   .slice(0, 128);
 
 function ListBody({ onOpen }: { onOpen: (agent: AgentRow) => void }) {
+  const rail = useFacetRail();
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
   const [source, setSource] = useState("all");
@@ -170,7 +171,7 @@ function ListBody({ onOpen }: { onOpen: (agent: AgentRow) => void }) {
           { label: "新建智能体", variant: "primary", icon: "plus", href: "/dev/ui/templates/form" },
         ],
       }}
-      rail={<Facets />}
+      rail={rail}
       scope={{
         label: "来源",
         value: source,

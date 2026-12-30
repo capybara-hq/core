@@ -214,6 +214,35 @@ test("pinned and scrolling cells share the hover transition on entry and exit", 
   }
 });
 
+test("list facets survive reopening the sheet and switching between sheet and rail", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTemplate(page, "list", 840);
+  const filter = page.locator('.cb-body [data-rail-fit="button"] button');
+  const sheet = page.getByRole("dialog");
+  const rail = page.locator('.cb-body [data-rail-fit="inline"]');
+  const draft = (root: Locator) => root.getByRole("checkbox", { name: "草稿" });
+
+  await filter.click();
+  await draft(sheet).press("Space");
+  await expect(draft(sheet)).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await filter.click();
+  await expect(draft(sheet)).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await expect(draft(rail)).toBeChecked();
+  await rail.getByRole("checkbox", { name: "已停用" }).press("Space");
+  await page.setViewportSize({ width: 390, height: 800 });
+  await filter.click();
+  await expect(draft(sheet)).toBeChecked();
+  await expect(sheet.getByRole("checkbox", { name: "已停用" })).toBeChecked();
+});
+
 for (const javaScriptEnabled of [false, true]) {
   test.describe(javaScriptEnabled ? "hydrated records" : "server records", () => {
     test.use({ javaScriptEnabled });
