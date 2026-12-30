@@ -71,8 +71,7 @@ export async function dispatchRestartNotice(
   const confirm = typeof attempt === "string";
   const decisionId = "decisionId" in payload ? payload.decisionId : undefined;
   const deliver = typeof decisionId === "string";
-  let phase: "preparing" | "observed" | "delivering" = confirm ? "observed" : "preparing";
-  if (deliver) phase = "delivering";
+  const phase = confirm ? "observed" : "preparing";
   const row = await withOrgScope(orgId, () =>
     host.db.db
       .selectFrom("device_restart_attempts")
@@ -80,7 +79,7 @@ export async function dispatchRestartNotice(
       .where("org_id", "=", orgId)
       .where("service", "=", LOCAL_SERVICE)
       .where("snapshot_id", "=", snapshotId)
-      .where("phase", "=", phase)
+      .where("phase", "in", deliver ? ["delivering", "finishing"] : [phase])
       .$if(!deliver, (q) => q.where("expires_at", ">", sql<Date>`clock_timestamp()`))
       .executeTakeFirst(),
   );
@@ -115,10 +114,10 @@ export async function resumeRestart(host: RestartGatewayHost, channel: RestartCh
       .where("device_id", "=", deviceId)
       .where("machine_id", "=", machineId)
       .where("service", "=", LOCAL_SERVICE)
-      .where("phase", "in", ["preparing", "prepared", "observed", "delivering"])
+      .where("phase", "in", ["preparing", "prepared", "observed", "delivering", "finishing"])
       .where((eb) =>
         eb.or([
-          eb("phase", "=", "delivering"),
+          eb("phase", "in", ["delivering", "finishing"]),
           eb("expires_at", ">", sql<Date>`clock_timestamp()`),
         ]),
       )
@@ -129,7 +128,7 @@ export async function resumeRestart(host: RestartGatewayHost, channel: RestartCh
     return row.boot_id === bootId && channel.send(host, row.snapshot_id, "prepare");
   if (row.boot_id === bootId || (row.observed_boot_id !== null && row.observed_boot_id !== bootId))
     return false;
-  if (row.phase === "delivering")
+  if (row.phase === "delivering" || row.phase === "finishing")
     return !!row.decision_id && channel.deliver(host, row.snapshot_id, row.decision_id);
   return channel.send(host, row.snapshot_id, "observe");
 }

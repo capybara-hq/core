@@ -38,7 +38,7 @@ export async function reoweRestartDeliveries(host: RetryHost, signal?: AbortSign
           .onRef("c.authority_generation", "=", "a.authority_generation"),
       )
       .select(["a.org_id", "a.snapshot_id", "a.decision_id", window.as("bucket")])
-      .where("a.phase", "=", "delivering")
+      .where("a.phase", "in", ["delivering", "finishing"])
       .where("m.revoked_at", "is", null)
       .where("m.last_seen_at", ">", sql<Date>`now()-interval '3 minutes'`)
       // Rotate the bounded batch so stuck devices cannot starve later decisions.
@@ -58,14 +58,15 @@ export async function reoweRestartDeliveries(host: RetryHost, signal?: AbortSign
           .where("org_id", "=", orgId)
           .where("snapshot_id", "=", snapshotId)
           .where("decision_id", "=", decisionId)
-          .where("phase", "=", "delivering")
+          .where("phase", "in", ["delivering", "finishing"])
           .executeTakeFirst();
         if (!owed) return;
+        const phase = owed.phase === "finishing" ? "finish" : "deliver";
         await host.outbox.add<RestartDeliveryNotice>({
           orgId,
           name: RESTART_DELIVERY_JOB,
           queue: MAINTENANCE_QUEUE_NAME,
-          jobId: `device-restart-deliver-${decisionId}-w${row.bucket}`,
+          jobId: `device-restart-${phase}-${decisionId}-w${row.bucket}`,
           data: { orgId, snapshotId, decisionId },
         });
       }),
