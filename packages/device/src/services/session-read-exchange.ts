@@ -58,6 +58,7 @@ function remaining(slot: Slot) {
  */
 export class SessionReadExchange {
   private readonly binding: LocalSessionReadReady | undefined;
+  private readonly waiting = new Set<string>();
   private readonly slots = new Map<string, Slot>();
   // Bound both read admission and stale traffic. Keep a retired ID for a
   // full request lifetime after release, even when the read itself timed out.
@@ -116,6 +117,7 @@ export class SessionReadExchange {
       this.options.maxBytes,
     );
     if (!bytes || remaining(slot) <= remainingMs) return this.release(slot);
+    this.waiting.add(slot.request.requestId);
     this.write(bytes);
   }
 
@@ -157,6 +159,7 @@ export class SessionReadExchange {
       return true;
     }
     if (this.phase !== "ready") return false;
+    this.waiting.delete(reply.requestId);
     const slot = this.slots.get(reply.requestId);
     if (!slot) return this.discard(reply.requestId);
     if (!slot.settle || !matchesLocalSessionReadReply(slot.request, reply)) return false;
@@ -212,7 +215,11 @@ export class SessionReadExchange {
     }
     if (owner.aborted || this.slots.size >= 4 || this.slots.has(r.requestId)) return;
     for (const slot of this.slots.values()) if (slot.request.treeId === r.treeId) return;
-    for (const [id, entry] of this.recent) if (entry.until <= now) this.recent.delete(id);
+    for (const [id, entry] of this.recent) {
+      if (entry.until > now) continue;
+      this.recent.delete(id);
+      this.waiting.delete(id);
+    }
     if (this.recent.size >= 64 || this.recent.has(r.requestId)) return;
     this.recent.set(r.requestId, { until: Infinity, discarded: false });
     const slot = {
@@ -254,6 +261,11 @@ export class SessionReadExchange {
     return;
   }
 
+  /** Releasing a local slot cannot cancel a reply already in flight on fd 5. */
+  pendingReplies(): Set<string | null> {
+    return this.phase === "opening" ? new Set([null]) : new Set(this.waiting);
+  }
+
   close(): false {
     if (this.phase === "closed") return false;
     this.phase = "closed";
@@ -261,6 +273,7 @@ export class SessionReadExchange {
 
     for (const slot of this.slots.values()) this.release(slot);
     this.recent.clear();
+    this.waiting.clear();
     try {
       this.options.retire();
     } catch {

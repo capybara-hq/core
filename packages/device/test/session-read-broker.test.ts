@@ -353,3 +353,35 @@ it("never borrows a superseded cap for an oversized current frame", () => {
   expect(b.register).not.toHaveBeenCalled();
   expect(s.socket.destroyed).toBe(true);
 });
+
+it("discards a cancelled read and all four following replies across a reconnect", async () => {
+  const h = setup();
+  const s = h.attach();
+  const a = h.connect();
+  const r = s.last();
+  s.data(frame(r));
+  const cancelled = new AbortController();
+  const first = a.link.request(
+    { ...read(), readConnectionId: r.readConnectionId },
+    cancelled.signal,
+  );
+  cancelled.abort();
+  expect(await first).toBeUndefined();
+  const active = [1, 2, 3, 4].map((i) =>
+    a.link.request({ ...read(i), readConnectionId: r.readConnectionId }, a.controller.signal),
+  );
+  expect(s.send).toHaveBeenCalledTimes(6);
+  const b = h.connect();
+  const next = s.last();
+  s.data(frame(next));
+  for (const i of [0, 1, 2, 3, 4])
+    s.data(frame({ ...result(i), readConnectionId: r.readConnectionId }));
+  expect(await Promise.all(active)).toEqual([undefined, undefined, undefined, undefined]);
+  expect(s.socket.destroyed).toBe(false);
+  const p = b.link.request(
+    { ...read(), readConnectionId: next.readConnectionId },
+    b.controller.signal,
+  );
+  s.data(frame({ ...result(), readConnectionId: next.readConnectionId }));
+  expect(await p).toMatchObject({ revision });
+});

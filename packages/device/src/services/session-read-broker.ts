@@ -28,7 +28,10 @@ type Binding = {
 class Child {
   private binding: Binding | undefined;
   private readonly stream: SessionReadStream;
-  private readonly retired = new Map<string, { left: number; limit: number; until: number }>();
+  private readonly retired = new Map<
+    string,
+    { pending: Set<string | null>; limit: number; until: number }
+  >();
   private ended = false;
 
   constructor(readonly service: Service) {
@@ -62,10 +65,11 @@ class Child {
     const b = this.binding;
     if (reply.launchId !== this.service.launchId || reply.placementId !== this.service.placementId)
       return false;
-    const count = this.retired.get(reply.readConnectionId);
-    if (count) {
-      if (size > count.limit) return false;
-      if (--count.left === 0) this.retired.delete(reply.readConnectionId);
+    const old = this.retired.get(reply.readConnectionId);
+    if (old) {
+      const id = reply.kind === "ready" ? null : reply.requestId;
+      if (size > old.limit || !old.pending.delete(id)) return false;
+      if (!old.pending.size) this.retired.delete(reply.readConnectionId);
       return "stale" as const;
     }
     if (!b || size > b.transport.maxBytes || !b.exchange.accept(reply)) return false;
@@ -128,14 +132,16 @@ class Child {
     const b = this.binding;
     if (!b || b.transport !== transport) return;
     this.binding = undefined;
-    const oldest = this.retired.keys().next().value;
-    if (this.retired.size >= 8 && oldest) this.retired.delete(oldest);
-    // At most four in-flight replies, or the one outstanding ready echo.
-    this.retired.set(b.ready.readConnectionId, {
-      left: b.registered ? 4 : 1,
-      limit: transport.maxBytes,
-      until: performance.now() + 5000,
-    });
+    const pending = b.exchange.pendingReplies();
+    if (pending.size) {
+      const oldest = this.retired.keys().next().value;
+      if (this.retired.size >= 8 && oldest) this.retired.delete(oldest);
+      this.retired.set(b.ready.readConnectionId, {
+        pending,
+        limit: transport.maxBytes,
+        until: performance.now() + 5000,
+      });
+    }
     b.exchange.close();
   }
 
