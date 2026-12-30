@@ -43,8 +43,8 @@ function verified(
   }
 }
 
-/** Consume in the authenticated owner's transaction. A matching but invalid
- * reply closes the challenge without advancing. Act only after commit. */
+/** Consume in the authenticated owner's transaction. An invalid delivery receipt
+ * leaves the challenge open for a valid reply. Act only after commit. */
 export async function acceptRestartProbe(
   host: RestartProofHost,
   link: RestartLink,
