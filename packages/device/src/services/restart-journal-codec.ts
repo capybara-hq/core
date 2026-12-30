@@ -132,7 +132,10 @@ function decode(bytes: Buffer, cred: Credential): Journal {
           );
           check(typeof afterDigest === "string" && digest.test(afterDigest));
           check(identity === undefined || (typeof identity === "string" && digest.test(identity)));
-          canonical = { ...canonical, finish: { afterDigest, startedAt, identity } };
+          canonical = {
+            ...canonical,
+            finish: { afterDigest, startedAt, ...(identity === undefined ? {} : { identity }) },
+          };
         }
       }
     }
