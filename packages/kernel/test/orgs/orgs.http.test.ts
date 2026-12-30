@@ -116,6 +116,14 @@ describe("组织 HTTP", () => {
     const id = await createOrg(await session("owner"));
     const admin = await memberAs(id, "admin", "budgetadmin");
     const member = await memberAs(id, "member", "budgetmember");
+    // The CI failure was a joinedAt timestamp containing the spend amount.
+    const joinedAt = "2026-12-30T17:29:20.185Z";
+    await db
+      .updateTable("memberships")
+      .set({ created_at: new Date(joinedAt) })
+      .where("org_id", "=", id)
+      .where("account_id", "=", member.acc.id)
+      .execute();
     const url = `/api/v1/orgs/${id}/members/${owner.id}/model-budget`;
     const budget = { tokens: 7, spend: { amount: "0.185", currency: "USD" } };
     expect((await admin.req({ method: "PATCH", url, payload: { budget } })).json()).toEqual({
@@ -135,10 +143,20 @@ describe("组织 HTTP", () => {
     );
     const settings = await member.req({ method: "GET", url: `/api/v1/orgs/${id}/settings` });
     expect(settings.statusCode).toBe(200);
-    expect(settings.body).not.toContain("0.185");
+    function expectNoIndividualLimit(value: unknown) {
+      if (value && typeof value === "object") {
+        expect(value).not.toHaveProperty("memberModelBudgets");
+        for (const field of Object.values(value)) expectNoIndividualLimit(field);
+        return;
+      }
+      expect(value).not.toBe(budget.spend.amount);
+      expect(value).not.toBe(Number(budget.spend.amount));
+    }
+    expectNoIndividualLimit(settings.json());
     const list = await member.req({ method: "GET", url: `/api/v1/orgs/${id}/members` });
     expect(list.statusCode).toBe(200);
-    expect(list.body).not.toContain("0.185");
+    expect(list.json().items).toContainEqual(expect.objectContaining({ joinedAt }));
+    expectNoIndividualLimit(list.json());
   });
 
   it("guest 能 GET /orgs/:id、不能 GET /members（403 forbidden）", async () => {
