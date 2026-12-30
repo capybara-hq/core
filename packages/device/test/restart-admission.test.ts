@@ -96,3 +96,20 @@ it("refuses incomplete process identities, including a launch leader lost betwee
   scan.processes.mockRejectedValueOnce(Error("failed"));
   expect(await check()).toBeUndefined();
 });
+
+it.each(["pgid", "sid"] as const)(
+  "refuses a surviving %s of a departed tracked leader",
+  async (key) => {
+    const { host, check, rows } = occupancyFixture();
+    writePrivate(
+      host,
+      JSON.stringify({
+        ...JSON.parse(readFileSync(host, "utf8")),
+        tracked: [450],
+        starts: { 450: "500" },
+      }),
+    );
+    rows.push({ pid: 501, ppid: 1, pgid: 501, sid: 501, [key]: 450 });
+    expect(await check()).toBeUndefined();
+  },
+);

@@ -1,6 +1,6 @@
 import { rootPids } from "../exec/mac-orphans.js";
 import { withStateLock } from "../state.js";
-import { exitHidden, hostSessions, readProcesses, remains } from "./host-launcher/process-scan.js";
+import { exitHidden, hostSessions, readProcesses } from "./host-launcher/process-scan.js";
 import { pinRestartLaunch } from "./restart-evidence.js";
 
 const scans = { processes: readProcesses, sessions: hostSessions };
@@ -18,11 +18,12 @@ export async function inspectRestartOccupancy(
       waitMs: 0,
     });
     const roots = rootPids([record]);
+    const known = new Set(roots);
     const processes = await scan.processes({ roots, signal }, true);
     if (
       !processes.length ||
       processes.some(
-        (p) => roots.includes(p.pid) || p.environmentDenied || p.text.includes(record.token),
+        (p) => known.has(p.pid) || p.environmentDenied || p.text.includes(record.token),
       )
     )
       return;
@@ -31,9 +32,13 @@ export async function inspectRestartOccupancy(
     if (
       !rows.length ||
       rows.some(
-        (row) => (!row.exiting && !row.sid) || roots.includes(row.pid) || roots.includes(row.ppid),
+        (row) =>
+          (!row.exiting && !row.sid) ||
+          known.has(row.pid) ||
+          known.has(row.ppid) ||
+          known.has(row.pgid) ||
+          (row.sid !== undefined && known.has(row.sid)),
       ) ||
-      remains(record, rows) ||
       exitHidden(record, rows)
     )
       return;
