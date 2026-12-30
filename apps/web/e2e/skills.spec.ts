@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import {
@@ -249,12 +250,18 @@ test("the owner uploads a skill package on the agent page and shares it with the
 });
 
 /** Uploads a one-skill zip through the skill library page; returns the skill's id. */
-async function uploadSkill(page: Page, orgId: string, name: string, md: string): Promise<string> {
+async function uploadSkill(
+  page: Page,
+  orgId: string,
+  name: string,
+  md: string,
+  extraFiles: Record<string, string> = {},
+): Promise<string> {
   const uploadInput = await skillLibraryUploadInput(page);
   await uploadInput.setInputFiles({
     name: `${name}.zip`,
     mimeType: "application/zip",
-    buffer: makeZip({ [`${name}/SKILL.md`]: md }),
+    buffer: makeZip({ [`${name}/SKILL.md`]: md, ...extraFiles }),
   });
   await expect(page.getByText(fill(zh.skills.upload.created, { name }))).toBeVisible();
   const list = (await (await page.request.get(`/api/v1/orgs/${orgId}/skills`)).json()) as {
@@ -417,4 +424,42 @@ test("phase D: invoke skills from the / menu and typed, send one while running, 
     .evaluateAll((els) => els.map((e) => e.getAttribute("data-entry")));
   const at = kinds.lastIndexOf("skill-report");
   expect(kinds.slice(at - 2, at + 1)).toEqual(["user", "process", "skill-report"]);
+});
+
+test.describe("skill files on touch screens", () => {
+  test.use({ hasTouch: true });
+
+  test("a skill's code preview has height on a narrow screen", async ({ page }) => {
+    await signIn(page);
+    const name = `preview-${randomUUID()}`;
+    const id = await uploadSkill(
+      page,
+      await currentOrg(page),
+      name,
+      `---\nname: ${name}\ndescription: Read a TypeScript example.\n---\n# Example\n`,
+      { [`${name}/ref/sample.ts`]: "export const answer = 42;\n" },
+    );
+
+    await page.setViewportSize({ width: 320, height: 760 });
+    await page.goto(`/skills/${id}?tab=files&file=ref%2Fsample.ts`);
+    await hydrated(page);
+    const code = 'iframe[data-part="embed-frame"][src="/plugin-ui/file-preview/code"]';
+    await expect(page.frameLocator(code).locator('[data-state="ready"]')).toBeAttached();
+    await expect
+      .poll(() => page.locator(code).evaluate((el) => el.getBoundingClientRect().height))
+      .toBeGreaterThanOrEqual(240);
+
+    const pane = page.locator('[data-part="file-preview-pane"]');
+    const track = pane.getByRole("radiogroup");
+    await expect(track).toHaveCSS("height", "28px");
+    const selected = track.getByRole("radio", { checked: true });
+    await expect(selected).toHaveCSS("height", "44px");
+    const download = pane.getByRole("button");
+    await expect(download).toBeVisible();
+    const center = (el: Element) => {
+      const rect = el.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    };
+    expect(await download.evaluate(center)).toBeCloseTo(await track.evaluate(center), 0);
+  });
 });

@@ -620,7 +620,7 @@ function FileDetail({
     ...extraRows,
   ];
   return (
-    <Stack gap={16}>
+    <>
       <FilePreviewBody
         source={source}
         previewer={picked}
@@ -659,7 +659,7 @@ function FileDetail({
         }}
       />
       <KeyValue variant="facts" rows={rows} />
-    </Stack>
+    </>
   );
 }
 

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 import {
@@ -10,7 +11,50 @@ import {
   users,
   zh,
 } from "./support/chat";
+import { hydrated } from "./support/nav";
 import { signIn } from "./support/sign-in";
+
+for (const { layout, width, height } of [
+  { layout: "pushed detail", width: 320, height: 760 },
+  { layout: "side sheet", width: 640, height: 320 },
+  { layout: "split view", width: 1440, height: 760 },
+]) {
+  test(`file library shows a visible code preview in the ${layout}`, async ({ page }) => {
+    await signIn(page);
+    await page.setViewportSize({ width, height });
+    await page.goto("/files");
+    const library = page.locator('[data-template="LibraryPage"]');
+    await expect(library).toBeVisible();
+    await hydrated(page);
+
+    const name = `preview-${randomUUID()}.ts`;
+    const upload = page.locator('[data-template="LibraryPage"] + input[type="file"][multiple]');
+    await upload.setInputFiles({
+      name,
+      mimeType: "text/plain",
+      buffer: Buffer.from(`export const filename = "${name}";\n`),
+    });
+    await library.locator('[data-part="library-list"]').getByText(name, { exact: true }).click();
+
+    // The sheet is portalled outside the library. The other layouts use the inline detail pane.
+    const detail =
+      layout === "side sheet"
+        ? page.getByRole("dialog", { name, exact: true })
+        : library.locator('[data-part="detail-pane"]');
+    const code = 'iframe[data-part="embed-frame"][src="/plugin-ui/file-preview/code"]';
+    // A ready plugin can still be inside a zero-height frame.
+    await expect(detail.frameLocator(code).locator('[data-state="ready"]')).toBeAttached();
+    const frame = detail.locator(code);
+    await expect
+      .poll(() => frame.evaluate((el) => Math.min(el.clientWidth, el.clientHeight)))
+      .toBeGreaterThan(0);
+    await expect
+      .poll(() => frame.evaluate((el) => el.getBoundingClientRect().height))
+      .toBeGreaterThanOrEqual(240);
+    await expect(frame).toBeVisible();
+    await expect(frame).toBeInViewport();
+  });
+}
 
 /** Signs in, creates a fake-1 agent and an empty conversation, and opens it. */
 async function openChat(page: Page, agentName: string) {
