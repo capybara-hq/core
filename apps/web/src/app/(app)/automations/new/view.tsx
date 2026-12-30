@@ -208,10 +208,14 @@ function NewAutomationForm({
             refused={[]}
             readOnly={off}
             error={networkError}
-            onAdd={(k) => setGrants((g) => (g.includes(k) ? g : [...g, k]))}
+            onAdd={(k) => {
+              setGrants((g) => (g.includes(k) ? g : [...g, k]));
+              return undefined;
+            }}
             onRemove={(k) => {
               setNetworkError(null);
               setGrants((g) => g.filter((x) => x !== k));
+              return undefined;
             }}
           />
           {error !== null ? <FormError message={error} /> : null}

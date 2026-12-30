@@ -412,14 +412,14 @@ function AutomationForm({
           error={networkError}
           onAdd={(k) => {
             setNetworkError(null);
-            addGrant.mutateAsync(k).then(
+            return addGrant.mutateAsync(k).then(
               () => toast.success(t("actions.domainAdded")),
               (e: unknown) => setNetworkError(e),
             );
           }}
           onRemove={(k) => {
             setNetworkError(null);
-            void act(removeGrant.mutateAsync(k), t("actions.domainRemoved"));
+            return act(removeGrant.mutateAsync(k), t("actions.domainRemoved"));
           }}
         />
         <RunHistory runs={runs.data?.items ?? null} />

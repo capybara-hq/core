@@ -1,8 +1,9 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { NetworkAccessSection } from "../src/components/automation-form/GrantsSections";
 import type { Me } from "../src/lib/session";
 import {
   bodyOf,
@@ -18,7 +19,7 @@ import { resetNavigation, router } from "./support/navigation";
 import { grantRoutes } from "./support/owner";
 import { personAvatarSrc } from "./support/person";
 import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
-import { ME } from "./support/render";
+import { ME, renderPage } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { expectTimeZoneHydration } from "./support/time-zone-hydration";
@@ -473,9 +474,18 @@ describe("/automations/new", () => {
     await enter(user, screen.getByRole("textbox", { name: E.form.name }), "Export");
     await enter(user, screen.getByRole("textbox", { name: E.form.prompt }), "Export it");
     const domain = screen.getByRole("textbox", { name: E.form.domain });
+    const addDomain = screen.getByRole("button", { name: E.form.addDomain });
+    const controls = domain.closest('[data-part="field-control"]');
+    expect(controls?.contains(addDomain)).toBe(true);
+    expect(domain.getAttribute("placeholder")).toBe("example.com");
+    const description = () =>
+      document.getElementById(domain.getAttribute("aria-describedby") ?? "");
+    expect(description()?.textContent).toBe(E.form.addDomainHelp);
+    expect(addDomain).toHaveProperty("disabled", true);
     await enter(user, domain, "*.example.com");
-    await user.click(screen.getByRole("button", { name: E.form.addDomain }));
-    expect(screen.getByText(E.form.networkWildcard)).toBeTruthy();
+    await user.click(addDomain);
+    expect(description()?.textContent).toBe(E.form.networkWildcard);
+    expect(controls?.contains(description())).toBe(false);
     await user.clear(domain);
     await enter(user, domain, "API.example.com");
     await user.keyboard("{Enter}");
@@ -844,6 +854,98 @@ describe("/automations/[id]", () => {
     expect(bodyOf(calls.find((c) => c.url.endsWith("/grants") && c.method === "POST"))).toEqual({
       grants: [{ toolKey: "Bash" }],
     });
+  });
+
+  it("guards consecutive domain submissions before mutation notifications and unlocks on failure", async () => {
+    let reject: () => void = () => {};
+    const held = new Promise<void>((_, fail) => {
+      reject = () => fail(new Error("Host not allowed"));
+    });
+    const add = vi.fn().mockReturnValueOnce(held);
+    // Keep pending false to model the gap before the mutation observer notifies the page.
+    renderPage(<NetworkAccessSection granted={[]} refused={[]} onAdd={add} onRemove={vi.fn()} />);
+    const domain = screen.getByRole("textbox", { name: E.form.domain });
+    fireEvent.change(domain, { target: { value: "api.example.com" } });
+    const button = screen.getByRole("button", { name: E.form.addDomain });
+    fireEvent.click(button);
+    fireEvent.change(domain, { target: { value: "files.example.com" } });
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(domain).toHaveProperty("value", "files.example.com");
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(button).toHaveProperty("disabled", true);
+    await act(async () => reject());
+    expect(button).toHaveProperty("disabled", false);
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(add).toHaveBeenLastCalledWith("network:files.example.com");
+    expect(domain).toHaveProperty("value", "");
+    // The creation form stages grants synchronously, without a mutation.
+    fireEvent.change(domain, { target: { value: "third.example.com" } });
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(add).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the next domain when Enter immediately follows a removal", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const add = vi.fn();
+    const remove = vi.fn().mockReturnValueOnce(held);
+    renderPage(
+      <NetworkAccessSection
+        granted={["network:api.example.com"]}
+        refused={[]}
+        onAdd={add}
+        onRemove={remove}
+      />,
+    );
+    const domain = screen.getByRole("textbox", { name: E.form.domain });
+    fireEvent.click(screen.getByRole("button", { name: E.form.remove }));
+    fireEvent.change(domain, { target: { value: "files.example.com" } });
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(remove).toHaveBeenCalledWith("network:api.example.com");
+    expect(domain).toHaveProperty("value", "files.example.com");
+    expect(add).not.toHaveBeenCalled();
+    await act(async () => release());
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(add).toHaveBeenCalledWith("network:files.example.com");
+  });
+
+  it("Enter keeps the next domain intact while a grant is pending and ignores blank input", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = stubApi({
+      ...routes(),
+      [`POST ${BASE}/s1/grants`]: async () => {
+        await held;
+        return json(200, {
+          items: [{ toolKey: "network:api.example.com", specHash: "network", connectorId: null }],
+        });
+      },
+      [`GET ${ORG}/inbox`]: ok({ items: [], truncated: false }),
+      [`GET ${ORG}/inbox/count`]: ok({ count: 0, more: false }),
+    });
+    await renderRouteWithCache("/automations/s1", lastStubRoutes());
+    const user = userEvent.setup();
+    const domain = screen.getByRole("textbox", { name: E.form.domain });
+    const add = screen.getByRole("button", { name: E.form.addDomain });
+    await enter(user, domain, "api.example.com");
+    await user.click(add);
+    try {
+      await enter(user, domain, "files.example.com");
+      expect(add).toHaveProperty("disabled", true);
+      await user.keyboard("{Enter}");
+      expect(domain).toHaveProperty("value", "files.example.com");
+    } finally {
+      await act(async () => release());
+    }
+    await waitFor(() => expect(add).toHaveProperty("disabled", false));
+    await user.clear(domain);
+    await user.keyboard(" {Enter}");
+    expect(screen.queryByText(E.form.networkInvalid)).toBeNull();
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
   });
 
   it("a domain the latest run was refused is added as a network grant; granted domains are listed apart", async () => {

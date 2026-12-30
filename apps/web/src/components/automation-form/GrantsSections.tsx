@@ -12,7 +12,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { type AutomationGrant, connectionOf, type GrantableTool } from "../../lib/automations";
 import {
   allowHostProblem,
@@ -208,15 +208,33 @@ export function NetworkAccessSection({
   readOnly?: boolean;
   pending?: boolean;
   error?: unknown;
-  onAdd(key: string): void;
-  onRemove(key: string): void;
+  onAdd(key: string): Promise<unknown> | undefined;
+  onRemove(key: string): Promise<unknown> | undefined;
 }) {
   const t = useTranslations("automations.form");
   const [host, setHost] = useState("");
   const [problem, setProblem] = useState<string>();
   const keys = granted.filter((k) => networkGrantHost(k) !== null);
   const missing = refused.filter((k) => networkGrantHost(k) !== null && !keys.includes(k));
+  // The observer can publish pending after the next Enter. Staged grants return synchronously.
+  const inFlight = useRef(false);
+  const [changing, setChanging] = useState(false);
+  const busy = pending || changing;
+  const addDisabled = busy || host.trim() === "";
+  const changeGrant = (action: typeof onAdd, key: string) => {
+    if (busy || inFlight.current) return;
+    const request = action(key);
+    if (!request) return;
+    inFlight.current = true;
+    setChanging(true);
+    const release = () => {
+      inFlight.current = false;
+      setChanging(false);
+    };
+    void request.then(release, release);
+  };
   const add = () => {
+    if (addDisabled || inFlight.current) return;
     const h = normalizeHost(host);
     const why = allowHostProblem(h, { wildcard: false });
     if (why !== null) {
@@ -225,7 +243,7 @@ export function NetworkAccessSection({
     }
     setProblem(undefined);
     setHost("");
-    if (!keys.includes(NETWORK_GRANT_PREFIX + h)) onAdd(NETWORK_GRANT_PREFIX + h);
+    if (!keys.includes(NETWORK_GRANT_PREFIX + h)) changeGrant(onAdd, NETWORK_GRANT_PREFIX + h);
   };
   return (
     <FormSection id="network" title={t("network")} description={t("networkHint")}>
@@ -240,7 +258,11 @@ export function NetworkAccessSection({
               ? {}
               : {
                   actions: (
-                    <Button density="dense" disabled={pending} onClick={() => onRemove(k)}>
+                    <Button
+                      density="dense"
+                      disabled={busy}
+                      onClick={() => changeGrant(onRemove, k)}
+                    >
                       {t("remove")}
                     </Button>
                   ),
@@ -248,32 +270,32 @@ export function NetworkAccessSection({
           }))}
         />
         {!readOnly && (
-          <Stack direction="row" gap={8} align="end">
-            <Field
-              label={t("domain")}
-              help={t("addDomainHelp")}
-              {...(problem !== undefined ? { error: problem } : {})}
-            >
-              <Input
-                value={host}
-                maxLength={253}
-                placeholder="files.example.com"
-                onChange={(e) => {
-                  setHost(e.target.value);
-                  setProblem(undefined);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    add();
-                  }
-                }}
-              />
-            </Field>
-            <Button disabled={host.trim() === "" || pending} onClick={add}>
-              {t("addDomain")}
-            </Button>
-          </Stack>
+          <Field
+            label={t("domain")}
+            help={t("addDomainHelp")}
+            action={
+              <Button disabled={addDisabled} onClick={add}>
+                {t("addDomain")}
+              </Button>
+            }
+            {...(problem !== undefined ? { error: problem } : {})}
+          >
+            <Input
+              value={host}
+              maxLength={253}
+              placeholder="example.com"
+              onChange={(e) => {
+                setHost(e.target.value);
+                setProblem(undefined);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  add();
+                }
+              }}
+            />
+          </Field>
         )}
         {missing.length > 0 && (
           <ItemList
@@ -285,7 +307,7 @@ export function NetworkAccessSection({
                 ? {}
                 : {
                     actions: (
-                      <Button density="dense" disabled={pending} onClick={() => onAdd(k)}>
+                      <Button density="dense" disabled={busy} onClick={() => changeGrant(onAdd, k)}>
                         {t("addMissing")}
                       </Button>
                     ),
