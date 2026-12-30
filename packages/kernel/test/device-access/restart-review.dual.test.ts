@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { expect, it } from "vitest";
-import { restartClock } from "../../src/device-access/restart/probe.js";
+import { expect, it, vi } from "vitest";
+import * as probe from "../../src/device-access/restart/probe.js";
 import { cancelRestartReview, openRestartReview } from "../../src/device-access/restart/review.js";
 import { asOwner, observed, principal, reviews } from "./restart-review-fixture.js";
 import { host, owner, run, secondReplica, withVisibleCursor } from "./restart-snapshot-fixture.js";
@@ -16,7 +16,7 @@ async function challenge(phase: "observe" | "confirm", reviewId: string | null, 
       .where("org_id", "=", owner.orgId)
       .where("phase", "=", "observe")
       .executeTakeFirstOrThrow();
-    const now = await restartClock(db);
+    const now = await probe.restartClock(db);
     const attempt = randomUUID();
     if (reviewId)
       await db
@@ -51,7 +51,7 @@ async function challenge(phase: "observe" | "confirm", reviewId: string | null, 
 }
 
 it("serializes duplicate owner tabs and cancels only the exact review and its pending confirmation", async () => {
-  const { ctx, user, id } = await observed();
+  const { ctx, user, id, cleanup, link } = await observed();
   const other = await principal();
   const peer = await secondReplica();
   try {
@@ -108,6 +108,35 @@ it("serializes duplicate owner tabs and cancels only the exact review and its pe
     expect((await reviews()).every((r) => r.invalidated_at !== null)).toBe(true);
     expect(await open()).toBeUndefined();
     await challenge("observe", null, true);
+    for (const cause of ["deadline", "replacement"]) {
+      const review = await open();
+      if (!review) throw Error("Expected fresh review");
+      const pending = await challenge("confirm", review.reviewId, false);
+      expect(await open(second)).toBeUndefined();
+      expect(
+        (await reviews()).find((r) => r.review_id === review.reviewId)?.invalidated_at,
+      ).toBeNull();
+      const clock = vi.spyOn(probe, "restartClock");
+      try {
+        if (cause === "deadline") clock.mockResolvedValue(review.deadline);
+        else cleanup.mockResolvedValueOnce({ ...link, connectionId: randomUUID() });
+        expect(await open(second)).toBeUndefined();
+      } finally {
+        clock.mockRestore();
+      }
+      const closed = await run(() =>
+        host.db.db
+          .selectFrom("device_restart_challenges")
+          .select(["closed_at", "verified_outcome"])
+          .where("org_id", "=", owner.orgId)
+          .where("attempt", "=", pending)
+          .executeTakeFirstOrThrow(),
+      );
+      expect(closed).toEqual({ closed_at: expect.any(Date), verified_outcome: null });
+      expect((await reviews()).every((r) => r.invalidated_at !== null)).toBe(true);
+      expect(await open()).toBeUndefined();
+      await challenge("observe", null, true);
+    }
     const race = await Promise.all([open(), open(second, other.user)]);
     expect(race.filter(Boolean)).toHaveLength(1);
     expect((await reviews()).every((r) => r.invalidated_at !== null)).toBe(true);
