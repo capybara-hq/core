@@ -405,6 +405,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
               cred.connectUrl === started.connectUrl && cred.protocol === started.protocol
                 ? device.localObservation
                 : undefined,
+              cred.connectUrl === started.connectUrl && cred.protocol === started.protocol
+                ? process.platform
+                : undefined,
             );
           } catch (error) {
             err(`Cannot report this device: ${(error as Error).message}`);
