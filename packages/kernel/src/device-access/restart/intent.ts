@@ -7,24 +7,17 @@ import { currentStore, type TransactionHost } from "../../infra/database/transac
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../runtime/maintenance-queue.js";
 import { provisionRestartCursor, type RestartProjectionHost } from "./locked.js";
+import type { RestartTargets } from "./route.js";
 import { reserveRestartSnapshot } from "./snapshot.js";
 import { markRestartVisibility } from "./visibility.js";
 
 export const RESTART_PREPARE_JOB = "device-restart-prepare";
 export type RestartPrepareNotice = { orgId: string; snapshotId: string };
 
-type Route = Readonly<{
-  machineId: string;
-  connectionId: string;
-  programRunId: string;
-  bootId: string;
-  maxFrameBytes: number;
-}>;
-
 type IntentHost = RestartProjectionHost & {
   transactions: TransactionHost;
   outbox: Pick<OutboxService, "add">;
-  targets: { restart(deviceId: string, machineId: string): Promise<Route | null> };
+  targets: RestartTargets;
 };
 
 // Controller entry only, after SessionOnly and approvals.decide. No request

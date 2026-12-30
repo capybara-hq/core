@@ -6,18 +6,12 @@ import { LOCAL_SERVICE } from "../host-decisions.js";
 import type { RestartProjectionHost } from "./locked.js";
 import { restartClock } from "./probe.js";
 import { lockRestartSession, restartActor } from "./review.js";
+import type { RestartTargets } from "./route.js";
 import { readRestartSnapshot } from "./snapshot.js";
 
-type Route = Readonly<{
-  machineId: string;
-  connectionId: string;
-  programRunId: string;
-  bootId: string;
-  maxFrameBytes: number;
-}>;
 type Host = RestartProjectionHost & {
   transactions: TransactionHost;
-  targets: { restart(deviceId: string, machineId: string): Promise<Route | null> };
+  targets: RestartTargets;
 };
 
 export function restartWindow(
