@@ -79,6 +79,48 @@ export function encode(row: Journal) {
   return text;
 }
 
+type Captured = Extract<Journal, { phase: "captured" }>;
+
+function decodeExit(row: Captured, canonical: Captured): Captured {
+  const { capturedAt, candidate, scope } = canonical;
+  check(row.staged);
+  const { exitIdentity, exitedAt } = row;
+  check(typeof exitIdentity === "string" && digest.test(exitIdentity));
+  check(
+    typeof exitedAt === "number" &&
+      positive(exitedAt) &&
+      exitedAt >= capturedAt &&
+      exitedAt < scope.expiresAt,
+  );
+  canonical = { ...canonical, exitIdentity, exitedAt };
+  if (row.delivery !== undefined)
+    canonical = {
+      ...canonical,
+      delivery: decodeDelivery(row.delivery, exitedAt, candidate.treeIds.length),
+    };
+  if (row.finish !== undefined) {
+    const { afterDigest, startedAt, staged, identity } = row.finish;
+    check(typeof staged === "string" && digest.test(staged));
+    check(
+      canonical.delivery?.rows[0] &&
+        positive(startedAt) &&
+        startedAt >= canonical.delivery.recordedAt,
+    );
+    check(typeof afterDigest === "string" && digest.test(afterDigest));
+    check(identity === undefined || (typeof identity === "string" && digest.test(identity)));
+    canonical = {
+      ...canonical,
+      finish: {
+        afterDigest,
+        startedAt,
+        staged,
+        ...(identity === undefined ? {} : { identity }),
+      },
+    };
+  }
+  return canonical;
+}
+
 function decode(bytes: Buffer, cred: Credential): Journal {
   const text = bytes.toString("utf8");
   const { row } = JSON.parse(text) as { row: Journal };
@@ -107,43 +149,7 @@ function decode(bytes: Buffer, cred: Credential): Journal {
         check(typeof row.staged === "string" && digest.test(row.staged));
         canonical = { ...canonical, staged: row.staged };
       }
-      if (row.exitIdentity !== undefined) {
-        check(row.staged);
-        const { exitIdentity, exitedAt } = row;
-        check(typeof exitIdentity === "string" && digest.test(exitIdentity));
-        check(
-          typeof exitedAt === "number" &&
-            positive(exitedAt) &&
-            exitedAt >= capturedAt &&
-            exitedAt < base.scope.expiresAt,
-        );
-        canonical = { ...canonical, exitIdentity, exitedAt };
-        if (row.delivery !== undefined)
-          canonical = {
-            ...canonical,
-            delivery: decodeDelivery(row.delivery, exitedAt, candidate.treeIds.length),
-          };
-        if (row.finish !== undefined) {
-          const { afterDigest, startedAt, staged, identity } = row.finish;
-          check(typeof staged === "string" && digest.test(staged));
-          check(
-            canonical.delivery?.rows[0] &&
-              positive(startedAt) &&
-              startedAt >= canonical.delivery.recordedAt,
-          );
-          check(typeof afterDigest === "string" && digest.test(afterDigest));
-          check(identity === undefined || (typeof identity === "string" && digest.test(identity)));
-          canonical = {
-            ...canonical,
-            finish: {
-              afterDigest,
-              startedAt,
-              staged,
-              ...(identity === undefined ? {} : { identity }),
-            },
-          };
-        }
-      }
+      if (row.exitIdentity !== undefined) canonical = decodeExit(row, canonical);
     }
   }
   check(bytes.equals(Buffer.from(encode(canonical))));
