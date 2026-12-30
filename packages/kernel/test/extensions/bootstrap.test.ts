@@ -53,6 +53,7 @@ import { ExtensionLifecycle } from "../../src/extensions/lifecycle.js";
 import { readExtensionPackage } from "../../src/extensions/package.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
 import { REDIS } from "../../src/infra/tokens.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger, type KernelLogger } from "../../src/log.js";
@@ -73,6 +74,7 @@ import { truncateTables } from "../helpers/db.js";
 import { onlyBuiltins } from "../helpers/disabled-tools.js";
 import { blobsFor } from "../helpers/extensions.js";
 import { accountsFor } from "../helpers/identity.js";
+import { LOCK_FAKE_CLOCK, renewalPeriods } from "../helpers/lock-clock.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { approveBody } from "../helpers/permissions.js";
 import {
@@ -140,11 +142,7 @@ async function boot(
   await k.start();
   return k;
 }
-/**
- * A short `lock:bootstrap` TTL, so a run outlives it several times over. It renews every 500 ms and
- * gives up 1 s after its last good renewal: a loaded test worker's event-loop stalls stay far below
- * that (300 ms failed on stalls of about 100 ms).
- */
+// Exercise the negative case with a short lease after an explicit takeover.
 const shortLock: KernelOverride[] = [{ provide: BOOTSTRAP_LOCK_TTL, useValue: 1_500 }];
 
 async function stopAll(): Promise<void> {
@@ -2418,16 +2416,42 @@ describe("config-declared names and the lock", () => {
 
   it("a run longer than the lock's TTL keeps lock:bootstrap by renewal; another holder cannot take it", async () => {
     const fx = await fixture([{ bytes: await lifePkg({ name: "alpha", version: "1.0.0" }) }]);
-    // the lock's TTL is 1.5 s (BOOTSTRAP_LOCK_TTL)
-    const k = await boot(undefined, {}, createLogger("error"), shortLock);
+    const ttlMs = 30_000;
+    const k = await boot(undefined, {}, createLogger("error"), [
+      { provide: BOOTSTRAP_LOCK_TTL, useValue: ttlMs },
+    ]);
     const probe = new Redis(rd.url);
     const bootstrap = k.app.get(BootstrapService);
-    let running: Promise<unknown> | undefined;
+    const locks = k.app.get(LockService);
+    const now = Date.now();
+    vi.useFakeTimers({ ...LOCK_FAKE_CLOCK, now });
+    let renewed = false;
     try {
       const imports = {
         prepare: async (...a: Parameters<PluginImport["prepare"]>) => {
-          // the run outlives the TTL several times over
-          await new Promise((r) => setTimeout(r, 6_000));
+          // Hold the bootstrap operation open at the import boundary. Advance only
+          // after Redis has applied the previous renewal to this holder's key.
+          const owner = await probe.get("lock:bootstrap");
+          expect(owner).not.toBeNull();
+          const renew = locks.renew.bind(locks);
+          const bootstrapRenew = vi.fn(renew);
+          const spy = vi
+            .spyOn(locks, "renew")
+            .mockImplementation((key, holder, ttl) =>
+              key === "lock:bootstrap" ? bootstrapRenew(key, holder, ttl) : renew(key, holder, ttl),
+            );
+          try {
+            expect(await renewalPeriods(bootstrapRenew, ttlMs / 3, 8)).toEqual(Array(8).fill(true));
+            expect(bootstrapRenew.mock.calls).toEqual(
+              Array(8).fill(["lock:bootstrap", owner, ttlMs]),
+            );
+            expect(Date.now() - now).toBeGreaterThan(2 * ttlMs);
+            expect(await probe.get("lock:bootstrap")).toBe(owner);
+            expect(await probe.set("lock:bootstrap", "other", "PX", 1_000, "NX")).toBeNull();
+            renewed = true;
+          } finally {
+            spy.mockRestore();
+          }
           return k.app.get(PluginImport).prepare(...a);
         },
         confirmBootstrap: (...a: Parameters<PluginImport["confirmBootstrap"]>) =>
@@ -2435,23 +2459,17 @@ describe("config-declared names and the lock", () => {
         prepareGit: (...a: Parameters<PluginImport["prepareGit"]>) =>
           k.app.get(PluginImport).prepareGit(...a),
       };
-      const run = runBootstrap(bootstrap, {
+      const r = await runBootstrap(bootstrap, {
         manifest: fx.manifest,
         dir: fx.dir,
         imports,
         updater: k.app.get(PlatformPluginUpdater),
       });
-      running = run;
-      // twice the TTL: the key is still there only because it was renewed
-      await new Promise((r) => setTimeout(r, 3_000));
-      expect(await probe.exists("lock:bootstrap")).toBe(1);
-      expect(await probe.set("lock:bootstrap", "other", "PX", 1_000, "NX")).toBeNull();
-      const r = await run;
+      expect(renewed).toBe(true);
       expect(r.results).toEqual([{ name: "alpha", action: "installed", version: "1.0.0" }]);
       expect(await probe.exists("lock:bootstrap")).toBe(0);
     } finally {
-      // a failed assertion must not leave the run writing after the kernel closes
-      await running?.catch(() => {});
+      vi.useRealTimers();
       probe.disconnect();
     }
   });
