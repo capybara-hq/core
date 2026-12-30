@@ -62,6 +62,7 @@ function checkedLink(host: RestartGatewayHost, binding: RestartSocketBinding): R
         .where("program_run_id", "=", programRunId)
         .where("boot_id", "=", link.bootId)
         .where("debt_commitment", "=", pin)
+        .where("debt_key_unavailable", "=", false)
         .where("consent_revision", "=", revision)
         .where(sql<boolean>`consent->>'epoch'=${epoch}`)
         .where("revoked_at", "is", null)
