@@ -10,6 +10,10 @@ import {
   realpathSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import {
+  isLocalRestartChallengeCurrent,
+  type LocalRestartChallenge,
+} from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "../boot-id.js";
 import { DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
 import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
@@ -442,16 +446,26 @@ export function checkpointRestartExit(
 export function verifyRestartExit(
   input: Source & { scope: RestartScope; expected: RestartWork; unoccupied: boolean },
 ) {
+  if (input.unoccupied !== true) return false;
+  return verifyCaptured(
+    input,
+    (candidate) =>
+      JSON.stringify(validateWork(input.expected)) === JSON.stringify(validateWork(candidate)),
+  );
+}
+
+function verifyCaptured(
+  input: Source & { scope: RestartScope },
+  matches: (candidate: RestartCandidate) => boolean,
+) {
   return update(
     input,
     (u) => {
       const existing = captured(u);
-      check(input.unoccupied === true && existing.exitIdentity);
+      check(existing.exitIdentity);
       check(same(existing, { scope: scopeOf(input.scope, input.cred), enrollment: u.enrollment }));
       const { candidate, observedBootId } = existing;
-      check(
-        JSON.stringify(validateWork(input.expected)) === JSON.stringify(validateWork(candidate)),
-      );
+      check(matches(candidate));
       check(existing.staged);
       const identity = inspectRestartExit({
         staged: existing.staged,
@@ -467,6 +481,40 @@ export function verifyRestartExit(
       return existing;
     },
     true,
+  );
+}
+
+type Probe = Extract<LocalRestartChallenge, { phase: "prepare" | "observe" }>;
+
+/** Called synchronously under service serialization. Recheck the live
+ * enrollment, closed admission and absence of occupants inside the state lock
+ * before examining evidence, before persistence and after the directory sync. */
+export function recordRestartProbe(
+  input: Source & { current: () => boolean; idle: () => boolean },
+  probe: Probe,
+) {
+  const now = () => {
+    check(input.current() === true && input.idle() === true);
+    // Occupancy checks can cross either deadline, including after the final sync.
+    const at = (input.now ?? Date.now)();
+    check(isLocalRestartChallengeCurrent(probe, at));
+    if (probe.phase === "prepare") check(probe.scope.expiresAt - at >= 3600000);
+    return at;
+  };
+  const source = { ...input, scope: probe.scope, now };
+  if (probe.phase === "prepare") {
+    return prepareRestartEvidence({
+      ...source,
+      expected: { ...probe.work, machineId: probe.machineId, bootId: probe.bootId },
+    });
+  }
+  // Observation carries no work. The exact scope identifies the immutable
+  // candidate read under this same lock. Never infer a set from the new boot.
+  if (probe.phase !== "observe" || probe.observedBootId !== input.currentBootId?.toLowerCase())
+    return false;
+  return verifyCaptured(
+    source,
+    (candidate) => candidate.machineId === probe.machineId && candidate.bootId === probe.bootId,
   );
 }
 

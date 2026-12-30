@@ -24,6 +24,7 @@ import {
   captureRestartEvidence,
   checkpointRestartExit,
   prepareRestartEvidence,
+  recordRestartProbe,
   stageRestartExit,
   verifyRestartExit,
 } from "../src/services/restart-journal.js";
@@ -604,3 +605,113 @@ it("retains the replaced launcher until invalidation is durable", async () => {
   expectFenced(f);
   expect(verifyRestartExit({ ...f.verify, now: () => 1200 })).toBe(false);
 });
+
+function probeFixture() {
+  const f = fixture();
+  const { machineId, bootId, ...work } = f.prep.expected;
+  const scope = {
+    ...f.prep.scope,
+    snapshotId: "11111111-1111-4444-8888-111111111111",
+    expiresAt: 7200000,
+  };
+  const base = {
+    type: "restart.challenge",
+    machineId,
+    bootId,
+    scope,
+    connectionId: "22222222-2222-4444-8888-222222222222",
+    attempt: "33333333-3333-4444-8888-333333333333",
+    nonce: "44444444-4444-4444-8888-444444444444",
+    issuedAt: 900,
+    deadline: 1500,
+  } as const;
+  const prepare = {
+    ...base,
+    phase: "prepare",
+    work: { ...work, service: "local-agents.agents" },
+  } as const;
+  const observe = { ...base, phase: "observe", observedBootId: nextBoot } as const;
+  const source = {
+    stateDir: f.prep.stateDir,
+    cred: f.prep.cred,
+    platform: f.prep.platform,
+    currentBootId: oldBoot,
+    now: () => 1000,
+    current: () => true,
+    idle: () => true,
+  };
+  return { ...f, source, prepare, observe };
+}
+
+it("checks a durable probe against the private captured work without accepting caller-supplied replacements", () => {
+  const { source, prepare, observe, capture, host, path, text } = probeFixture();
+  const next = { ...source, currentBootId: nextBoot };
+  expect(recordRestartProbe(next, observe)).toBe(false);
+  expect(existsSync(path)).toBe(false);
+  expect(recordRestartProbe(source, prepare)).toBe(true);
+  expect(captureRestartEvidence(capture)).toBe(true);
+  expect(recordRestartProbe(next, observe)).toBe(false);
+  new Placements(source.cred.dir).confirmExit(capture.service, token, (st) =>
+    stageRestartExit(capture, st),
+  );
+  expect(checkpointRestartExit(capture)).toBe(true);
+  expect(recordRestartProbe(next, observe)).toBe(false);
+  rmSync(host);
+  const prior = text();
+  expect(recordRestartProbe(next, observe)).toBe(true);
+  expect(recordRestartProbe({ ...next, currentBootId: nextBoot.toUpperCase() }, observe)).toBe(
+    true,
+  );
+  expect(recordRestartProbe({ ...next, current: () => false }, observe)).toBe(false);
+  expect(recordRestartProbe({ ...next, idle: () => false }, observe)).toBe(false);
+  expect(recordRestartProbe(source, observe)).toBe(false);
+  expect(
+    recordRestartProbe(next, { ...observe, scope: { ...observe.scope, ownerId: "another" } }),
+  ).toBe(false);
+  expect(recordRestartProbe(next, { ...observe, machineId: prepare.attempt })).toBe(false);
+  expect(recordRestartProbe(next, { ...observe, bootId: prepare.attempt })).toBe(false);
+  expect(recordRestartProbe(next, { ...observe, observedBootId: prepare.attempt })).toBe(false);
+  expect(text()).toBe(prior);
+});
+
+it("requires a current challenge through the durable write and never extends the snapshot", () => {
+  const { source, prepare, path, text } = probeFixture();
+  expect(recordRestartProbe({ ...source, current: () => false }, prepare)).toBe(false);
+  expect(recordRestartProbe({ ...source, idle: () => false }, prepare)).toBe(false);
+  expect(recordRestartProbe({ ...source, now: () => prepare.deadline }, prepare)).toBe(false);
+  expect(
+    recordRestartProbe(source, { ...prepare, scope: { ...prepare.scope, expiresAt: 3600999 } }),
+  ).toBe(false);
+  expect(
+    recordRestartProbe(source, { ...prepare, work: { ...prepare.work, treeIds: ["first"] } }),
+  ).toBe(false);
+  expect(existsSync(path)).toBe(false);
+  expect(recordRestartProbe({ ...source, current: () => !existsSync(path) }, prepare)).toBe(false);
+  expect(existsSync(path)).toBe(true);
+  const prior = text();
+  expect(
+    recordRestartProbe(source, { ...prepare, attempt: prepare.nonce, nonce: prepare.attempt }),
+  ).toBe(true);
+  expect(text()).toBe(prior);
+});
+
+it.each(["deadline", "minimum lifetime"])(
+  "samples the %s after the last occupancy check",
+  (boundary) => {
+    const { source, prepare, path } = probeFixture();
+    let at = 1000;
+    const probe =
+      boundary === "deadline"
+        ? prepare
+        : {
+            ...prepare,
+            scope: { ...prepare.scope, expiresAt: at + 3600000 },
+          };
+    const idle = () => {
+      if (existsSync(path)) at = boundary === "deadline" ? prepare.deadline : at + 1;
+      return true;
+    };
+    expect(recordRestartProbe({ ...source, now: () => at, idle }, probe)).toBe(false);
+    expect(existsSync(path)).toBe(true);
+  },
+);
