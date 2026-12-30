@@ -79,6 +79,7 @@ export function EmbedTab({
   skill,
   file,
   fill = false,
+  standalonePage = false,
   failed,
   onPanelMode,
 }: EmbedWhere & {
@@ -92,6 +93,8 @@ export function EmbedTab({
    * previewer sends no resize, its renderers scroll inside the frame.
    */
   fill?: boolean;
+  /** A standalone page supplies the frame while the embed still reports its own height. */
+  standalonePage?: boolean;
   /** Renders a failure in place of the built-in one (the conversation page's frames). */
   failed?(o: { message: string; onRetry(): void }): ReactNode;
   /**
@@ -333,6 +336,7 @@ export function EmbedTab({
         key={frameKey}
         src={state.src}
         title={title}
+        {...(standalonePage && { framed: false })}
         {...(height !== undefined && { height })}
         onMessage={onMessage}
         frameRef={setFrame}

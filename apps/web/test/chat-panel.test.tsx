@@ -410,6 +410,7 @@ describe("嵌入应用（第二档）", () => {
         '[data-template="DetailPage"] .cb-body-frame > [data-cb-fill-body="true"]:only-child',
       ),
     ).not.toBeNull();
+    expect(frame.getAttribute("data-framed")).toBe("false");
     expect(frame.hasAttribute("data-fill")).toBe(false);
     expect(bodyOf(calls.find((c) => c.url.includes("/embeds/")))).toEqual({});
     expect(FakeEventSource.instances.find((s) => s.url === `${UI}/stream`)).toBeUndefined();

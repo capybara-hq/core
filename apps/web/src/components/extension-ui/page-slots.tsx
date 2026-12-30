@@ -109,7 +109,13 @@ function StandalonePageBody({
     <CompactGate c={c}>
       <BlockBoundary name={c.title[locale]}>
         {c.kind === "embed" ? (
-          <OrgPageEmbed orgId={orgId} c={c} />
+          <EmbedTab
+            orgId={orgId}
+            plugin={c.plugin}
+            id={c.id}
+            title={c.title[locale]}
+            standalonePage
+          />
         ) : (
           <OrgPageView orgId={orgId} c={c} />
         )}
@@ -171,7 +177,7 @@ function OrgSettingsSection({ orgId, c }: { orgId: string; c: UiContributionItem
       <div data-extension-section={uiKey(c.plugin, c.id)}>
         <BlockBoundary name={title}>
           {c.kind === "embed" ? (
-            <OrgPageEmbed orgId={orgId} c={c} />
+            <EmbedTab orgId={orgId} plugin={c.plugin} id={c.id} title={title} />
           ) : (
             <OrgPageView orgId={orgId} c={c} />
           )}
@@ -268,11 +274,6 @@ function AgentSectionView({
       onAction={runAction({ plugin, id })}
     />
   );
-}
-
-function OrgPageEmbed({ orgId, c }: { orgId: string | null; c: UiContributionItem }) {
-  const locale = uiLocale(useLocale());
-  return <EmbedTab orgId={orgId} plugin={c.plugin} id={c.id} title={c.title[locale]} />;
 }
 
 /**

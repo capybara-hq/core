@@ -115,6 +115,29 @@ describe("/admin/p/[plugin]/[id]", () => {
     });
   }
 
+  it("a standalone platform embed has no border and keeps its own height", async () => {
+    const embed = { ...home, kind: "embed", path: "/ui/home" };
+    stubApi({
+      [`GET ${ADMIN}/ui/contributions`]: () => json(200, { items: [embed] }),
+      [`POST ${ADMIN}/ui/embeds/fake-tools-ui/platform-home/token`]: () =>
+        json(200, {
+          token: "tok-1",
+          src: "/plugin-ui/fake-tools-ui/home",
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          expiresIn: 300,
+        }),
+    });
+    resetNavigation("/admin/p/fake-tools-ui/platform-home");
+    await renderRouteWithCache("/admin/p/fake-tools-ui/platform-home", lastStubRoutes());
+    const frame = await waitFor(() => {
+      const iframe = document.querySelector('iframe[title="Platform home"]');
+      if (!iframe) throw new Error("no platform iframe yet");
+      return iframe;
+    });
+    expect(frame.getAttribute("data-framed")).toBe("false");
+    expect(frame.hasAttribute("data-fill")).toBe(false);
+  });
+
   it("a super admin sees the view, read from the platform routes", async () => {
     const calls = pageApi();
     resetNavigation("/admin/p/fake-tools-ui/platform-home");

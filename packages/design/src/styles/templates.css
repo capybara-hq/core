@@ -153,7 +153,7 @@
 .cb-body-frame > [data-part="page-embed"]:only-child .cb-embed {
   flex: 0 1 auto;
   min-height: 0;
-  /* The reported height measures the document inside the border. Stretch the width. */
+  /* Use the reported document height and stretch the borderless frame to the available width. */
   box-sizing: content-box;
   width: auto;
 }
