@@ -235,6 +235,9 @@ export function useFollowBottom<T extends HTMLElement>(
     // can compensate for any difference from the CSS fallback.
     const sibling = el.nextElementSibling;
     const composer = sibling?.matches(".cb-conv-composer") ? sibling : null;
+    // When a keyboard leaves less space than the reserve, padding grows even the
+    // scroller's border box. The column is sized independently of that write.
+    const viewportTarget = composer?.parentElement ?? el;
     if (composer && typeof ResizeObserver !== "undefined") reserveComposerHeight(composer);
     el.addEventListener("scroll", remember, { passive: true });
     // Keyboard expansion scrolls to the beginning of a tool result before focusing it.
@@ -292,14 +295,12 @@ export function useFollowBottom<T extends HTMLElement>(
             if (
               !action?.closest(".cb-hcard-actions") ||
               !el.contains(action) ||
-              !(composerChanged || entries.some((entry) => entry.target === el))
+              !(composerChanged || entries.some((entry) => entry.target === viewportTarget))
             )
               return;
             reveal(action);
           });
-    // Updating the reserve changes the scroll padding in this same delivery. Watching
-    // the content box would feed that write back into ResizeObserver in WebKit.
-    resize?.observe(el, { box: "border-box" });
+    resize?.observe(viewportTarget, { box: "border-box" });
     if (composer) resize?.observe(composer, { box: "border-box" });
     if (el.firstElementChild) resize?.observe(el.firstElementChild);
     const lighten = lightenItems(el.firstElementChild, (row) => {

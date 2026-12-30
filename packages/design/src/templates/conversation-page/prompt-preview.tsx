@@ -87,8 +87,8 @@ export function PromptPreview({
     };
     // A jump can skip the viewport entirely. Observe the wrapper too for history and rail growth.
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    // Observe the viewport and floating cover directly, independent of the reserve padding.
-    resize?.observe(el, { box: "border-box" });
+    // The reserve can stretch the scroller beyond the column on a short screen.
+    resize?.observe(center, { box: "border-box" });
     if (el.nextElementSibling) resize?.observe(el.nextElementSibling, { box: "border-box" });
     for (const node of [el.firstElementChild, row, preview, latest])
       if (node) resize?.observe(node);

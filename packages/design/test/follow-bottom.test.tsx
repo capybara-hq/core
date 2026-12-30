@@ -160,6 +160,11 @@ describe("useFollowBottom in a reversed scroller", () => {
     act(() => resize(composer));
     // Preserve -300 first, then center the action at 150 in the uncovered viewport.
     expect(scroll.scrollTop).toBe(-120);
+    // A keyboard resize can shrink the column without touching the composer.
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 300, 300);
+    action.getBoundingClientRect = () => new DOMRect(0, 200, 100, 20);
+    act(() => resize(center));
+    expect(scroll.scrollTop).toBe(-10);
     expect(container.querySelector('[data-part="latest"]')).toBeNull();
   });
 
@@ -411,7 +416,7 @@ function stubResizeObserver() {
       live.add(this);
     }
     observe(t: Element, options?: ResizeObserverOptions) {
-      if (t.matches(".cb-conv-scroll, .cb-conv-composer")) expect(options?.box).toBe("border-box");
+      if (t.matches(".cb-conv-center, .cb-conv-composer")) expect(options?.box).toBe("border-box");
       this.targets.add(t);
     }
     unobserve(t: Element) {
@@ -431,9 +436,11 @@ function stubResizeObserver() {
     }
   }
   vi.stubGlobal("ResizeObserver", RO);
-  return (changed?: Element) => {
+  function fire(changed?: Element) {
     for (const o of [...live]) o.fire(changed);
-  };
+  }
+  fire.observersOf = (node: Element) => [...live].filter((o) => o.targets.has(node));
+  return fire;
 }
 
 /** scrollHeight 400; clientHeight is mutable (the keyboard). Not reversed: jsdom has no CSS. */
@@ -486,7 +493,7 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
     const el = r.getByTestId("s");
     expect(el.scrollTop).toBe(500);
     view.h = 200;
-    fire();
+    fire(el);
     expect(el.scrollTop).toBe(800);
     view.h = 500;
     fire();
@@ -837,8 +844,13 @@ it("pins only a fully departed prompt without moving a detached reader or coveri
   act(() => resize());
   expect(pinned()).toBe(long);
   expect(document.activeElement).toBe(button);
+  const center = container.querySelector(".cb-conv-center") as HTMLElement;
+  // A short keyboard viewport lets the reserve grow even the scroller's border box.
+  expect(resize.observersOf(scroll)).toHaveLength(0);
+  expect(resize.observersOf(center)).toHaveLength(2);
+  expect(resize.observersOf(composer)).toHaveLength(2);
   height = 40;
-  act(() => resize());
+  act(() => resize(center));
   expect(pinned()).toBeFalsy();
   height = 400;
   move(0);
@@ -863,6 +875,8 @@ it("pins only a fully departed prompt without moving a detached reader or coveri
   expect(pinned()).toBeFalsy();
   expect(cancel).toHaveBeenCalledWith(123);
   unmount();
+  expect(resize.observersOf(center)).toHaveLength(0);
+  expect(resize.observersOf(composer)).toHaveLength(0);
 });
 
 it("yields to floating Latest and center-pane focus rings while detached", async () => {
