@@ -35,6 +35,7 @@
   "device-access/restart-confirm.dual.test.ts",
   "device-access/restart-decision.dual.test.ts",
   "device-access/restart-loopback.dual.test.ts",
+  "device-access/restart-http.dual.test.ts",
   "device-access/restart-intent.dual.test.ts",
   "device-access/restart-proof.dual.test.ts",
   "device-access/restart-review.dual.test.ts",
