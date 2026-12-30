@@ -419,7 +419,7 @@ function AutomationForm({
           }}
           onRemove={(k) => {
             setNetworkError(null);
-            void act(removeGrant.mutateAsync(k), t("actions.domainRemoved"));
+            return act(removeGrant.mutateAsync(k), t("actions.domainRemoved"));
           }}
         />
         <RunHistory runs={runs.data?.items ?? null} />

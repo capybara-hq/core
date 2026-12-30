@@ -215,6 +215,7 @@ function NewAutomationForm({
             onRemove={(k) => {
               setNetworkError(null);
               setGrants((g) => g.filter((x) => x !== k));
+              return undefined;
             }}
           />
           {error !== null ? <FormError message={error} /> : null}

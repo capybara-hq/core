@@ -209,7 +209,7 @@ export function NetworkAccessSection({
   pending?: boolean;
   error?: unknown;
   onAdd(key: string): Promise<unknown> | undefined;
-  onRemove(key: string): void;
+  onRemove(key: string): Promise<unknown> | undefined;
 }) {
   const t = useTranslations("automations.form");
   const [host, setHost] = useState("");
@@ -218,18 +218,18 @@ export function NetworkAccessSection({
   const missing = refused.filter((k) => networkGrantHost(k) !== null && !keys.includes(k));
   // The observer can publish pending after the next Enter. Staged grants return synchronously.
   const inFlight = useRef(false);
-  const [adding, setAdding] = useState(false);
-  const busy = pending || adding;
+  const [changing, setChanging] = useState(false);
+  const busy = pending || changing;
   const addDisabled = busy || host.trim() === "";
-  const grant = (key: string) => {
+  const changeGrant = (action: typeof onAdd, key: string) => {
     if (busy || inFlight.current) return;
-    const request = onAdd(key);
+    const request = action(key);
     if (!request) return;
     inFlight.current = true;
-    setAdding(true);
+    setChanging(true);
     const release = () => {
       inFlight.current = false;
-      setAdding(false);
+      setChanging(false);
     };
     void request.then(release, release);
   };
@@ -243,7 +243,7 @@ export function NetworkAccessSection({
     }
     setProblem(undefined);
     setHost("");
-    if (!keys.includes(NETWORK_GRANT_PREFIX + h)) grant(NETWORK_GRANT_PREFIX + h);
+    if (!keys.includes(NETWORK_GRANT_PREFIX + h)) changeGrant(onAdd, NETWORK_GRANT_PREFIX + h);
   };
   return (
     <FormSection id="network" title={t("network")} description={t("networkHint")}>
@@ -258,7 +258,11 @@ export function NetworkAccessSection({
               ? {}
               : {
                   actions: (
-                    <Button density="dense" disabled={busy} onClick={() => onRemove(k)}>
+                    <Button
+                      density="dense"
+                      disabled={busy}
+                      onClick={() => changeGrant(onRemove, k)}
+                    >
                       {t("remove")}
                     </Button>
                   ),
@@ -303,7 +307,7 @@ export function NetworkAccessSection({
                 ? {}
                 : {
                     actions: (
-                      <Button density="dense" disabled={busy} onClick={() => grant(k)}>
+                      <Button density="dense" disabled={busy} onClick={() => changeGrant(onAdd, k)}>
                         {t("addMissing")}
                       </Button>
                     ),

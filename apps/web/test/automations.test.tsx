@@ -884,6 +884,33 @@ describe("/automations/[id]", () => {
     expect(add).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps the next domain when Enter immediately follows a removal", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const add = vi.fn();
+    const remove = vi.fn().mockReturnValueOnce(held);
+    renderPage(
+      <NetworkAccessSection
+        granted={["network:api.example.com"]}
+        refused={[]}
+        onAdd={add}
+        onRemove={remove}
+      />,
+    );
+    const domain = screen.getByRole("textbox", { name: E.form.domain });
+    fireEvent.click(screen.getByRole("button", { name: E.form.remove }));
+    fireEvent.change(domain, { target: { value: "files.example.com" } });
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(remove).toHaveBeenCalledWith("network:api.example.com");
+    expect(domain).toHaveProperty("value", "files.example.com");
+    expect(add).not.toHaveBeenCalled();
+    await act(async () => release());
+    fireEvent.keyDown(domain, { key: "Enter" });
+    expect(add).toHaveBeenCalledWith("network:files.example.com");
+  });
+
   it("Enter keeps the next domain intact while a grant is pending and ignores blank input", async () => {
     let release: () => void = () => {};
     const held = new Promise<void>((resolve) => {
