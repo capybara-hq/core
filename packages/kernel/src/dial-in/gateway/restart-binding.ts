@@ -32,9 +32,8 @@ type Socket = Pick<
   readonly gw: { maxFrameBytes(): number };
   readonly socket: { readonly readyState: number; readonly OPEN: number; send(text: string): void };
 };
-// Only the gateway may supply the ready it actually sent. No live ready codec
-// advertises the feature until the device broker can finish every phase.
-type Ready = Extract<DialInKernelFrame, { type: "ready" }> & { localRestartV1?: true | undefined };
+// Only the gateway may supply the ready it actually sent.
+type Ready = Extract<DialInKernelFrame, { type: "ready" }>;
 
 /** Capture before provider normalization. Complete only after sending ready. */
 export function captureRestartOffer(conn: Socket, hello: HelloFrame) {
