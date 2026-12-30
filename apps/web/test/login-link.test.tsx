@@ -95,6 +95,18 @@ describe("/login/link (AuthPage)", () => {
     },
   );
 
+  it.each(["zh", "en"] as const)(
+    "keeps the full platform and tenant wrappable (%s)",
+    async (locale) => {
+      const label = { zh: "产品设计与研发协作工作区", en: "Design operations workspace" };
+      const tenantId = "workspace-design-research-east-2026";
+      await linkAt({ [PEEK]: () => json(200, { ...VIEW, label, tenantId }) }, { locale });
+      const details = (await screen.findByText(tenantId)).closest("dl");
+      expect(details?.dataset.wrap).toBe("true");
+      expect(details?.contains(screen.getByText(label[locale]))).toBe(true);
+    },
+  );
+
   it("without a tenant the intro names only the account", async () => {
     await linkAt({ [PEEK]: () => json(200, { ...VIEW, tenantId: "" }) });
     expect(

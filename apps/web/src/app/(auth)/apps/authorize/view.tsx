@@ -45,6 +45,19 @@ function consentSearch(request: AuthorizeAppBody): string {
   }).toString();
 }
 
+function accountLabel({ email, displayName }: Me["account"]) {
+  if (email === null) return displayName;
+  const at = email.lastIndexOf("@");
+  if (at <= 0) return email;
+  return (
+    <span title={email}>
+      {email.slice(0, at)}
+      <wbr />
+      {email.slice(at)}
+    </span>
+  );
+}
+
 const needsLogin = (e: unknown) => e instanceof ApiClientError && e.status === 401;
 
 /** The errors whose copy names the app that asked (`appAuth.clients.<client>.<key>`). */
@@ -246,9 +259,10 @@ function Consent({
     >
       <Stack gap={16}>
         <KeyValue
+          wrap
           keyWidth="10ch"
           rows={[
-            { k: t("account"), v: account.email ?? account.displayName },
+            { k: t("account"), v: accountLabel(account) },
             { k: t(`clients.${request.client}.machine`), v: request.name },
             { k: t("appVersion"), v: versionLabel(request.appVersion) },
           ]}

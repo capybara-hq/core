@@ -88,6 +88,39 @@ describe("/apps/authorize", () => {
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
   });
 
+  it.each(["zh", "en"] as const)(
+    "keeps the full consent details wrappable (%s)",
+    async (locale) => {
+      const email = "avery.chang@design-operations.example";
+      const query = new URLSearchParams(QUERY);
+      query.set("name", "Avery · Design team MacBook Pro");
+      query.set("app_version", "0.1.0-rc.123456789");
+      stubApi({
+        ...ROUTES,
+        "GET /api/v1/me": () => json(200, { ...ME, account: { ...ME.account, email } }),
+      });
+      await renderAuthRouteWithCache(`/apps/authorize?${query}`, lastStubRoutes(), { locale });
+      const value = await screen.findByText(email);
+      const details = value.closest("dl");
+      expect(details?.dataset.wrap).toBe("true");
+      expect(value.textContent).toBe(email);
+      expect(value.title).toBe(email);
+      expect(value.querySelector("wbr")?.nextSibling?.textContent).toBe(
+        "@design-operations.example",
+      );
+      expect(details?.contains(screen.getByText("Avery · Design team MacBook Pro"))).toBe(true);
+      expect(details?.contains(screen.getByText("v0.1.0-rc.123456789"))).toBe(true);
+    },
+  );
+
+  it("keeps a display name containing @ intact when the account has no email", async () => {
+    const account = { ...ME.account, email: null, displayName: "Avery @ Design" };
+    stubApi({ ...ROUTES, "GET /api/v1/me": () => json(200, { ...ME, account }) });
+    await renderAuthRouteWithCache(PAGE, lastStubRoutes());
+    const name = await screen.findByText(account.displayName);
+    expect(name.querySelector("wbr")).toBeNull();
+  });
+
   it("falls back to the product name when the platform has none (en)", async () => {
     stubApi({ ...ROUTES, "GET /api/v1/meta": () => json(200, { name: null }) });
     await renderAuthRouteWithCache(PAGE, lastStubRoutes(), { locale: "en" });
