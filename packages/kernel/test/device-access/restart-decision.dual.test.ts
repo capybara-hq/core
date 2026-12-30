@@ -55,14 +55,45 @@ async function state() {
       .select(["data", "job_id"])
       .where("org_id", "=", owner.orgId)
       .where("job_name", "=", "device-restart-deliver")
+      .orderBy("job_id")
       .execute();
     const receipts = await db
       .selectFrom("device_restart_receipts")
       .select("tree_id")
+      .orderBy("tree_id")
       .where("org_id", "=", owner.orgId)
       .execute();
     return { parent, events, jobs, receipts };
   });
+}
+
+function receipt(
+  frame: LocalRestartChallenge | undefined,
+  status: "progress" | "complete",
+  count = 3,
+  invalid = false,
+) {
+  if (frame?.phase !== "deliver") throw Error("Expected delivery challenge");
+  const { scope, attempt, nonce, connectionId, bootId, observedBootId, machineId, decisionId } =
+    frame;
+  const data = {
+    type: "restart.receipt",
+    phase: "deliver",
+    status,
+    scope,
+    attempt,
+    nonce,
+    connectionId,
+    bootId,
+    observedBootId,
+    machineId,
+    decisionId,
+    treeIds: frame.work.treeIds.slice(0, count),
+  } as const;
+  const proof = invalid
+    ? "0".repeat(128)
+    : sign(null, localRestartProofBytes(frame, data, pin), privateKey).toString("hex");
+  return encodeLocalRestartMachineFrame({ ...data, proof }, 65536);
 }
 
 it("commits one audited owner decision and one durable delivery across replicas without settling any work", async () => {
@@ -324,10 +355,12 @@ it("commits one audited owner decision and one durable delivery across replicas 
     });
     expect(await send(notice)).toBe(false);
     live = false;
+    let active = true;
+    let ownsLease = true;
     const reconnect = restartChannel({
       ...binding,
-      live: () => true,
-      link: { ...binding.link, current: () => true, connectionId: randomUUID() },
+      live: () => active,
+      link: { ...binding.link, current: () => ownsLease, connectionId: randomUUID() },
     });
     expect(await resumeRestart(two, reconnect)).toBe(true);
     expect(sent[2]).toMatchObject({
@@ -345,6 +378,108 @@ it("commits one audited owner decision and one durable delivery across replicas 
     expect(final.events).toEqual(after.events);
     expect(final.jobs).toHaveLength(2);
     expect(final.receipts).toEqual([]);
+    const progress = receipt(sent[2], "progress", 1);
+    expect(await reconnect.receive(one, receipt(firstDelivery, "complete"))).toBe(false);
+    expect(await reconnect.receive(one, receipt(sent[2], "complete", 3, true))).toBe(false);
+    expect(await state()).toEqual(final);
+    const concurrent = await Promise.all([
+      reconnect.receive(one, progress),
+      reconnect.receive(two, progress),
+    ]);
+    expect(concurrent.sort()).toEqual([false, true]);
+    expect((await state()).receipts).toEqual([{ tree_id: first.work.treeIds[0] }]);
+    expect(await resumeRestart(two, reconnect)).toBe(true);
+    const partial = await state();
+    add.mockImplementationOnce(async (job) => {
+      const inserted = await insert(job);
+      ownsLease = false;
+      return inserted;
+    });
+    await expect(reconnect.receive(one, receipt(sent[3], "complete"))).rejects.toThrow(
+      "Restart receipt expired before commit",
+    );
+    expect(active).toBe(true);
+    ownsLease = true;
+    expect(await state()).toEqual(partial);
+    expect(await reconnect.receive(one, receipt(sent[3], "progress"))).toBe(true);
+    const all = await state();
+    expect(all.parent.phase).toBe("delivering");
+    expect(all.receipts).toHaveLength(3);
+    expect(await resumeRestart(one, reconnect)).toBe(true);
+    const full = receipt(sent[4], "complete");
+    const refuse = vi.spyOn(one.outbox, "add").mockRejectedValueOnce(Error("finish unavailable"));
+    await expect(reconnect.receive(one, full)).rejects.toThrow("finish unavailable");
+    for (const condition of ["expired", "regressed", "disconnected"]) {
+      const sample = vi.spyOn(clock, "restartClock");
+      refuse.mockImplementationOnce(async (job) => {
+        const inserted = await insert(job);
+        sample.mockImplementationOnce(async (db) => {
+          const value = await realClock(db);
+          if (condition === "expired") return sent[4]?.deadline ?? 0;
+          if (condition === "regressed") return 0;
+          active = false;
+          return value;
+        });
+        return inserted;
+      });
+      try {
+        await expect(reconnect.receive(one, full)).rejects.toThrow(
+          "Restart receipt expired before commit",
+        );
+      } finally {
+        sample.mockRestore();
+        active = true;
+      }
+      expect(await state()).toEqual(all);
+    }
+    refuse.mockRestore();
+    expect(await state()).toEqual(all);
+    expect(await reconnect.receive(two, full)).toBe(true);
+    expect(await reconnect.receive(one, full)).toBe(false);
+    const completed = await state();
+    expect(completed.parent).toEqual({ ...all.parent, phase: "finishing" });
+    expect(completed.receipts).toHaveLength(3);
+    expect(
+      completed.jobs.filter((j) => j.job_id === `device-restart-finish-${decisionId}`),
+    ).toEqual([{ job_id: `device-restart-finish-${decisionId}`, data: notice }]);
+    expect(completed.events).toEqual(after.events);
+    retry.mockClear();
+    await reoweRestartDeliveries(two);
+    expect(retry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: notice,
+        jobId: expect.stringContaining(`device-restart-finish-${decisionId}-w`),
+      }),
+    );
+    const notify = (payload: unknown) =>
+      dispatchRestartNotice(one, [{ restart: reconnect }], payload);
+    expect(await notify({ ...notice, decisionId: randomUUID() })).toBe(false);
+    expect(await notify(notice)).toBe(true);
+    expect(sent[5]).toMatchObject({
+      phase: "finish",
+      decisionId,
+      work: first.work,
+      scope,
+      connectionId: reconnect.link.connectionId,
+    });
+    expect(await notify(notice)).toBe(false);
+    expect(await reconnect.receive(one, full)).toBe(false);
+    active = false;
+    const last = restartChannel({
+      ...binding,
+      live: () => true,
+      link: { ...binding.link, current: () => true, connectionId: randomUUID() },
+    });
+    expect(await resumeRestart(two, last)).toBe(true);
+    expect(sent[6]).toMatchObject({
+      phase: "finish",
+      decisionId,
+      work: first.work,
+      scope,
+      connectionId: last.link.connectionId,
+    });
+    expect(sent[6]?.nonce).not.toBe(sent[5]?.nonce);
+    expect((await state()).parent.phase).toBe("finishing");
   } finally {
     await peer.close();
   }

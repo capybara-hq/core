@@ -119,13 +119,7 @@ export function captureRestartOffer(conn: Socket, hello: HelloFrame) {
       negotiated: true,
       current: async () => live() && (await conn.ownsLease()) && live(),
     });
-    const publish = async (
-      probe: Extract<
-        LocalRestartChallenge,
-        { phase: "prepare" | "observe" | "confirm" | "deliver" }
-      >,
-      sendBy: number,
-    ) => {
+    const publish = async (probe: LocalRestartChallenge, sendBy: number) => {
       if (
         probe.connectionId !== connectionId ||
         probe.machineId !== machineId ||

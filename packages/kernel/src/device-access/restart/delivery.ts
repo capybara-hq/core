@@ -16,15 +16,17 @@ async function delivery(
   if (!state) return;
   const { snapshot, prior } = state;
   if (
-    snapshot.phase !== "delivering" ||
+    (snapshot.phase !== "delivering" && snapshot.phase !== "finishing") ||
     snapshot.decisionId !== decisionId ||
     snapshot.observedBootId !== link.bootId
   )
     return;
+  // The notice is a wakeup only. Derive the operation from locked durable state.
+  const phase = snapshot.phase === "delivering" ? ("deliver" as const) : ("finish" as const);
   if (
     prior &&
     (!prior.aligned ||
-      prior.phase !== "deliver" ||
+      prior.phase !== phase ||
       prior.decision_id !== decisionId ||
       prior.observed_boot_id !== link.bootId ||
       prior.account_id !== link.accountId ||
@@ -34,7 +36,7 @@ async function delivery(
     return;
   const base = {
     type: "restart.challenge",
-    phase: "deliver",
+    phase,
     decisionId,
     observedBootId: link.bootId,
     bootId: snapshot.bootId,
@@ -87,7 +89,7 @@ export async function issueRestartDelivery(
       device_id: link.deviceId,
       account_id: link.accountId,
       snapshot_id: snapshotId,
-      phase: "deliver",
+      phase: base.phase,
       attempt: frame.attempt,
       nonce: frame.nonce,
       decision_id: decisionId,

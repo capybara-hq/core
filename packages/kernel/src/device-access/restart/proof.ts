@@ -11,6 +11,7 @@ import { sql } from "kysely";
 import { audit } from "../../identity/audit.js";
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../runtime/maintenance-queue.js";
+import { readRestartDelivery } from "./delivery.js";
 import type { RestartProjectionHost } from "./locked.js";
 import {
   type RestartLink,
@@ -23,7 +24,7 @@ export type RestartProofHost = RestartProjectionHost & { outbox: Pick<OutboxServ
 
 function verified(
   probe: LocalRestartChallenge,
-  reply: Extract<LocalRestartMachineFrame, { type: "restart.proof" }>,
+  reply: Exclude<LocalRestartMachineFrame, { type: "restart.refused" }>,
   pin: string,
 ) {
   try {
@@ -42,8 +43,8 @@ function verified(
   }
 }
 
-/** Consume in the authenticated owner's transaction. A matching but invalid
- * reply closes the challenge without advancing. Act only after commit. */
+/** Consume in the authenticated owner's transaction. An invalid delivery receipt
+ * leaves the challenge open for a valid reply. Act only after commit. */
 export async function acceptRestartProbe(
   host: RestartProofHost,
   link: RestartLink,
@@ -57,7 +58,7 @@ export async function acceptRestartProbe(
     return false;
   }
   if (
-    reply.type !== "restart.proof" ||
+    reply.type === "restart.refused" ||
     reply.scope.orgId !== link.orgId ||
     reply.scope.ownerId !== link.accountId ||
     reply.scope.deviceId !== link.deviceId ||
@@ -65,6 +66,10 @@ export async function acceptRestartProbe(
     reply.connectionId !== link.connectionId
   )
     return false;
+  if (reply.type === "restart.receipt") {
+    if (reply.phase !== "deliver") return false;
+    return receiveDelivery(host, link, reply, live);
+  }
   if (reply.phase === "confirm") return decide(host, link, reply, live);
   const snapshotId = reply.scope.snapshotId;
   const probe = await readRestartProbe(host, link, snapshotId, reply.attempt);
@@ -220,5 +225,90 @@ async function decide(
   const final = await restartClock(db);
   if (!lease || !live() || final < now || final >= until || performance.now() >= sendBy)
     throw Error("Restart confirmation expired before commit");
+  return true;
+}
+
+type Receipt = Extract<LocalRestartMachineFrame, { type: "restart.receipt"; phase: "deliver" }>;
+
+async function receiveDelivery(
+  host: RestartProofHost,
+  link: RestartLink,
+  reply: Receipt,
+  live: () => boolean,
+) {
+  const { orgId, accountId, deviceId } = link;
+  const { snapshotId } = reply.scope;
+  const { decisionId, attempt, status } = reply;
+  const start = performance.now();
+  const db = host.db.db;
+  const before = await restartClock(db);
+  const frame = await readRestartDelivery(host, link, snapshotId, decisionId, attempt);
+  if (frame?.phase !== "deliver" || before < frame.issuedAt) return false;
+  const sendBy = start + (frame.deadline - before);
+  const parent = await db
+    .selectFrom("device_restart_attempts")
+    .select("pin")
+    .where("org_id", "=", orgId)
+    .where("snapshot_id", "=", snapshotId)
+    .where("decision_id", "=", decisionId)
+    .where("phase", "=", "delivering")
+    .executeTakeFirstOrThrow();
+  if (!verified(frame, reply, parent.pin) || !(await link.current())) return false;
+  const now = await restartClock(db);
+  if (!live() || now < before || now >= frame.deadline || performance.now() >= sendBy) return false;
+  const at = new Date(now);
+  await db
+    .updateTable("device_restart_challenges")
+    .set({ closed_at: at, verified_outcome: status })
+    .where("org_id", "=", orgId)
+    .where("snapshot_id", "=", snapshotId)
+    .where("decision_id", "=", decisionId)
+    .where("connection_id", "=", link.connectionId)
+    .where("phase", "=", "deliver")
+    .where("attempt", "=", attempt)
+    .where("nonce", "=", reply.nonce)
+    .where("closed_at", "is", null)
+    .returning("attempt")
+    .executeTakeFirstOrThrow();
+  // The SDK verifies an ordered subset for progress and the entire committed set
+  // for completion. Preserve the first successful attempt for each durable row.
+  await db
+    .insertInto("device_restart_receipts")
+    .values(
+      reply.treeIds.map((tree_id) => ({
+        org_id: orgId,
+        account_id: accountId,
+        device_id: deviceId,
+        snapshot_id: snapshotId,
+        decision_id: decisionId,
+        attempt,
+        tree_id,
+        acknowledged_at: at,
+      })),
+    )
+    .onConflict((c) => c.columns(["org_id", "decision_id", "tree_id"]).doNothing())
+    .execute();
+  if (status === "complete") {
+    await db
+      .updateTable("device_restart_attempts")
+      .set({ phase: "finishing", journal_complete_at: at })
+      .where("org_id", "=", orgId)
+      .where("snapshot_id", "=", snapshotId)
+      .where("decision_id", "=", decisionId)
+      .where("phase", "=", "delivering")
+      .returning("decision_id")
+      .executeTakeFirstOrThrow();
+    await host.outbox.add<RestartDeliveryNotice>({
+      orgId,
+      name: RESTART_DELIVERY_JOB,
+      queue: MAINTENANCE_QUEUE_NAME,
+      jobId: `device-restart-finish-${decisionId}`,
+      data: { orgId, snapshotId, decisionId },
+    });
+  }
+  const lease = await link.current();
+  const final = await restartClock(db);
+  if (!lease || !live() || final < now || final >= frame.deadline || performance.now() >= sendBy)
+    throw Error("Restart receipt expired before commit");
   return true;
 }
