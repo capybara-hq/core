@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { fsyncSync, readFileSync, renameSync, rmSync } from "node:fs";
-import { afterEach, expect, it } from "vitest";
+import { fsyncSync, openSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { afterEach, expect, it, vi } from "vitest";
 import { Placements } from "../src/services/placements.js";
 import {
   cancelRestartEvidence,
@@ -9,10 +9,14 @@ import {
   recordRestartProbe,
   stageRestartExit,
 } from "../src/services/restart-journal.js";
-import { setFsForTest } from "../src/state.js";
+import { setFsForTest, writePrivate } from "../src/state.js";
 import { nextBoot, probeFixture, token } from "./restart-fixture.js";
 
-afterEach(() => setFsForTest(undefined));
+vi.mock("../src/boot-id.js", () => ({ currentBootId: () => nextBoot }));
+afterEach(() => {
+  setFsForTest(undefined);
+  vi.restoreAllMocks();
+});
 
 function delivery() {
   const f = probeFixture();
@@ -134,4 +138,150 @@ it("rechecks the placement even after all rows are durable", () => {
     false,
   );
   expect(text()).toBe(saved);
+});
+
+function finishing() {
+  const f = delivery();
+  expect(recordRestartProbe(f.input, f.frame)).toBe(true);
+  const finish = () => ({
+    ...f.frame,
+    phase: "finish" as const,
+    attempt: randomUUID(),
+    nonce: randomUUID(),
+    connectionId: randomUUID(),
+  });
+  const placement = () => JSON.parse(readFileSync(f.placement, "utf8"));
+  const before = placement();
+  const after = {
+    ...before,
+    mutation: before.mutation + 1,
+    pending: [],
+    stopping: [],
+    restartDecision: f.frame.decisionId,
+  };
+  return { ...f, finish, placementState: placement, before, after };
+}
+
+it("only releases the exact confirmed set and never writes ordinary stop receipts", () => {
+  const f = finishing();
+  const { input, frame, finish, placementState, before, after } = f;
+  const saved = f.text();
+  for (const drift of [
+    { decisionId: randomUUID() },
+    { work: { ...frame.work, treeIds: ["first", "second"] } },
+    { scope: { ...frame.scope, ownerId: "other" } },
+    { observedBootId: randomUUID() },
+    { machineId: randomUUID() },
+  ])
+    expect(recordRestartProbe(input, { ...finish(), ...drift })).toBe(false);
+  expect(recordRestartProbe({ ...input, current: () => false }, finish())).toBe(false);
+  expect(f.text()).toBe(saved);
+  expect(placementState()).toEqual(before);
+  expect(recordRestartProbe(input, finish())).toBe(true);
+  expect(placementState()).toEqual(after);
+  expect(f.read().row.finish.identity).toMatch(/^[0-9a-f]{64}$/);
+  const terminal = f.text();
+  expect(recordRestartProbe(input, finish())).toBe(true);
+  expect(f.text()).toBe(terminal);
+  expect(recordRestartProbe(input, frame)).toBe(false);
+  expect(cancelRestartEvidence({ ...input, scope: frame.scope })).toBe(false);
+  expect(placementState()).toEqual(after);
+});
+
+for (const stage of [1, 2, 3]) {
+  for (const when of ["before", "after"]) {
+    it(`recovers ${when} durable finish rename ${stage} without another release`, () => {
+      const f = finishing();
+      let writes = 0;
+      let replies = 0;
+      const request = { ...f.input, recorded: () => replies++ };
+      setFsForTest({
+        renameSync(from, to) {
+          if ((to === f.path || to === f.placement) && ++writes === stage && when === "before")
+            throw Error("interrupted");
+          renameSync(from, to);
+        },
+        fsyncSync(fd) {
+          if (writes === stage && when === "after") throw Error("directory sync lost");
+          fsyncSync(fd);
+        },
+      });
+      expect(recordRestartProbe(request, f.finish())).toBe(false);
+      expect(replies).toBe(0);
+      expect(writes).toBe(stage);
+      const replaced = stage > 2 || (stage === 2 && when === "after");
+      expect(f.placementState()).toEqual(replaced ? f.after : f.before);
+      setFsForTest(undefined);
+      expect(recordRestartProbe(request, { ...f.finish(), decisionId: randomUUID() })).toBe(false);
+      expect(recordRestartProbe(request, f.finish())).toBe(true);
+      expect(replies).toBe(1);
+      expect(f.placementState()).toEqual(f.after);
+    });
+  }
+}
+
+it("rejects stale tree requests and requires separate retirement before replacement", () => {
+  const f = finishing();
+  const store = new Placements(f.input.cred.dir);
+  const { service, placementId, generation, digest, entry } = f.frame.work;
+  const tree = { service, placementId, treeId: "first" };
+  const successor = { placementId: "replacement", generation: generation + 1 };
+  expect(recordRestartProbe(f.input, f.finish())).toBe(true);
+  expect(() => store.fence(tree)).toThrow();
+  expect(() => store.reserve(tree)).toThrow();
+  expect(() => store.begin(service, placementId, token)).toThrow();
+  expect(() => store.install(service, successor, digest, entry)).toThrow();
+  expect(f.placementState()).toEqual(f.after);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  if (!platform) throw Error("Missing platform");
+  try {
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    store.retire(service, placementId);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+  expect(f.placementState().retiredCurrent).toBe(true);
+  expect(recordRestartProbe(f.input, f.finish())).toBe(false);
+  expect(store.check(service, successor, digest, entry)).toBeUndefined();
+});
+
+it("does not allow retirement between placement publication and terminal sync", () => {
+  const f = finishing();
+  let writes = 0;
+  setFsForTest({
+    renameSync(from, to) {
+      if ((to === f.path || to === f.placement) && ++writes === 3)
+        throw Error("before terminal rename");
+      renameSync(from, to);
+    },
+  });
+  expect(recordRestartProbe(f.input, f.finish())).toBe(false);
+  setFsForTest(undefined);
+  expect(f.placementState()).toEqual(f.after);
+  const store = new Placements(f.input.cred.dir);
+  expect(() => store.retire(f.frame.work.service, f.frame.work.placementId)).toThrow();
+  expect(recordRestartProbe(f.input, f.finish())).toBe(true);
+});
+
+it("refuses a different file even when its terminal bytes match", () => {
+  const f = finishing();
+  expect(recordRestartProbe(f.input, f.finish())).toBe(true);
+  const saved = f.text();
+  writePrivate(f.placement, JSON.stringify(f.after));
+  expect(recordRestartProbe(f.input, f.finish())).toBe(false);
+  expect(f.text()).toBe(saved);
+});
+
+it("rechecks the owner before publishing the changed placement", () => {
+  const f = finishing();
+  let live = true;
+  setFsForTest({
+    openSync(path, flags, mode) {
+      if (String(path).startsWith(`${f.placement}.`)) live = false;
+      return openSync(path, flags, mode);
+    },
+  });
+  expect(recordRestartProbe({ ...f.input, current: () => live }, f.finish())).toBe(false);
+  expect(live).toBe(false);
+  f.unchanged();
 });

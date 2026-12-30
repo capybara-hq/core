@@ -16,7 +16,7 @@ import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
 import { deviceDir } from "../state.js";
 import { HOST_DIGEST_RE } from "./host-consent.js";
 import { BOOT_UUID_RE, type HostProcessRecord, TOKEN_RE } from "./host-launcher/records.js";
-import { exitBytes, nextMutation } from "./placement-mutation.js";
+import { encodeMutation, exitBytes, nextMutation } from "./placement-mutation.js";
 import { checkRelativePath } from "./supervisor/fs.js";
 import { serviceCodeRoot } from "./supervisor/types.js";
 
@@ -455,4 +455,54 @@ export function inspectRestartExit(
   } catch {
     return undefined;
   }
+}
+
+/** Compare the old checkpoint or its exact authorized successor, never infer
+ * release from an empty pending list. The caller holds both service and state locks. */
+export function inspectFinishProjection(
+  input: Pick<Inspection, "deviceDir" | "stateDir" | "platform" | "currentBootId">,
+  candidate: RestartCandidate,
+  observedBootId: string,
+  decisionId: string,
+  exitIdentity: string,
+  staged: string,
+  afterDigest?: string,
+) {
+  requireEvidence(
+    input.platform === "darwin" &&
+      boot(input.currentBootId) === observedBootId &&
+      observedBootId !== candidate.bootId,
+  );
+  requireEvidence(
+    input.deviceDir === deviceDir(machineDirOfConnection(input.stateDir), basename(input.stateDir)),
+  );
+  const verify = absentLauncher(input.stateDir);
+  const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
+  const identity = hash(JSON.stringify(placement.identity));
+  const digest = hash(placement.text);
+  const projection = () => {
+    if (afterDigest && digest === afterDigest) {
+      requireEvidence(
+        (placement.value as { restartDecision?: unknown }).restartDecision === decisionId,
+      );
+      return { side: "after", identity, afterDigest } as const;
+    }
+    requireEvidence(
+      digest === candidate.exitDigest && identity === exitIdentity && placement.staged === staged,
+    );
+    const b = matchWork(placement.value, candidate);
+    requireEvidence(b.launch === "exited" && b.mutation !== undefined);
+    const bytes = encodeMutation(
+      { ...b, pending: [], stopping: [], restartDecision: decisionId },
+      b.mutation,
+    );
+    const expected = hash(bytes);
+    requireEvidence(afterDigest === undefined || afterDigest === expected);
+    return { side: "before", bytes, afterDigest: expected } as const;
+  };
+  const result = projection();
+  noReceipts(input.deviceDir, candidate);
+  placement.verify();
+  verify();
+  return result;
 }

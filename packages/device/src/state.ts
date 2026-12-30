@@ -273,6 +273,7 @@ export function writePrivate(
   file: string,
   text: string,
   beforePublish?: (st: BigIntStats) => void,
+  requirePublication?: () => void,
 ): void {
   const dir = dirname(file);
   mkdirDurable(dir);
@@ -294,6 +295,7 @@ export function writePrivate(
       fsx.closeSync(fd);
     }
     chmodSync(tmp, 0o600);
+    requirePublication?.();
     fsx.renameSync(tmp, file);
   } finally {
     rmSync(tmp, { force: true });

@@ -12,9 +12,12 @@ import { currentBootId } from "../boot-id.js";
 import { syncDir, writePrivate } from "../state.js";
 import { encodeMutation, exitBytes, placementMutation } from "./placement-mutation.js";
 
+import { retireRestartPlacement } from "./restart-retirement.js";
+
 const hash = (id: string) => createHash("sha256").update(id).digest("hex");
 interface Bucket extends ServicePlacement {
   mutation?: number;
+  restartDecision?: string;
   machineId?: string;
   bootId?: string;
   retiredBootId?: string;
@@ -132,6 +135,12 @@ export class Placements {
     placementMutation(b.mutation);
     parseServicePlacement({ generation: b.generation, placementId: b.placementId }, { host: true });
     if (
+      (b.restartDecision !== undefined &&
+        (typeof b.restartDecision !== "string" ||
+          !b.restartDecision ||
+          b.launch !== "exited" ||
+          b.pending.length ||
+          b.stopping.length)) ||
       [b.pending, b.stopping, b.stopped, b.unsent ?? []].some(
         (ids) => !Array.isArray(ids) || ids.some((id) => typeof id !== "string"),
       ) ||
@@ -154,6 +163,7 @@ export class Placements {
   check(name: string, p: ServicePlacement, digest: string, entry: string) {
     const old = this.read(name);
     if (!old) return;
+    if (old.restartDecision && !old.retiredCurrent) throw Error("Restart retirement pending");
     if (
       !old.retiredCurrent &&
       old.bootId === currentBootId()?.toLowerCase() &&
@@ -214,7 +224,12 @@ export class Placements {
   }
   begin(name: string, placementId: string, token: string) {
     const b = this.requireExit(name);
-    if (b.retiredCurrent || b.placementId !== placementId || !/^[0-9a-f]{32}$/.test(token))
+    if (
+      b.restartDecision ||
+      b.retiredCurrent ||
+      b.placementId !== placementId ||
+      !/^[0-9a-f]{32}$/.test(token)
+    )
       throw Error("Host launch does not match active placement");
     b.launch = { token };
     this.save(name, b);
@@ -246,12 +261,17 @@ export class Placements {
       return;
     }
     b.retiredCurrent = true;
+    if (b.restartDecision) {
+      retireRestartPlacement(this.dir, name, b.restartDecision, () => this.save(name, b));
+      return;
+    }
     this.save(name, b);
   }
   reserve(tree: TreeStop, beforeDial = false) {
     const b = this.read(tree.service);
     if (!b || b.placementId !== tree.placementId) throw Error("Wrong service placement");
     if (
+      b.restartDecision ||
       b.retiredCurrent ||
       b.unsent?.includes(tree.treeId) ||
       b.stopped.includes(tree.treeId) ||
@@ -308,6 +328,7 @@ export class Placements {
   // A stop persists before socket delivery. An absent id behind a full bucket cannot launch.
   fence(tree: TreeStop) {
     const b = this.read(tree.service);
+    if (b?.restartDecision) throw Error("Restart placement is closed");
     if (!b || b.placementId !== tree.placementId) throw Error("Wrong service placement");
     if (
       b.stopped.includes(tree.treeId) ||
