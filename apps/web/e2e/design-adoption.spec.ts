@@ -17,6 +17,40 @@ async function surface(page: Page, path: string, template: string) {
     .toBe(0);
 }
 
+test("login keeps the language focus ring visible when tabbing in a short window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 568, height: 260 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await surface(page, "/login", "AuthPage");
+  const login = page.getByLabel(zh.login.loginLabel);
+  await expect(login).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const language = page.getByRole("combobox", { name: zh.common.language });
+  const controls = [
+    login,
+    page.getByLabel(zh.login.passwordLabel),
+    page.getByRole("button", { name: zh.login.submit, exact: true }),
+    language,
+    page.getByRole("radio", { checked: true }),
+  ];
+  for (const [index, control] of [...controls, ...controls.slice(0, -1).reverse()].entries()) {
+    await page.keyboard.press(index >= controls.length ? "Shift+Tab" : "Tab");
+    await expect(control).toBeFocused();
+    if (control === language) {
+      // The select draws a 3px focus ring outside its border.
+      await expect
+        .poll(() =>
+          language.evaluate((node) => {
+            const rect = node.getBoundingClientRect();
+            return Math.min(rect.top, innerHeight - rect.bottom);
+          }),
+        )
+        .toBeGreaterThanOrEqual(3);
+    }
+  }
+});
+
 test("an unavailable invitation retains the public layout and a route back to login", async ({
   page,
 }) => {
