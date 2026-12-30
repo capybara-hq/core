@@ -757,6 +757,11 @@
   overflow: hidden;
   background: var(--cb-bg);
 }
+/* Auth pages scroll the document. Leave room for the field wrapper and its focus ring
+   when the browser scrolls a focused input into view in a short window. */
+:root:has(.cb-auth:not(.cb-ref-block .cb-auth) :focus-visible) {
+  scroll-padding-block: var(--cb-space-3) calc(var(--cb-space-3) + var(--cb-keyboard-inset, 0px));
+}
 /* Inside a reference block the page fills the block instead of the window. */
 .cb-ref-block .cb-auth {
   height: 100%;
