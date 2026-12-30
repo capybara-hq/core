@@ -1,5 +1,5 @@
 import { createPublicKey, generateKeyPairSync, randomUUID, verify } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   decodeLocalRestartMachineFrame,
@@ -21,7 +21,7 @@ import {
   stageRestartExit,
 } from "../src/services/restart-journal.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
-import { writeCredential, writePrivate } from "../src/state.js";
+import { setFsForTest, writeCredential, writePrivate } from "../src/state.js";
 import { nextBoot, oldBoot, probeFixture, token } from "./restart-fixture.js";
 
 vi.mock("../src/boot-id.js", async (original) => ({
@@ -468,5 +468,82 @@ it("reissues only the committed complete receipt on a fresh authenticated connec
     });
     if (saved) expect(f.text()).toBe(saved);
     saved = f.text();
+  }
+});
+
+it.each([true, false])(
+  "fences exact cancellation with preparation already seen (%s)",
+  async (prepared) => {
+    const f = responder();
+    const { request, respond } = f;
+    const { scope, machineId, connectionId } = request;
+    const cancel = { type: "restart.cancel", scope, machineId, connectionId } as const;
+    if (prepared) expect(await respond(wire(request))).toBeDefined();
+    const bytes = encodeLocalRestartKernelFrame(cancel, cap);
+    expect(await respond(bytes)).toBeUndefined();
+    expect(f.read().row.phase).toBe("cancelled");
+    const after = f.text();
+    expect(await respond(bytes)).toBeUndefined();
+    expect(
+      await respond(wire({ ...request, attempt: randomUUID(), nonce: randomUUID() })),
+    ).toBeUndefined();
+    expect(f.text()).toBe(after);
+  },
+);
+
+it("ignores stale cancellation without changing the current preparation", async () => {
+  const f = responder();
+  const { request, respond, link, bind } = f;
+  const { scope, machineId, connectionId } = request;
+  const cancel = { type: "restart.cancel", scope, machineId, connectionId } as const;
+  expect(await respond(wire(request))).toBeDefined();
+  const before = f.text();
+  for (const drift of [
+    { machineId: randomUUID() },
+    { connectionId: randomUUID() },
+    { scope: { ...scope, ownerId: randomUUID() } },
+    { scope: { ...scope, snapshotId: randomUUID() } },
+    { scope: { ...scope, epoch: randomUUID() } },
+  ]) {
+    expect(
+      await respond(encodeLocalRestartKernelFrame({ ...cancel, ...drift }, cap)),
+    ).toBeUndefined();
+    expect(f.text()).toBe(before);
+  }
+  const bytes = encodeLocalRestartKernelFrame(cancel, cap);
+  for (const drift of [
+    { negotiated: false },
+    { current: () => false },
+    { revision: link.revision + 1 },
+  ]) {
+    expect(await bind({ ...link, ...drift })(bytes)).toBeUndefined();
+    expect(f.text()).toBe(before);
+  }
+  f.state.valid = false;
+  expect(await respond(bytes)).toBeUndefined();
+  expect(f.text()).toBe(before);
+});
+
+it("retains preparation if the socket closes while staging cancellation", async () => {
+  const f = responder();
+  expect(await f.respond(wire(f.request))).toBeDefined();
+  const before = f.text();
+  const { scope, machineId, connectionId } = f.request;
+  const bytes = encodeLocalRestartKernelFrame(
+    { type: "restart.cancel", scope, machineId, connectionId },
+    cap,
+  );
+  setFsForTest({
+    openSync(path, flags, mode) {
+      if (String(path).startsWith(`${f.path}.`)) f.state.connected = false;
+      return openSync(path, flags, mode);
+    },
+  });
+  try {
+    expect(await f.respond(bytes)).toBeUndefined();
+    expect(f.state.connected).toBe(false);
+    expect(f.text()).toBe(before);
+  } finally {
+    setFsForTest(undefined);
   }
 });

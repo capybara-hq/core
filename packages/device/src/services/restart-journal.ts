@@ -49,6 +49,7 @@ interface Connection {
   platform: NodeJS.Platform;
   now?: () => number;
   nonBlocking?: boolean;
+  current?: () => boolean;
   /** Only for probes, under the lock after the final sync and validation. */
   recorded?: () => void;
 }
@@ -131,14 +132,23 @@ function update(
           );
         }
         const valid = () => {
-          if (next.phase === "cancelled") return;
+          if (next.phase === "cancelled") {
+            if (c.current) check(c.current() === true);
+            return;
+          }
           const at = now();
           check(positive(at) && at >= time && (deliver || at < next.scope.expiresAt));
         };
         valid();
         // Also sync on retry. A failed directory fsync can leave the rename visible.
         if (next === existing) syncDir(c.stateDir);
-        else writePrivate(file, encode(next));
+        else
+          writePrivate(
+            file,
+            encode(next),
+            undefined,
+            next.phase === "cancelled" ? valid : undefined,
+          );
         valid();
         if (deliver) {
           check(next.phase === "captured" && next.delivery);
@@ -205,6 +215,7 @@ export function cancelRestartEvidence(input: Connection & { scope: RestartScope 
   return update(input, ({ existing, enrollment, time }) => {
     const base = { scope: scopeOf(input.scope, input.cred), enrollment };
     if (existing && !same(existing, base)) successor(existing, base, time);
+    if (existing?.phase === "cancelled" && same(existing, base)) return existing;
     return { ...base, phase: "cancelled" };
   });
 }

@@ -44,7 +44,7 @@ import { syncServiceNetwork } from "./supervisor/network.js";
 import {
   RESTART_SERVICE,
   type RestartInput,
-  type RestartProbe,
+  type RestartOperation,
   recordSupervisedRestart,
 } from "./supervisor/restart.js";
 import {
@@ -289,7 +289,7 @@ export class ServiceSupervisor {
 
   private restartRead?: AbortController;
 
-  async recordRestart(input: RestartInput, probe: RestartProbe): Promise<boolean> {
+  async recordRestart(input: RestartInput, probe: RestartOperation): Promise<boolean> {
     if (this.restartRead) return false;
     const ctl = new AbortController();
     this.restartRead = ctl;

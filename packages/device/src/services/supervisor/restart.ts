@@ -1,21 +1,27 @@
 import { join } from "node:path";
-import { isLocalRestartChallengeCurrent } from "@capybara-hq/plugin-sdk";
+import {
+  isLocalRestartChallengeCurrent,
+  type LocalRestartKernelFrame,
+} from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "../../boot-id.js";
 import { consentFilePath } from "../../consent/consent-store.js";
 import { HOST_RECORD_DIR_NAME } from "../../logout-evidence.js";
 import { withoutHostSweep } from "../host-launcher/sweep.js";
-import { recordRestartProbe } from "../restart-journal.js";
+import { cancelRestartEvidence, recordRestartProbe } from "../restart-journal.js";
 import { inspectRestartOccupancy } from "../restart-occupancy.js";
 import type { SupervisorContext } from "./types.js";
 
 export const RESTART_SERVICE = "local-agents.agents";
 export type RestartProbe = Parameters<typeof recordRestartProbe>[1];
+export type RestartOperation =
+  | RestartProbe
+  | Extract<LocalRestartKernelFrame, { type: "restart.cancel" }>;
 export type RestartInput = Omit<Parameters<typeof recordRestartProbe>[0], "idle"> & {
   signal: AbortSignal;
   revision: number;
 };
 
-function idle(ctx: SupervisorContext, input: RestartInput, probe: RestartProbe) {
+function idle(ctx: SupervisorContext, input: RestartInput, probe: RestartOperation) {
   const { o } = ctx;
   const { scope } = probe;
   const store = o.hostConsent?.store;
@@ -47,7 +53,7 @@ function idle(ctx: SupervisorContext, input: RestartInput, probe: RestartProbe) 
 export async function recordSupervisedRestart(
   ctx: SupervisorContext,
   input: RestartInput,
-  probe: RestartProbe,
+  probe: RestartOperation,
   service: AbortSignal,
 ) {
   try {
@@ -55,8 +61,19 @@ export async function recordSupervisedRestart(
     return await withoutHostSweep(dir, async (sweep) => {
       const signal = AbortSignal.any([input.signal, service, sweep]);
       const current = () => !signal.aborted && input.current() === true && idle(ctx, input, probe);
-      if (!current() || !isLocalRestartChallengeCurrent(probe, (input.now ?? Date.now)()))
-        return false;
+      if (!current()) return false;
+      if (probe.type === "restart.cancel") {
+        return cancelRestartEvidence({
+          stateDir: input.stateDir,
+          cred: input.cred,
+          platform: input.platform,
+          scope: probe.scope,
+          nonBlocking: true,
+          now: input.now ?? Date.now,
+          current,
+        });
+      }
+      if (!isLocalRestartChallengeCurrent(probe, (input.now ?? Date.now)())) return false;
       const unchanged =
         probe.phase === "prepare"
           ? await inspectRestartOccupancy(

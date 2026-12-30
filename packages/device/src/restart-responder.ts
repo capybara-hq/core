@@ -7,7 +7,7 @@ import {
   type LocalRestartEvidence,
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
-import type { RestartProbe } from "./services/supervisor/restart.js";
+import type { RestartOperation, RestartProbe } from "./services/supervisor/restart.js";
 import type { ServiceSupervisor } from "./services/supervisor.js";
 import type { Credential } from "./state.js";
 
@@ -83,14 +83,15 @@ function supported(c: LocalRestartChallenge): c is RestartProbe {
   );
 }
 
-function bound(c: RestartProbe, e: Enrollment, l: RestartLink) {
+function bound(c: RestartOperation, e: Enrollment, l: RestartLink) {
   return (
     c.machineId === e.machineId &&
     c.connectionId === l.connectionId &&
     c.scope.epoch === l.epoch &&
     c.scope.orgId === e.cred.orgId &&
     c.scope.deviceId === e.cred.deviceId &&
-    (c.phase === "prepare" ? c.bootId : c.observedBootId) === e.bootId.toLowerCase()
+    (c.type === "restart.cancel" ||
+      (c.phase === "prepare" ? c.bootId : c.observedBootId) === e.bootId.toLowerCase())
   );
 }
 
@@ -132,7 +133,26 @@ export function createRestartResponder(
         return;
       const start = sample();
       const c = decodeLocalRestartKernelFrame(wire, maxBytes);
-      if (c.type !== "restart.challenge" || !supported(c) || !bound(c, enrollment, link)) return;
+      if (c.type === "restart.cancel") {
+        const current = () => !signal.aborted && link.current() && enrollment.valid();
+        if (!bound(c, enrollment, link) || !current()) return;
+        // A cancellation is a one-way sequence fence, never evidence of a stop.
+        await services.recordRestart(
+          {
+            stateDir,
+            cred,
+            currentBootId: bootId,
+            platform,
+            signal,
+            revision,
+            current,
+            now: () => sample().wall,
+          },
+          c,
+        );
+        return;
+      }
+      if (!supported(c) || !bound(c, enrollment, link)) return;
       const current = () => {
         if (signal.aborted || !link.current() || !enrollment.valid()) return false;
         const { wall, tick } = sample();
