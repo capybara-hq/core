@@ -52,6 +52,15 @@ test("login keeps the language focus ring visible when tabbing in a short window
           }),
         )
         .toBeGreaterThanOrEqual(3);
+      // Extra SSO buttons can move the select clear of the edge even without scroll padding.
+      const clearance = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        return Math.min(
+          Number.parseFloat(style.scrollPaddingBlockStart),
+          Number.parseFloat(style.scrollPaddingBlockEnd),
+        );
+      });
+      expect(clearance).toBeGreaterThanOrEqual(3);
     }
   }
 });
