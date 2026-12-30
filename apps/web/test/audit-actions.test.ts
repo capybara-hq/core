@@ -82,6 +82,8 @@ describe("audit action labels", () => {
     }
     expect(devices(platform)).not.toContain("device.created");
     expect(devices(org)).toContain("device.created");
+    expect(devices(org)).toContain("device.local_agent.restart_decision");
+    expect(devices(platform)).not.toContain("device.local_agent.restart_decision");
     expect(devices(platform)).toContain("device.network_published");
     expect(devices(org)).toContain("device.network_published");
     const areas = (l: typeof org) => l.map((a) => a.area);
