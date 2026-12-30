@@ -28,6 +28,10 @@ function decls(sel: string): string {
 describe("a checklist item's link button reads as the item's text", () => {
   const sel = ".cb-tasklist-item > .cb-tasklist-text.cb-link-btn";
 
+  it("uses muted text for both linked and read-only completed items", () => {
+    expect(decls('.cb-tasklist-item[data-status="completed"]')).toContain("color: var(--cb-muted)");
+  });
+
   it("starts wrapped lines at the item's start edge, as a block", () => {
     const rule = decls(sel);
     expect(rule).toMatch(/display:\s*block/);
