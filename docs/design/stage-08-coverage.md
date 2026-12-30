@@ -5,10 +5,11 @@
 ## December 30 checkpoint
 
 The [template inventory](spec.md#99-route-and-plugin-coverage) and the App Router
-file list at core `fb775c5d5` agree on all 112 paths below. The 19 plugin cases cover
-four organization page registrations and eight slots at plugins
+file list at core `fb775c5d5` agree on all 112 paths below. The 19 historical plugin cases cover
+four organization pages and eight other registrations at plugins
 [`fbcbe612`](https://github.com/capybara-hq/plugins/tree/fbcbe612d8a288efc23cf07d401cff92c06813e6/plugins).
-A page can have several query states. Inventory counts establish scope only.
+A page can have several query states. The [full inventory](#plugin-registration-inventory)
+also includes registrations outside the historical matrix.
 
 - **Touch Web**. The [Chromium run](https://github.com/capybara-hq/core/actions/runs/52601775760)
   at `e5c4ffee0` exercised the [console entry at 390px](https://github.com/capybara-hq/core/blob/e5c4ffee07cca992348216b9d1c90a32d8684b8c/apps/web/e2e/design-adoption.spec.ts#L149-L165).
@@ -180,6 +181,56 @@ unverified cases as pending. The plugin table below identifies later checks sepa
 | `/s/[code]` | SharedFilePage+StatusPage | guest | Missing identifier or absent parameters, direct navigation | zh 1440/390, en 320 | zh light, en dark | Fallback only, success state pending. StatusPage | `missing/observed.json` |
 | `/setup` | AuthPage | Guest | Direct visit, resize, heading and overflow | zh 1440/390, en 1024/320 | zh light, en dark | Guest result only, observed /login via AuthPage | `extra/_setup-zh-light-1440.png` |
 | `/dev/ui/[[...slug]]` | Catalog | Catalog | catalog only | zh 1440 and 390 | Both | Reference sample only, full catalog CI pending | `compare/index.html` |
+
+## Plugin registration inventory
+
+At [plugins `e1848eb3`](https://github.com/capybara-hq/plugins/tree/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins),
+eight plugins declare **23 registrations** across nine slots. Four use `org.page` and
+19 use other slots. By kind there are 11 components, nine embeds and three views.
+The [historical observations](#plugin-surfaces) describe 19 cases for 12 registrations.
+The 11 additional entries include two conversation embeds, six
+[file preview embeds][file-preview] generated from the [previewer list][previewers]
+and three todo views.
+
+**All 23 are unverified at this revision.** History indicates an earlier observation
+only. Each linked plugin owns the content check. The Web design owner covers host
+layout, scrolling and focus. The last column describes potential impact.
+
+| Plugin owner | ID | Slot | Kind | History | Check still needed | User impact |
+| --- | --- | --- | --- | --- | --- | --- |
+| [browser][browser] | `browser` | `conversation.panel` | embed | None | Take over the live browser and disconnect the device | Users may lose control without a clear status |
+| [example-board][example-board] | `board-conv` | `conversation.panel` | embed | None | Move a card and switch conversations | Cards may appear in the wrong conversation |
+| [file-preview][file-preview] | `code` | `file.preview` | embed | None | Scroll a long source line on a narrow screen | Code may be clipped |
+| [file-preview][file-preview] | `zip` | `file.preview` | embed | None | Read long nested archive paths | Similar entries may be indistinguishable |
+| [file-preview][file-preview] | `sheet` | `file.preview` | embed | None | Reach the last column of a wide workbook | Values may be out of reach |
+| [file-preview][file-preview] | `docx` | `file.preview` | embed | None | Scroll past a wide table to the final paragraph | Later text may be hidden |
+| [file-preview][file-preview] | `pdf` | `file.preview` | embed | None | Reach the last page of a multipage PDF | Readers may miss pages |
+| [file-preview][file-preview] | `svg` | `file.preview` | embed | None | Resize a wide drawing in a narrow frame | Edges may be cropped |
+| [todo][todo] | `tasks-panel` | `conversation.panel` | view | None | Update the list and compare the progress badge | Progress may be stale |
+| [todo][todo] | `tasks-section` | `conversation.properties.section` | view | None | Follow a task link after a list update | The link may target the wrong task |
+| [todo][todo] | `tasks-card` | `conversation.tool-result.card` | view | None | Compare two successive updates and their snapshots | Earlier cards may show later tasks |
+| [collab][collab] | `projects` | `org.page` | component | Yes | Filter and return from a page-two item | Readers may lose their place |
+| [collab][collab] | `item-panel` | `conversation.panel` | component | Yes | Open the assigned item from the panel | The conversation may lead to the wrong item |
+| [collab][collab] | `item-properties` | `conversation.properties.section` | component | Yes | Follow the item link after switching conversations | Properties may retain a stale link |
+| [collab][collab] | `agent-items` | `agent.detail.section` | component | Yes | Select a task from the agent’s list | Users may open another agent’s task |
+| [example-board][example-board] | `board` | `org.page` | embed | Yes | Tab through a long board in WebKit | Focus may leave the visible frame |
+| [local-agents][local-agents] | `agents` | `org.page` | component | Yes | Compare live setup with an unknown device | Users may wait for a scan that cannot finish |
+| [memory][memory] | `overview` | `org.page` | component | Yes | Select a low node in a short landscape window | The selected node may leave the graph |
+| [theme-cyberpunk][theme-cyberpunk] | `run-hud` | `conversation.properties.section` | component | Yes | Switch runs while properties are open | Readers may see stale run data |
+| [theme-cyberpunk][theme-cyberpunk] | `scanlines` | `shell.overlay` | component | Yes | Activate controls beneath the overlay | The overlay may intercept input |
+| [theme-cyberpunk][theme-cyberpunk] | `boot` | `shell.overlay` | component | Yes | Try Escape and reduced motion on startup | Users may be unable to skip motion |
+| [theme-cyberpunk][theme-cyberpunk] | `brand` | `shell.brand` | component | Yes | Restore defaults and reopen the menu | The previous brand may persist |
+| [theme-cyberpunk][theme-cyberpunk] | `hero` | `conversation.empty` | component | Yes | Open a new conversation after changing themes | The wrong greeting may appear |
+
+[browser]: https://github.com/capybara-hq/plugins/blob/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins/browser/src/index.ts#L19
+[collab]: https://github.com/capybara-hq/plugins/blob/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins/collab/src/index.ts#L35
+[example-board]: https://github.com/capybara-hq/plugins/blob/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins/example-board/src/index.ts#L285
+[file-preview]: https://github.com/capybara-hq/plugins/blob/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins/file-preview/src/index.ts#L24
+[local-agents]: https://github.com/capybara-hq/plugins/blob/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins/local-agents/src/index.ts#L30
+[memory]: https://github.com/capybara-hq/plugins/blob/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins/memory/src/index.ts#L31
+[theme-cyberpunk]: https://github.com/capybara-hq/plugins/blob/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins/theme-cyberpunk/src/index.ts#L28
+[todo]: https://github.com/capybara-hq/plugins/blob/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins/todo/src/index.ts#L361
+[previewers]: https://github.com/capybara-hq/plugins/blob/e1848eb3fb88f0d8e0c5b89fc81edb999c04cc72/plugins/file-preview/src/previewers.ts#L23
 
 ## Plugin surfaces
 
