@@ -22,7 +22,14 @@ function focusIn(list: HTMLElement): Focus | undefined {
   return { row, part: el.matches('[data-part="row-menu"]') ? "menu" : "link" };
 }
 
-function restoreFocus(list: HTMLElement, saved: Focus) {
+// CSS moves scrolling to the workspace middle on short windows. The owner can change
+// while the focused row is absent and the resize observer cannot follow it.
+function scrollOwner(list: HTMLElement) {
+  const middle = list.closest<HTMLElement>(".cb-sidebar-work-scroll");
+  return middle && getComputedStyle(middle).overflowY === "auto" ? middle : list.parentElement;
+}
+
+function restoreFocus(list: HTMLElement, saved: Focus, previousOwner: HTMLElement) {
   if (document.activeElement !== document.body) return;
   const row = Array.from(list.querySelectorAll<HTMLElement>("[data-conversation-id]")).find(
     (el) => el.dataset.conversationId === saved.row,
@@ -34,7 +41,7 @@ function restoreFocus(list: HTMLElement, saved: Focus) {
     menu: '[data-part="row-menu"]',
   };
   const el = row.querySelector<HTMLElement>(selector[saved.part]);
-  el?.focus({ preventScroll: true });
+  el?.focus({ preventScroll: scrollOwner(list) === previousOwner });
   if (el instanceof HTMLInputElement && saved.selection) el.setSelectionRange(...saved.selection);
 }
 
@@ -49,17 +56,14 @@ export class SidebarList extends Component<Props, object, Position | null> {
   getSnapshotBeforeUpdate(previous: Props) {
     const list = this.list.current;
     if (
-      !list?.parentElement ||
+      !list ||
       !this.props.rechecking ||
       previous.rechecking ||
       this.props.scope !== previous.scope
     )
       return null;
-    // CSS moves scrolling to the workspace middle on short windows. Read the current
-    // layout on each recheck so resizing never requires a second breakpoint in JS.
-    const middle = list.closest<HTMLElement>(".cb-sidebar-work-scroll");
-    const scroller =
-      middle && getComputedStyle(middle).overflowY === "auto" ? middle : list.parentElement;
+    const scroller = scrollOwner(list);
+    if (!scroller) return null;
     return {
       scroller,
       height: list.getBoundingClientRect().height,
@@ -80,7 +84,8 @@ export class SidebarList extends Component<Props, object, Position | null> {
       const saved = this.position;
       this.position = null;
       list.style.removeProperty("min-height");
-      if (saved?.focus && previous.scope === this.props.scope) restoreFocus(list, saved.focus);
+      if (saved?.focus && previous.scope === this.props.scope)
+        restoreFocus(list, saved.focus, saved.scroller);
     }
   }
 

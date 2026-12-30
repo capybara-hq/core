@@ -976,9 +976,14 @@ describe("Sidebar conversations", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it.each([true, false])(
-    "keeps the scrolling region and row menu through a recheck (shared=%s)",
-    async (shared) => {
+  it.each([
+    [true, true],
+    [false, false],
+    [true, false],
+    [false, true],
+  ])(
+    "keeps the scrolling region and row menu through a recheck (shared=%s to %s)",
+    async (shared, after) => {
       const p = props();
       const sidebar = (rechecking: boolean) => (
         <DesignProvider locale="zh">
@@ -1011,8 +1016,13 @@ describe("Sidebar conversations", () => {
       trigger()?.focus();
       rerender(sidebar(true));
       expect(restore).toHaveBeenCalledWith(236);
+      expect(document.activeElement).toBe(document.body);
+      middle.style.overflowY = after ? "auto" : "visible";
+      const focus = vi.spyOn(HTMLElement.prototype, "focus");
       rerender(sidebar(false));
       expect(document.activeElement).toBe(trigger());
+      expect(focus).toHaveBeenCalledWith({ preventScroll: shared === after });
+      focus.mockRestore();
       await userEvent.keyboard("{Enter}");
       expect(await screen.findByRole("menu")).toBeTruthy();
       await userEvent.keyboard("{Escape}");
