@@ -1067,7 +1067,7 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
   it.each(["auto", "inline"] as const)(
     "returns to the compact overflow after a panel initially in %s layout closes as a pushed page",
     (initialLayout) => {
-      phone(true);
+      phone();
       const ui = (layout: "auto" | "inline", open: boolean) => (
         <DesignProvider locale="en">
           <ConversationPage
