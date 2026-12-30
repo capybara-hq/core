@@ -71,7 +71,7 @@ export function Body({
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const hasRail = (layout === "rail" || layout === "rail-inspector") && rail != null;
-  const { onDismiss, initialFocus, ...railFocus } = useRailFocus(hasRail, railOpen);
+  const { onDismiss, sheetFocus, ...railFocus } = useRailFocus(hasRail, railOpen);
   const hasInspector = (layout === "inspector" || layout === "rail-inspector") && inspector != null;
   const inspectorInSheet = hasInspector && narrowInspector;
   // Before hydration both forms are drawn and CSS media queries show one (`data-responsive`), so
@@ -170,7 +170,7 @@ export function Body({
         railOpen={railOpen}
         setRailOpen={setRailOpen}
         onDismiss={onDismiss}
-        initialFocus={initialFocus}
+        sheetFocus={sheetFocus}
         filters={filters}
         rail={rail}
       />
@@ -330,7 +330,7 @@ function BodyFilterSheet({
   railOpen,
   setRailOpen,
   onDismiss,
-  initialFocus,
+  sheetFocus,
   filters,
   rail,
 }: {
@@ -341,7 +341,7 @@ function BodyFilterSheet({
   railOpen: boolean;
   setRailOpen: (open: boolean) => void;
   onDismiss: () => void;
-  initialFocus: (sheet: HTMLElement) => HTMLElement | undefined;
+  sheetFocus: ReturnType<typeof useRailFocus>["sheetFocus"];
   filters: ReactNode;
   rail: ReactNode;
 }) {
@@ -354,7 +354,7 @@ function BodyFilterSheet({
         onOpenChange={setRailOpen}
         title={t("shell.filter")}
         part="filter-sheet"
-        initialFocus={initialFocus}
+        {...(hasRail ? sheetFocus : {})}
       >
         {hasFilters ? <div className="cb-body-filter-fields">{filters}</div> : null}
         {hasRail ? <RailSheetReturn onDismiss={onDismiss} /> : null}

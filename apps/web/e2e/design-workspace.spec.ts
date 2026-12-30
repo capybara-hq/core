@@ -263,6 +263,23 @@ for (const width of [390, 840]) {
   });
 }
 
+test("list facet focus can tab back to Filter while its nonmodal sheet stays open", async ({
+  page,
+  browserName,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTemplate(page, "list", 840);
+  const filter = page.locator('.cb-body [data-rail-fit="button"] button');
+  const sheet = page.getByRole("dialog");
+  const scope = page.getByRole("combobox", { name: "来源" });
+  await filter.press("Enter");
+  await expect(sheet).toBeVisible();
+  await scope.focus();
+  await page.keyboard.press(browserName === "webkit" ? "Alt+Shift+Tab" : "Shift+Tab");
+  await expect(filter).toBeFocused();
+  await expect(sheet).toBeVisible();
+});
+
 test("list facet focus follows the inline choice while a nonmodal sheet stays open", async ({
   page,
 }) => {

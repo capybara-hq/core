@@ -62,15 +62,7 @@ export function useRailFocus(hasRail: boolean, open: boolean) {
   const onFocusCapture = ({ target, currentTarget }: FocusEvent<HTMLDivElement>) => {
     const tool = currentTarget.querySelector<HTMLElement>(trigger);
     if (tool?.contains(target)) {
-      // A replaced sheet can return focus to its opener after the next sheet has mounted.
-      const sheet = panel.current;
-      if (open && sheet?.isConnected) {
-        (
-          facets(sheet)[index.current] ?? sheet.querySelector<HTMLElement>(FIRST_FOCUSABLE)
-        )?.focus();
-      } else {
-        inRail.current = tool;
-      }
+      inRail.current = tool;
       return;
     }
     const rail = currentTarget.querySelector<HTMLElement>(inline);
@@ -104,7 +96,17 @@ export function useRailFocus(hasRail: boolean, open: boolean) {
     if (document.activeElement === document.body) focusVisibleRail(body, index.current);
   }, []);
 
-  return { ref, onFocusCapture, onBlurCapture, onDismiss, initialFocus };
+  // A compact sheet replaced by the wide one must not send focus back to
+  // Filter after the wide sheet has already focused the corresponding facet.
+  const returnFocus = () => !isOpen.current;
+
+  return {
+    ref,
+    onFocusCapture,
+    onBlurCapture,
+    onDismiss,
+    sheetFocus: { initialFocus, returnFocus },
+  };
 }
 
 // The portal may outlive its open flag during the exit animation. Restore after actual removal.
