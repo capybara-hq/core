@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { sql } from "kysely";
+import { z } from "zod";
 import { type DeviceOwner, staleDecision } from "../../devices/owner-consent.js";
 import type { DeviceTargets } from "../../dial-in/targets.js";
 import type { Principal } from "../../identity/principal.js";
@@ -173,7 +175,7 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
     const target = await observed(host, owner);
     if (!target) return;
     const proofAt = await observation(host, owner, target);
-    if (proofAt === undefined) return;
+
     const db = host.db.db;
     const prior = await db
       .selectFrom("device_restart_reviews")
@@ -186,18 +188,21 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
     const fields = await display(host, owner, target);
     const expires = await lockSession(host, who);
     const now = await restartClock(db);
-    if (proofAt > now || now >= target.expiresAt || now >= expires) throw staleDecision();
+    if (now >= target.expiresAt || now >= expires) throw staleDecision();
     if (
       prior &&
       (prior.session_hash !== sessionHash ||
         prior.connection_id !== target.link.connectionId ||
         prior.observed_boot_id !== target.bootId ||
-        prior.consumed_at ||
-        prior.issued_at.getTime() < proofAt ||
         prior.issued_at.getTime() > now ||
-        prior.deadline.getTime() <= now)
-    )
+        prior.deadline.getTime() <= now ||
+        (!prior.consumed_at && (proofAt === undefined || prior.issued_at.getTime() < proofAt)))
+    ) {
+      await invalidate(host, owner.orgId, target.snapshotId, prior.review_id);
       return;
+    }
+    if (prior?.consumed_at || proofAt === undefined) return;
+    if (proofAt > now) throw staleDecision();
     const reviewId = prior?.review_id ?? randomUUID();
     const deadline = prior?.deadline.getTime() ?? Math.min(target.expiresAt, expires, now + 300000);
     if (!prior)
@@ -220,5 +225,86 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
     const final = await restartClock(db);
     if (final < now || final >= deadline || final >= expires) throw staleDecision();
     return { ...fields, reviewId, deadline };
+  });
+}
+
+// Called only with the observed parent locked. Fence every existing observation
+// even if the database clock has moved backwards since the last challenge.
+async function invalidate(host: ReviewHost, orgId: string, snapshotId: string, reviewId: string) {
+  const db = host.db.db;
+  await db
+    .updateTable("device_restart_challenges")
+    .set({
+      closed_at: sql<Date>`greatest(issued_at, date_trunc('milliseconds',clock_timestamp()))`,
+    })
+    .where("org_id", "=", orgId)
+    .where("snapshot_id", "=", snapshotId)
+    .where("review_id", "=", reviewId)
+    .where("phase", "=", "confirm")
+    .where("closed_at", "is", null)
+    .execute();
+  const latest = await db
+    .selectFrom("device_restart_challenges")
+    .select("issued_at")
+    .where("org_id", "=", orgId)
+    .where("snapshot_id", "=", snapshotId)
+    .orderBy("issued_at", "desc")
+    .executeTakeFirstOrThrow();
+  await db
+    .updateTable("device_restart_reviews")
+    .set({
+      invalidated_at: sql<Date>`greatest(issued_at, consumed_at, ${latest.issued_at}::timestamptz, date_trunc('milliseconds',clock_timestamp()))`,
+    })
+    .where("org_id", "=", orgId)
+    .where("snapshot_id", "=", snapshotId)
+    .where("review_id", "=", reviewId)
+    .where("invalidated_at", "is", null)
+    .returning("review_id")
+    .executeTakeFirstOrThrow();
+}
+
+// Cancellation needs no live device. Never cancel a successor review or
+// touch the attempt after the decision transaction has committed.
+export async function cancelRestartReview(
+  host: ReviewHost,
+  p: Principal,
+  deviceId: string,
+  reviewId: string,
+) {
+  const who = actor(p, deviceId);
+  if (!z.uuidv4().safeParse(reviewId).success) return false;
+  const { orgId, accountId } = who.owner;
+  return host.transactions.run(async () => {
+    await host.owners.lock(who.owner);
+    const db = host.db.db;
+    const review = db
+      .selectFrom("device_restart_reviews")
+      .select("snapshot_id")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("device_id", "=", deviceId)
+      .where("review_id", "=", reviewId)
+      .where("session_hash", "=", who.sessionHash)
+      .where("invalidated_at", "is", null);
+    const parent = await db
+      .selectFrom("device_restart_attempts")
+      .select("snapshot_id")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("device_id", "=", deviceId)
+      .where("service", "=", LOCAL_SERVICE)
+      .where("phase", "=", "observed")
+      .where("snapshot_id", "in", review)
+      .forUpdate()
+      .executeTakeFirst();
+    if (
+      !parent ||
+      !(await review.where("snapshot_id", "=", parent.snapshot_id).forUpdate().executeTakeFirst())
+    )
+      return false;
+    const expires = await lockSession(host, who);
+    await invalidate(host, orgId, parent.snapshot_id, reviewId);
+    if ((await restartClock(db)) >= expires) throw staleDecision();
+    return true;
   });
 }
