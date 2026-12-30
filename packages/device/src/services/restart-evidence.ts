@@ -201,6 +201,7 @@ function matchWork(value: unknown, w: RestartWork) {
     "retired",
     "retiredMachineId",
     "retiredBootId",
+    "retiredByRestart",
   ]);
   requireEvidence(
     b.machineId === w.machineId && b.placementId === w.placementId && b.generation === w.generation,
@@ -210,6 +211,8 @@ function matchWork(value: unknown, w: RestartWork) {
     requireEvidence(
       typeof b.retired === "string" && ID.test(b.retired) && b.retired !== w.placementId,
     );
+  if (b.retiredByRestart !== undefined)
+    requireEvidence(b.retiredByRestart === true && b.retired !== undefined);
   if (b.retiredMachineId !== undefined)
     requireEvidence(
       b.retired !== undefined &&

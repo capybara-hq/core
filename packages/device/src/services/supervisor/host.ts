@@ -174,11 +174,11 @@ export async function stopSingleHost(
     const bucket = ctx.placements.read(name);
     const original = bucket?.retired === placementId ? bucket.retiredMachineId : bucket?.machineId;
     if (original && original !== stop.machineId) throw Error("Wrong host enrollment");
-    if (
-      bucket?.retired === placementId ||
-      (bucket?.retiredCurrent && bucket.placementId === placementId)
-    )
+    if (bucket?.retired === placementId) return stop;
+    if (bucket?.retiredCurrent && bucket.placementId === placementId) {
+      ctx.placements.retire(name, placementId);
       return stop;
+    }
     if (!bucket || bucket.placementId !== placementId) throw Error("Unverified host placement");
     const r = ctx.running.get(name);
     if (r?.spec.host) await ctx.withdraw(name, r, signal);

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { fsyncSync, openSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { Placements } from "../src/services/placements.js";
 import {
@@ -9,6 +10,7 @@ import {
   recordRestartProbe,
   stageRestartExit,
 } from "../src/services/restart-journal.js";
+import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { setFsForTest, writePrivate } from "../src/state.js";
 import { nextBoot, probeFixture, token } from "./restart-fixture.js";
 
@@ -18,7 +20,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function delivery() {
+function delivery(at = 7200100) {
   const f = probeFixture();
   const { source, prepare, capture, host, observe, placement } = f;
   expect(recordRestartProbe(source, prepare)).toBe(true);
@@ -28,7 +30,7 @@ function delivery() {
   );
   expect(checkpointRestartExit(capture)).toBe(true);
   rmSync(host);
-  const at = prepare.scope.expiresAt + 100;
+
   const input = { ...source, currentBootId: nextBoot, now: () => at };
   const frame = {
     ...observe,
@@ -140,8 +142,8 @@ it("rechecks the placement even after all rows are durable", () => {
   expect(text()).toBe(saved);
 });
 
-function finishing() {
-  const f = delivery();
+function finishing(at?: number) {
+  const f = delivery(at);
   expect(recordRestartProbe(f.input, f.frame)).toBe(true);
   const finish = () => ({
     ...f.frame,
@@ -284,4 +286,108 @@ it("rechecks the owner before publishing the changed placement", () => {
   expect(recordRestartProbe({ ...f.input, current: () => live }, f.finish())).toBe(false);
   expect(live).toBe(false);
   f.unchanged();
+});
+
+function originalHost() {
+  const f = finishing(1500);
+  const deviceDir = f.input.cred.dir;
+  const store = new Placements(deviceDir);
+  const { service, placementId, generation, digest, entry } = f.frame.work;
+  const signal = new AbortController().signal;
+  const machineId = f.frame.machineId;
+  const supervisor = new ServiceSupervisor({
+    deviceDir,
+    workspace: join(deviceDir, "workspace"),
+    launcher: () => undefined,
+    machineId: () => machineId,
+    verifyHostExit: async () => true,
+  });
+  expect(recordRestartProbe(f.input, f.finish())).toBe(true);
+  const retire = () => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    if (!platform) throw Error("Missing platform");
+    try {
+      Object.defineProperty(process, "platform", { value: "darwin" });
+      store.retire(service, placementId);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  };
+  const successor = { placementId: "replacement", generation: generation + 1 };
+  const replace = () => {
+    retire();
+    store.install(service, successor, digest, entry, machineId);
+  };
+  return {
+    f,
+    deviceDir,
+    store,
+    service,
+    placementId,
+    machineId,
+    supervisor,
+    signal,
+    retire,
+    replace,
+    successor,
+  };
+}
+
+it("refuses ordinary stop acknowledgment for the restart predecessor after installation", async () => {
+  const { supervisor, signal, replace, service, placementId } = originalHost();
+  replace();
+  await expect(
+    supervisor.control({ kind: "stopTree", service, placementId, treeId: "first" }, signal),
+  ).rejects.toThrow();
+});
+
+it("requires a durable retirement before acknowledging a retry", async () => {
+  const { supervisor, signal, retire, service, placementId, machineId, f } = originalHost();
+  let renamed = false;
+  setFsForTest({
+    renameSync(from, to) {
+      renameSync(from, to);
+      if (to === f.placement) renamed = true;
+    },
+    fsyncSync(fd) {
+      if (renamed) throw Error("retry sync");
+      fsyncSync(fd);
+    },
+  });
+  expect(retire).toThrow("retry sync");
+  const stop = { service, placementId, machineId };
+  await expect(supervisor.stopHost(stop, signal)).rejects.toThrow("retry sync");
+  setFsForTest(undefined);
+  await expect(supervisor.stopHost(stop, signal)).resolves.toEqual(stop);
+});
+
+it("permits a fresh preparation for an installed successor before the old preflight expires", () => {
+  const { store, service, deviceDir, replace, f, successor } = originalHost();
+  replace();
+  store.begin(service, successor.placementId, token);
+  store.reserve({ service, placementId: successor.placementId, treeId: "new" });
+  store.fence({ service, placementId: successor.placementId, treeId: "new" });
+  writePrivate(
+    f.host,
+    JSON.stringify({
+      containment: "process-group",
+      pid: 402,
+      pgid: 402,
+      startMs: 100,
+      entry: join(deviceDir, "svc-files", service, f.frame.work.entry),
+      token,
+      observation: "pending",
+      bootId: nextBoot,
+    }),
+  );
+  const next = {
+    ...f.prepare,
+    bootId: nextBoot,
+    issuedAt: 1400,
+    deadline: 1600,
+    work: { ...f.prepare.work, ...successor, treeIds: ["new"] },
+    scope: { ...f.frame.scope, sequence: 2, snapshotId: randomUUID() },
+  };
+  expect(recordRestartProbe(f.input, next)).toBe(true);
+  expect(recordRestartProbe(f.input, f.finish())).toBe(false);
 });

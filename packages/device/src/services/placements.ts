@@ -21,6 +21,7 @@ interface Bucket extends ServicePlacement {
   machineId?: string;
   bootId?: string;
   retiredBootId?: string;
+  retiredByRestart?: true;
   retiredMachineId?: string;
   digest: string;
   entry: string;
@@ -135,6 +136,7 @@ export class Placements {
     placementMutation(b.mutation);
     parseServicePlacement({ generation: b.generation, placementId: b.placementId }, { host: true });
     if (
+      (b.retiredByRestart !== undefined && (b.retiredByRestart !== true || !b.retired)) ||
       (b.restartDecision !== undefined &&
         (typeof b.restartDecision !== "string" ||
           !b.restartDecision ||
@@ -192,6 +194,7 @@ export class Placements {
         generation: p.generation,
         machineId,
         bootId: currentBootId()?.toLowerCase(),
+        retiredByRestart: previous?.restartDecision ? true : undefined,
         retiredMachineId: previous?.machineId,
         retiredBootId: previous?.bootId,
         digest,

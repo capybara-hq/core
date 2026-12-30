@@ -144,7 +144,11 @@ export async function handleServiceControl(
   return ctx.serialize(name, async () => {
     signal.throwIfAborted();
     const bucket = ctx.placements.read(name);
-    if (bucket?.retired === tree.placementId || ctx.placements.fence(tree)) return tree;
+    if (bucket?.retired === tree.placementId) {
+      if (bucket.retiredByRestart) throw Error("Restart evidence is not a tree stop receipt");
+      return tree;
+    }
+    if (ctx.placements.fence(tree)) return tree;
     const r = ctx.running.get(name);
     if (!bucket || bucket.placementId !== tree.placementId)
       throw Error("Unverified service placement");

@@ -164,7 +164,11 @@ function same(a: Base, b: Base) {
 }
 
 function successor(old: Journal, next: Base, time: number) {
-  check(old.phase === "cancelled" || old.scope.expiresAt <= time);
+  check(
+    old.phase === "cancelled" ||
+      old.scope.expiresAt <= time ||
+      (old.phase === "captured" && old.finish?.identity),
+  );
   check(old.scope.sequence < next.scope.sequence && old.scope.snapshotId !== next.scope.snapshotId);
 }
 
