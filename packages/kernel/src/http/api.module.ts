@@ -70,6 +70,7 @@ import { ExtensionDeviceAccessModule } from "../device-access/device-access.modu
 import { HostDecisionsController } from "../device-access/host-decisions.controller.js";
 import { DevicesController } from "../devices/devices.controller.js";
 import { DevicesModule } from "../devices/devices.module.js";
+import { LocalRestartController } from "../devices/local-restart.controller.js";
 import { OwnerDecisionsController } from "../devices/owner-decisions.controller.js";
 import { DialInAuthController } from "../dial-in/auth.controller.js";
 import { DialInAuthModule } from "../dial-in/auth.module.js";
@@ -242,6 +243,7 @@ const CONTROLLERS: Type[] = [
   ConnectorContentController,
   ConnectorsController,
   ApprovalsController,
+  LocalRestartController,
   OwnerDecisionsController,
   ToolGrantsController,
   QuestionsController,

@@ -17,6 +17,7 @@ import { DeviceProjectFilesService } from "./device-project-files.service.js";
 import { DeviceProjectsService } from "./device-projects.service.js";
 import { DeviceProviderSelectionModule } from "./device-provider-selection.module.js";
 import { DevicesService } from "./devices.service.js";
+import { LocalRestartService } from "./local-restart.service.js";
 import { OwnerDecisions } from "./owner-decisions.service.js";
 import { OwnerLock } from "./owner-lock.js";
 
@@ -46,6 +47,7 @@ import { OwnerLock } from "./owner-lock.js";
   // module already imports SandboxModule (the other way would be a module cycle)
   providers: [
     OwnerLock,
+    LocalRestartService,
     OwnerDecisions,
     Delegations,
     DevicesService,
@@ -56,6 +58,7 @@ import { OwnerLock } from "./owner-lock.js";
   ],
   exports: [
     OwnerLock,
+    LocalRestartService,
     OwnerDecisions,
     Delegations,
     DeviceAccessModule,

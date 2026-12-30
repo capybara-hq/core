@@ -3,6 +3,26 @@ import type { Exclusion } from "./types.js";
 /** Device, platform admin, extension admin, setup, health, and catalog route exclusions. */
 export const DEVICES_AND_ADMIN_EXCLUSIONS: readonly Exclusion[] = [
   {
+    route: "GET /api/v1/orgs/:orgId/devices/:id/local-restart",
+    category: "human-only",
+    reason: "Restart evidence and decisions require the device owner in an interactive session.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/local-restart/review",
+    category: "human-only",
+    reason: "Restart evidence and decisions require the device owner in an interactive session.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/local-restart/confirm",
+    category: "human-only",
+    reason: "Restart evidence and decisions require the device owner in an interactive session.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/local-restart/cancel",
+    category: "human-only",
+    reason: "Restart evidence and decisions require the device owner in an interactive session.",
+  },
+  {
     route: "POST /api/v1/orgs/:orgId/devices/:id/machines/:machineId/revoke",
     category: "human-only",
     reason: "The owner or an org admin signs a specific machine out.",
