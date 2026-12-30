@@ -1116,6 +1116,10 @@
   font-family: var(--cb-font-code);
   white-space: pre;
 }
+/* Keep the focus ring clear of the conversation scrollbar on narrow screens. */
+.cb-code-pre:focus-visible {
+  outline-offset: -2px;
+}
 /* Inside a box (spec §6.9): a panel-2 tint with no line, radius sm; the language label is split
    from the code by spacing alone. */
 .cb-code[data-framed="false"] {
