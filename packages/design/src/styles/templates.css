@@ -2902,6 +2902,48 @@ li:first-child > .cb-ld-row {
   padding: var(--cb-space-4);
   overflow: auto;
 }
+/* The same column lives in the inline pane and in the side sheet's scroll area. */
+.cb-library-detail-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-4);
+}
+.cb-library-detail-content:has(> .cb-stack > .cb-embed[data-fill="true"]) {
+  flex: none;
+  min-height: 100%;
+}
+.cb-library-detail-content > .cb-stack:has(> .cb-embed[data-fill="true"]) {
+  flex: 1 0 auto;
+}
+.cb-filebrowser-preview > .cb-stack:has(> .cb-embed[data-fill="true"]) {
+  min-height: 100%;
+}
+/* Reserve the frame itself, so a previewer switch never eats into the minimum. */
+.cb-library-detail-content > .cb-stack > .cb-embed[data-fill="true"],
+.cb-filebrowser-preview > .cb-stack > .cb-embed[data-fill="true"] {
+  flex: 1 0 240px;
+  min-height: 240px;
+}
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  /* Only the previewer switch, not the library's filters or a file browser's tree. */
+  .cb-library-detail-content > .cb-stack > .cb-segmented[data-density="dense"],
+  .cb-filebrowser-preview .cb-segmented[data-density="dense"]:has(+ .cb-btn) {
+    --cb-preview-track: 28px;
+    --cb-preview-slack: calc((var(--cb-touch-hit) - var(--cb-preview-track)) / 2);
+    height: var(--cb-preview-track);
+    margin-block: var(--cb-preview-slack);
+
+    & > .cb-seg {
+      margin-block: calc(-1px - var(--cb-preview-slack));
+      padding-inline: 10px;
+      font-size: var(--cb-type-small-size);
+    }
+    & > .cb-seg::before,
+    & > .cb-seg[data-state="selected"]::after {
+      inset: calc(var(--cb-preview-slack) + 2px) 2px;
+    }
+  }
+}
 @media (min-width: 600px) {
   .cb-library-split .cb-listdetail[data-fit] > .cb-listdetail-list,
   .cb-library-split .cb-listdetail[data-fit] > .cb-listdetail-detail {

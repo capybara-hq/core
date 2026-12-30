@@ -316,7 +316,12 @@ export function LibraryPage({
   const loading = loadingProp !== false;
   const rows = typeof loadingProp === "object" ? (loadingProp.rows ?? LOADING_ROWS) : LOADING_ROWS;
   const hasFilters = filters != null && filters !== false;
-  const shownDetail = loading ? null : detail;
+  const shownDetail =
+    loading || detail === null ? null : (
+      <div className="cb-library-detail-content" data-part="library-detail-content">
+        {detail}
+      </div>
+    );
   // The side sheet stands in for the second pane from 600 when the region cannot hold both.
   const sheet = form === "wide" && !fits;
   const pushed = open && shownDetail !== null && !sheet;
