@@ -168,24 +168,64 @@ describe("useFollowBottom in a reversed scroller", () => {
     expect(container.querySelector('[data-part="latest"]')).toBeNull();
   });
 
+  function ThreadWithComposer({ attached }: { attached: boolean }) {
+    const follow = useFollowBottom<HTMLDivElement>();
+    return (
+      <div data-testid="center">
+        <div
+          ref={attached ? follow : null}
+          data-testid="scroll"
+          style={{ flexDirection: "column-reverse" }}
+        >
+          <div />
+        </div>
+        <div className="cb-conv-composer" data-testid="composer" />
+      </div>
+    );
+  }
+
+  it.each([false, true])(
+    "keeps a detached reader still when the browser supports anchoring and compensates padding: %s",
+    (compensates) => {
+      const resize = stubResizeObserver();
+      vi.stubGlobal("CSS", { supports: () => true });
+      const { getByTestId, rerender } = render(<ThreadWithComposer attached={false} />);
+      const scroll = getByTestId("scroll");
+      const composer = getByTestId("composer");
+      const center = getByTestId("center");
+      const thread = scroll.firstElementChild as HTMLElement;
+      const reserve = () =>
+        Number.parseFloat(center.style.getPropertyValue("--cb-composer-h")) || 189;
+      let height = 231;
+      let top = -220;
+      const adjustment = () => (compensates ? 189 - reserve() : 0);
+      const write = vi.fn((value: number) => {
+        top = value - adjustment();
+      });
+      Object.defineProperties(scroll, {
+        scrollTop: { get: () => top + adjustment(), set: write },
+        scrollHeight: { get: () => 900 + reserve() },
+        clientHeight: { value: 400 },
+      });
+      composer.getBoundingClientRect = () => new DOMRect(0, 400 - height, 300, height);
+      thread.getBoundingClientRect = () =>
+        new DOMRect(0, -500 - reserve() - scroll.scrollTop, 300, 900);
+      const before = thread.getBoundingClientRect().top;
+      rerender(<ThreadWithComposer attached />);
+      act(() => resize(composer));
+      expect(thread.getBoundingClientRect().top).toBe(before);
+      expect(scroll.scrollTop).toBe(-262);
+      height = 189;
+      act(() => resize(composer));
+      expect(thread.getBoundingClientRect().top).toBe(before);
+      expect(scroll.scrollTop).toBe(-220);
+      expect(write).toHaveBeenCalledTimes(compensates ? 0 : 2);
+    },
+  );
+
   it("records a pre-hydration reading position before replacing the fallback reserve", () => {
     const resize = stubResizeObserver();
     vi.stubGlobal("CSS", { supports: () => false });
-    function ThreadWithComposer({ attached }: { attached: boolean }) {
-      const follow = useFollowBottom<HTMLDivElement>();
-      return (
-        <div data-testid="center">
-          <div
-            ref={attached ? follow : null}
-            data-testid="scroll"
-            style={{ flexDirection: "column-reverse" }}
-          >
-            <div />
-          </div>
-          <div className="cb-conv-composer" data-testid="composer" />
-        </div>
-      );
-    }
     const { getByTestId, rerender } = render(<ThreadWithComposer attached={false} />);
     const scroll = getByTestId("scroll");
     const composer = getByTestId("composer");
