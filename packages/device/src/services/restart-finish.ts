@@ -2,7 +2,7 @@ import { dirname, join } from "node:path";
 import type { LocalRestartChallenge } from "@capybara-hq/plugin-sdk";
 import { type Credential, syncDir, writePrivate } from "../state.js";
 import { matchesDelivery } from "./restart-delivery.js";
-import { inspectFinishProjection } from "./restart-evidence.js";
+import { inspectFinishProjection, stagedIdentity } from "./restart-evidence.js";
 import { check, encode, type Journal, positive, read, scopeOf } from "./restart-journal-codec.js";
 
 type Input = {
@@ -48,34 +48,47 @@ export function finishRestart(
       afterDigest,
     );
   const first = inspect(row.finish?.afterDigest);
-  const finish = row.finish ?? { afterDigest: first.afterDigest, startedAt: last };
-  const pending = { ...row, finish };
+  let finish = row.finish;
   const assertRow = (expected: Journal) => {
     const actual = read(journal, cred);
     check(actual && encode(actual) === encode(expected));
   };
-  if (!row.finish) {
-    writePrivate(journal, encode(pending), undefined, () => {
-      assertRow(row);
-      check(inspect().side === "before");
-      valid();
-    });
-  } else syncDir(stateDir);
-  valid();
   if (first.side === "before") {
-    check(!finish.identity);
-    writePrivate(placement, first.bytes, undefined, () => {
-      assertRow(pending);
-      check(inspect(finish.afterDigest).side === "before");
-      valid();
-    });
-  } else syncDir(dirname(placement));
+    check(!finish?.identity);
+    let pin: string | undefined;
+    writePrivate(
+      placement,
+      first.bytes,
+      (st) => {
+        pin = stagedIdentity(st);
+      },
+      () => {
+        check(pin);
+        // Each retry from the exact exit state stages a new file. Bind it before rename.
+        finish = { afterDigest: first.afterDigest, startedAt: last, staged: pin };
+        const pending = { ...row, finish };
+        const guard = (expected: Journal) => {
+          assertRow(expected);
+          check(inspect(first.afterDigest).side === "before");
+          valid();
+        };
+        writePrivate(journal, encode(pending), undefined, () => guard(row));
+        guard(pending);
+      },
+    );
+  } else {
+    check(finish && first.staged === finish.staged);
+    syncDir(stateDir);
+    syncDir(dirname(placement));
+  }
   valid();
+  check(finish);
+  const pending = { ...row, finish };
   const after = inspect(finish.afterDigest);
-  check(after.side === "after");
+  check(after.side === "after" && after.staged === finish.staged);
   const identity = after.identity;
   const ensureAfter = () => {
-    const current = inspect(finish.afterDigest);
+    const current = inspect(after.afterDigest);
     check(current.side === "after" && current.identity === identity);
     valid();
   };

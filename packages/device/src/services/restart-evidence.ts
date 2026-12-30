@@ -234,8 +234,9 @@ function matchWork(value: unknown, w: RestartWork) {
 
 function matchPlacement(value: unknown, w: RestartWork) {
   const b = matchWork(value, w);
-  // Reserve one write for exit and another for a separately authorized finish.
-  nextMutation(nextMutation(b.mutation));
+  // Reserve writes for exit, finish, independent retirement and replacement.
+  const finished = nextMutation(nextMutation(b.mutation));
+  nextMutation(nextMutation(finished));
   const { token } = record(b.launch, ["token"]);
   requireEvidence(typeof token === "string" && TOKEN_RE.test(token));
   return { token, exitDigest: hash(exitBytes(b)) };
@@ -488,7 +489,7 @@ export function inspectFinishProjection(
       requireEvidence(
         (placement.value as { restartDecision?: unknown }).restartDecision === decisionId,
       );
-      return { side: "after", identity, afterDigest } as const;
+      return { side: "after", identity, staged: placement.staged, afterDigest } as const;
     }
     requireEvidence(
       digest === candidate.exitDigest && identity === exitIdentity && placement.staged === staged,

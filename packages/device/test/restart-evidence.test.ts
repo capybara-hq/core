@@ -407,6 +407,8 @@ it("accepts legacy and sequenced records only when exit can advance the sequence
     -1,
     1.5,
     "1",
+    Number.MAX_SAFE_INTEGER - 3,
+    Number.MAX_SAFE_INTEGER - 2,
     Number.MAX_SAFE_INTEGER - 1,
     Number.MAX_SAFE_INTEGER,
     Number.MAX_SAFE_INTEGER + 1,
@@ -416,7 +418,7 @@ it("accepts legacy and sequenced records only when exit can advance the sequence
   }
 });
 
-it.each([undefined, 21, Number.MAX_SAFE_INTEGER - 2])(
+it.each([undefined, 21, Number.MAX_SAFE_INTEGER - 4])(
   "binds the exact exit bytes for sequence %s",
   (mutation) => {
     const { request, read, bucket, placementFile, hostFile } = fixture();

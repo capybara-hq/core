@@ -247,23 +247,27 @@ it("rejects stale tree requests and requires separate retirement before replacem
   expect(store.check(service, successor, digest, entry)).toBeUndefined();
 });
 
-it("does not allow retirement between placement publication and terminal sync", () => {
-  const f = finishing();
-  let writes = 0;
-  setFsForTest({
-    renameSync(from, to) {
-      if ((to === f.path || to === f.placement) && ++writes === 3)
-        throw Error("before terminal rename");
-      renameSync(from, to);
-    },
-  });
-  expect(recordRestartProbe(f.input, f.finish())).toBe(false);
-  setFsForTest(undefined);
-  expect(f.placementState()).toEqual(f.after);
-  const store = new Placements(f.input.cred.dir);
-  expect(() => store.retire(f.frame.work.service, f.frame.work.placementId)).toThrow();
-  expect(recordRestartProbe(f.input, f.finish())).toBe(true);
-});
+it.each([false, true])(
+  "guards interrupted publication against retirement and replacement (%s)",
+  (replace) => {
+    const f = finishing();
+    let writes = 0;
+    setFsForTest({
+      renameSync(from, to) {
+        if ((to === f.path || to === f.placement) && ++writes === 3)
+          throw Error("before terminal rename");
+        renameSync(from, to);
+      },
+    });
+    expect(recordRestartProbe(f.input, f.finish())).toBe(false);
+    setFsForTest(undefined);
+    expect(f.placementState()).toEqual(f.after);
+    const store = new Placements(f.input.cred.dir);
+    expect(() => store.retire(f.frame.work.service, f.frame.work.placementId)).toThrow();
+    if (replace) writePrivate(f.placement, JSON.stringify(f.after));
+    expect(recordRestartProbe(f.input, f.finish())).toBe(!replace);
+  },
+);
 
 it("refuses a different file even when its terminal bytes match", () => {
   const f = finishing();

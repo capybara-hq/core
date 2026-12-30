@@ -45,7 +45,7 @@ export type Journal = Base &
         exitedAt?: number;
         delivery?: Delivery;
         /** The before projection is already pinned by candidate.exitDigest and exitIdentity. */
-        finish?: { afterDigest: string; startedAt: number; identity?: string };
+        finish?: { afterDigest: string; startedAt: number; staged: string; identity?: string };
       }
   );
 
@@ -124,7 +124,8 @@ function decode(bytes: Buffer, cred: Credential): Journal {
             delivery: decodeDelivery(row.delivery, exitedAt, candidate.treeIds.length),
           };
         if (row.finish !== undefined) {
-          const { afterDigest, startedAt, identity } = row.finish;
+          const { afterDigest, startedAt, staged, identity } = row.finish;
+          check(typeof staged === "string" && digest.test(staged));
           check(
             canonical.delivery?.rows[0] &&
               positive(startedAt) &&
@@ -134,7 +135,12 @@ function decode(bytes: Buffer, cred: Credential): Journal {
           check(identity === undefined || (typeof identity === "string" && digest.test(identity)));
           canonical = {
             ...canonical,
-            finish: { afterDigest, startedAt, ...(identity === undefined ? {} : { identity }) },
+            finish: {
+              afterDigest,
+              startedAt,
+              staged,
+              ...(identity === undefined ? {} : { identity }),
+            },
           };
         }
       }
