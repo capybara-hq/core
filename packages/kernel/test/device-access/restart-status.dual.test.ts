@@ -44,6 +44,15 @@ it("reports only saved owner progress across replicas without preparing or openi
     expect(await read()).toEqual({ state: "awaitingObservation", ...saved });
     expect(await read()).toEqual({ state: "awaitingObservation", ...saved });
     expect(await reviews()).toHaveLength(0);
+    await run(() =>
+      host.db.db
+        .updateTable("device_restart_attempts")
+        .set({ phase: "expired" })
+        .where("org_id", "=", owner.orgId)
+        .where("snapshot_id", "=", saved.snapshotId)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(await read()).toEqual({ state: "unresolved" });
     await run(() => reboot(first.bootId));
     expect(await read()).toEqual({ state: "unresolved" });
     await run(() =>
@@ -54,6 +63,24 @@ it("reports only saved owner progress across replicas without preparing or openi
         .execute(),
     );
     expect(await read()).toEqual({ state: "none" });
+    const another = await principal();
+    // Model ordinary binding completion after the terminal attempt. The
+    // warning still belongs to the placement until the last stop resolves.
+    const stopped = (trees: string[]) =>
+      run(() =>
+        host.db.db
+          .updateTable("device_work_bindings")
+          .set({ status: "stopped", stopped_at: new Date() })
+          .where("org_id", "=", owner.orgId)
+          .where("device_id", "=", owner.deviceId)
+          .where("tree_id", "in", trees)
+          .returning("id")
+          .execute(),
+      );
+    expect(await stopped(["tree_C", "tree-a"])).toHaveLength(2);
+    expect(await read(another.user)).toEqual({ state: "unresolved" });
+    expect(await stopped(["tree_B"])).toHaveLength(1);
+    expect(await read(another.user)).toEqual({ state: "none" });
   } finally {
     await peer.close();
   }
