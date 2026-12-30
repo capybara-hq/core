@@ -77,8 +77,24 @@ export function useRightFocus(
   const focusReturn = useSheetFocus(root, fallback, opener);
   useLayoutEffect(() => {
     const page = root.current;
-    if (!page || shown === "none" || page.dataset.right === "pushed") return;
+    if (!page || shown === "none") return;
+    // A pushed page may already be open on mount or come from resizing an inline panel.
+    // Its portal item disappears and the regular title icons are hidden.
+    if (page.dataset.right === "pushed") {
+      const buttons = page.querySelectorAll<HTMLElement>('[data-part="title-more"]');
+      fallback.current =
+        Array.from(buttons).find((b) => b.getClientRects().length > 0) ?? buttons[0] ?? null;
+      if (!page.contains(opener.current) || opener.current?.closest('[data-part="title-bar"]')) {
+        opener.current = null;
+      }
+      return;
+    }
     fallback.current = page.querySelector<HTMLElement>(`[data-part="title-bar"] ${pressedIcon}`);
+    // Replacing one panel with another leaves shown unchanged. Follow the new icon
+    // without replacing a separate opener such as a link in the thread.
+    if (fallback.current && opener.current?.matches('[data-part="title-bar-button"]')) {
+      opener.current = fallback.current;
+    }
   });
   useEffect(() => {
     if (last.current === shown) return;
@@ -102,16 +118,8 @@ export function useRightFocus(
       return;
     }
     const active = document.activeElement;
-    if (opener.current === null && usable(active)) {
+    if (opener.current === null && usable(active) && root.current?.dataset.right !== "pushed") {
       opener.current = active;
-    }
-    // A compact overflow item lives in a portal and disappears on selection. Its trigger
-    // survives underneath the detail view, even when the browser has already blurred the item.
-    if (root.current?.dataset.right === "pushed") {
-      const buttons = root.current.querySelectorAll<HTMLElement>('[data-part="title-more"]');
-      fallback.current =
-        Array.from(buttons).find((b) => b.getClientRects().length > 0) ?? buttons[0] ?? null;
-      if (!root.current.contains(opener.current)) opener.current = null;
     }
     const area = root.current?.querySelector<HTMLElement>(
       shown === "panel"

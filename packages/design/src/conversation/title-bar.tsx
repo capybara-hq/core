@@ -1,4 +1,4 @@
-import { type JSX, useEffect, useRef, useState } from "react";
+import { type JSX, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, IconButton } from "../controls/button";
 import { Input } from "../controls/inputs";
 import { Avatar, type AvatarValue } from "../display/avatar";
@@ -88,6 +88,48 @@ export function titleBarFit(width: number, count: number, touch = false): number
   return Math.max(0, Math.min(count, room));
 }
 
+// Closing the panel widens the title bar. If focus went to More while the icon
+// was folded away, the next width measurement may remove that very button.
+function useTitleWidth(ref: { readonly current: HTMLElement | null }, pressed: string | undefined) {
+  const [width, setWidth] = useState(0);
+  const previous = useRef(pressed);
+  const closed = useRef<string | undefined>(undefined);
+  const pending = useRef<{ more: Element; id: string } | null>(null);
+  useLayoutEffect(() => {
+    closed.current = pressed === undefined ? previous.current : undefined;
+    previous.current = pressed;
+  }, [pressed]);
+  useLayoutEffect(() => {
+    const transfer = pending.current;
+    pending.current = null;
+    if (!transfer || transfer.more.isConnected || document.activeElement !== document.body) return;
+    const icons = ref.current?.querySelectorAll<HTMLElement>("[data-panel-id]");
+    const target = Array.from(icons ?? []).find((icon) => icon.dataset.panelId === transfer.id);
+    target?.focus({ preventScroll: true });
+  });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w === undefined) return;
+      const more = document.activeElement;
+      if (
+        closed.current !== undefined &&
+        el.contains(more) &&
+        more?.matches('[data-part="title-bar-button"][aria-haspopup="menu"]')
+      ) {
+        pending.current = { more, id: closed.current };
+      }
+      closed.current = undefined;
+      setWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return width;
+}
+
 export function TitleBar({
   path,
   title,
@@ -101,25 +143,15 @@ export function TitleBar({
   const t = useDesignT();
   const Link = useDesignLink();
   const ref = useRef<HTMLElement>(null);
-  const [width, setWidth] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w !== undefined) setWidth(w);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  const pressedIdx = panels.findIndex((p) => p.pressed);
+  const width = useTitleWidth(ref, panels[pressedIdx]?.id);
   const touch = useMediaQuery(SIZE_CLASS_QUERIES.compact);
   const measured = reference?.visiblePanels ?? titleBarFit(width, panels.length, touch);
   // No menu of one (spec §6.7): a single icon that doesn't fit takes More's slot instead.
   const fit = panels.length - measured === 1 ? panels.length : measured;
   // The open panel stays visible: it takes the last visible slot when it would overflow.
   let shown = panels.slice(0, fit);
-  const pressedIdx = panels.findIndex((p) => p.pressed);
   if (fit > 0 && pressedIdx >= fit) {
     const pressed = panels[pressedIdx];
     if (pressed) shown = [...panels.slice(0, fit - 1), pressed];
@@ -223,6 +255,7 @@ export function TitleBar({
       {shown.map((p) => (
         <IconButton
           key={p.id}
+          data-panel-id={p.id}
           part="title-bar-button"
           label={p.label}
           icon={<Icon name={p.icon} size={16} />}
