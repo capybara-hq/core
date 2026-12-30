@@ -67,8 +67,10 @@ export async function dispatchRestartNotice(
   const first = channels[0];
   if (!first) return false;
   const { orgId } = first.link;
-  const confirm = "attempt" in payload;
-  const deliver = "decisionId" in payload;
+  const attempt = "attempt" in payload ? payload.attempt : undefined;
+  const confirm = typeof attempt === "string";
+  const decisionId = "decisionId" in payload ? payload.decisionId : undefined;
+  const deliver = typeof decisionId === "string";
   let phase: "preparing" | "observed" | "delivering" = confirm ? "observed" : "preparing";
   if (deliver) phase = "delivering";
   const row = await withOrgScope(orgId, () =>
@@ -93,9 +95,9 @@ export async function dispatchRestartNotice(
   );
   const [channel] = matches;
   if (matches.length !== 1 || !channel) return false;
-  if (deliver) return channel.deliver(host, snapshotId, payload.decisionId);
+  if (deliver) return channel.deliver(host, snapshotId, decisionId);
   return confirm
-    ? channel.confirm(host, snapshotId, payload.attempt)
+    ? channel.confirm(host, snapshotId, attempt)
     : channel.send(host, snapshotId, "prepare");
 }
 

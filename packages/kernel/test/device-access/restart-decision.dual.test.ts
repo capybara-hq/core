@@ -4,6 +4,7 @@ import {
   type LocalRestartChallenge,
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import * as clock from "../../src/device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
@@ -20,6 +21,7 @@ import {
 import { restartChannel } from "../../src/dial-in/gateway/restart-gateway.js";
 import * as auditLog from "../../src/identity/audit.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { waitFor } from "../helpers/runs.js";
 import { asOwner, observed } from "./restart-review-fixture.js";
 import {
   host,
@@ -207,34 +209,35 @@ it("commits one audited owner decision and one durable delivery across replicas 
     // Start the competing replica and owner cancellation while the first
     // decision is still uncommitted and owns the parent row.
     let entered = () => {};
-    let release = () => {};
     const writing = new Promise<void>((resolve) => {
       entered = resolve;
-    });
-    const resume = new Promise<void>((resolve) => {
-      release = resolve;
     });
     add.mockImplementationOnce(async (job) => {
       const inserted = await insert(job);
       entered();
-      await resume;
+      // Either contender can queue behind the other on its way to the
+      // writer. Count only waiters in this transaction's blocking chain.
+      await waitFor(
+        async () => {
+          const { rows } = await sql`WITH RECURSIVE blocked(pid) AS (
+          SELECT pg_backend_pid()
+          UNION
+          SELECT l.pid FROM blocked b JOIN pg_locks l ON b.pid=ANY(pg_blocking_pids(l.pid)) WHERE NOT l.granted
+        ) SELECT pid FROM blocked WHERE pid<>pg_backend_pid()`.execute(one.db.db);
+          return rows.length >= 2;
+        },
+        8000,
+        "both duplicate and cancellation waiting for decision",
+      );
       return inserted;
     });
     const committing = channel.receive(one, wire);
-    const concurrent = async () => {
-      await Promise.race([writing, committing]);
-      const duplicate = channel.receive(two, wire);
-      const cancel = asOwner(() =>
-        cancelRestartReview({ ...two, targets: ctx.targets }, user, owner.deviceId, reviewId),
-      );
-      release();
-      return Promise.all([committing, duplicate, cancel]);
-    };
-    try {
-      expect(await concurrent()).toEqual([true, false, false]);
-    } finally {
-      release();
-    }
+    await Promise.race([writing, committing]);
+    const duplicate = channel.receive(two, wire);
+    const cancel = asOwner(() =>
+      cancelRestartReview({ ...two, targets: ctx.targets }, user, owner.deviceId, reviewId),
+    );
+    expect(await Promise.all([committing, duplicate, cancel])).toEqual([true, false, false]);
     const after = await state();
     const decisionId = after.parent.decision_id;
     expect(decisionId).toBeTruthy();
@@ -274,6 +277,24 @@ it("commits one audited owner decision and one durable delivery across replicas 
         .where("id", "=", first.machineId)
         .execute(),
     );
+    let missed: LocalRestartChallenge | undefined;
+    const lost = restartChannel({
+      ...binding,
+      publish: async (frame) => {
+        missed = frame;
+        return false;
+      },
+    });
+    expect(await dispatchRestartNotice(one, [{ restart: lost }], notice)).toBe(false);
+    if (!missed) throw Error("Expected a committed delivery lease");
+    const lostDeadline = missed.deadline;
+    expect(await send(notice)).toBe(false);
+    await waitFor(
+      async () => (await run(() => realClock(host.db.db))) >= lostDeadline,
+      20000,
+      "missed delivery lease expiry",
+      100,
+    );
     const retry = vi.spyOn(two.outbox, "add");
     await reoweRestartDeliveries(two);
     expect(retry).toHaveBeenCalledWith(
@@ -285,6 +306,7 @@ it("commits one audited owner decision and one durable delivery across replicas 
     );
     expect((await Promise.all([send(notice), send(notice)])).sort()).toEqual([false, true]);
     const firstDelivery = sent[1];
+    expect(firstDelivery?.attempt).not.toBe(missed.attempt);
     expect(firstDelivery).toMatchObject({
       phase: "deliver",
       decisionId,
