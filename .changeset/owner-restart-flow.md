@@ -1,5 +1,6 @@
 ---
+"@capybara-hq/kernel": patch
 "@capybara-hq/capybara": patch
 ---
 
-Show the device owner saved local recovery progress and let them review a restart without resending messages or restarting the Mac from the browser.
+Let Mac owners prepare recovery when a local agent service is missing stop records. The device page checks readiness before a restart and asks the owner to review the affected conversations afterwards. Abandoning a preparation requires separate confirmation and leaves pending stops in place.
