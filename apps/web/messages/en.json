@@ -2528,6 +2528,16 @@
       "unknown": "Installation unverified",
       "blocked": "No public access"
     },
+    "restartReview": {
+      "title": "Did you restart this Mac?",
+      "device": "{name} · Local agents",
+      "effect": "After verification, the old processes for {count, plural, one {this conversation} other {these # conversations}} will be marked as stopped. Your chats will be kept. No messages will be resent and no chats will start automatically.",
+      "untitled": "Untitled conversation",
+      "limitation": "The platform cannot distinguish a complete copy of this Mac from the original. Cancel if you changed computers, restored a copy or are unsure which Mac you restarted.",
+      "acknowledge": "I confirm that I fully restarted the original Mac",
+      "cancel": "Cancel",
+      "confirm": "Confirm and recover"
+    },
     "approvals": {
       "title": "Approvals",
       "description": "Remembered destinations apply to this device until revoked or unlinked.",
