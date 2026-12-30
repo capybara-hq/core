@@ -145,3 +145,39 @@ it("centers within the safe rectangle when the strip moves and the viewport pans
   expect(value("top")).toBe("37px");
   expect(value("left")).toBe("83px");
 });
+
+it.each([
+  { engine: "WebKit", origin: 0 },
+  { engine: "Chromium", origin: 60 },
+])("measures a panned trigger in $engine for both layout and reveal", async ({ origin }) => {
+  vi.stubGlobal(
+    "CSS",
+    Object.assign(Object.create(window.CSS ?? null), {
+      supports: (property: string) => property === "-webkit-backdrop-filter" && origin === 0,
+    }),
+  );
+  const { viewport, wrapper, trigger, rect } = await openLandscapeSelect();
+  const reveal = vi.fn();
+  trigger.scrollIntoView = reveal;
+  Object.assign(viewport, { height: 156, offsetTop: 60 });
+  const move = (top: number) => {
+    rect.mockReturnValue(new DOMRect(12, origin + top, 417, 44));
+    viewport.dispatchEvent(new Event("scroll"));
+  };
+
+  move(56);
+  await waitFor(() => expect(wrapper?.style.getPropertyValue("--cb-select-top")).toBe("95px"));
+  expect(wrapper?.dataset.selectSplit).toBe("true");
+
+  // Exactly 94px fit below, then one pixel less.
+  move(6);
+  await waitFor(() => expect(wrapper?.dataset.selectSplit).toBeUndefined());
+  expect(reveal).not.toHaveBeenCalled();
+  move(7);
+  await waitFor(() => expect(wrapper?.dataset.selectSplit).toBe("true"));
+
+  // The stack fits above and the trigger extends one pixel past the visible bottom.
+  move(113);
+  await waitFor(() => expect(wrapper?.dataset.selectSplit).toBeUndefined());
+  expect(reveal).toHaveBeenCalledTimes(1);
+});

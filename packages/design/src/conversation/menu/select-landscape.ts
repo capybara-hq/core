@@ -3,7 +3,20 @@ import { readTouch } from "../../shell/touch";
 
 type Insets = Record<"top" | "right" | "bottom" | "left", number>;
 
-function needsColumns(vv: VisualViewport, anchor: DOMRect, pad: Insets, gap: number) {
+function visualAnchor(trigger: HTMLElement, vv: VisualViewport) {
+  const rect = trigger.getBoundingClientRect();
+  // Match Floating UI's fixed positioning feature test. WebKit already reports
+  // client rects relative to the visual viewport when the keyboard pans it.
+  const origin = window.CSS?.supports?.("-webkit-backdrop-filter", "none") ? 0 : vv.offsetTop;
+  return { top: rect.top - origin, bottom: rect.bottom - origin };
+}
+
+function needsColumns(
+  vv: VisualViewport,
+  anchor: Pick<DOMRect, "top" | "bottom">,
+  pad: Insets,
+  gap: number,
+) {
   // Safari can shrink innerHeight to the keyboard-reduced height too. The short
   // screen edge still gives a lower bound on the unoccluded landscape height.
   const fullHeight = Math.max(window.innerHeight, Math.min(screen.width, screen.height));
@@ -13,8 +26,8 @@ function needsColumns(vv: VisualViewport, anchor: DOMRect, pad: Insets, gap: num
   // A touch filter (44), one web option (36, or 44 in native navigation),
   // a 4px gap and 5px of frame on each edge.
   const stack = document.documentElement.hasAttribute("data-native-nav") ? 102 : 94;
-  const above = Math.min(anchor.top - gap - vv.offsetTop, vv.height - pad.bottom) - pad.top;
-  const below = vv.height - pad.bottom - Math.max(anchor.bottom + gap - vv.offsetTop, pad.top);
+  const above = Math.min(anchor.top - gap, vv.height - pad.bottom) - pad.top;
+  const below = vv.height - pad.bottom - Math.max(anchor.bottom + gap, pad.top);
   return Math.max(above, below) < stack;
 }
 
@@ -48,7 +61,7 @@ export function followSelectKeyboard(
   let frame = 0;
   const update = () => {
     frame = 0;
-    const anchor = trigger.getBoundingClientRect();
+    const anchor = visualAnchor(trigger, vv);
     if (filter === document.activeElement && needsColumns(vv, anchor, padding, gap)) {
       placeColumns(wrapper, vv, padding);
       wasSplit.current = true;
@@ -59,7 +72,7 @@ export function followSelectKeyboard(
       if (
         filter === document.activeElement &&
         vv.scale === 1 &&
-        (anchor.top < vv.offsetTop || anchor.bottom > vv.offsetTop + vv.height)
+        (anchor.top < 0 || anchor.bottom > vv.height)
       ) {
         trigger.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
       }
