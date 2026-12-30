@@ -16,6 +16,7 @@ import {
 } from "../keys.js";
 import type { MachineRevokedMessage } from "../machines.js";
 import { leaseDigest } from "../relay.js";
+import { publishRestartTransport } from "../restart-transport.js";
 import { CLAIM_RETRY_MS, CLAIM_TIMEOUT_MS, closeReason, DEVICE_CLOSE, errMsg } from "./protocol.js";
 import { captureRestartOffer } from "./restart-binding.js";
 import { reconcileEnrollmentDebt, runLegacySettlement } from "./settlement.js";
@@ -277,7 +278,11 @@ async function sendReadyFrame(
   conn.ready = true;
   // Only a capability explicitly sent in this ready can create a channel.
   conn.restart = restart?.(ready);
-  if (conn.restart) conn.gw.resumeRestart(conn.restart);
+  if (conn.restart) {
+    // A failed hint does not disable ordinary service. The next ping refreshes it.
+    void publishRestartTransport(conn).catch(() => {});
+    conn.gw.resumeRestart(conn.restart);
+  }
   if (observe) conn.startObservations(conn.effectiveCap);
   // what was queued while nobody held the machine
   conn.drain();

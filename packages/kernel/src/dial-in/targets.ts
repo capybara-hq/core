@@ -4,6 +4,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { REDIS } from "../infra/tokens.js";
 import { deviceLeaseKey, deviceTransportKey } from "./keys.js";
+import { readRestartTransport } from "./restart-transport.js";
 
 /**
  * Whether a dial-in device can still be served: `active` (live and an unrevoked machine),
@@ -73,6 +74,10 @@ export class DeviceTargets {
     if (!current || current.machineId !== machineId || !current.programRunId) return null;
     const { connectionId, maxFrameBytes, programRunId } = current;
     return { connectionId, maxFrameBytes, programRunId };
+  }
+
+  restart(deviceId: string, machineId: string) {
+    return readRestartTransport(this.redis, deviceId, machineId);
   }
 
   private async snapshot(deviceId: string) {

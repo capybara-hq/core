@@ -11,10 +11,13 @@ import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol
 import { expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
+import * as transport from "../../src/dial-in/restart-transport.js";
+import { DeviceTargets } from "../../src/dial-in/targets.js";
 import { sha256Hex } from "../../src/identity/hash.js";
 import { waitFor } from "../helpers/runs.js";
 import {
   host,
+  kernel,
   limit,
   mustReserve,
   obligations,
@@ -63,6 +66,13 @@ it("carries the original three pending conversations across a negotiated restart
   );
   const peer = await secondReplica(true);
   const gw = peer.replica.app.get(DialInGateway);
+  const interval = gw.pingIntervalMs;
+  gw.pingIntervalMs = 1000;
+  // Losing the first hint must leave ready and challenge delivery usable.
+  // Only the real heartbeat can republish on this otherwise idle connection.
+  const publication = vi
+    .spyOn(transport, "publishRestartTransport")
+    .mockRejectedValueOnce(Error("unavailable hint store"));
   const received = vi.spyOn(gw, "receiveRestart");
   const onFrame = vi.fn(async () => {});
   const handler = vi.spyOn(gw.handlers, "forDevice").mockResolvedValue({
@@ -85,11 +95,12 @@ it("carries the original three pending conversations across a negotiated restart
     socket.on("error", (error) => errors.push(error));
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
     await once(socket, "open");
+    const programRunId = randomUUID();
     socket.send(
       JSON.stringify({
         type: "hello",
         protocol: DEVICE_DIAL_IN_PROTOCOL,
-        programRunId: randomUUID(),
+        programRunId,
         program: { os: "darwin", arch: "arm64", version: "fixture", bootId, debtCommitment: pin },
         transport: { maxFrameBytes: limit },
         body: {
@@ -114,6 +125,19 @@ it("carries the original three pending conversations across a negotiated restart
     );
     if (challenge.type !== "restart.challenge") throw Error("missing challenge");
     expect(challenge.connectionId).toBe(ready.connectionId);
+    const targets = kernel.app.get(DeviceTargets);
+    const route = await waitFor(
+      () => targets.restart(owner.deviceId, ready.machineId),
+      10000,
+      "restart channel visible on API replica",
+    );
+    expect(route).toEqual({
+      machineId: ready.machineId,
+      connectionId: ready.connectionId,
+      maxFrameBytes: ready.maxFrameBytes,
+      programRunId,
+      bootId,
+    });
     return { socket, challenge, closed };
   }
   try {
@@ -134,6 +158,10 @@ it("carries the original three pending conversations across a negotiated restart
       }),
     );
     const before = await connect(snapshot.bootId);
+    expect(publication.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(await kernel.app.get(DeviceTargets).current(owner.deviceId)).toMatchObject({
+      connectionId: before.challenge.connectionId,
+    });
     expect(before.challenge).toMatchObject({ scope, work, machineId, bootId, phase: "prepare" });
     const first = proof(before.challenge);
     before.socket.send(first);
@@ -178,6 +206,8 @@ it("carries the original three pending conversations across a negotiated restart
     expect(errors).toEqual([]);
   } finally {
     for (const socket of sockets) socket.terminate();
+    publication.mockRestore();
+    gw.pingIntervalMs = interval;
     received.mockRestore();
     handler.mockRestore();
     await peer.close();

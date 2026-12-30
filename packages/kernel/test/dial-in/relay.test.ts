@@ -16,6 +16,7 @@ import {
   deviceReqKey,
   deviceResKey,
   deviceResTopic,
+  deviceRestartKey,
   deviceTransportKey,
 } from "../../src/dial-in/keys.js";
 import {
@@ -156,6 +157,59 @@ afterAll(async () => {
 beforeEach(() => {
   graceSeconds = 5;
   states.clear();
+});
+
+it("requires a matching expiring restart channel on the current lease, even during cleanup", async () => {
+  const id = randomUUID();
+  const machineId = randomUUID();
+  const bootId = randomUUID();
+  const token = randomUUID();
+  const ordinary = {
+    machineId,
+    programRunId: "run:1",
+    connectionId: randomUUID(),
+    maxFrameBytes: 65536,
+    draining: true,
+  };
+  const lease = deviceLeaseKey(id);
+  const transport = deviceTransportKey(id, token);
+  const marker = deviceRestartKey(id, token);
+  const { draining: _, ...connection } = ordinary;
+  const channel = { ...connection, bootId };
+  const read = () => published.restart(id, machineId);
+  await redis.set(lease, token, "PX", 60000);
+  await redis.set(transport, JSON.stringify(ordinary), "PX", 60000);
+  expect(await read()).toBeNull();
+  for (const raw of ["{", "null", JSON.stringify({ ...channel, bootId: "invalid" })]) {
+    await redis.set(marker, raw, "PX", 60000);
+    expect(await read()).toBeNull();
+  }
+  await redis.set(marker, JSON.stringify(channel), "PX", 60000);
+  expect(await read()).toEqual(channel);
+  expect(await published.deliveryHeld(id)).toBe(true);
+  expect(await published.current(id)).toEqual({
+    connectionId: ordinary.connectionId,
+    maxFrameBytes: ordinary.maxFrameBytes,
+    programRunId: ordinary.programRunId,
+  });
+  expect(await published.restart(id, randomUUID())).toBeNull();
+  for (const patch of [
+    { machineId: randomUUID() },
+    { programRunId: randomUUID() },
+    { connectionId: randomUUID() },
+    { maxFrameBytes: 32768 },
+  ]) {
+    await redis.set(transport, JSON.stringify({ ...ordinary, ...patch }), "PX", 60000);
+    expect(await read()).toBeNull();
+  }
+  await redis.set(transport, JSON.stringify(ordinary), "PX", 60000);
+  for (const key of [lease, transport, marker]) {
+    await redis.persist(key);
+    expect(await read()).toBeNull();
+    await redis.pexpire(key, 60000);
+  }
+  await redis.set(lease, randomUUID(), "PX", 60000);
+  expect(await read()).toBeNull();
 });
 
 const holder = (answer?: (req: KernelReq) => Parameters<TestHolder["respond"]>[1] | undefined) =>
