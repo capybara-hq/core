@@ -1,4 +1,12 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "../controls/button";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
@@ -255,12 +263,46 @@ const CODE_COPY_KEY = {
   manual: "code.copyManual",
 } as const;
 
+// WebKit does not reliably scroll a focused pre with the arrow keys.
+function scrollCode(event: KeyboardEvent<HTMLPreElement>) {
+  if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+    return;
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  const pre = event.currentTarget;
+  const end = pre.scrollWidth - pre.clientWidth;
+  if (end <= 0) return;
+  event.preventDefault();
+  const step = event.key === "ArrowRight" ? 40 : -40;
+  pre.scrollLeft = Math.max(0, Math.min(end, pre.scrollLeft + step));
+}
+
 /** Code block: monospace, preserves whitespace, scrolls horizontally; no syntax highlighting. */
 export function CodeBlock({ language, text, framed, title, copyable }: CodeBlockProps) {
   const inBox = useInBox() !== null;
   const t = useDesignT();
   const pre = useRef<HTMLPreElement>(null);
   useScrollbarRelayout(pre);
+  const [overflow, setOverflow] = useState(false);
+  const measure = useCallback(() => {
+    const el = pre.current;
+    if (el) setOverflow(el.scrollWidth > el.clientWidth);
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new text can change scrollWidth without resizing the pre
+  useEffect(() => measure(), [measure, text]);
+  useEffect(() => {
+    const el = pre.current;
+    if (!el) return;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(el);
+    const fonts = document.fonts;
+    fonts?.addEventListener("loadingdone", measure);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      fonts?.removeEventListener("loadingdone", measure);
+      window.removeEventListener("resize", measure);
+    };
+  }, [measure]);
   const [copied, setCopied] = useState<"no" | "yes" | "manual">("no");
   useEffect(() => {
     if (copied !== "yes") return;
@@ -314,7 +356,16 @@ export function CodeBlock({ language, text, framed, title, copyable }: CodeBlock
         </figcaption>
       ) : null}
       {!head && language ? <figcaption className="cb-code-lang">{language}</figcaption> : null}
-      <pre className="cb-code-pre" ref={pre}>
+      <pre
+        className="cb-code-pre"
+        ref={pre}
+        {...(overflow && {
+          role: "group",
+          "aria-label": t("code.scroll"),
+          tabIndex: 0,
+          onKeyDown: scrollCode,
+        })}
+      >
         <code data-language={language}>{text}</code>
       </pre>
     </figure>

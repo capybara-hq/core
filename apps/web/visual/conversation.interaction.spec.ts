@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openInteractive, waitForCatalogReady } from "./reference-page";
 
 /**
@@ -455,6 +455,36 @@ for (const width of [320, 360, 720, 1280]) {
   });
 }
 
+async function expectCodeFocus(code: Locator) {
+  await expect(code).toBeFocused();
+  // Even the reduced-motion transition can expose the previous outline for one frame.
+  await expect(code).toHaveCSS("outline-offset", "-2px");
+  await expect(code).toHaveCSS("outline-width", "2px");
+  // A classic scrollbar can leave less than one outline's width beside the code.
+  const ring = await code.evaluate((pre) => {
+    const style = getComputedStyle(pre);
+    const width = Number.parseFloat(style.outlineWidth);
+    const outset = width + Number.parseFloat(style.outlineOffset);
+    const rect = pre.getBoundingClientRect();
+    let left = 0;
+    let right = window.innerWidth;
+    for (let el = pre.parentElement; el; el = el.parentElement) {
+      if (getComputedStyle(el).overflowX === "visible") continue;
+      const start = el.getBoundingClientRect().left + el.clientLeft;
+      left = Math.max(left, start);
+      right = Math.min(right, start + el.clientWidth);
+    }
+    return {
+      visible: pre.matches(":focus-visible"),
+      outset,
+      clearance: Math.min(rect.left - left, right - rect.right) - outset,
+    };
+  });
+  expect(ring.visible).toBe(true);
+  expect(ring.outset).toBe(0);
+  expect(ring.clearance).toBeGreaterThanOrEqual(0);
+}
+
 const flowPath = "/dev/ui/templates/conversation";
 const flowRequests = new WeakMap<Page, string[]>();
 
@@ -516,15 +546,24 @@ for (const width of [390, 768, 1280]) {
         await expect(reply).toHaveCount(1);
         await expect(reply.locator(".cb-md-chip")).toHaveCount(0);
         await expect(reply.locator(".cb-md-code")).toHaveText("reports/not-an-output.md");
-        for (const selector of [".cb-code-pre", ".cb-md-table-wrap"]) {
-          const scroller = reply.locator(selector);
-          expect(
-            await scroller.evaluate((el) => {
-              el.scrollLeft = 50;
-              return el.scrollLeft;
-            }),
-          ).toBeGreaterThan(0);
-        }
+        const copy = reply.locator('[data-part="code-block-copy"]');
+        const code = reply.locator(".cb-code-pre");
+        await copy.focus();
+        await page.keyboard.press("Tab");
+        await expectCodeFocus(code);
+        await page.keyboard.press("ArrowRight");
+        expect(await code.evaluate((pre) => pre.scrollLeft)).toBeGreaterThan(0);
+        await expectCodeFocus(code);
+        await page.keyboard.press("ArrowLeft");
+        expect(await code.evaluate((pre) => pre.scrollLeft)).toBe(0);
+        await page.keyboard.press("Shift+Tab");
+        await expect(copy).toBeFocused();
+        expect(
+          await reply.locator(".cb-md-table-wrap").evaluate((el) => {
+            el.scrollLeft = 50;
+            return el.scrollLeft;
+          }),
+        ).toBeGreaterThan(0);
         const actions = reply.locator('[data-part="reply-actions"]');
         const before = await reply.evaluate((el) => el.clientHeight);
         if (!compact) await actions.locator("button").focus();

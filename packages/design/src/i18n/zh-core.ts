@@ -11,6 +11,7 @@ export const zhCore = {
   "copy.copied": "已复制",
   "copy.manual": "无法自动复制：已选中，请按 Ctrl+C（⌘C）复制。",
   "sharedPage.download": "下载",
+  "code.scroll": "代码块，按左右方向键滚动",
   "code.copy": "复制",
   "code.copied": "已复制",
   "code.copyManual": "已选中，请按 Ctrl+C（⌘C）复制",

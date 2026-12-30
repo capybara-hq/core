@@ -197,6 +197,99 @@ describe("CodeBlock", () => {
     }
   });
 
+  it("only puts overflowing code in the tab order as text, width and fonts change", () => {
+    const fonts = new EventTarget();
+    const fontListeners = vi.spyOn(fonts, "addEventListener");
+    const listeners = vi.spyOn(window, "addEventListener");
+    let observations = 0;
+    Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+    let resize: (() => void) | undefined;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: () => void) {}
+        observe(_el: Element, options?: ResizeObserverOptions) {
+          if (!options?.box) {
+            observations++;
+            resize = this.callback;
+          }
+        }
+        disconnect() {}
+      },
+    );
+    try {
+      const { container, rerender } = render(<CodeBlock text="x" />);
+      const pre = container.querySelector("pre") as HTMLPreElement;
+      let width = 200;
+      let glyph = 10;
+      Object.defineProperties(pre, {
+        clientWidth: { get: () => width },
+        scrollWidth: { get: () => Math.max(width, glyph * (pre.textContent?.length ?? 0)) },
+      });
+      expect(pre.hasAttribute("tabindex")).toBe(false);
+      rerender(<CodeBlock text={"x".repeat(21)} />);
+      expect(pre.tabIndex).toBe(0);
+      width = 210;
+      act(() => resize?.());
+      expect(pre.hasAttribute("tabindex")).toBe(false);
+      glyph = 12;
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+      expect(pre.tabIndex).toBe(0);
+      glyph = 10;
+      fireEvent.resize(window);
+      expect(pre.hasAttribute("tabindex")).toBe(false);
+      width = 200;
+      fireEvent.resize(window);
+      expect(pre.tabIndex).toBe(0);
+      rerender(<CodeBlock text="x" />);
+      expect(pre.hasAttribute("tabindex")).toBe(false);
+      expect(fireEvent.keyDown(pre, { key: "ArrowRight" })).toBe(true);
+      // Streaming text should only remeasure the code, keeping the original subscriptions.
+      expect(observations).toBe(1);
+      expect(fontListeners).toHaveBeenCalledTimes(1);
+      expect(listeners.mock.calls.filter(([type]) => type === "resize")).toHaveLength(1);
+    } finally {
+      listeners.mockRestore();
+      Reflect.deleteProperty(document, "fonts");
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("tabs from Copy to the code and scrolls only on plain horizontal arrows", async () => {
+    const block = (text: string) => (
+      <DesignProvider locale="en">
+        <CodeBlock text={text} copyable />
+      </DesignProvider>
+    );
+    const { container, rerender } = render(block("short"));
+    const pre = container.querySelector("pre") as HTMLPreElement;
+    Object.defineProperties(pre, { clientWidth: { value: 160 }, scrollWidth: { value: 255 } });
+    rerender(block("x".repeat(30)));
+    expect(screen.getByRole("group", { name: /left and right arrow keys/ })).toBe(pre);
+    await userEvent.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy" }));
+    await userEvent.tab();
+    expect(document.activeElement).toBe(pre);
+    for (const modifier of ["ctrlKey", "shiftKey", "altKey", "metaKey"]) {
+      expect(fireEvent.keyDown(pre, { key: "ArrowRight", [modifier]: true })).toBe(true);
+    }
+    for (const key of ["ArrowDown", "PageUp", "Home", "End"]) {
+      expect(fireEvent.keyDown(pre, { key })).toBe(true);
+    }
+    expect(pre.scrollLeft).toBe(0);
+    expect(fireEvent.keyDown(pre, { key: "ArrowRight" })).toBe(false);
+    expect(pre.scrollLeft).toBeGreaterThan(0);
+    for (let i = 0; i < 5; i++) fireEvent.keyDown(pre, { key: "ArrowRight" });
+    expect(pre.scrollLeft).toBe(95);
+    for (let i = 0; i < 5; i++) fireEvent.keyDown(pre, { key: "ArrowLeft" });
+    expect(pre.scrollLeft).toBe(0);
+    expect(document.activeElement).toBe(pre);
+    await userEvent.tab({ shift: true });
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Copy" }));
+  });
+
   it("re-lays out its ancestors when its sideways scrollbar comes or goes (WebKit)", () => {
     // WebKit keeps a flex ancestor's size from before an auto scrollbar appeared, so a classic
     // scrollbar would hang below the block over the next row (the approval card's buttons).
@@ -205,11 +298,12 @@ describe("CodeBlock", () => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
-        constructor(cb: () => void) {
-          report = cb;
-        }
+        constructor(private report: () => void) {}
         observe(_el: Element, options?: { box?: string }) {
-          observed.push(options ?? {});
+          if (options?.box) {
+            report = this.report;
+            observed.push(options);
+          }
         }
         disconnect() {}
       },
