@@ -260,7 +260,7 @@ describe("protocol 10 admission", () => {
       autoPong = true,
       bootId: string | null = prior,
       containment?: "cgroup" | "process-group",
-      debt?: { debtCommitment?: string; debtOrigins?: string[] },
+      debt?: { debtCommitment?: string; debtOrigins?: string[]; os?: "darwin" },
       credential = m.credential,
     ) {
       const ws = new WebSocket(url, {
@@ -389,6 +389,26 @@ describe("protocol 10 admission", () => {
       },
     };
   }
+  it("leaves restart delivery dormant even when the local device offers it", async () => {
+    const f = await fixture("device-local");
+    const resume = vi.spyOn(f.gw, "resumeRestart");
+    try {
+      const c = await f.dial(
+        { ...body, features: ["hostServices", "localRestartV1"] },
+        true,
+        prior,
+        undefined,
+        { os: "darwin", debtCommitment: "a".repeat(64) },
+      );
+      const ready = await c.frame();
+      expect(ready.type).toBe("ready");
+      expect(ready).not.toHaveProperty("localRestartV1");
+      expect(resume).not.toHaveBeenCalled();
+    } finally {
+      resume.mockRestore();
+      f.cleanup();
+    }
+  });
   it("rejects unsolicited session read replies before provider or reply dispatch", async () => {
     const f = await fixture("device-local");
     const store = vi.spyOn(DeviceConnection.prototype, "store");
