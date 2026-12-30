@@ -1,5 +1,31 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.242
+
+### Patch Changes
+
+- befdae3: Bind an owner's single-use confirmation to a fresh device challenge and a durable gateway wakeup. Live recovery remains disabled.
+- 438d3df: Record a verified owner restart decision and owe the exact work to the enrolled device in one transaction. Live recovery remains disabled.
+  
+  Label the recovery decision in the organization audit log.
+- 36a1a5f: Settle the exact captured local agent work only after a verified final restart receipt. Preserve ordinary stop evidence and separate service permissions. Live negotiation remains disabled.
+- 16066be: Bind restart probes to the authenticated device connection. Live recovery stays disabled.
+- 9b8196d: Record owner-requested restart preparation and its minimal delivery notice together. Live device negotiation remains disabled.
+- 17e9652: Invalidate pending restart evidence when the device, permissions or local service work changes, even if the original values are restored. Keep recovery disabled until the full verification and delivery flow is available.
+- dfa21ed: Preserve the original enrollment and exact conversation launch records for restart checks. Refuse stale or incomplete evidence even when a device setting or a work record changes back. Recovery remains disabled.
+- 9f33e2d: Persist short-lived restart preparation and observation challenges against the current device connection and locked work snapshot. Live recovery remains disabled.
+- e13e3d8: Check the enrolled device, superseded local service and outstanding conversation launches together before using restart evidence. This internal check does not enable recovery or start a replacement.
+- 9af8f88: Persist verified restart receipts across replicas and retry the exact finish challenge after a lost notification or reconnect. Live recovery remains disabled.
+- 7f12079: Bind a local restart review to the owner's live session, exact device observation and affected conversations. Live recovery remains disabled.
+- 972d2f7: Add organization-scoped storage for owner-reviewed device restart evidence and protect unfinished delivery during cleanup. Recovery remains disabled until the device and platform can verify the complete exchange.
+- 7daceaa: Route committed restart preparation notices to the enrolled gateway connection and recover missed notices on negotiated ready. Live negotiation remains disabled.
+- d04a03d: Add internal support for abandoning an uncommitted local agent restart preparation and retrying delivery of its exact cancellation without settling any stops.
+- e9e9d3a: Route negotiated device restart replies through a bounded private gateway queue. Live negotiation remains disabled.
+- 71cd9d4: Acknowledge restart transport on returning local Mac connections with a previously pinned enrollment and an explicit offer. Keep ordinary connections independent.
+- Updated dependencies [13b4231]
+- Updated dependencies [0bd09f1]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.166
+
 ## 0.1.0-rc.241
 
 ### Patch Changes

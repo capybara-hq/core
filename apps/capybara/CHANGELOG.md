@@ -1,5 +1,66 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.281
+
+### Patch Changes
+
+- b876b40: Keep the Add domain button beside the automation domain input on narrow screens, with help and validation messages below both controls.
+- cfbd9e2: Keep focus rings visible when tabbing through sign-in controls in short windows.
+- 41cda22: Align the language and theme controls on sign-in and handoff pages while keeping 44px touch targets.
+- 4931dee: Keep keyboard focus outlines visible on actions above a page's name band at widths of 600px and up.
+- 52d32fe: Keep time zone selectors consistent on first load when the browser and server list different IANA names.
+- 9c7282b: Improve contrast for completed checklist items and inline card badges.
+- c826996: Let keyboard users tab to overflowing code blocks and scroll with the left and right arrow keys.
+- 5d5edb1: Keep the parent link readable and its keyboard focus outline visible when a narrow web page has a long title.
+- 0f18ab3: Keep button focus rings visible when tabbing forward or backward through device details.
+- 40f0cec: Keep long device names within the nameplate on narrow screens.
+- aeff27e: Keep switches, radio buttons and checkbox marks visible in forced colors, including disabled states and keyboard focus.
+- 462dcdc: Show full account and device details during app authorization and full platform and tenant names during account linking on narrow screens.
+- 0673fcf: Keep embedded previews at least 240px tall in the file library and skill files. Compact the previewer switch on touch screens while preserving its 44px targets.
+- 438d3df: Record a verified owner restart decision and owe the exact work to the enrolled device in one transaction. Live recovery remains disabled.
+  
+  Label the recovery decision in the organization audit log.
+- 17e9652: Invalidate pending restart evidence when the device, permissions or local service work changes, even if the original values are restored. Keep recovery disabled until the full verification and delivery flow is available.
+- dfa21ed: Preserve the original enrollment and exact conversation launch records for restart checks. Refuse stale or incomplete evidence even when a device setting or a work record changes back. Recovery remains disabled.
+- e13e3d8: Check the enrolled device, superseded local service and outstanding conversation launches together before using restart evidence. This internal check does not enable recovery or start a replacement.
+- 972d2f7: Add organization-scoped storage for owner-reviewed device restart evidence and protect unfinished delivery during cleanup. Recovery remains disabled until the device and platform can verify the complete exchange.
+- 03ee17c: Keep the keyboard focus ring visible on all four edges of scrollable file previews.
+- 5a6434c: Prepare an owner review dialog for recovery after a full restart of the original Mac. The dialog has no live entry point yet.
+- 9d00498: Return keyboard focus to a visible search or navigation control when closing search
+  with Escape after the window changes layout.
+- 17f8bee: Keep a searchable Select's filter and results visible together when a landscape keyboard leaves too little room to stack them.
+- 7cfb8a5: Keep an open select and its search field in view when resizing a window reflows the form.
+- 52506c8: Draw a 32px search field in touch Select menus while keeping the full 44px input tappable.
+- a4d71f0: Stack the shared file name and sharing details on narrow screens to keep both readable beside Download.
+- 549ab40: Keep the current draft intact when Ctrl+K opens search from the composer on macOS.
+  Escape returns to the original caret or selection in an unchanged draft.
+- 3d93c4c: Keep the brand and account visible on short windows while the sidebar rail tools and navigation scroll together.
+- d7cf1ee: Keep the brand and account in place while the organization, navigation and conversations scroll together in the full web workspace sidebar below 480px high.
+- 5cbca2b: Keep standalone extension page titles visible while long embeds scroll inside their frames. Short embeds keep their requested height.
+- 10c909b: Keep the keyboard focus ring visible on table sort buttons at the sticky header edge, including in forced colors.
+- bd4f415: Keep keyboard focus and its outline visible between sticky navigation and template actions.
+- eb6df44: Make linked checklist rows easier to tap on touch screens with a compact full-row target and a visible keyboard focus ring.
+- 78acd99: Keep keyboard focus visible on the navigation path and its buttons in narrow web windows.
+- 967a420: Retry a workspace theme stylesheet that failed to load while the kernel was unavailable.
+- e3b0552: Show full channel connection names and statuses on extension details pages for members and org admins by wrapping long text.
+- Updated dependencies [befdae3]
+- Updated dependencies [438d3df]
+- Updated dependencies [36a1a5f]
+- Updated dependencies [16066be]
+- Updated dependencies [9b8196d]
+- Updated dependencies [17e9652]
+- Updated dependencies [dfa21ed]
+- Updated dependencies [9f33e2d]
+- Updated dependencies [e13e3d8]
+- Updated dependencies [9af8f88]
+- Updated dependencies [7f12079]
+- Updated dependencies [972d2f7]
+- Updated dependencies [7daceaa]
+- Updated dependencies [d04a03d]
+- Updated dependencies [e9e9d3a]
+- Updated dependencies [71cd9d4]
+  - @capybara-hq/kernel@0.1.0-rc.242
+
 ## 0.1.0-rc.280
 
 ### Patch Changes
