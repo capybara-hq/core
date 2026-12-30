@@ -855,6 +855,43 @@ describe("/automations/[id]", () => {
     });
   });
 
+  it("Enter keeps the next domain intact while a grant is pending and ignores blank input", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = stubApi({
+      ...routes(),
+      [`POST ${BASE}/s1/grants`]: async () => {
+        await held;
+        return json(200, {
+          items: [{ toolKey: "network:api.example.com", specHash: "network", connectorId: null }],
+        });
+      },
+      [`GET ${ORG}/inbox`]: ok({ items: [], truncated: false }),
+      [`GET ${ORG}/inbox/count`]: ok({ count: 0, more: false }),
+    });
+    await renderRouteWithCache("/automations/s1", lastStubRoutes());
+    const user = userEvent.setup();
+    const domain = screen.getByRole("textbox", { name: E.form.domain });
+    const add = screen.getByRole("button", { name: E.form.addDomain });
+    await enter(user, domain, "api.example.com");
+    await user.click(add);
+    try {
+      await enter(user, domain, "files.example.com");
+      expect(add).toHaveProperty("disabled", true);
+      await user.keyboard("{Enter}");
+      expect(domain).toHaveProperty("value", "files.example.com");
+    } finally {
+      await act(async () => release());
+    }
+    await waitFor(() => expect(add).toHaveProperty("disabled", false));
+    await user.clear(domain);
+    await user.keyboard(" {Enter}");
+    expect(screen.queryByText(E.form.networkInvalid)).toBeNull();
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+  });
+
   it("a domain the latest run was refused is added as a network grant; granted domains are listed apart", async () => {
     const calls = stubApi({
       ...routes(),

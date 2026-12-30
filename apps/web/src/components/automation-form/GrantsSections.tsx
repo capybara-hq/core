@@ -216,7 +216,9 @@ export function NetworkAccessSection({
   const [problem, setProblem] = useState<string>();
   const keys = granted.filter((k) => networkGrantHost(k) !== null);
   const missing = refused.filter((k) => networkGrantHost(k) !== null && !keys.includes(k));
+  const addDisabled = pending || host.trim() === "";
   const add = () => {
+    if (addDisabled) return;
     const h = normalizeHost(host);
     const why = allowHostProblem(h, { wildcard: false });
     if (why !== null) {
@@ -252,7 +254,7 @@ export function NetworkAccessSection({
             label={t("domain")}
             help={t("addDomainHelp")}
             action={
-              <Button disabled={host.trim() === "" || pending} onClick={add}>
+              <Button disabled={addDisabled} onClick={add}>
                 {t("addDomain")}
               </Button>
             }
