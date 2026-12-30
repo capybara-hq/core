@@ -9,7 +9,9 @@ import {
   mustReserve,
   owner,
   reserve,
+  restartWritersDrained,
   run,
+  waitForRestartWriters,
 } from "./restart-snapshot-fixture.js";
 
 const mark = () => markRestartVisibility(host, owner);
@@ -39,9 +41,11 @@ it("drains an archive already written before the cursor existed, without consumi
     });
     await independent(async () => {
       expect(await reserve()).toBeUndefined();
+      expect(await restartWritersDrained()).toBe(false);
       expect((await cursor()).high_water).toBe("0");
     });
   });
+  await waitForRestartWriters();
   expect(await run(reserve, "repeatable read")).toBeUndefined();
   const first = await run(cursor);
   expect(first.writer_horizon).toMatch(/^\d+$/);
