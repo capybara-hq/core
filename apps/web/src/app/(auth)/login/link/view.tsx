@@ -197,6 +197,7 @@ function Identity({ link, platform }: { link: SsoLinkView; platform: string }) {
         <Text variant="h2">{link.displayName}</Text>
       </Stack>
       <KeyValue
+        wrap
         keyWidth="10ch"
         rows={[
           { k: t("platform"), v: platform },
