@@ -9,6 +9,7 @@ import { MAINTENANCE_QUEUE_NAME } from "../../runtime/maintenance-queue.js";
 import { provisionRestartCursor, type RestartProjectionHost } from "./locked.js";
 import type { RestartTargets } from "./route.js";
 import { reserveRestartSnapshot } from "./snapshot.js";
+import { preparationTimeValid } from "./snapshot-material.js";
 import { markRestartVisibility } from "./visibility.js";
 
 export const RESTART_PREPARE_JOB = "device-restart-prepare";
@@ -88,7 +89,10 @@ export async function prepareRestartIntent(
       const { now } = await db
         .selectNoFrom(sql<Date>`clock_timestamp()`.as("now"))
         .executeTakeFirstOrThrow();
-      if (session.expires_at <= now || (until !== undefined && until <= now.getTime()))
+      if (
+        session.expires_at <= now ||
+        (until !== undefined && !preparationTimeValid(now.getTime(), until))
+      )
         throw staleDecision();
       return result;
     });
@@ -104,7 +108,12 @@ export async function prepareRestartIntent(
   if (!(await checked(() => markRestartVisibility(host, owner)))) return;
   const saved = await checked(
     async () => {
-      const snapshot = await reserveRestartSnapshot(host, owner, route.maxFrameBytes);
+      const snapshot = await reserveRestartSnapshot(
+        host,
+        owner,
+        route.maxFrameBytes,
+        "owner-prepare",
+      );
       if (!snapshot) return;
       if (
         snapshot.machineId !== route.machineId ||
