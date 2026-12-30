@@ -14,7 +14,7 @@ import { HeadSearch, type PageHeaderProps } from "./page-header";
 export function FilterButton({
   count,
   onClick,
-  ref,
+  ref = null,
 }: {
   count?: number;
   onClick(): void;

@@ -76,9 +76,10 @@ export function useFilterFocus(form: ClassForm | null, open: boolean) {
       if (!event.relatedTarget && wrapper && getComputedStyle(wrapper).display === "none") return;
       focused.current = null;
     };
-    for (const el of [region, search]) {
-      el?.addEventListener("focusin", remember);
-      el?.addEventListener("focusout", forget);
+    const regions: HTMLElement[] = search ? [region, search] : [region];
+    for (const el of regions) {
+      el.addEventListener("focusin", remember);
+      el.addEventListener("focusout", forget);
     }
     if (
       changed &&
@@ -99,9 +100,9 @@ export function useFilterFocus(form: ClassForm | null, open: boolean) {
       }
     }
     return () => {
-      for (const el of [region, search]) {
-        el?.removeEventListener("focusin", remember);
-        el?.removeEventListener("focusout", forget);
+      for (const el of regions) {
+        el.removeEventListener("focusin", remember);
+        el.removeEventListener("focusout", forget);
       }
     };
   }, [form, targets, open]);
