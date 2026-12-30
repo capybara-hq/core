@@ -8,18 +8,27 @@ type Props = {
 
 type Focus = {
   row: string;
+  visibleAtHeight: number;
   part: "editor" | "link" | "menu";
   selection?: [number, number];
 };
 
-function focusIn(list: HTMLElement): Focus | undefined {
+function focusIn(list: HTMLElement, scroller: HTMLElement): Focus | undefined {
   const el = document.activeElement;
   if (!el || !list.contains(el)) return;
   const row = el.closest<HTMLElement>("[data-conversation-id]")?.dataset.conversationId;
   if (!row) return;
+  const box = scroller.getBoundingClientRect();
+  const item = el.getBoundingClientRect();
+  const visibleAtHeight = item.bottom > box.top && item.top < box.bottom ? box.height : 0;
   if (el instanceof HTMLInputElement)
-    return { row, part: "editor", selection: [el.selectionStart ?? 0, el.selectionEnd ?? 0] };
-  return { row, part: el.matches('[data-part="row-menu"]') ? "menu" : "link" };
+    return {
+      row,
+      visibleAtHeight,
+      part: "editor",
+      selection: [el.selectionStart ?? 0, el.selectionEnd ?? 0],
+    };
+  return { row, visibleAtHeight, part: el.matches('[data-part="row-menu"]') ? "menu" : "link" };
 }
 
 // CSS moves scrolling to the workspace middle on short windows. The owner can change
@@ -29,7 +38,7 @@ function scrollOwner(list: HTMLElement) {
   return middle && getComputedStyle(middle).overflowY === "auto" ? middle : list.parentElement;
 }
 
-function restoreFocus(list: HTMLElement, saved: Focus, previousOwner: HTMLElement) {
+function restoreFocus(list: HTMLElement, saved: Focus, position: Position) {
   if (document.activeElement !== document.body) return;
   const row = Array.from(list.querySelectorAll<HTMLElement>("[data-conversation-id]")).find(
     (el) => el.dataset.conversationId === saved.row,
@@ -41,7 +50,11 @@ function restoreFocus(list: HTMLElement, saved: Focus, previousOwner: HTMLElemen
     menu: '[data-part="row-menu"]',
   };
   const el = row.querySelector<HTMLElement>(selector[saved.part]);
-  el?.focus({ preventScroll: scrollOwner(list) === previousOwner });
+  // Follow a visible control through a resize unless the viewer scrolled while it was absent.
+  const { scroller, top } = position;
+  const followShrink =
+    scroller.scrollTop === top && scroller.getBoundingClientRect().height < saved.visibleAtHeight;
+  el?.focus({ preventScroll: scrollOwner(list) === scroller && !followShrink });
   if (el instanceof HTMLInputElement && saved.selection) el.setSelectionRange(...saved.selection);
 }
 
@@ -68,7 +81,7 @@ export class SidebarList extends Component<Props, object, Position | null> {
       scroller,
       height: list.getBoundingClientRect().height,
       top: scroller.scrollTop,
-      focus: focusIn(list),
+      focus: focusIn(list, scroller),
     };
   }
 
@@ -85,7 +98,7 @@ export class SidebarList extends Component<Props, object, Position | null> {
       this.position = null;
       list.style.removeProperty("min-height");
       if (saved?.focus && previous.scope === this.props.scope)
-        restoreFocus(list, saved.focus, saved.scroller);
+        restoreFocus(list, saved.focus, saved);
     }
   }
 

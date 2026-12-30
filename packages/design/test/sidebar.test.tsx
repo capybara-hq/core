@@ -977,6 +977,54 @@ describe("Sidebar conversations", () => {
   });
 
   it.each([
+    { menuTop: 395, scrollTop: 236, preventScroll: false },
+    { menuTop: -40, scrollTop: 236, preventScroll: true },
+    { menuTop: 395, scrollTop: 100, preventScroll: true },
+  ])(
+    "restores a menu after its scroll region shrinks during a recheck (menu $menuTop, scroll $scrollTop)",
+    ({ menuTop, scrollTop, preventScroll }) => {
+      const p = props();
+      const { rerender } = zh(<Sidebar {...p} mode="full" />);
+      const middle = convSection().closest<HTMLElement>(".cb-sidebar-work-scroll");
+      if (!middle) throw new Error("Missing workspace scroll region");
+      middle.style.overflowY = "auto";
+      middle.scrollTop = 236;
+      let height = 440;
+      vi.spyOn(middle, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 0, 240, height),
+      );
+      const menu = () => {
+        const menus = middle.querySelectorAll<HTMLElement>('[data-part="row-menu"]');
+        return menus.item(menus.length - 1);
+      };
+      vi.spyOn(menu(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, menuTop, 28, 28));
+      menu().focus();
+      const loading = {
+        ...p.conversations,
+        state: "loading" as const,
+        groups: [],
+        rechecking: true,
+      };
+      rerender(
+        <DesignProvider locale="zh">
+          <Sidebar {...p} mode="full" conversations={loading} />
+        </DesignProvider>,
+      );
+      expect(document.activeElement).toBe(document.body);
+      height = 281;
+      middle.scrollTop = scrollTop;
+      const focus = vi.spyOn(HTMLElement.prototype, "focus");
+      rerender(
+        <DesignProvider locale="zh">
+          <Sidebar {...p} mode="full" />
+        </DesignProvider>,
+      );
+      expect(document.activeElement).toBe(menu());
+      expect(focus).toHaveBeenCalledWith({ preventScroll });
+    },
+  );
+
+  it.each([
     [true, true],
     [false, false],
     [true, false],
