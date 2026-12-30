@@ -572,6 +572,9 @@ span.cb-title-btn {
 .cb-cmenu[data-anchored="true"] .cb-cmenu-item {
   min-width: 0;
 }
+.cb-select-filter {
+  display: contents;
+}
 .cb-cmenu-filter {
   flex: none;
   box-sizing: border-box;
@@ -2798,6 +2801,39 @@ button.cb-property-row {
     height: 36px;
   }
 
+  /* The input owns the full touch row. Only its painted frame is shorter. */
+  .cb-select-filter {
+    display: block;
+    position: relative;
+    flex: none;
+    height: var(--cb-touch-hit);
+    margin-bottom: var(--cb-space-1);
+  }
+  .cb-select-filter::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    box-sizing: border-box;
+    height: var(--cb-space-7);
+    max-height: 100%;
+    border: 1px solid var(--cb-line);
+    border-radius: var(--cb-radius-sm);
+    background: var(--cb-bg);
+    pointer-events: none;
+  }
+  .cb-select-filter:has(:focus-visible)::before {
+    border-color: var(--cb-accent);
+  }
+  .cb-select-filter > .cb-cmenu-filter {
+    position: relative;
+    display: block;
+    height: 100%;
+    margin-bottom: 0;
+    border-color: transparent;
+    background: transparent;
+  }
+
   /* The keyboard leaves too little room above and below a searchable Select. */
   [data-radix-popper-content-wrapper][data-select-split] {
     /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline anchor offset. */
@@ -2825,7 +2861,7 @@ button.cb-property-row {
   [data-select-split] .cb-cmenu-item {
     min-height: min(var(--cb-touch-hit), var(--cb-select-height));
   }
-  [data-select-split] .cb-cmenu-filter {
+  [data-select-split] .cb-select-filter {
     max-height: 100%;
     min-width: 0;
     margin-bottom: 0;

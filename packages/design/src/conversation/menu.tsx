@@ -194,6 +194,24 @@ function AnchoredContent({
     }
   };
 
+  const filterInput = filterable ? (
+    <input
+      ref={filterRef}
+      className="cb-cmenu-filter"
+      data-part="menu-filter"
+      type="text"
+      value={query}
+      placeholder={filterLabel}
+      aria-label={filterLabel}
+      aria-controls={listId}
+      aria-describedby={countId}
+      autoComplete="off"
+      spellCheck={false}
+      onChange={(e) => setQuery(e.target.value)}
+      onKeyDown={onFilterKey}
+    />
+  ) : null;
+
   return (
     <RM.Content
       ref={ref}
@@ -209,23 +227,7 @@ function AnchoredContent({
       {...(listbox ? { role: "listbox" } : {})}
       {...shared}
     >
-      {filterable ? (
-        <input
-          ref={filterRef}
-          className="cb-cmenu-filter"
-          data-part="menu-filter"
-          type="text"
-          value={query}
-          placeholder={filterLabel}
-          aria-label={filterLabel}
-          aria-controls={listId}
-          aria-describedby={countId}
-          autoComplete="off"
-          spellCheck={false}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={onFilterKey}
-        />
-      ) : null}
+      {listbox && filterInput ? <div className="cb-select-filter">{filterInput}</div> : filterInput}
       {filterable ? (
         // always mounted, so a change of the count is announced
         <div id={countId} className="cb-sr-only" role="status" data-part="menu-count">
