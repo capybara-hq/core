@@ -85,6 +85,7 @@
   "dial-in/observation-connection.test.ts",
   "dial-in/observation-lane.test.ts",
   "dial-in/once-approval.test.ts",
+  "dial-in/restart-binding.test.ts",
   "dial-in/envelope.test.ts",
   "dial-in/machine-consent.test.ts",
   "evals/diff.test.ts",
