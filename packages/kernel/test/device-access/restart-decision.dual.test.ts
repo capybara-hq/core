@@ -1,0 +1,351 @@
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import {
+  encodeLocalRestartMachineFrame,
+  type LocalRestartChallenge,
+  localRestartProofBytes,
+} from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
+import { expect, it, vi } from "vitest";
+import * as clock from "../../src/device-access/restart/probe.js";
+import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
+import { reoweRestartDeliveries } from "../../src/device-access/restart/retry.js";
+import {
+  cancelRestartReview,
+  confirmRestartReview,
+  openRestartReview,
+} from "../../src/device-access/restart/review.js";
+import {
+  dispatchRestartNotice,
+  resumeRestart,
+} from "../../src/dial-in/gateway/restart-dispatch.js";
+import { restartChannel } from "../../src/dial-in/gateway/restart-gateway.js";
+import * as auditLog from "../../src/identity/audit.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { waitFor } from "../helpers/runs.js";
+import { asOwner, observed } from "./restart-review-fixture.js";
+import {
+  host,
+  isolated,
+  owner,
+  run,
+  secondReplica,
+  withVisibleCursor,
+} from "./restart-snapshot-fixture.js";
+
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+const pin = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+withVisibleCursor(pin);
+
+async function state() {
+  return run(async () => {
+    const db = host.db.db;
+    const parent = await db
+      .selectFrom("device_restart_attempts")
+      .select(["decision_id", "review_id", "phase"])
+      .where("org_id", "=", owner.orgId)
+      .executeTakeFirstOrThrow();
+    const events = await db
+      .selectFrom("audit_events")
+      .select(["actor_account_id", "target", "detail"])
+      .where("org_id", "=", owner.orgId)
+      .where("action", "=", "device.local_agent.restart_decision")
+      .execute();
+    const jobs = await db
+      .selectFrom("outbox")
+      .select(["data", "job_id"])
+      .where("org_id", "=", owner.orgId)
+      .where("job_name", "=", "device-restart-deliver")
+      .execute();
+    const receipts = await db
+      .selectFrom("device_restart_receipts")
+      .select("tree_id")
+      .where("org_id", "=", owner.orgId)
+      .execute();
+    return { parent, events, jobs, receipts };
+  });
+}
+
+it("commits one audited owner decision and one durable delivery across replicas without settling any work", async () => {
+  const { ctx, user, id, link, first } = await observed();
+  const peer = await secondReplica();
+  try {
+    const one = { ...ctx, outbox: new OutboxService(ctx.transactions, ctx.db, async () => {}) };
+    const two = {
+      ...peer.host,
+      transactions: peer.transactions,
+      outbox: new OutboxService(peer.transactions, peer.host.db, async () => {}),
+    };
+    const view = await asOwner(() => openRestartReview(one, user, owner.deviceId));
+    if (!view) throw Error("Missing review");
+    expect(
+      await asOwner(() => confirmRestartReview(one, user, owner.deviceId, view.reviewId)),
+    ).toBe(true);
+    const pending = await run(() =>
+      host.db.db
+        .selectFrom("device_restart_challenges")
+        .selectAll()
+        .where("org_id", "=", owner.orgId)
+        .where("phase", "=", "confirm")
+        .executeTakeFirstOrThrow(),
+    );
+    if (!pending.observed_boot_id) throw Error("Missing new boot");
+    const sent: LocalRestartChallenge[] = [];
+    let live = true;
+    const binding = {
+      link: {
+        ...owner,
+        machineId: first.machineId,
+        bootId: pending.observed_boot_id,
+        connectionId: link.connectionId,
+        maxBytes: link.maxFrameBytes,
+        negotiated: true,
+        current: () => live,
+      },
+      epoch: "epoch-1",
+      revision: 1,
+      pin,
+      programRunId: link.programRunId,
+      live: () => live,
+      publish: async (c: LocalRestartChallenge) => {
+        sent.push(c);
+        return true;
+      },
+    };
+    const channel = restartChannel(binding);
+    expect(await channel.confirm(one, id, pending.attempt)).toBe(true);
+    const [c] = sent;
+    if (c?.phase !== "confirm") throw Error("Missing confirm");
+    const { attempt, nonce, scope, connectionId, bootId, machineId, observedBootId, reviewId } = c;
+    const evidence = {
+      type: "restart.proof",
+      phase: "confirm",
+      attempt,
+      nonce,
+      scope,
+      connectionId,
+      bootId,
+      machineId,
+      observedBootId,
+      reviewId,
+    } as const;
+    const proof = sign(null, localRestartProofBytes(c, evidence, pin), privateKey).toString("hex");
+    const wire = encodeLocalRestartMachineFrame({ ...evidence, proof }, link.maxFrameBytes);
+    const before = await state();
+    expect(before).toEqual({
+      parent: { phase: "observed", decision_id: null, review_id: null },
+      events: [],
+      jobs: [],
+      receipts: [],
+    });
+    expect(
+      await channel.receive(
+        two,
+        encodeLocalRestartMachineFrame(
+          { ...evidence, attempt: randomUUID(), proof },
+          link.maxFrameBytes,
+        ),
+      ),
+    ).toBe(false);
+    await isolated(async () => {
+      const bad = encodeLocalRestartMachineFrame(
+        { ...evidence, proof: "0".repeat(128) },
+        link.maxFrameBytes,
+      );
+      expect(await acceptRestartProbe(one, binding.link, bad, binding.live)).toBe(false);
+      expect(await acceptRestartProbe(one, binding.link, wire, binding.live)).toBe(false);
+      const review = await host.db.db
+        .selectFrom("device_restart_reviews")
+        .select("invalidated_at")
+        .where("org_id", "=", owner.orgId)
+        .where("review_id", "=", reviewId)
+        .executeTakeFirstOrThrow();
+      expect(review.invalidated_at).toBeInstanceOf(Date);
+    });
+    await isolated(async () => {
+      await host.db.db
+        .updateTable("sessions")
+        .set({ revoked_at: new Date() })
+        .where("id", "=", user.sessionId)
+        .execute();
+      expect(await acceptRestartProbe(one, binding.link, wire, binding.live)).toBe(false);
+    });
+    const audit = vi.spyOn(auditLog, "audit").mockRejectedValueOnce(Error("audit failure"));
+    try {
+      await expect(channel.receive(one, wire)).rejects.toThrow("audit failure");
+    } finally {
+      audit.mockRestore();
+    }
+    expect(await state()).toEqual(before);
+    const insert = one.outbox.add.bind(one.outbox);
+    const add = vi.spyOn(one.outbox, "add");
+    add.mockRejectedValueOnce(Error("outbox failure"));
+    await expect(channel.receive(one, wire)).rejects.toThrow("outbox failure");
+    expect(await state()).toEqual(before);
+    add.mockImplementationOnce(async () => {
+      live = false;
+      return true;
+    });
+    await expect(channel.receive(one, wire)).rejects.toThrow();
+    live = true;
+    expect(await state()).toEqual(before);
+    const realClock = clock.restartClock;
+    for (const condition of ["expired", "regressed", "disconnected"]) {
+      const sample = vi.spyOn(clock, "restartClock");
+      add.mockImplementationOnce(async (job) => {
+        const inserted = await insert(job);
+        sample.mockImplementationOnce(async (db) => {
+          const value = await realClock(db);
+          if (condition === "expired") return c.deadline;
+          if (condition === "regressed") return c.issuedAt - 1;
+          live = false;
+          return value;
+        });
+        return inserted;
+      });
+      try {
+        await expect(channel.receive(one, wire)).rejects.toThrow(
+          "Restart confirmation expired before commit",
+        );
+        expect(live).toBe(condition !== "disconnected");
+      } finally {
+        sample.mockRestore();
+        live = true;
+      }
+      expect(await state()).toEqual(before);
+    }
+    // Start the competing replica and owner cancellation while the first
+    // decision is still uncommitted and owns the parent row.
+    let entered = () => {};
+    const writing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    add.mockImplementationOnce(async (job) => {
+      const inserted = await insert(job);
+      entered();
+      // Either contender can queue behind the other on its way to the
+      // writer. Count only waiters in this transaction's blocking chain.
+      await waitFor(
+        async () => {
+          const { rows } = await sql`WITH RECURSIVE blocked(pid) AS (
+          SELECT pg_backend_pid()
+          UNION
+          SELECT l.pid FROM blocked b JOIN pg_locks l ON b.pid=ANY(pg_blocking_pids(l.pid)) WHERE NOT l.granted
+        ) SELECT pid FROM blocked WHERE pid<>pg_backend_pid()`.execute(one.db.db);
+          return rows.length >= 2;
+        },
+        8000,
+        "both duplicate and cancellation waiting for decision",
+      );
+      return inserted;
+    });
+    const committing = channel.receive(one, wire);
+    await Promise.race([writing, committing]);
+    const duplicate = channel.receive(two, wire);
+    const cancel = asOwner(() =>
+      cancelRestartReview({ ...two, targets: ctx.targets }, user, owner.deviceId, reviewId),
+    );
+    expect(await Promise.all([committing, duplicate, cancel])).toEqual([true, false, false]);
+    const after = await state();
+    const decisionId = after.parent.decision_id;
+    expect(decisionId).toBeTruthy();
+    expect(after).toEqual({
+      parent: { phase: "delivering", decision_id: decisionId, review_id: reviewId },
+      events: [
+        {
+          target: owner.deviceId,
+          actor_account_id: owner.accountId,
+          detail: { decisionId, service: "local-agents.agents", treeCount: 3 },
+        },
+      ],
+      jobs: [
+        {
+          job_id: `device-restart-deliver-${decisionId}`,
+          data: { orgId: owner.orgId, snapshotId: id, decisionId },
+        },
+      ],
+      receipts: [],
+    });
+    expect(await asOwner(() => cancelRestartReview(one, user, owner.deviceId, reviewId))).toBe(
+      false,
+    );
+    expect(await channel.receive(one, wire)).toBe(false);
+    expect(await state()).toEqual(after);
+    if (!decisionId) throw Error("Missing decision");
+    const notice = { orgId: owner.orgId, snapshotId: id, decisionId };
+    const send = (data: unknown) => dispatchRestartNotice(one, [{ restart: channel }], data);
+    expect(await send({ ...notice, decisionId: randomUUID() })).toBe(false);
+    expect(await send({ ...notice, attempt })).toBe(false);
+    expect(await send({ ...notice, treeIds: [] })).toBe(false);
+    await run(() =>
+      host.db.db
+        .updateTable("device_machines")
+        .set({ last_seen_at: new Date() })
+        .where("org_id", "=", owner.orgId)
+        .where("id", "=", first.machineId)
+        .execute(),
+    );
+    let missed: LocalRestartChallenge | undefined;
+    const lost = restartChannel({
+      ...binding,
+      publish: async (frame) => {
+        missed = frame;
+        return false;
+      },
+    });
+    expect(await dispatchRestartNotice(one, [{ restart: lost }], notice)).toBe(false);
+    if (!missed) throw Error("Expected a committed delivery lease");
+    const lostDeadline = missed.deadline;
+    expect(await send(notice)).toBe(false);
+    await waitFor(
+      async () => (await run(() => realClock(host.db.db))) >= lostDeadline,
+      20000,
+      "missed delivery lease expiry",
+      100,
+    );
+    const retry = vi.spyOn(two.outbox, "add");
+    await reoweRestartDeliveries(two);
+    expect(retry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "device-restart-deliver",
+        data: notice,
+        jobId: expect.stringContaining(decisionId),
+      }),
+    );
+    expect((await Promise.all([send(notice), send(notice)])).sort()).toEqual([false, true]);
+    const firstDelivery = sent[1];
+    expect(firstDelivery?.attempt).not.toBe(missed.attempt);
+    expect(firstDelivery).toMatchObject({
+      phase: "deliver",
+      decisionId,
+      scope,
+      observedBootId,
+      bootId,
+      work: first.work,
+    });
+    expect(await send(notice)).toBe(false);
+    live = false;
+    const reconnect = restartChannel({
+      ...binding,
+      live: () => true,
+      link: { ...binding.link, current: () => true, connectionId: randomUUID() },
+    });
+    expect(await resumeRestart(two, reconnect)).toBe(true);
+    expect(sent[2]).toMatchObject({
+      phase: "deliver",
+      decisionId,
+      scope,
+      observedBootId,
+      bootId,
+      work: first.work,
+      connectionId: reconnect.link.connectionId,
+    });
+    expect(sent[2]?.nonce).not.toBe(firstDelivery?.nonce);
+    expect(sent).toHaveLength(3);
+    const final = await state();
+    expect(final.events).toEqual(after.events);
+    expect(final.jobs).toHaveLength(2);
+    expect(final.receipts).toEqual([]);
+  } finally {
+    await peer.close();
+  }
+});

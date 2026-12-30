@@ -16,6 +16,7 @@ import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { OrgLock } from "../../src/orgs/org-lock.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
@@ -24,7 +25,7 @@ import { seedRestartEnrollment } from "./restart-enrollment-fixture.js";
 import { seedRestartWork } from "./restart-work-fixture.js";
 
 let pg: TestContainer, redis: TestContainer, kernel: TestKernel;
-let host: RestartProjectionHost;
+let host: ReturnType<typeof projectionHost>;
 let fixturePin: string | undefined;
 const generation = "9007199254740995";
 const owner: DeviceOwner = { orgId: "o", accountId: "a", deviceId: "d" };
@@ -40,9 +41,10 @@ beforeAll(async () => {
     await seedRestartWork(db, await seedRestartEnrollment(db, false, fixturePin));
   });
 });
-function projectionHost({ app }: TestKernel): RestartProjectionHost {
+function projectionHost({ app }: TestKernel): RestartProjectionHost & { outbox: OutboxService } {
   return {
     db: app.get(KernelDb),
+    outbox: app.get(OutboxService),
     owners: app.get(OwnerLock),
     orgs: app.get(OrgLock),
     publication: app.get(PermissionConfigPublication),

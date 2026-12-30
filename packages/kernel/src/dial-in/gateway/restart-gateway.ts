@@ -1,12 +1,13 @@
 import { sql } from "kysely";
-import type { RestartProjectionHost } from "../../device-access/restart/locked.js";
+import { issueRestartDelivery, readRestartDelivery } from "../../device-access/restart/delivery.js";
+
 import {
   issueRestartProbe,
   type RestartLink,
   readRestartConfirmation,
   readRestartProbe,
 } from "../../device-access/restart/probe.js";
-import { acceptRestartProbe } from "../../device-access/restart/proof.js";
+import { acceptRestartProbe, type RestartProofHost } from "../../device-access/restart/proof.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { currentStore, type TransactionHost } from "../../infra/database/transaction-host.js";
 
@@ -19,12 +20,12 @@ interface RestartSocketBinding {
   live(): boolean;
   publish(
     probe:
-      | NonNullable<Awaited<ReturnType<typeof readRestartProbe>>>
+      | NonNullable<Awaited<ReturnType<typeof readRestartProbe | typeof readRestartDelivery>>>
       | NonNullable<Awaited<ReturnType<typeof readRestartConfirmation>>>["frame"],
     sendBy: number,
   ): Promise<boolean>;
 }
-export type RestartGatewayHost = RestartProjectionHost & { transactions: TransactionHost };
+export type RestartGatewayHost = RestartProofHost & { transactions: TransactionHost };
 
 // Gateway entry only. Never inherit a caller's uncommitted intent or switch
 // an existing tenant scope. The authenticated socket supplies the owner.
@@ -99,7 +100,7 @@ async function receiveRestartProof(
   if (!admitted(binding)) return false;
   const link = checkedLink(host, binding);
   return withOrgScope(link.orgId, () =>
-    host.transactions.run(() => acceptRestartProbe(host, link, wire)),
+    host.transactions.run(() => acceptRestartProbe(host, link, wire, binding.live)),
   );
 }
 
@@ -111,6 +112,22 @@ export function restartChannel(binding: RestartSocketBinding) {
     live: binding.live,
     send: (host: RestartGatewayHost, snapshotId: string, phase: "prepare" | "observe") =>
       sendRestartProbe(host, binding, snapshotId, phase),
+    deliver: async (host: RestartGatewayHost, snapshotId: string, decisionId: string) => {
+      if (!admitted(binding)) return false;
+      const link = checkedLink(host, binding);
+      return withOrgScope(link.orgId, async () => {
+        const start = performance.now();
+        const attempt = await host.transactions.run(() =>
+          issueRestartDelivery(host, link, snapshotId, decisionId),
+        );
+        if (!attempt) return false;
+        const frame = await host.transactions.run(() =>
+          readRestartDelivery(host, link, snapshotId, decisionId, attempt),
+        );
+        if (!frame || currentStore()) return false;
+        return binding.publish(frame, start + (frame.deadline - frame.issuedAt));
+      });
+    },
     confirm: async (host: RestartGatewayHost, snapshotId: string, attempt: string) => {
       if (!admitted(binding)) return false;
       const link = checkedLink(host, binding);

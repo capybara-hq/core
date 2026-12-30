@@ -32,6 +32,7 @@
   "device-access/host-stop-on-revocation.container.test.ts",
   "device-access/loopback-grants.dual.test.ts",
   "device-access/restart-confirm.dual.test.ts",
+  "device-access/restart-decision.dual.test.ts",
   "device-access/restart-intent.dual.test.ts",
   "device-access/restart-proof.dual.test.ts",
   "device-access/restart-review.dual.test.ts",

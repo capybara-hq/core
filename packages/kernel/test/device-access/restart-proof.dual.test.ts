@@ -70,7 +70,7 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
       return c;
     };
     const accept = (raw: Uint8Array, link = active) =>
-      b.run(() => acceptRestartProbe(b.host, link, raw));
+      b.run(() => acceptRestartProbe(b.host, link, raw, () => true));
     const phase = async () => (await run(() => read(snapshot)))?.phase;
     const expired = await issue();
     const expiredBytes = response(expired);
@@ -149,7 +149,7 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
     expect(await phase()).toBe("preparing");
     const race = await Promise.all([
       accept(wire),
-      run(() => acceptRestartProbe(host, active, wire)),
+      run(() => acceptRestartProbe(host, active, wire, () => true)),
     ]);
     expect(race.sort()).toEqual([false, true]);
     expect(await phase()).toBe("prepared");

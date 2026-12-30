@@ -639,6 +639,13 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: EXP_5S_10_CLEAN_OPTS,
   },
+  "device-restart-deliver": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "A pointer wakes only the exact committed decision. Fresh delivery attempts serialize on its snapshot and carry the same immutable work.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: EXP_2S_5_CLEAN_OPTS,
+  },
   "device-restart-confirm": {
     queue: "cap-kernel-maintenance",
     idempotent:
