@@ -1,12 +1,12 @@
 import { sql } from "kysely";
-import type { RestartProjectionHost } from "../../device-access/restart/locked.js";
+
 import {
   issueRestartProbe,
   type RestartLink,
   readRestartConfirmation,
   readRestartProbe,
 } from "../../device-access/restart/probe.js";
-import { acceptRestartProbe } from "../../device-access/restart/proof.js";
+import { acceptRestartProbe, type RestartProofHost } from "../../device-access/restart/proof.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { currentStore, type TransactionHost } from "../../infra/database/transaction-host.js";
 
@@ -24,7 +24,7 @@ interface RestartSocketBinding {
     sendBy: number,
   ): Promise<boolean>;
 }
-export type RestartGatewayHost = RestartProjectionHost & { transactions: TransactionHost };
+export type RestartGatewayHost = RestartProofHost & { transactions: TransactionHost };
 
 // Gateway entry only. Never inherit a caller's uncommitted intent or switch
 // an existing tenant scope. The authenticated socket supplies the owner.

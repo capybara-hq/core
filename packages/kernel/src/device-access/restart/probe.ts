@@ -275,5 +275,5 @@ export async function readRestartConfirmation(
   if (!isLocalRestartChallengeCurrent(frame, now)) return;
   encodeLocalRestartKernelFrame(frame, link.maxBytes);
   const until = Math.min(frame.deadline, session.expires_at.getTime());
-  return { frame, sendBy: sampleStart + (until - now) };
+  return { frame, sendBy: sampleStart + (until - now), until, checkedAt: now, work: snapshot.work };
 }

@@ -222,7 +222,7 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
           ? !pending || pending.issued_at.getTime() > now || pending.deadline.getTime() <= now
           : proofAt === undefined || prior.issued_at.getTime() < proofAt))
     ) {
-      await invalidate(host, owner.orgId, target.snapshotId, prior.review_id);
+      await invalidateRestartReview(host, owner.orgId, target.snapshotId, prior.review_id);
       return;
     }
     if (prior?.consumed_at || proofAt === undefined) return;
@@ -254,7 +254,12 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
 
 // Called only with the observed parent locked. Fence every existing observation
 // even if the database clock has moved backwards since the last challenge.
-async function invalidate(host: ReviewHost, orgId: string, snapshotId: string, reviewId: string) {
+export async function invalidateRestartReview(
+  host: RestartProjectionHost,
+  orgId: string,
+  snapshotId: string,
+  reviewId: string,
+) {
   const db = host.db.db;
   await db
     .updateTable("device_restart_challenges")
@@ -327,7 +332,7 @@ export async function cancelRestartReview(
     )
       return false;
     const expires = await lockSession(host, who);
-    await invalidate(host, orgId, parent.snapshot_id, reviewId);
+    await invalidateRestartReview(host, orgId, parent.snapshot_id, reviewId);
     if ((await restartClock(db)) >= expires) throw staleDecision();
     return true;
   });
@@ -379,7 +384,7 @@ export async function confirmRestartReview(
       review.connection_id !== link.connectionId ||
       review.observed_boot_id !== target.bootId
     ) {
-      await invalidate(host, orgId, snapshotId, reviewId);
+      await invalidateRestartReview(host, orgId, snapshotId, reviewId);
       return false;
     }
     const attempt = randomUUID();

@@ -1,0 +1,213 @@
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import {
+  encodeLocalRestartMachineFrame,
+  type LocalRestartChallenge,
+  localRestartProofBytes,
+} from "@capybara-hq/plugin-sdk";
+import { expect, it, vi } from "vitest";
+import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
+import {
+  cancelRestartReview,
+  confirmRestartReview,
+  openRestartReview,
+} from "../../src/device-access/restart/review.js";
+import { restartChannel } from "../../src/dial-in/gateway/restart-gateway.js";
+import * as auditLog from "../../src/identity/audit.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { asOwner, observed } from "./restart-review-fixture.js";
+import {
+  host,
+  isolated,
+  owner,
+  run,
+  secondReplica,
+  withVisibleCursor,
+} from "./restart-snapshot-fixture.js";
+
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+const pin = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+withVisibleCursor(pin);
+
+async function state() {
+  return run(async () => {
+    const db = host.db.db;
+    const parent = await db
+      .selectFrom("device_restart_attempts")
+      .select(["decision_id", "review_id", "phase"])
+      .where("org_id", "=", owner.orgId)
+      .executeTakeFirstOrThrow();
+    const events = await db
+      .selectFrom("audit_events")
+      .select(["actor_account_id", "target", "detail"])
+      .where("org_id", "=", owner.orgId)
+      .where("action", "=", "device.local_agent.restart_decision")
+      .execute();
+    const jobs = await db
+      .selectFrom("outbox")
+      .select(["data", "job_id"])
+      .where("org_id", "=", owner.orgId)
+      .where("job_name", "=", "device-restart-deliver")
+      .execute();
+    const receipts = await db
+      .selectFrom("device_restart_receipts")
+      .select("tree_id")
+      .where("org_id", "=", owner.orgId)
+      .execute();
+    return { parent, events, jobs, receipts };
+  });
+}
+
+it("commits one audited owner decision and one durable delivery across replicas without settling any work", async () => {
+  const { ctx, user, id, link, first } = await observed();
+  const peer = await secondReplica();
+  try {
+    const one = { ...ctx, outbox: new OutboxService(ctx.transactions, ctx.db, async () => {}) };
+    const two = {
+      ...peer.host,
+      transactions: peer.transactions,
+      outbox: new OutboxService(peer.transactions, peer.host.db, async () => {}),
+    };
+    const view = await asOwner(() => openRestartReview(one, user, owner.deviceId));
+    if (!view) throw Error("Missing review");
+    expect(
+      await asOwner(() => confirmRestartReview(one, user, owner.deviceId, view.reviewId)),
+    ).toBe(true);
+    const pending = await run(() =>
+      host.db.db
+        .selectFrom("device_restart_challenges")
+        .selectAll()
+        .where("org_id", "=", owner.orgId)
+        .where("phase", "=", "confirm")
+        .executeTakeFirstOrThrow(),
+    );
+    if (!pending.observed_boot_id) throw Error("Missing new boot");
+    const sent: LocalRestartChallenge[] = [];
+    let live = true;
+    const binding = {
+      link: {
+        ...owner,
+        machineId: first.machineId,
+        bootId: pending.observed_boot_id,
+        connectionId: link.connectionId,
+        maxBytes: link.maxFrameBytes,
+        negotiated: true,
+        current: () => live,
+      },
+      epoch: "epoch-1",
+      revision: 1,
+      pin,
+      programRunId: link.programRunId,
+      live: () => live,
+      publish: async (c: LocalRestartChallenge) => {
+        sent.push(c);
+        return true;
+      },
+    };
+    const channel = restartChannel(binding);
+    expect(await channel.confirm(one, id, pending.attempt)).toBe(true);
+    const [c] = sent;
+    if (c?.phase !== "confirm") throw Error("Missing confirm");
+    const { attempt, nonce, scope, connectionId, bootId, machineId, observedBootId, reviewId } = c;
+    const evidence = {
+      type: "restart.proof",
+      phase: "confirm",
+      attempt,
+      nonce,
+      scope,
+      connectionId,
+      bootId,
+      machineId,
+      observedBootId,
+      reviewId,
+    } as const;
+    const proof = sign(null, localRestartProofBytes(c, evidence, pin), privateKey).toString("hex");
+    const wire = encodeLocalRestartMachineFrame({ ...evidence, proof }, link.maxFrameBytes);
+    const before = await state();
+    expect(before).toEqual({
+      parent: { phase: "observed", decision_id: null, review_id: null },
+      events: [],
+      jobs: [],
+      receipts: [],
+    });
+    expect(
+      await channel.receive(
+        two,
+        encodeLocalRestartMachineFrame(
+          { ...evidence, attempt: randomUUID(), proof },
+          link.maxFrameBytes,
+        ),
+      ),
+    ).toBe(false);
+    await isolated(async () => {
+      const bad = encodeLocalRestartMachineFrame(
+        { ...evidence, proof: "0".repeat(128) },
+        link.maxFrameBytes,
+      );
+      expect(await acceptRestartProbe(one, binding.link, bad)).toBe(false);
+      expect(await acceptRestartProbe(one, binding.link, wire)).toBe(false);
+      const review = await host.db.db
+        .selectFrom("device_restart_reviews")
+        .select("invalidated_at")
+        .where("org_id", "=", owner.orgId)
+        .where("review_id", "=", reviewId)
+        .executeTakeFirstOrThrow();
+      expect(review.invalidated_at).toBeInstanceOf(Date);
+    });
+    await isolated(async () => {
+      await host.db.db
+        .updateTable("sessions")
+        .set({ revoked_at: new Date() })
+        .where("id", "=", user.sessionId)
+        .execute();
+      expect(await acceptRestartProbe(one, binding.link, wire)).toBe(false);
+    });
+    const audit = vi.spyOn(auditLog, "audit").mockRejectedValueOnce(Error("audit failure"));
+    try {
+      await expect(channel.receive(one, wire)).rejects.toThrow("audit failure");
+    } finally {
+      audit.mockRestore();
+    }
+    expect(await state()).toEqual(before);
+    const add = vi.spyOn(one.outbox, "add");
+    add.mockRejectedValueOnce(Error("outbox failure"));
+    await expect(channel.receive(one, wire)).rejects.toThrow("outbox failure");
+    expect(await state()).toEqual(before);
+    add.mockImplementationOnce(async () => {
+      live = false;
+      return true;
+    });
+    await expect(channel.receive(one, wire)).rejects.toThrow();
+    live = true;
+    expect(await state()).toEqual(before);
+    expect(
+      (await Promise.all([channel.receive(one, wire), channel.receive(two, wire)])).sort(),
+    ).toEqual([false, true]);
+    const after = await state();
+    const decisionId = after.parent.decision_id;
+    expect(decisionId).toBeTruthy();
+    expect(after).toEqual({
+      parent: { phase: "delivering", decision_id: decisionId, review_id: reviewId },
+      events: [
+        {
+          target: owner.deviceId,
+          actor_account_id: owner.accountId,
+          detail: { decisionId, service: "local-agents.agents", treeCount: 3 },
+        },
+      ],
+      jobs: [
+        {
+          job_id: `device-restart-deliver-${decisionId}`,
+          data: { orgId: owner.orgId, snapshotId: id, decisionId },
+        },
+      ],
+      receipts: [],
+    });
+    expect(await asOwner(() => cancelRestartReview(one, user, owner.deviceId, reviewId))).toBe(
+      false,
+    );
+    expect(await channel.receive(one, wire)).toBe(false);
+    expect(await state()).toEqual(after);
+  } finally {
+    await peer.close();
+  }
+});
