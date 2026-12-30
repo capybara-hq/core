@@ -44,7 +44,8 @@ import { syncServiceNetwork } from "./supervisor/network.js";
 import {
   RESTART_SERVICE,
   type RestartInput,
-  type RestartProbe,
+  type RestartOperation,
+  RestartRead,
   recordSupervisedRestart,
 } from "./supervisor/restart.js";
 import {
@@ -287,21 +288,27 @@ export class ServiceSupervisor {
     return launcher?.networkKey ? await launcher.networkKey(network) : networkKey(network);
   }
 
-  private restartRead?: AbortController;
+  private restartRead?: RestartRead;
 
-  async recordRestart(input: RestartInput, probe: RestartProbe): Promise<boolean> {
-    if (this.restartRead) return false;
-    const ctl = new AbortController();
-    this.restartRead = ctl;
+  async recordRestart(input: RestartInput, probe: RestartOperation): Promise<boolean> {
+    if (this.restartRead) return this.restartRead.queue(input, probe);
+    const read = new RestartRead(input, probe);
+    this.restartRead = read;
     try {
-      return await recordSupervisedRestart(this.ctx, input, probe, ctl.signal);
+      let recorded = await recordSupervisedRestart(this.ctx, input, probe, read.ctl.signal);
+      // Do not yield between observing an empty queue and releasing this slot.
+      while (read.hasPending) {
+        if (await read.drainOne(this.ctx)) recorded = false;
+      }
+      return recorded;
     } finally {
+      read.close();
       delete this.restartRead;
     }
   }
 
   private serialize<T>(name: string, fn: () => Promise<T>): Promise<T> {
-    if (name === RESTART_SERVICE) this.restartRead?.abort();
+    if (name === RESTART_SERVICE) this.restartRead?.ctl.abort();
     const previous = this.starting.get(name);
     const run = (async () => {
       await previous?.catch(() => {});
