@@ -8,7 +8,6 @@ import {
   parseLocalSessionReadReady,
   parseLocalSessionReadRequest,
 } from "@capybara-hq/plugin-sdk";
-import { SessionReadStream } from "./session-read-stream.js";
 
 type Reply = Exclude<LocalSessionReadReply, LocalSessionReadReady>;
 type Answer = Reply | undefined;
@@ -58,7 +57,6 @@ function remaining(slot: Slot) {
  * Keep the original scope but no observation between a read and its final check.
  */
 export class SessionReadExchange {
-  private readonly stream: SessionReadStream;
   private readonly binding: LocalSessionReadReady | undefined;
   private readonly slots = new Map<string, Slot>();
   // Bound both read admission and stale traffic. Keep a retired ID for a
@@ -71,7 +69,6 @@ export class SessionReadExchange {
 
   constructor(private readonly options: Options) {
     this.binding = parseLocalSessionReadReady(options.ready);
-    this.stream = new SessionReadStream(options.maxBytes, (reply) => this.receive(reply));
   }
 
   get ready() {
@@ -135,9 +132,14 @@ export class SessionReadExchange {
     return this.close();
   }
 
-  push(chunk: Uint8Array) {
-    if (this.phase === "new" || this.phase === "closed" || this.writing || !this.stream.push(chunk))
-      return this.close();
+  /** Framing belongs to the child socket, which can outlive this connection. */
+  get accepting() {
+    return this.phase !== "new" && this.phase !== "closed" && !this.writing;
+  }
+
+  /** Only called synchronously with a strict SessionReadStream frame. */
+  accept(reply: LocalSessionReadReply) {
+    if (!this.accepting || !this.receive(reply)) return this.close();
     return true;
   }
 
@@ -256,7 +258,7 @@ export class SessionReadExchange {
     if (this.phase === "closed") return false;
     this.phase = "closed";
     clearTimeout(this.handshake);
-    this.stream.end();
+
     for (const slot of this.slots.values()) this.release(slot);
     this.recent.clear();
     try {
