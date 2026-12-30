@@ -5,11 +5,13 @@ import {
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
 import { expect, it } from "vitest";
+import { handleTextFrame } from "../../src/dial-in/gateway/frames.js";
 import { captureRestartOffer } from "../../src/dial-in/gateway/restart-binding.js";
 import {
   dispatchRestartNotice,
   resumeRestart,
 } from "../../src/dial-in/gateway/restart-dispatch.js";
+import type { ConnectionContext } from "../../src/dial-in/gateway/types.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { currentStore } from "../../src/infra/database/transaction-host.js";
 import { restartSocket } from "../dial-in/restart-binding-fixture.js";
@@ -163,7 +165,18 @@ it("sends only committed work to the captured socket and checks the enrollment a
   expect(await receive()).toBe(false);
   expect((await run(() => read(id)))?.phase).toBe("preparing");
   await changeRun(initial.conn.programRunId);
-  expect(await receive()).toBe(true);
+  const inbound = Object.assign(initial.conn, {
+    state: "holding",
+    restart: binding,
+    gw: {
+      ...initial.conn.gw,
+      redis: { eval: async () => 1 },
+      receiveRestart: (channel: typeof binding, bytes: Uint8Array) => channel.receive(g, bytes),
+    },
+  }) as unknown as ConnectionContext;
+  await withOrgScope(owner.orgId, () =>
+    handleTextFrame(inbound, Buffer.from(wire).toString("utf8")),
+  );
   expect(await receive()).toBe(false);
   expect((await run(() => read(id)))?.phase).toBe("prepared");
 

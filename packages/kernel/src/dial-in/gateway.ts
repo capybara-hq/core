@@ -213,6 +213,10 @@ export class DialInGateway implements GatewayHost {
     });
   }
 
+  receiveRestart(channel: RestartChannel, wire: Uint8Array): Promise<boolean> {
+    return channel.receive(this.restarts, wire);
+  }
+
   resumeRestart(channel: RestartChannel): void {
     void resumeRestart(this.restarts, channel).catch(() => {
       this.log.warn("Restart reconnect dispatch unavailable");
