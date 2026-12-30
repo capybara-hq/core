@@ -4,11 +4,15 @@ import { ChannelSupervisor } from "../channels/supervisor.js";
 import { ChannelWebhooks } from "../channels/webhook.js";
 import { ExtensionDeviceAccessModule } from "../device-access/device-access.module.js";
 import { DeviceStreamViewers } from "../device-access/viewer.js";
+import { DevicesModule } from "../devices/devices.module.js";
 import { DialInModule } from "../dial-in/dial-in.module.js";
 import { DialInGateway } from "../dial-in/gateway.js";
 import { GatewayObservations } from "../dial-in/gateway-observations.js";
+import { GatewayRestarts } from "../dial-in/gateway-restarts.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
+import { OrgLockModule } from "../orgs/org-lock.js";
+import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { ServiceNetworksModule } from "../sandbox/service-networks.js";
 import { GatewayRole } from "./gateway-role.js";
@@ -24,6 +28,9 @@ import { GatewayRole } from "./gateway-role.js";
 @Module({
   imports: [
     ChannelsModule,
+    DevicesModule,
+    OrgLockModule,
+    PermissionAuthorityModule,
     ExtensionsModule,
     DialInModule,
     InvalidationHintsModule,
@@ -35,6 +42,7 @@ import { GatewayRole } from "./gateway-role.js";
     ChannelSupervisor,
     ChannelWebhooks,
     GatewayObservations,
+    GatewayRestarts,
     DialInGateway,
     DeviceStreamViewers,
     GatewayRole,

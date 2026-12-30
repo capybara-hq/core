@@ -17,6 +17,7 @@ import {
 import type { MachineRevokedMessage } from "../machines.js";
 import { leaseDigest } from "../relay.js";
 import { CLAIM_RETRY_MS, CLAIM_TIMEOUT_MS, closeReason, DEVICE_CLOSE, errMsg } from "./protocol.js";
+import { captureRestartOffer } from "./restart-binding.js";
 import { reconcileEnrollmentDebt, runLegacySettlement } from "./settlement.js";
 import type { ConnectionContext, HelloFrame } from "./types.js";
 
@@ -243,7 +244,11 @@ async function retryHelloReport(
 }
 
 /** Publishes the capacity, sends `ready` and drains what was queued meanwhile. */
-async function sendReadyFrame(conn: ConnectionContext, observe: boolean): Promise<void> {
+async function sendReadyFrame(
+  conn: ConnectionContext,
+  observe: boolean,
+  restart: ReturnType<typeof captureRestartOffer>,
+): Promise<void> {
   // the effective capacity: the smaller of the machine's announced limit and the kernel's
   const ready: DialInKernelFrame = {
     type: "ready",
@@ -268,6 +273,10 @@ async function sendReadyFrame(conn: ConnectionContext, observe: boolean): Promis
   });
   conn.socket.send(raw);
   conn.ready = true;
+  // Only a capability explicitly sent in this ready can create a channel.
+  // Until every phase is available the offer alone grants nothing.
+  conn.restart = restart?.(ready);
+  if (conn.restart) conn.gw.resumeRestart(conn.restart);
   if (observe) conn.startObservations(conn.effectiveCap);
   // what was queued while nobody held the machine
   conn.drain();
@@ -331,13 +340,14 @@ async function finishWelcome(
   consent: MachineConsent | undefined,
   canSettleDebt: boolean,
   observe: boolean,
+  restart: ReturnType<typeof captureRestartOffer>,
 ): Promise<void> {
   try {
     if (canSettleDebt) await reconcileEnrollmentDebt(conn, hello.program);
     if (conn.state !== "holding") return;
     // A clean connection should never enter device-wide drain for a later single stop.
     await conn.current(false);
-    await sendReadyFrame(conn, observe);
+    await sendReadyFrame(conn, observe, restart);
     const callbacks = conn.isolated;
     if (conn.serving && callbacks && conn.deferredReports > 0) {
       conn.callbackQueue?.queueHelloReport(() =>
@@ -398,6 +408,7 @@ export async function runWelcome(
   // Capture the original transport offer before the provider normalizes hello features.
   const observe =
     serving.plugin === conn.provider && offersLocalObservationV1(conn.provider, hello);
+  const restart = captureRestartOffer(conn, hello);
   const verdict = await askProviderHello(conn, serving, hello.body);
   if (conn.state !== "holding") return;
   if (!verdict.ok) {
@@ -410,5 +421,5 @@ export async function runWelcome(
     return;
   }
   conn.accepted = serving;
-  await finishWelcome(conn, hello, consent, recorded.canSettleDebt, observe);
+  await finishWelcome(conn, hello, consent, recorded.canSettleDebt, observe, restart);
 }

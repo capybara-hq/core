@@ -33,6 +33,7 @@ import {
   rawDataToBuffer,
   TOUCH_EVERY_MS,
 } from "./protocol.js";
+import type { RestartChannel } from "./restart-dispatch.js";
 import type {
   CloseReason,
   ConnectionContext,
@@ -99,6 +100,7 @@ export class DeviceConnection implements ConnectionHandle, ConnectionContext {
   binaryStreamData = false;
   /** The program run the hello named (`programRunId`), published with the capacity. */
   programRunId: string | undefined;
+  restart: RestartChannel | undefined;
   ready = false;
   observations: ObservationController | undefined;
   debtReceipt: ((frame: DebtReceipt) => void) | undefined;
@@ -519,6 +521,7 @@ export class DeviceConnection implements ConnectionHandle, ConnectionContext {
   shutdown(): Promise<void> {
     if (this.released) return this.released;
     this.state = "closed";
+    this.restart = undefined;
     this.observations?.close();
     this.callbackQueue?.dispose();
     this.ready = false;

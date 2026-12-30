@@ -31,7 +31,8 @@ export class GatewayRole {
   private unwatchWebhooks: (() => void) | undefined;
   /** The webhook cache's `channel.changed` subscription (a field: a test replaces it). */
   private unsubscribeWebhooks: (() => Promise<void>) | undefined;
-  /** The device connections' `device.provider-off` subscription. */
+  /** Device restart wakeups and provider switch-off notices. */
+  private unsubscribeRestart: (() => Promise<void>) | undefined;
   private unsubscribeProviderOff: (() => Promise<void>) | undefined;
   /** The supervisor was started: the runs phase stops it. */
   private supervisorStarted = false;
@@ -102,6 +103,10 @@ export class GatewayRole {
       });
     });
     checkpoint();
+    this.unsubscribeRestart = await this.bus.subscribe("device.restart-prepare", (payload) => {
+      devices.restartPreparation(payload);
+    });
+    checkpoint();
   }
 
   /** The channel long connections this process holds (replica presence). */
@@ -120,10 +125,11 @@ export class GatewayRole {
     this.unwatchWebhooks?.();
   }
 
-  /** Ends the webhook cache's `channel.changed` and the device `provider-off` subscriptions. */
+  /** Stop the webhook and device bus subscriptions before closing sockets. */
   async unsubscribe(): Promise<void> {
     await Promise.all([
       this.unsubscribeWebhooks?.() ?? Promise.resolve(),
+      this.unsubscribeRestart?.() ?? Promise.resolve(),
       this.unsubscribeProviderOff?.() ?? Promise.resolve(),
     ]);
   }

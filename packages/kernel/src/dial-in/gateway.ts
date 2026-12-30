@@ -34,8 +34,14 @@ import {
   REAUTH_EVERY_MS,
   withinDeviceLimit,
 } from "./gateway/protocol.js";
+import {
+  dispatchRestartNotice,
+  type RestartChannel,
+  resumeRestart,
+} from "./gateway/restart-dispatch.js";
 import type { ConnectionHandle, DialInAdmission, GatewayHost } from "./gateway/types.js";
 import { GatewayObservations } from "./gateway-observations.js";
+import { GatewayRestarts } from "./gateway-restarts.js";
 import { READ_ADDR } from "./gateway-scripts.js";
 import { DialInHandlers } from "./handlers.js";
 import { deviceHolderAddrKey, deviceLeaseKey } from "./keys.js";
@@ -180,6 +186,7 @@ export class DialInGateway implements GatewayHost {
     @Inject(KEYRING) readonly keyring: Keyring,
     /** The database the boot installation reads isolated facts from. */
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(GatewayRestarts) private readonly restarts: GatewayRestarts,
     @Inject(GatewayObservations) readonly observations: GatewayObservations,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
@@ -198,6 +205,18 @@ export class DialInGateway implements GatewayHost {
     const port = c.http.port !== 0 ? c.http.port : (localPort ?? 0);
     const host = formatInternalHost(c.http.host);
     return `http://${host}:${port}`;
+  }
+
+  restartPreparation(payload: unknown): void {
+    void dispatchRestartNotice(this.restarts, this.connections, payload).catch(() => {
+      this.log.warn("Restart preparation dispatch unavailable");
+    });
+  }
+
+  resumeRestart(channel: RestartChannel): void {
+    void resumeRestart(this.restarts, channel).catch(() => {
+      this.log.warn("Restart reconnect dispatch unavailable");
+    });
   }
 
   /** The connection of `deviceId` this replica holds and serves, if any. */
