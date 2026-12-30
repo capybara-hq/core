@@ -488,7 +488,7 @@ function verifyCaptured(
   );
 }
 
-type Probe = Extract<LocalRestartChallenge, { phase: "prepare" | "observe" }>;
+type Probe = Extract<LocalRestartChallenge, { phase: "prepare" | "observe" | "confirm" }>;
 
 /** Called synchronously under service serialization. Recheck the live
  * enrollment, closed admission and absence of occupants inside the state lock
@@ -512,9 +512,12 @@ export function recordRestartProbe(
       expected: { ...probe.work, machineId: probe.machineId, bootId: probe.bootId },
     });
   }
-  // Observation carries no work. The exact scope identifies the immutable
+  // Observation and confirmation both recheck the same immutable
   // candidate read under this same lock. Never infer a set from the new boot.
-  if (probe.phase !== "observe" || probe.observedBootId !== input.currentBootId?.toLowerCase())
+  if (
+    (probe.phase !== "observe" && probe.phase !== "confirm") ||
+    probe.observedBootId !== input.currentBootId?.toLowerCase()
+  )
     return false;
   return verifyCaptured(
     source,

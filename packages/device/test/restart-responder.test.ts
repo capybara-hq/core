@@ -98,7 +98,7 @@ function responder() {
     );
   return { ...f, bind, respond: bind(), pin, publicKey };
 }
-it("proves only a durable preparation and its captured observation on the next boot", async () => {
+it("binds observation and fresh confirmation to the captured exit without settling work", async () => {
   const f = responder();
   const { request, respond, publicKey, pin, capture, host, state, observe, link } = f;
   const result = await respond(wire(request));
@@ -125,6 +125,14 @@ it("proves only a durable preparation and its captured observation on the next b
     nonce: randomUUID(),
     attempt: randomUUID(),
   };
+  const confirmation = () => ({
+    ...check,
+    phase: "confirm" as const,
+    reviewId: randomUUID(),
+    attempt: randomUUID(),
+    nonce: randomUUID(),
+  });
+  expect(await next(wire(confirmation()))).toBeUndefined();
   expect(await next(wire(check))).toBeUndefined();
   expect(captureRestartEvidence(capture)).toBe(true);
   new Placements(capture.cred.dir).confirmExit(capture.service, token, (st) =>
@@ -145,6 +153,30 @@ it("proves only a durable preparation and its captured observation on the next b
       Buffer.from(observed.proof, "hex"),
     ),
   ).toBe(true);
+  const before = f.text();
+  const challenge = confirmation();
+  const changed = { ...confirmation(), scope: { ...challenge.scope, snapshotId: randomUUID() } };
+  expect(await next(wire(changed))).toBeUndefined();
+  const confirmed = await next(wire(challenge));
+  if (!confirmed) throw Error("Missing fresh confirmation");
+  const answer = decodeLocalRestartMachineFrame(confirmed, cap);
+  if (answer.type !== "restart.proof" || answer.phase !== "confirm")
+    throw Error("Missing confirm proof");
+  expect(answer.reviewId).toBe(challenge.reviewId);
+  expect(
+    verify(
+      null,
+      localRestartProofBytes(challenge, answer, pin),
+      publicKey,
+      Buffer.from(answer.proof, "hex"),
+    ),
+  ).toBe(true);
+  expect(await next(wire(challenge))).toBeUndefined();
+  expect(await next(wire({ ...confirmation(), nonce: challenge.nonce }))).toBeUndefined();
+  expect(f.text()).toBe(before);
+  state.valid = false;
+  expect(await next(wire(confirmation()))).toBeUndefined();
+  expect(f.text()).toBe(before);
 });
 
 it("consumes attempt and nonce before yielding, even on a failed scan", async () => {
