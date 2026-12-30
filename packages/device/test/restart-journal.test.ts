@@ -694,3 +694,24 @@ it("requires a current challenge through the durable write and never extends the
   ).toBe(true);
   expect(text()).toBe(prior);
 });
+
+it.each(["deadline", "minimum lifetime"])(
+  "samples the %s after the last occupancy check",
+  (boundary) => {
+    const { source, prepare, path } = probeFixture();
+    let at = 1000;
+    const probe =
+      boundary === "deadline"
+        ? prepare
+        : {
+            ...prepare,
+            scope: { ...prepare.scope, expiresAt: at + 3600000 },
+          };
+    const idle = () => {
+      if (existsSync(path)) at = boundary === "deadline" ? prepare.deadline : at + 1;
+      return true;
+    };
+    expect(recordRestartProbe({ ...source, now: () => at, idle }, probe)).toBe(false);
+    expect(existsSync(path)).toBe(true);
+  },
+);

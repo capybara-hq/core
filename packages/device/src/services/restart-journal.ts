@@ -49,7 +49,6 @@ interface Connection {
   cred: Credential;
   platform: NodeJS.Platform;
   now?: () => number;
-  guard?: (at: number) => boolean;
 }
 
 interface Source extends Connection {
@@ -255,13 +254,11 @@ function update(c: Connection, change: (u: Update) => Journal, passive = false):
         const now = c.now ?? Date.now;
         const time = now();
         check(positive(time));
-        if (c.guard) check(c.guard(time));
         const next = change({ existing, enrollment, time });
         const valid = () => {
           if (next.phase === "cancelled") return;
           const at = now();
           check(positive(at) && at >= time && at < next.scope.expiresAt);
-          if (c.guard) check(c.guard(at));
         };
         valid();
         // Also sync on retry. A failed directory fsync can leave the rename visible.
@@ -496,12 +493,15 @@ export function recordRestartProbe(
   input: Source & { current: () => boolean; idle: () => boolean },
   probe: Probe,
 ) {
-  const guard = (at: number) =>
-    input.current() === true &&
-    input.idle() === true &&
-    isLocalRestartChallengeCurrent(probe, at) &&
-    (probe.phase !== "prepare" || probe.scope.expiresAt - at >= 3600000);
-  const source = { ...input, scope: probe.scope, guard };
+  const now = () => {
+    check(input.current() === true && input.idle() === true);
+    // Occupancy checks can cross either deadline, including after the final sync.
+    const at = (input.now ?? Date.now)();
+    check(isLocalRestartChallengeCurrent(probe, at));
+    if (probe.phase === "prepare") check(probe.scope.expiresAt - at >= 3600000);
+    return at;
+  };
+  const source = { ...input, scope: probe.scope, now };
   if (probe.phase === "prepare") {
     return prepareRestartEvidence({
       ...source,
