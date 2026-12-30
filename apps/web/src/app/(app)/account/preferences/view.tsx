@@ -17,11 +17,7 @@ import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { useAccountNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { builtinChoice, type ThemeChoice, ThemePicker } from "../../../../components/ThemePicker";
-import {
-  type Preferences,
-  putPreferences,
-  timeZoneOptions,
-} from "../../../../lib/account-preferences";
+import { type Preferences, putPreferences } from "../../../../lib/account-preferences";
 import { effectiveCompaction } from "../../../../lib/compaction";
 import { preferencesQuery } from "../../../../lib/query/account";
 import { retryOnMountOf } from "../../../../lib/query/client";
@@ -36,6 +32,7 @@ import {
 } from "../../../../lib/query/themes";
 import { type OrgThemes, themeName } from "../../../../lib/themes";
 import { useErrorMessage } from "../../../../lib/use-error-message";
+import { useTimeZoneOptions } from "../../../../lib/use-time-zone-options";
 
 /** The select's value for "follow the browser" (no zone stored; never an IANA name). */
 const FOLLOW = "browser";
@@ -71,6 +68,7 @@ function PreferencesForm({ accountId, orgId }: { accountId: string; orgId: strin
   const nav = useAccountNav();
   const qc = useQueryClient();
   const read = usePageQuery(preferencesQuery(accountId));
+  const zones = useTimeZoneOptions(read.kind === "ready" ? read.data.timeZone : null);
   const tq = orgThemesQuery(orgId ?? "");
   const themes = useQuery({
     ...tq,
@@ -192,10 +190,7 @@ function PreferencesForm({ accountId, orgId }: { accountId: string; orgId: strin
             name="timeZone"
             value={value}
             onChange={(e) => setDraft(e.target.value)}
-            options={[
-              { value: FOLLOW, label: t("timeZone.follow") },
-              ...timeZoneOptions(read.data.timeZone),
-            ]}
+            options={[{ value: FOLLOW, label: t("timeZone.follow") }, ...zones]}
           />
         </Field>
       </FormSection>

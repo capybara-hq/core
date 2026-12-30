@@ -11,7 +11,6 @@ import {
   useTimeZone,
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
-import { timeZoneOptions } from "../../lib/account-preferences";
 import {
   type Automation,
   type AutomationMode,
@@ -23,6 +22,7 @@ import {
   switchPreset,
   zoneOf,
 } from "../../lib/automations";
+import { useTimeZoneOptions } from "../../lib/use-time-zone-options";
 import { type AutomationDraft, COALESCE_MAX_SECONDS, coalesceValid, type SetDraft } from "./draft";
 import { EventTriggerFields } from "./EventTriggerFields";
 
@@ -143,6 +143,7 @@ function TimeScheduleFields({
     setDraft((d) => ({ ...d, [k]: v }));
   const setPreset = (preset: AutomationPreset) => set("preset", preset);
   const existingZone = existing === undefined ? null : zoneOf(existing.trigger);
+  const zones = useTimeZoneOptions(existingZone);
 
   return (
     <>
@@ -234,7 +235,7 @@ function TimeScheduleFields({
             value={draft.timeZone ?? existingZone}
             disabled={readOnly}
             onChange={(e) => set("timeZone", e.target.value)}
-            options={timeZoneOptions(existingZone)}
+            options={zones}
           />
         </Field>
       )}

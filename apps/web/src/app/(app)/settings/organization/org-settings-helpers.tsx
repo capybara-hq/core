@@ -19,7 +19,6 @@ import {
   UsageFigures,
 } from "../../../../components/settings/BudgetFields";
 import { RetentionSection } from "../../../../components/settings/RetentionSection";
-import { timeZoneOptions } from "../../../../lib/account-preferences";
 import { type CompactionSettingsPatch, effectiveCompaction } from "../../../../lib/compaction";
 import { LOOP_DEFAULTS, type LoopSettings } from "../../../../lib/loop-detection";
 import {
@@ -40,6 +39,7 @@ import {
   type RetentionDraft,
   readRetentionDraft,
 } from "../../../../lib/retention";
+import { useTimeZoneOptions } from "../../../../lib/use-time-zone-options";
 
 /**
  * The page's draft: an edit of one of the plain fields, or of the compaction override (null: follow
@@ -419,6 +419,7 @@ export function GeneralOrgSections({
   const t = useTranslations("orgSettings");
   const tc = useTranslations("common");
   const tps = useTranslations("promptSuggestions");
+  const zones = useTimeZoneOptions(savedTimeZone ?? null);
   return (
     <>
       <FormSection
@@ -474,7 +475,7 @@ export function GeneralOrgSections({
             value={state.timeZone}
             disabled={!manage}
             onChange={(e) => setDraft((d) => ({ ...d, timeZone: e.target.value }))}
-            options={timeZoneOptions(savedTimeZone ?? null)}
+            options={zones}
           />
         </Field>
       </FormSection>
