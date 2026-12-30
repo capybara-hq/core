@@ -2817,8 +2817,16 @@ button.cb-property-row {
     max-width: none;
     height: var(--cb-select-height);
     max-height: none;
+    /* Give up the frame before shrinking either touch target. */
+    --cb-select-frame: calc((var(--cb-select-height) - var(--cb-touch-hit)) / 2);
+    padding-block: clamp(0px, var(--cb-select-frame) - 1px, var(--cb-space-1));
+    border-block-width: clamp(0px, var(--cb-select-frame), 1px);
+  }
+  [data-select-split] .cb-cmenu-item {
+    min-height: min(var(--cb-touch-hit), var(--cb-select-height));
   }
   [data-select-split] .cb-cmenu-filter {
+    max-height: 100%;
     min-width: 0;
     margin-bottom: 0;
   }

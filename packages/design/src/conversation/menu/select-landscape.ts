@@ -19,11 +19,14 @@ function needsColumns(vv: VisualViewport, anchor: DOMRect, pad: Insets, gap: num
 }
 
 function placeColumns(wrapper: HTMLElement, vv: VisualViewport, pad: Insets) {
-  const edge = Math.max(pad.left, pad.right, 16 + Math.ceil(vv.width * 0.08));
-  const width = Math.min(680, vv.width - 2 * edge);
-  const height = Math.min(86, vv.height - 12);
-  const top = vv.offsetTop + (vv.height - height) / 2;
-  const left = vv.offsetLeft + (vv.width - width) / 2;
+  // The measured padding includes the menu clearance inside each safe edge.
+  const roomWidth = Math.max(0, vv.width - pad.left - pad.right);
+  const roomHeight = Math.max(0, vv.height - pad.top - pad.bottom);
+  const preferredWidth = vv.width - 2 * (16 + Math.ceil(vv.width * 0.08));
+  const width = Math.min(680, preferredWidth, roomWidth);
+  const height = Math.min(86, roomHeight);
+  const top = vv.offsetTop + pad.top + (roomHeight - height) / 2;
+  const left = vv.offsetLeft + pad.left + (roomWidth - width) / 2;
   for (const [key, value] of Object.entries({ top, left, width, height })) {
     wrapper.style.setProperty(`--cb-select-${key}`, `${value}px`);
   }

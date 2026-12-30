@@ -53,7 +53,7 @@ async function openLandscapeSelect() {
   await user.type(filter, "080");
   const wrapper = menu.parentElement;
   await waitFor(() => expect(wrapper?.dataset.selectSplit).toBe("true"));
-  expect(wrapper?.style.getPropertyValue("--cb-select-height")).toBe("66px");
+  expect(wrapper?.style.getPropertyValue("--cb-select-height")).toBe("62px");
   expect(trigger.getAttribute("value")).toBe("1");
 
   return { user, viewport, wrapper, trigger, rect, filter };
@@ -118,4 +118,30 @@ it.each([156, 180])("uses the room on both sides of the trigger at %ipx", async 
   rect.mockReturnValue(new DOMRect(12, height - 48, 417, 44));
   viewport.dispatchEvent(new Event("scroll"));
   await waitFor(() => expect(wrapper?.dataset.selectSplit).toBeUndefined());
+});
+
+it("centers within the safe rectangle when the strip moves and the viewport pans", async () => {
+  const { viewport, wrapper } = await openLandscapeSelect();
+  const probe = document.querySelector<HTMLElement>(".cb-cmenu-insets");
+  if (!probe || !wrapper) throw new Error("Expected the live menu and inset probe");
+  const value = (key: string) => wrapper.style.getPropertyValue(`--cb-select-${key}`);
+  expect(value("top")).toBe("8px");
+  expect(value("left")).toBe("97px");
+  probe.style.padding = "12px 0px 6px 48px";
+  Object.assign(viewport, { offsetLeft: 10, offsetTop: 20 });
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+  });
+  await waitFor(() => expect(value("height")).toBe("44px"));
+  expect(value("top")).toBe("40px");
+  expect(value("left")).toBe("131px");
+
+  probe.style.padding = "0px 48px 8px 0px";
+  viewport.height = 128;
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+  });
+  await waitFor(() => expect(value("height")).toBe("86px"));
+  expect(value("top")).toBe("37px");
+  expect(value("left")).toBe("83px");
 });
