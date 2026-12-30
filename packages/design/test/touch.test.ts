@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MOBILE_SIZE_QUERY } from "../src/shell/touch";
 import { css, parseCss } from "./css-rules";
 
 // Mobile app spec §7.1: the touch pass. The web stops feeling like a page on touch, in the browser,
@@ -54,6 +55,28 @@ const INTERACTIVE = [
 ];
 
 describe("touch behaviour", () => {
+  it("auth preferences paint 30px controls with full touch targets only on touch", () => {
+    const auth = rules.filter((r) => r.selector.includes(".cb-auth-prefs"));
+    const touch = (suffix: string) =>
+      auth.find((r) => r.at === MOBILE_SIZE_QUERY && r.selector.endsWith(suffix))?.decls;
+
+    expect(touch(" .cb-select")).toMatchObject({
+      "--cb-field-height": "30px",
+      "margin-block": "7px",
+    });
+    expect(touch(" .cb-select::after")?.inset).toBe("-8px 0");
+    expect(touch(" .cb-prefs-theme::before")?.inset).toBe("7px 10px");
+    expect(touch(" .cb-prefs-theme-option")).toMatchObject({
+      width: "var(--cb-touch-hit)",
+      height: "var(--cb-touch-hit)",
+    });
+    expect(touch(" .cb-prefs-theme-option:has(input:focus-visible)::before")?.outline).toBeTruthy();
+    for (const rule of auth.filter((r) => r.at !== MOBILE_SIZE_QUERY)) {
+      expect(rule.decls["--cb-field-height"]).toBeUndefined();
+      expect(rule.decls.height).toBeUndefined();
+    }
+  });
+
   it("controls draw no tap highlight and take no double-tap zoom", () => {
     const d = declsOf(TOUCH_TARGETS);
     expect(d["-webkit-tap-highlight-color"]).toBe("transparent");
