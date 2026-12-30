@@ -997,6 +997,41 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
 .cb-sidebar[data-mode="rail"] .cb-sidebar-foot {
   padding: var(--cb-space-2) 0 0;
 }
+/* A short rail has too little room for even one nav item below the tools. Scroll the
+   whole middle together, keeping the brand and account outside it. */
+.cb-sidebar-rail-scroll {
+  display: contents;
+}
+@media (max-height: 479px) {
+  .cb-sidebar[data-mode="rail"] {
+    gap: var(--cb-space-1);
+    padding-block: var(--cb-pad-default-y);
+  }
+  .cb-sidebar-rail-scroll {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-self: stretch;
+    align-items: center;
+    gap: var(--cb-space-2);
+    min-height: 0;
+    margin-inline: calc(-1 * var(--cb-space-1));
+    padding: var(--cb-space-1);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  .cb-sidebar-rail-scroll > * {
+    flex-shrink: 0;
+  }
+  .cb-sidebar[data-mode="rail"] .cb-sidebar-nav {
+    flex: none;
+    overflow: visible;
+  }
+  .cb-sidebar[data-mode="rail"] .cb-sidebar-foot {
+    padding-top: 0;
+  }
+}
 .cb-sidebar-rail-tools {
   gap: 2px;
 }

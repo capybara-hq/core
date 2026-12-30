@@ -1217,11 +1217,24 @@ a.cb-stat-card:focus-visible {
       overflow: hidden;
       text-overflow: ellipsis;
     }
+    /* The shell keeps the last two segments. Let the title shrink first, but
+       reserve room for it even when the parent itself needs an ellipsis. */
+    & .cb-web-path > span:not(:last-child) {
+      flex-shrink: 0;
+      /* Focus padding must not change the space allocated to the title. */
+      box-sizing: content-box;
+      max-width: 44%;
+    }
     & .cb-web-path a {
-      display: inline-block;
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
       line-height: var(--cb-touch-hit);
       text-decoration: none;
       color: inherit;
+    }
+    & .cb-web-path a:focus-visible {
+      outline-offset: -2px;
     }
     & .cb-floatbar :is(.cb-float-btn, .cb-icon-btn) {
       width: var(--cb-touch-hit);
