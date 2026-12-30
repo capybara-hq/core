@@ -13,6 +13,7 @@ export const enCore = {
   "copy.copied": "Copied",
   "copy.manual": "Couldn't copy automatically: the text is selected, press Ctrl+C (⌘C) to copy.",
   "sharedPage.download": "Download",
+  "code.scroll": "Code block, use the left and right arrow keys to scroll",
   "code.copy": "Copy",
   "code.copied": "Copied",
   "code.copyManual": "Selected: press Ctrl+C (⌘C) to copy",
