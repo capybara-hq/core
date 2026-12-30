@@ -1,4 +1,12 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Button } from "../controls/button";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
@@ -275,12 +283,15 @@ export function CodeBlock({ language, text, framed, title, copyable }: CodeBlock
   const pre = useRef<HTMLPreElement>(null);
   useScrollbarRelayout(pre);
   const [overflow, setOverflow] = useState(false);
+  const measure = useCallback(() => {
+    const el = pre.current;
+    if (el) setOverflow(el.scrollWidth > el.clientWidth);
+  }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: new text can change scrollWidth without resizing the pre
+  useEffect(() => measure(), [measure, text]);
   useEffect(() => {
     const el = pre.current;
     if (!el) return;
-    const measure = () => setOverflow(el.scrollWidth > el.clientWidth);
-    measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(el);
     const fonts = document.fonts;
@@ -291,7 +302,7 @@ export function CodeBlock({ language, text, framed, title, copyable }: CodeBlock
       fonts?.removeEventListener("loadingdone", measure);
       window.removeEventListener("resize", measure);
     };
-  }, [text]);
+  }, [measure]);
   const [copied, setCopied] = useState<"no" | "yes" | "manual">("no");
   useEffect(() => {
     if (copied !== "yes") return;

@@ -199,6 +199,9 @@ describe("CodeBlock", () => {
 
   it("only puts overflowing code in the tab order as text, width and fonts change", () => {
     const fonts = new EventTarget();
+    const fontListeners = vi.spyOn(fonts, "addEventListener");
+    const listeners = vi.spyOn(window, "addEventListener");
+    let observations = 0;
     Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
     let resize: (() => void) | undefined;
     vi.stubGlobal(
@@ -206,7 +209,10 @@ describe("CodeBlock", () => {
       class {
         constructor(private callback: () => void) {}
         observe(_el: Element, options?: ResizeObserverOptions) {
-          if (!options?.box) resize = this.callback;
+          if (!options?.box) {
+            observations++;
+            resize = this.callback;
+          }
         }
         disconnect() {}
       },
@@ -240,7 +246,12 @@ describe("CodeBlock", () => {
       rerender(<CodeBlock text="x" />);
       expect(pre.hasAttribute("tabindex")).toBe(false);
       expect(fireEvent.keyDown(pre, { key: "ArrowRight" })).toBe(true);
+      // Streaming text should only remeasure the code, keeping the original subscriptions.
+      expect(observations).toBe(1);
+      expect(fontListeners).toHaveBeenCalledTimes(1);
+      expect(listeners.mock.calls.filter(([type]) => type === "resize")).toHaveLength(1);
     } finally {
+      listeners.mockRestore();
       Reflect.deleteProperty(document, "fonts");
       vi.unstubAllGlobals();
     }
