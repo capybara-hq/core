@@ -544,6 +544,10 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
       pending.mockRestore();
       change.mockRestore();
     }
+    // Private reads require one grant epoch from admission through reply.
+    // Replica A observed the inserted revision above. Ensure B has crossed
+    // the same boundary before testing successful reads on both replicas.
+    expect(await b.app.get(ExtensionHost)["grantEpoch"].refreshAfterCommit()).toBe(await epoch());
     const state = () =>
       withOrgScope(orgId, () =>
         db
