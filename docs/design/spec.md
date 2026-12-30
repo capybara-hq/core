@@ -5112,11 +5112,18 @@ plugin may reach into the shell with a stylesheet selector.
 See the [observed route and plugin matrix](stage-08-coverage.md) for stage 08.
 
 Run `pnpm --filter @capybara-hq/checks --silent inventory:templates "$PWD/apps/web/src" --json`
-from the root. Join the result to the App Router entry files and to each official plugin's
-`defineComponent` and embed registrations. Expand query-driven views separately. Record the
-two revisions, path, template, fixture, role, language, viewport, theme, action, observed result
-and evidence in the delivery report. A shared template covers geometry only. A route's access
-checks, lifecycle and content still need their own evidence.
+from the root and match the result to the App Router entry files. At the pinned official
+plugins revision, enumerate each extension’s entire `ui` declaration. Resolve constants
+and expand generated entries such as `PREVIEWERS.map`. Count each plugin and contribution
+ID once, recording its source, slot and kind (`component`, `embed` or `view`). Include
+non-page slots even when the same plugin also registers a page.
+
+Keep the [registration inventory](stage-08-coverage.md#plugin-registration-inventory)
+separate from browser observations. Expand query-driven views into separate cases. Record
+both revisions, path or registration, template, fixture, role, language, viewport, theme,
+action, observed result and evidence in the delivery report. A shared template covers
+geometry only. Check access, lifecycle and content in each host slot. For unverified
+cases, record the missing check, owner and user impact.
 
 | Surface | Fixture and audience | Interaction and expected result | Regression evidence |
 | --- | --- | --- | --- |
