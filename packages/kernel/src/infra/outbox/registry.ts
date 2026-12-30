@@ -639,6 +639,13 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: EXP_5S_10_CLEAN_OPTS,
   },
+  "device-restart-prepare": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Repeated notices identify the same snapshot. Only the live gateway may reserve a challenge under the enrollment lock.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: EXP_2S_5_CLEAN_OPTS,
+  },
   // `device-access/host-service-stop.ts` HOST_SERVICES_STOP_JOB: owed by the transaction that
   // switches an extension off in an org (`OrgExtensionConfigs`) or on the deployment
   // (`ExtensionAdminOps`), under `hostServicesStopJobId` (local agents spec, call 5)

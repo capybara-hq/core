@@ -1,0 +1,139 @@
+import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
+import { beforeAll, expect, it, vi } from "vitest";
+import { prepareRestartIntent } from "../../src/device-access/restart/intent.js";
+import type { Principal } from "../../src/identity/principal.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import {
+  gatewayHost,
+  host,
+  limit,
+  owner,
+  run,
+  withVisibleCursor,
+} from "./restart-snapshot-fixture.js";
+
+withVisibleCursor();
+const sessionId = randomUUID();
+const account = {
+  id: owner.accountId,
+  displayName: "Owner",
+  email: null,
+  status: "active",
+  isSuperAdmin: false,
+  mustChangePassword: false,
+  createdAt: new Date(),
+} as const;
+const user = { kind: "user", via: "session", account, sessionId } as const;
+beforeAll(() =>
+  run(async () => {
+    await host.db.db
+      .insertInto("sessions")
+      .values({
+        id: sessionId,
+        account_id: owner.accountId,
+        current_org_id: owner.orgId,
+        refresh_hash: randomUUID(),
+        expires_at: sql<Date>`clock_timestamp()+interval '1 hour'`,
+      })
+      .execute();
+  }),
+);
+function context() {
+  const base = gatewayHost();
+  return {
+    ...base,
+    outbox: new OutboxService(base.transactions, base.db, async () => {}),
+    maxBytes: limit,
+  };
+}
+function prepare(ctx = context(), principal: Principal = user) {
+  return withOrgScope(owner.orgId, () => prepareRestartIntent(ctx, principal, owner.deviceId));
+}
+async function rows() {
+  return run(async () => {
+    const db = host.db.db;
+    return {
+      attempts: await db
+        .selectFrom("device_restart_attempts")
+        .select(["phase", "snapshot_id"])
+        .where("org_id", "=", owner.orgId)
+        .execute(),
+      jobs: await db
+        .selectFrom("outbox")
+        .select(["job_id", "data"])
+        .where("org_id", "=", owner.orgId)
+        .where("job_name", "=", "device-restart-prepare")
+        .execute(),
+    };
+  });
+}
+
+it("rejects ambient transactions, tokens and unrelated or missing sessions", async () => {
+  const ctx = context();
+  await expect(run(() => prepare(ctx))).rejects.toThrow();
+  await expect(prepareRestartIntent(ctx, user, owner.deviceId)).rejects.toThrow();
+  for (const p of [
+    { kind: "user", via: "pat", account, tokenId: "token" },
+    { kind: "service", tokenId: "token", orgId: "o", role: "admin" },
+    { ...user, sessionId: randomUUID() },
+    { ...user, account: { ...account, id: "other" } },
+  ] as const)
+    await expect(prepare(ctx, p)).rejects.toThrow();
+  expect(await rows()).toEqual({ attempts: [], jobs: [] });
+});
+
+it("refuses revoked sessions and never reserves oversized work", async () => {
+  const revoked = randomUUID();
+  await run(async () => {
+    await host.db.db
+      .insertInto("sessions")
+      .values({
+        id: revoked,
+        account_id: owner.accountId,
+        refresh_hash: randomUUID(),
+        expires_at: sql<Date>`clock_timestamp()+interval '1 hour'`,
+        revoked_at: new Date(),
+      })
+      .execute();
+  });
+  await expect(prepare(context(), { ...user, sessionId: revoked })).rejects.toThrow();
+  expect(await prepare({ ...context(), maxBytes: 512 })).toBeUndefined();
+  expect(await rows()).toEqual({ attempts: [], jobs: [] });
+});
+
+it("rolls back the exact work and notice when delivery registration fails", async () => {
+  const ctx = context();
+  vi.spyOn(ctx.outbox, "add").mockRejectedValueOnce(Error("outbox failed"));
+  await expect(prepare(ctx)).rejects.toThrow("outbox failed");
+  expect(await rows()).toEqual({ attempts: [], jobs: [] });
+});
+
+it("rechecks session lifetime after registering delivery", async () => {
+  const ctx = context();
+  const add = ctx.outbox.add.bind(ctx.outbox);
+  vi.spyOn(ctx.outbox, "add").mockImplementation(async (job) => {
+    const saved = await add(job);
+    await ctx.db.db
+      .updateTable("sessions")
+      .set({ expires_at: sql<Date>`clock_timestamp()-interval '1 second'` })
+      .where("id", "=", sessionId)
+      .execute();
+    return saved;
+  });
+  await expect(prepare(ctx)).rejects.toThrow();
+  expect(await rows()).toEqual({ attempts: [], jobs: [] });
+});
+
+it("owes only a snapshot pointer once across concurrent owner requests", async () => {
+  const calls = await Promise.all([prepare(), prepare()]);
+  expect(calls).toEqual(["preparing", "preparing"]);
+  const { attempts, jobs } = await rows();
+  expect(attempts).toHaveLength(1);
+  const snapshotId = attempts[0]?.snapshot_id;
+  expect(attempts[0]?.phase).toBe("preparing");
+  expect(jobs).toEqual([
+    { job_id: `device-restart-prepare-${snapshotId}`, data: { orgId: "o", snapshotId } },
+  ]);
+});
