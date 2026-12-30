@@ -66,15 +66,22 @@ it("keeps inline filter focus local to each toolbar while resizing", () => {
       {group("Status")}
     </Stack>,
   );
-  const triggers = () => screen.getAllByRole("button", { name: "筛选" });
-  fireEvent.click(triggers()[1]);
+  function triggers() {
+    const buttons = screen.getAllByRole("button", { name: "筛选" });
+    const [organization, status] = buttons;
+    if (buttons.length !== 2 || !organization || !status) {
+      throw new Error(`Expected two filter triggers, found ${buttons.length}`);
+    }
+    return { organization, status };
+  }
+  fireEvent.click(triggers().status);
   resize(600);
   expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Status" }));
   resize(599);
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(document.activeElement).toBe(triggers()[1]);
+  expect(document.activeElement).toBe(triggers().status);
 
-  triggers()[0].focus();
+  triggers().organization.focus();
   resize(840);
   expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Organization" }));
   const search = screen.getByRole("textbox", { name: "Search" });
