@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
 import { abandonRestart } from "../../src/device-access/restart/abandon.js";
 import { confirmRestartReview, openRestartReview } from "../../src/device-access/restart/review.js";
+import { readRestartStatus } from "../../src/device-access/restart/status.js";
 import { captureRestartOffer } from "../../src/dial-in/gateway/restart-binding.js";
 import {
   dispatchRestartNotice,
@@ -151,6 +152,9 @@ it("abandons the exact uncommitted preparation once and retains every stop oblig
     ]);
     expect(results.sort()).toEqual([false, true]);
     expect(await abandon()).toBe(false);
+    expect(await asOwner(() => readRestartStatus(two, user, owner.deviceId))).toEqual({
+      state: "unresolved",
+    });
     const after = await state();
     expect(after).toEqual({
       stops: before.stops,
