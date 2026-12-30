@@ -13,6 +13,7 @@ import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
 import { NOT_READY } from "./support/shell";
+import { expectTimeZoneHydration } from "./support/time-zone-hydration";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -190,6 +191,10 @@ beforeEach(() => resetNavigation("/settings/organization"));
 afterEach(cleanup);
 
 describe("first paint comes from the hydrated cache (no browser read)", () => {
+  it("hydrates the organization time zone with the browser's list", async () => {
+    await expectTimeZoneHydration("/settings/organization", ROUTES, "UTC");
+  });
+
   it("/settings/organization and /settings/sandbox: a first render from the hydrated cache makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/settings/organization", ROUTES);

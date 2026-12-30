@@ -21,6 +21,7 @@ import { preloadRoute, renderRouteEmptyCache, renderRouteWithCache } from "./sup
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { expectTimeZoneHydration } from "./support/time-zone-hydration";
 import { stubWindowWidth } from "./support/width";
 
 // `/automations` reads the remembered view's cookie (calendar spec §4.1): none here, the list.
@@ -621,6 +622,10 @@ describe("/automations/[id]", () => {
   });
 
   beforeEach(() => resetNavigation("/automations/s1"));
+
+  it("hydrates the schedule even if the browser omits its saved time zone", async () => {
+    await expectTimeZoneHydration("/automations/s1", routes(), "Asia/Shanghai");
+  });
 
   it.each(["new", "conversation", "conflict", "outside conflict"])(
     "binds unattended access to the saved %s task revision and edits its scope",

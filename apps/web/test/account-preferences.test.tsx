@@ -10,6 +10,7 @@ import { ORG_SETTINGS, orgSettingsReply } from "./support/org-settings";
 import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { openSelect, optionOf, pickOption } from "./support/select";
+import { expectTimeZoneHydration } from "./support/time-zone-hydration";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -133,6 +134,18 @@ describe("/account/preferences: the time zone (run context spec §3.4)", () => {
     await vi.waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({ timeZone: null });
   });
+
+  it.each([null, "Africa/Asmera"])(
+    "hydrates a saved time zone of %s with the browser's list",
+    async (timeZone) => {
+      api({ [`GET ${PREFS}`]: () => json(200, { timeZone }) });
+      await expectTimeZoneHydration(
+        "/account/preferences",
+        lastStubRoutes(),
+        timeZone ?? "browser",
+      );
+    },
+  );
 
   it("keeps a saved zone the browser does not list as an option", () => {
     vi.restoreAllMocks();

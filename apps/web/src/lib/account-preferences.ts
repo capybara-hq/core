@@ -33,8 +33,12 @@ export function timeZoneNames(): string[] {
 }
 
 /** The options of a time zone select, with `current` kept when the browser does not list it. */
-export function timeZoneOptions(current: string | null): { value: string; label: string }[] {
-  const names = timeZoneNames();
-  if (current !== null && !names.includes(current)) names.push(current);
-  return names.map((n) => ({ value: n, label: n }));
+export function timeZoneOptions(
+  current: string | null,
+  names: readonly string[] = timeZoneNames(),
+): { value: string; label: string }[] {
+  const options = names.map((n) => ({ value: n, label: n }));
+  if (current !== null && !names.includes(current))
+    options.push({ value: current, label: current });
+  return options;
 }
