@@ -10,7 +10,9 @@ it("requires the original local offer and the matching ready on that socket", as
   features.pop();
   expect(captureRestartOffer(conn, hello)).toBeUndefined();
   start();
-  expect(bind?.({ ...ready, localRestartV1: undefined })).toBeUndefined();
+  const { localRestartV1, ...withoutEcho } = ready;
+  expect(localRestartV1).toBe(true);
+  expect(bind?.(withoutEcho)).toBeUndefined();
   expect(bind?.({ ...ready, connectionId: randomUUID() })).toBeUndefined();
   expect(bind?.({ ...ready, machineId: randomUUID() })).toBeUndefined();
   expect(bind?.({ ...ready, maxFrameBytes: 2048 })).toBeUndefined();
