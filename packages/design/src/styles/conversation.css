@@ -510,6 +510,20 @@ button.cb-tool-line:focus-visible {
   gap: var(--cb-space-2);
   max-width: 75%;
 }
+/* A pending retry focuses the full-width wrapper. Draw its ring inside the message
+ * so the thread cannot clip it or the queued opacity fade it. */
+[data-pending]:focus-visible:has(> .cb-user-msg) {
+  outline: none;
+}
+[data-pending]:focus-visible > .cb-user-msg > .cb-bubble,
+[data-pending]:focus-visible > .cb-user-msg:not(:has(.cb-bubble)) > .cb-bubble-atts {
+  opacity: 1;
+  outline: 2px solid var(--cb-accent);
+  outline-offset: -2px;
+}
+[data-pending] > .cb-user-msg + .cb-stack > .cb-btn:focus-visible {
+  outline-offset: -2px;
+}
 /* Attachment-only messages have no text bubble. Keep the same border width in both states. */
 .cb-user-msg[data-interjection]:not(:has(.cb-bubble)) > .cb-bubble-atts {
   padding: var(--cb-space-1);
