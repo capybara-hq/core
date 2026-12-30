@@ -76,6 +76,53 @@ test("an unavailable invitation retains the public layout and a route back to lo
   await expect(page).toHaveURL(/\/login$/);
 });
 
+for (const [path, template] of [
+  ["/settings/audit", "SettingsPage"],
+  ["/admin/audit", "ListPage"],
+] as const) {
+  test(`audit filters keep keyboard focus across a resize on ${path}`, async ({ page }) => {
+    await signIn(page);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 390, height: 780 });
+    await surface(page, `${path}?q=design`, template);
+    const trigger = page.locator('[data-part="body-filter-tools"] button');
+    const sheet = page.getByRole("dialog");
+    const row = page.locator('[data-part="list-filters"]:visible');
+    await trigger.press("Enter");
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole("combobox").first().focus();
+    await page.setViewportSize({ width: 600, height: 780 });
+    await expect(sheet).toHaveCount(0);
+    await expect(row.getByRole("combobox").first()).toBeFocused();
+    await page.setViewportSize({ width: 599, height: 780 });
+    await expect(trigger).toBeFocused();
+    await expect(sheet).toHaveCount(0);
+
+    await page.setViewportSize({ width: 840, height: 780 });
+    await expect(row.getByRole("combobox").first()).toBeFocused();
+    const search = page.locator(
+      '[data-part="list-search"] input:visible, [data-part="list-compact-search"] input:visible',
+    );
+    await expect(search).toHaveValue("design");
+    await search.press("ArrowRight");
+    await search.evaluate((el: HTMLInputElement) => el.setSelectionRange(1, 4, "backward"));
+    for (const width of [390, 840]) {
+      await page.setViewportSize({ width, height: 780 });
+      if (width === 390) await expect(trigger).toBeVisible();
+      else await expect(trigger).toHaveCount(0);
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue("design");
+      expect(
+        await search.evaluate((el: HTMLInputElement) => [
+          el.selectionStart,
+          el.selectionEnd,
+          el.selectionDirection,
+        ]),
+      ).toEqual([1, 4, "backward"]);
+    }
+  });
+}
+
 test.describe("Settings controls", () => {
   test.use({ hasTouch: true });
 

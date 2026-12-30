@@ -1,4 +1,4 @@
-import { Children, isValidElement, type ReactNode, useState } from "react";
+import { Children, isValidElement, type ReactNode, useContext, useState } from "react";
 import { Select } from "../controls/index";
 import {
   Callout,
@@ -18,6 +18,7 @@ import {
 } from "../display/index";
 import { useDesignT } from "../provider";
 import { WideFilters } from "../shell/field-filters";
+import { FilterRow, useFilterTargets } from "../shell/filter-focus";
 import {
   ActionRow,
   type ActionRowProps,
@@ -193,6 +194,7 @@ export function ListPage({
   const [bar, setBar] = useState<HTMLElement | null>(null);
   const loading = loadingProp !== false;
   const spec = typeof loadingProp === "object" ? loadingProp : {};
+  const filterRow = useFilterTargets();
   const rootRef = useScrollRestore(!loading, form === "wide");
   const { head, fab, primaryAction } = resolveListHeader(header, empty, loading);
   useRegisterShellPage(buildListShellPage(primaryAction));
@@ -277,7 +279,9 @@ export function ListPage({
       data-compact-bar={hasBar ? "true" : undefined}
     >
       <SkeletonGroup label={header.title || t("table.loading")} active={loading}>
-        {page}
+        <FilterRow.Provider value={hasFilters && rail == null ? filterRow : null}>
+          {page}
+        </FilterRow.Provider>
       </SkeletonGroup>
     </TemplateFrame>
   );
@@ -473,8 +477,13 @@ function ListCompactBar({
 }) {
   const t = useDesignT();
   const web = useShellKind() === null;
+  const targets = useContext(FilterRow);
   const compactSearch = search ? (
-    <div className="cb-list-compact-search" data-part="list-compact-search">
+    <div
+      ref={targets?.compactSearch}
+      className="cb-list-compact-search"
+      data-part="list-compact-search"
+    >
       <HeadSearch search={search} />
     </div>
   ) : null;
@@ -574,6 +583,7 @@ function ListFilterRow({
   search: PageHeaderProps["search"];
   filters: ReactNode;
 }) {
+  const row = useContext(FilterRow)?.wide;
   if (scopeControl) {
     // The scope and the field filters share one row (they wrap when it is too narrow)
     return (
@@ -581,6 +591,7 @@ function ListFilterRow({
         compact={null}
         wide={
           <div
+            ref={row}
             className="cb-list-filters cb-list-scope"
             data-part="list-scope"
             data-filters={hasFilters ? "true" : undefined}

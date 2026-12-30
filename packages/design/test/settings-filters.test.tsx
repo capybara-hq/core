@@ -2,6 +2,7 @@
 // the same shared parts: one wrapping row in the content column from 600, the Filter button with
 // the active count and its bottom sheet below 600.
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { Button, Select, SettingsPage } from "../src/index";
 import { renderAtClass } from "./width";
@@ -12,13 +13,14 @@ afterEach(() => {
   window.matchMedia = realMatchMedia;
 });
 
-const page = (loading = false) => (
+const page = (loading = false, before?: ReactNode) => (
   <SettingsPage
     header={{ path: [{ label: "审计日志" }], title: "审计日志", description: "本组织内的操作。" }}
     nav={[{ group: "组织", items: [{ id: "audit", label: "审计日志", href: "/settings/audit" }] }]}
     activeNav="audit"
     filters={
       <>
+        {before}
         <Select aria-label="时间" options={[{ value: "", label: "全部时间" }]} />
         <Select aria-label="操作者" options={[{ value: "", label: "全部操作者" }]} />
         <Button variant="ghost">清除筛选</Button>
@@ -61,6 +63,50 @@ describe("SettingsPage filters", () => {
     const fields = document.querySelector<HTMLElement>(".cb-body-filter-fields") as HTMLElement;
     expect(within(fields).getByRole("combobox", { name: "操作者" })).toBeTruthy();
     expect(within(fields).getByRole("button", { name: "清除筛选" })).toBeTruthy();
+  });
+
+  it("closes a compact filter sheet across a resize without taking unrelated focus", () => {
+    const { resize } = renderAtClass(390, page());
+    const trigger = () => screen.getByRole("button", { name: /^筛选/ });
+    trigger().focus();
+    fireEvent.click(trigger());
+    screen.getByRole("combobox", { name: "时间" }).focus();
+    resize(600);
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "时间" }));
+    resize(599);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+
+    const table = screen.getByTestId("table");
+    table.tabIndex = -1;
+    table.focus();
+    resize(600);
+    expect(document.activeElement).toBe(table);
+    resize(390);
+    expect(document.activeElement).toBe(table);
+  });
+
+  it("skips hidden, disabled and editable controls after a touch resize", () => {
+    const { resize } = renderAtClass(
+      390,
+      page(
+        false,
+        <>
+          <button type="button" hidden>
+            Hidden
+          </button>
+          <button type="button" disabled>
+            Disabled
+          </button>
+          <input aria-label="Query" tabIndex={0} />
+        </>,
+      ),
+    );
+    const trigger = screen.getByRole("button", { name: /^筛选/ });
+    fireEvent.pointerDown(trigger, { pointerType: "touch" });
+    fireEvent.click(trigger);
+    resize(600);
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "时间" }));
   });
 
   it("the filters stay while the page loads", () => {
