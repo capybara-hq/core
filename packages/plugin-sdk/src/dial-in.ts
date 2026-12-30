@@ -210,6 +210,8 @@ export type DialInKernelFrame =
       localObservationV1?: true;
       /** Only for this authenticated connection after {@link offersLocalSessionReadV1} succeeds. */
       localSessionReadV1?: true;
+      /** Echo only for the original restart offer. The recipient must verify its own offer. */
+      localRestartV1?: true;
     }
   /** Read or check on this connection only, after session read negotiation. */
   | { type: "local-session-read"; body: LocalSessionReadRequest }
@@ -525,6 +527,7 @@ const kernelFrame = z.discriminatedUnion("type", [
     binaryStreamData: z.literal(true).optional(),
     localObservationV1: z.literal(true).optional(),
     localSessionReadV1: z.literal(true).optional(),
+    localRestartV1: z.literal(true).optional(),
   }),
   z.strictObject({
     type: z.literal("req"),
@@ -554,6 +557,14 @@ export function parseDialInKernelFrame(text: string, maxBytes: number): DialInKe
     memberCount(text) !== Object.keys(frame).length
   )
     throw new DialInProtocolError("Duplicate network access receipt member");
+  if (frame.type === "ready" && frame.localRestartV1) {
+    if (
+      !frame.machineId ||
+      !settlementId.safeParse(frame.connectionId).success ||
+      frame.connectionId[14] !== "4"
+    )
+      throw new DialInProtocolError("Invalid restart ready frame");
+  }
   return frame;
 }
 

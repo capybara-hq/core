@@ -256,6 +256,7 @@ export function serveStagedSession(
   const onReady = (
     envelope: Extract<ReturnType<typeof parseDialInKernelFrame>, { type: "ready" }>,
   ) => {
+    if (envelope.localRestartV1) throw Error("Restart recovery not negotiated");
     if (envelope.localSessionReadV1) throw Error("Session reads not negotiated");
     if (state.settling || (handshake.challenged && !handshake.verified))
       throw Error("Settlement incomplete");

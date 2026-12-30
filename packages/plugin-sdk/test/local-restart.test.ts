@@ -362,7 +362,7 @@ function readChallenge(value: LocalRestartChallenge) {
   return parsed;
 }
 
-it("accepts only an opted-in local macOS hello and leaves generic ready decoding unchanged", () => {
+it("accepts only an opted-in local macOS hello", () => {
   const features = ["hostServices", "localRestartV1"];
   const consent = { epoch: "epoch", revision: 1, outsideSandbox: false, hostServices: true };
   const body = {
@@ -416,14 +416,40 @@ it("accepts only an opted-in local macOS hello and leaves generic ready decoding
       parse({ ...hello, body: { ...body, consent: { ...consent, hostServices: false } } }),
     ),
   ).toBe(false);
+});
+
+it("parses an explicit restart echo with machine and connection IDs, preserving old ready frames", () => {
   const ready = {
     type: "ready",
     machineId: identity.machineId,
     connectionId: identity.connectionId,
     maxFrameBytes: 4096,
   };
-  expect(parseDialInKernelFrame(JSON.stringify(ready), 4096)).toEqual(ready);
-  expect(() =>
-    parseDialInKernelFrame(JSON.stringify({ ...ready, localRestartV1: true }), 4096),
-  ).toThrow();
+  const echoed = { ...ready, localRestartV1: true, localObservationV1: true };
+  const parse = (value: unknown) => parseDialInKernelFrame(JSON.stringify(value), 4096);
+  expect(parse(ready)).toEqual(ready);
+  const legacy = { type: "ready", connectionId: "c1", maxFrameBytes: 1024 };
+  expect(parse(legacy)).toEqual(legacy);
+  expect(parse(echoed)).toEqual(echoed);
+  for (const extra of [
+    { machineId: undefined },
+    { connectionId: "c1" },
+    { connectionId: "00000000-0000-1000-8000-000000000001" },
+    { localRestartV1: false },
+    { localRestartV1: 1 },
+    { localRestartV1: "true" },
+    { localRestartV1: null },
+    { unrelated: true },
+  ]) {
+    expect(() => parse({ ...echoed, ...extra })).toThrow();
+  }
+  const text = JSON.stringify(echoed);
+  for (const prefix of [
+    '"localRestartV1":false,',
+    '"machineId":"other",',
+    '"connectionId":"other",',
+  ]) {
+    expect(() => parseDialInKernelFrame(`{${prefix}${text.slice(1)}`, 4096)).toThrow();
+  }
+  expect(() => parseDialInKernelFrame(text, text.length - 1)).toThrow();
 });

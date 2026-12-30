@@ -165,7 +165,12 @@ it("removes repeated reserved restart flags before fitting a legacy hello", () =
 
 it("rejects unsolicited restart acceptance before admitting any broker", () => {
   const { wire, served, session, connect } = open();
-  wire.ready({ localRestartV1: true, localObservationV1: true });
+  wire.ready({
+    machineId: "00000000-0000-4000-8000-000000000001",
+    connectionId: "00000000-0000-4000-8000-000000000002",
+    localRestartV1: true,
+    localObservationV1: true,
+  });
   expect(wire.close).toHaveBeenCalledWith(4400, expect.any(String));
   expect(served.ready()).toBeUndefined();
   expect(session.admitted).toBeFalsy();

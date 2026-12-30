@@ -2216,6 +2216,7 @@ export type DialInKernelFrame = DebtChallenge
     binaryStreamData?: true;
     localObservationV1?: true;
     localSessionReadV1?: true;
+    localRestartV1?: true;
 }
 /** Read or check on this connection only, after session read negotiation. */
 | {
