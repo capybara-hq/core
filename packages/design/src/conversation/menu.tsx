@@ -22,6 +22,7 @@ import {
   useMenuPadding,
 } from "./menu/anchored-helpers";
 import { Entry } from "./menu/entries";
+import { followSelectKeyboard } from "./menu/select-landscape";
 import {
   type ConvMenuEntry,
   type ConvMenuProps,
@@ -122,6 +123,16 @@ function AnchoredContent({
   }, [inline, prefer, sideOffset, triggerRef]);
 
   useAnchoredOpenFocus({ inline, listbox, filterable, touchOpen, filterRef, listRef });
+
+  // Insets update on rotation, so remember the layout across observer restarts.
+  const wasSplit = useRef(false);
+  useLayoutEffect(() => {
+    const trigger = triggerRef.current;
+    const input = filterRef.current;
+    if (listbox && !inline && filterable && trigger && input)
+      return followSelectKeyboard(trigger, input, collisionPadding, sideOffset, wasSplit);
+    wasSplit.current = false;
+  }, [listbox, inline, filterable, triggerRef, collisionPadding, sideOffset]);
 
   const focusFilter = () => {
     const f = filterRef.current;

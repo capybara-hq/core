@@ -2798,6 +2798,35 @@ button.cb-property-row {
     height: 36px;
   }
 
+  /* The keyboard leaves too little room above and below a searchable Select. */
+  [data-radix-popper-content-wrapper][data-select-split] {
+    /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline anchor offset. */
+    transform: translate(var(--cb-select-left), var(--cb-select-top)) !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline intrinsic width. */
+    min-width: 0 !important;
+    width: var(--cb-select-width);
+  }
+  [data-select-split] > .cb-cmenu[data-anchored="true"] {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    grid-template-rows: minmax(0, 1fr);
+    align-items: center;
+    gap: var(--cb-space-2);
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    height: var(--cb-select-height);
+    max-height: none;
+  }
+  [data-select-split] .cb-cmenu-filter {
+    min-width: 0;
+    margin-bottom: 0;
+  }
+  [data-select-split] .cb-cmenu-list {
+    min-width: 0;
+    max-height: 100%;
+  }
+
   /* Dock the same Radix menu at the viewport edge so focus and dismissal stay menu-native. */
   [data-radix-popper-content-wrapper]:has(> .cb-cmenu[data-compact-sheet="true"]) {
     /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline anchor position. */
