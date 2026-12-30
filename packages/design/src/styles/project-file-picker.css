@@ -167,6 +167,20 @@ button.cb-pfp-segment:hover {
   color: var(--cb-faint);
 }
 
+@media (forced-colors: active) {
+  /* The check is a decorative mark inside a listbox option, with no disabled input. */
+  .cb-pfp-row[data-disabled="true"] .cb-pfp-name,
+  .cb-pfp-row[data-disabled="true"] .cb-pfp-size,
+  .cb-pfp-row[data-disabled="true"] .cb-type-badge,
+  .cb-pfp-row[data-disabled="true"] .cb-box {
+    color: GrayText;
+  }
+  .cb-pfp-row[data-disabled="true"] .cb-type-badge,
+  .cb-pfp-row[data-disabled="true"] .cb-box {
+    border-color: GrayText;
+  }
+}
+
 /* The loading row and the cap's hint: one prose `small` `muted` line in the rows' padding. */
 .cb-pfp-loading,
 .cb-pfp-truncated {

@@ -1019,6 +1019,50 @@
   border-color: var(--cb-line);
 }
 
+@media (forced-colors: active) {
+  /* Let the user palette paint the marks without flattening the thumb and dot or adding
+     a text backplate to the mixed checkbox. Labels keep the browser's own adjustments. */
+  .cb-switch[data-state],
+  .cb-check[data-state] input + .cb-box,
+  .cb-radio[data-state] input + .cb-box {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background: Canvas;
+    border-color: currentColor;
+  }
+  /* Draw the track inside the existing box so the knob keeps its full travel. */
+  .cb-switch::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border: 1px solid currentColor;
+    border-radius: inherit;
+  }
+  .cb-switch[data-state] .cb-switch-thumb,
+  .cb-radio[data-state="checked"] .cb-box::after {
+    background: currentColor;
+  }
+  .cb-check[data-disabled="true"],
+  .cb-radio[data-disabled="true"],
+  .cb-check input:disabled + .cb-box,
+  .cb-radio input:disabled + .cb-box {
+    color: GrayText;
+  }
+  .cb-switch:disabled {
+    color: GrayText;
+    opacity: 1;
+  }
+  /* Keep the system border even when the table row is hovered. */
+  .cb-table-el .cb-check[data-state] input + .cb-box {
+    border-color: currentColor;
+  }
+  .cb-switch:focus-visible,
+  .cb-check input:focus-visible + .cb-box,
+  .cb-radio input:focus-visible + .cb-box {
+    outline-color: Highlight;
+  }
+}
+
 /* SwitchList (spec §5.3): roomy rows divided by line-soft. */
 .cb-switch-list {
   display: flex;

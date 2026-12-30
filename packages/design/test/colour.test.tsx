@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { Badge, DesignProvider, Dither, ListPage, ObjectRow } from "../src/index";
+import { parseCss } from "./css-rules";
 
 // The colour roles (spec §2.3, unslop audit 2026-11-03): orange is the primary action, focus and
 // the current location; yellow needs attention; red is failure; selection is neutral.
@@ -190,6 +191,58 @@ describe("dark theme legibility", () => {
     );
     expect(style("conversation.css")).not.toMatch(/\n\.cb-kv-key \{/);
   });
+});
+
+it("keeps toggle tracks, marks and disabled states distinct in forced colors", () => {
+  const forced = parseCss(style("controls.css")).filter((r) => r.at === "(forced-colors: active)");
+  const paint = (selector: string) =>
+    forced.find((r) => r.selector.split(", ").includes(selector))?.decls;
+  for (const selector of [
+    ".cb-switch[data-state]",
+    ".cb-check[data-state] input + .cb-box",
+    ".cb-radio[data-state] input + .cb-box",
+  ]) {
+    expect(paint(selector)).toMatchObject({
+      "forced-color-adjust": "none",
+      color: "CanvasText",
+      background: "Canvas",
+    });
+  }
+  expect(paint(".cb-switch::before")).toMatchObject({ border: "1px solid currentColor" });
+  for (const mark of [
+    ".cb-switch[data-state] .cb-switch-thumb",
+    '.cb-radio[data-state="checked"] .cb-box::after',
+  ]) {
+    expect(paint(mark)).toMatchObject({ background: "currentColor" });
+  }
+  for (const disabled of [
+    ".cb-switch:disabled",
+    ".cb-radio input:disabled + .cb-box",
+    ".cb-check input:disabled + .cb-box",
+  ]) {
+    expect(paint(disabled)).toMatchObject({ color: "GrayText" });
+  }
+  for (const focus of [
+    ".cb-switch:focus-visible",
+    ".cb-check input:focus-visible + .cb-box",
+    ".cb-radio input:focus-visible + .cb-box",
+  ]) {
+    expect(paint(focus)).toMatchObject({ "outline-color": "Highlight" });
+  }
+});
+
+it("marks files unavailable at the selection limit in forced colors", () => {
+  const forced = parseCss(style("project-file-picker.css")).filter(
+    (r) => r.at === "(forced-colors: active)",
+  );
+  for (const part of [".cb-pfp-name", ".cb-pfp-size", ".cb-type-badge", ".cb-box"]) {
+    const selector = `.cb-pfp-row[data-disabled="true"] ${part}`;
+    const rules = forced.filter((r) => r.selector.split(", ").includes(selector));
+    expect(rules.some((r) => r.decls.color === "GrayText")).toBe(true);
+    if (part === ".cb-type-badge" || part === ".cb-box") {
+      expect(rules.some((r) => r.decls["border-color"] === "GrayText")).toBe(true);
+    }
+  }
 });
 
 it("distinguishes composer menu focus from the selected effort in forced colors", () => {
