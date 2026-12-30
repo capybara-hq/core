@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openInteractive, waitForCatalogReady } from "./reference-page";
 
 /**
@@ -455,6 +455,36 @@ for (const width of [320, 360, 720, 1280]) {
   });
 }
 
+async function expectCodeFocus(code: Locator) {
+  await expect(code).toBeFocused();
+  // Even the reduced-motion transition can expose the previous outline for one frame.
+  await expect(code).toHaveCSS("outline-offset", "-2px");
+  await expect(code).toHaveCSS("outline-width", "2px");
+  // A classic scrollbar can leave less than one outline's width beside the code.
+  const ring = await code.evaluate((pre) => {
+    const style = getComputedStyle(pre);
+    const width = Number.parseFloat(style.outlineWidth);
+    const outset = width + Number.parseFloat(style.outlineOffset);
+    const rect = pre.getBoundingClientRect();
+    let left = 0;
+    let right = window.innerWidth;
+    for (let el = pre.parentElement; el; el = el.parentElement) {
+      if (getComputedStyle(el).overflowX === "visible") continue;
+      const start = el.getBoundingClientRect().left + el.clientLeft;
+      left = Math.max(left, start);
+      right = Math.min(right, start + el.clientWidth);
+    }
+    return {
+      visible: pre.matches(":focus-visible"),
+      outset,
+      clearance: Math.min(rect.left - left, right - rect.right) - outset,
+    };
+  });
+  expect(ring.visible).toBe(true);
+  expect(ring.outset).toBe(0);
+  expect(ring.clearance).toBeGreaterThanOrEqual(0);
+}
+
 const flowPath = "/dev/ui/templates/conversation";
 const flowRequests = new WeakMap<Page, string[]>();
 
@@ -520,32 +550,10 @@ for (const width of [390, 768, 1280]) {
         const code = reply.locator(".cb-code-pre");
         await copy.focus();
         await page.keyboard.press("Tab");
-        await expect(code).toBeFocused();
-        // A classic scrollbar can leave less than one outline's width beside the code.
-        const ring = await code.evaluate((pre) => {
-          const style = getComputedStyle(pre);
-          const width = Number.parseFloat(style.outlineWidth);
-          const outset = width + Number.parseFloat(style.outlineOffset);
-          const rect = pre.getBoundingClientRect();
-          let left = 0;
-          let right = window.innerWidth;
-          for (let el = pre.parentElement; el; el = el.parentElement) {
-            if (getComputedStyle(el).overflowX === "visible") continue;
-            const start = el.getBoundingClientRect().left + el.clientLeft;
-            left = Math.max(left, start);
-            right = Math.min(right, start + el.clientWidth);
-          }
-          return {
-            visible: pre.matches(":focus-visible") && width > 0,
-            outset,
-            clearance: Math.min(rect.left - left, right - rect.right) - outset,
-          };
-        });
-        expect(ring.visible).toBe(true);
-        expect(ring.outset).toBe(0);
-        expect(ring.clearance).toBeGreaterThanOrEqual(0);
+        await expectCodeFocus(code);
         await page.keyboard.press("ArrowRight");
         expect(await code.evaluate((pre) => pre.scrollLeft)).toBeGreaterThan(0);
+        await expectCodeFocus(code);
         await page.keyboard.press("ArrowLeft");
         expect(await code.evaluate((pre) => pre.scrollLeft)).toBe(0);
         await page.keyboard.press("Shift+Tab");
