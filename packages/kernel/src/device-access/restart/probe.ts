@@ -28,7 +28,7 @@ type Snapshot = NonNullable<Awaited<ReturnType<typeof readRestartSnapshot>>>;
 type Probe = Extract<LocalRestartChallenge, { phase: "prepare" | "observe" }>;
 type Row = Selectable<RestartChallenge>;
 
-async function clock(db: KernelSchemaDb) {
+export async function restartClock(db: KernelSchemaDb) {
   const { at } = await db
     .selectNoFrom(sql<Date>`date_trunc('milliseconds',clock_timestamp())`.as("at"))
     .executeTakeFirstOrThrow();
@@ -55,7 +55,7 @@ async function locked(host: RestartProjectionHost, link: RestartLink, snapshotId
     .forUpdate()
     .executeTakeFirst();
   if (!(await link.current())) return;
-  return { snapshot, prior, db, now: await clock(db) };
+  return { snapshot, prior, db, now: await restartClock(db) };
 }
 
 function material(
@@ -150,7 +150,7 @@ export async function issueRestartProbe(
       .returning("snapshot_id")
       .executeTakeFirstOrThrow();
   await db.insertInto("device_restart_challenges").values(row).execute();
-  if (!(await link.current()) || !isLocalRestartChallengeCurrent(probe, await clock(db)))
+  if (!(await link.current()) || !isLocalRestartChallengeCurrent(probe, await restartClock(db)))
     throw Error("Restart probe lost before issue");
   return probe;
 }

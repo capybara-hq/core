@@ -23,11 +23,14 @@ function plan(version: string, content: string) {
   );
 }
 
-export async function seedRestartEnrollment(db: KernelSchemaDb, sameDigest = false) {
+export async function seedRestartEnrollment(
+  db: KernelSchemaDb,
+  sameDigest = false,
+  pin = "a".repeat(64),
+) {
   const machineId = randomUUID(),
     placementId = randomUUID(),
-    bootId = randomUUID(),
-    pin = "a".repeat(64);
+    bootId = randomUUID();
   const epoch = "epoch-1",
     ceilingRevision = 1;
   const original = plan("b", "before");
