@@ -22,6 +22,19 @@ const entry = `
 const fs = require("node:fs");
 fs.writeFileSync("entered", "");
 const descriptor = Object.getOwnPropertyDescriptor(globalThis, Symbol.for("capybara.localObservationV1"));
+const read = Object.getOwnPropertyDescriptor(globalThis, Symbol.for("capybara.localSessionReadV1"));
+if (read) {
+  const reg = JSON.parse(fs.readFileSync("run/local-agents.agents.json"));
+  if (reg.pid !== process.pid || reg.observation !== "pending") throw Error("Missing registration");
+  console.log("read", read.value, read.enumerable, read.writable, read.configurable);
+  if (process.send) console.log("unexpected IPC");
+  if (process.argv[2] !== "legacy") {
+    const peer = new (require("node:net").Socket)({ fd:read.value, readable:true, writable:true });
+    peer.on("error", () => peer.destroy());
+    peer.on("data", data => peer.write("read:" + data));
+    peer.once("close", () => console.log("read closed"));
+  }
+}
 if (descriptor) {
   const reg = JSON.parse(fs.readFileSync("run/local-agents.agents.json"));
   if (reg.pid !== process.pid || reg.observation !== "pending") throw Error("Missing registration");
@@ -61,7 +74,7 @@ async function fixture(overrides: Partial<ServiceLaunch> = {}, legacy = false) {
     containment: new HostContainment("darwin"),
     loginEnv: async () => ({
       NODE_OPTIONS: "--require=missing-preload",
-      ...(legacy && { NODE_CHANNEL_FD: "4" }),
+      ...(legacy && { NODE_CHANNEL_FD: overrides.localReadPlacementId ? "5" : "4" }),
       [DEVICE_SERVICE_PLACEMENT_ENV]: placement,
       CAPYBARA_LOCAL_OBSERVATION: "4",
     }),
@@ -178,4 +191,48 @@ it("still stops the group on lifeline loss and keeps an unverified exit pending"
   expect(proc.localObservation?.destroyed).toBe(true);
   expect(f.lifecycle.confirmExit).not.toHaveBeenCalled();
   expect(existsSync(join(f.recordDir, `${name}.json`))).toBe(true);
+});
+
+it.each([true, false])(
+  "keeps the read pipe independent of passive observation (%s)",
+  async (observe) => {
+    const f = await fixture({
+      localReadPlacementId: placement,
+      ...(observe && { localObservationPlacementId: placement }),
+    });
+    const { proc, child } = await f.launch();
+    expect(proc.output()).toContain("read 5 false false false");
+    const read = proc.localSessionRead;
+    if (!read) throw Error("Missing read socket");
+    expect(!!proc.localObservation).toBe(observe);
+    const pending = once(read, "data", { signal: AbortSignal.timeout(2000) });
+    read.write("probe");
+    expect((await pending)[0].toString()).toBe("read:probe");
+    read.destroy();
+    await vi.waitFor(() => expect(proc.output()).toContain("read closed"));
+    expect(child?.stdio[3]?.destroyed).toBe(false);
+    if (observe) expect(proc.localObservation?.destroyed).toBe(false);
+    expect(f.lifecycle.confirmExit).not.toHaveBeenCalled();
+  },
+);
+
+it("disables inherited IPC and stops even if the daemon ignores reads", async () => {
+  const { proc } = await (await fixture({ localReadPlacementId: placement }, true)).launch();
+  expect(proc.output()).not.toContain("unexpected IPC");
+  expect(proc.localSessionRead?.write(Buffer.alloc(4 * 1024 * 1024))).toBe(false);
+  await proc.stop(2000);
+  expect(proc.localSessionRead?.destroyed).toBe(true);
+});
+
+it.each([
+  { name: "other.agents" },
+  { env: {} },
+  { verifyBeforeSpawn: undefined },
+  { hostLifecycle: undefined },
+])("rejects an unqualified read opt-in %j", async (overrides) => {
+  const { proc } = await (
+    await fixture({ localReadPlacementId: placement, ...overrides })
+  ).launch();
+  expect(proc.output()).toBe("ready\n");
+  expect(proc.localSessionRead).toBeUndefined();
 });

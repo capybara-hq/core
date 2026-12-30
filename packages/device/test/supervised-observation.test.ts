@@ -21,7 +21,10 @@ afterEach(async () => {
 });
 
 type Sample = { socket: Socket; placementId: string; digest: string; isCurrent(): boolean };
-async function fixture(mode: "on" | "off" | "no-token" | "no-socket" | "bad-start" = "on") {
+async function fixture(
+  mode: "on" | "off" | "no-token" | "no-socket" | "bad-start" = "on",
+  readDigest?: string,
+) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cap-obs-")));
   cleanups.push(() => rm(root, { recursive: true, force: true }));
   const deviceDir = join(root, "d");
@@ -38,6 +41,8 @@ async function fixture(mode: "on" | "off" | "no-token" | "no-socket" | "bad-star
   const sockets: Socket[] = [];
   const retire = vi.fn();
   const attachService = vi.fn((input: Sample) => () => retire(input));
+  const readDetach = vi.fn();
+  const readAttach = vi.fn((_input: Sample & { launchId: string }) => readDetach);
   const beforeStop = vi.fn();
   const launcher: ServiceLauncher = {
     async launch(req, abort) {
@@ -55,6 +60,7 @@ async function fixture(mode: "on" | "off" | "no-token" | "no-socket" | "bad-star
       if (mode === "bad-start") consent.set("hostServices", false);
       return {
         ...proc,
+        ...(req.localReadPlacementId && mode !== "no-socket" && { localSessionRead: new Socket() }),
         exited,
         ...(mode !== "no-socket" && { localObservation: socket }),
         stop(graceMs) {
@@ -72,6 +78,9 @@ async function fixture(mode: "on" | "off" | "no-token" | "no-socket" | "bad-star
     hostLauncher: () => launcher,
     hostConsent: new HostConsent(consent),
     hostConsentWatch: false,
+    ...(readDigest && {
+      localSessionRead: { daemonDigest: readDigest, attachService: readAttach },
+    }),
     socketAliasRoot: join(root, "a"),
     ...(mode !== "off" && { localObservation: { attachService } }),
   });
@@ -94,6 +103,8 @@ async function fixture(mode: "on" | "off" | "no-token" | "no-socket" | "bad-star
   }
   return {
     attached,
+    readAttach,
+    readDetach,
     machine,
     markExited: () => placements.confirmExit(name, launchToken),
     consent,
@@ -258,4 +269,51 @@ it("keeps a stopped service stopped when a stale observer is queried", async () 
   expect(f.supervisor.status(name).state).toBe("stopped");
   expect(f.attachService).toHaveBeenCalledTimes(1);
   expect(f.echo.calls).toHaveLength(1);
+});
+
+it("keeps a separate read launch identity and detaches it before replacement", async () => {
+  const f = await fixture("on", digest);
+  await f.ensure();
+  expect(f.echo.calls[0]?.localReadPlacementId).toBe(f.placementId);
+  const first = f.readAttach.mock.calls[0]?.[0];
+  if (!first) throw Error("Missing read attachment");
+  expect(first.isCurrent()).toBe(true);
+  expect(first.placementId).toBe(f.placementId);
+  expect(first.digest).toBe(digest);
+  f.attached().socket.destroy();
+  await vi.waitFor(() => expect(f.retire).toHaveBeenCalledOnce());
+  expect(first.isCurrent()).toBe(true);
+  await f.ensure(2, randomUUID());
+  expect(f.readDetach).toHaveBeenCalledBefore(f.beforeStop);
+  expect(first.isCurrent()).toBe(false);
+  expect(first.socket.destroyed).toBe(true);
+  expect(f.readAttach.mock.calls[1]?.[0].launchId).not.toBe(first.launchId);
+});
+
+it.each(["exit", "enrollment", "consent"] as const)(
+  "rechecks the host read binding on %s",
+  async (change) => {
+    const f = await fixture("off", digest);
+    await f.ensure();
+    const input = f.readAttach.mock.calls[0]?.[0];
+    if (!input) throw Error("Missing independent read attachment");
+    expect(input.isCurrent()).toBe(true);
+    if (change === "exit") f.markExited();
+    if (change === "enrollment") f.machine.id = randomUUID();
+    if (change === "consent") {
+      f.consent.set("hostServices", false);
+      f.consent.set("hostServices", true);
+    }
+    expect(input.isCurrent()).toBe(false);
+    expect(input.socket.destroyed).toBe(true);
+    expect(f.readDetach).toHaveBeenCalledOnce();
+  },
+);
+
+it("requires a pinned read digest independently of the passive channel", async () => {
+  const f = await fixture("on", `sha256:${"0".repeat(64)}`);
+  await f.ensure();
+  expect(f.echo.calls[0]?.localReadPlacementId).toBeUndefined();
+  expect(f.readAttach).not.toHaveBeenCalled();
+  expect(f.attached().isCurrent()).toBe(true);
 });
