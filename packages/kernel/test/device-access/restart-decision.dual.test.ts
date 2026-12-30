@@ -189,23 +189,30 @@ it("commits one audited owner decision and one durable delivery across replicas 
     live = true;
     expect(await state()).toEqual(before);
     const realClock = clock.restartClock;
-    add.mockImplementationOnce(async (job) => {
-      const inserted = await insert(job);
-      vi.spyOn(clock, "restartClock").mockImplementationOnce(async (db) => {
-        const value = await realClock(db);
-        live = false;
-        return value;
+    for (const condition of ["expired", "regressed", "disconnected"]) {
+      const sample = vi.spyOn(clock, "restartClock");
+      add.mockImplementationOnce(async (job) => {
+        const inserted = await insert(job);
+        sample.mockImplementationOnce(async (db) => {
+          const value = await realClock(db);
+          if (condition === "expired") return c.deadline;
+          if (condition === "regressed") return c.issuedAt - 1;
+          live = false;
+          return value;
+        });
+        return inserted;
       });
-      return inserted;
-    });
-    try {
-      await expect(channel.receive(one, wire)).rejects.toThrow();
-      expect(live).toBe(false);
-    } finally {
-      vi.mocked(clock.restartClock).mockRestore();
-      live = true;
+      try {
+        await expect(channel.receive(one, wire)).rejects.toThrow(
+          "Restart confirmation expired before commit",
+        );
+        expect(live).toBe(condition !== "disconnected");
+      } finally {
+        sample.mockRestore();
+        live = true;
+      }
+      expect(await state()).toEqual(before);
     }
-    expect(await state()).toEqual(before);
     // Start the competing replica and owner cancellation while the first
     // decision is still uncommitted and owns the parent row.
     let entered = () => {};
