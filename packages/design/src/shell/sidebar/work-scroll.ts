@@ -1,10 +1,32 @@
+// A recheck can restore focus offscreen after a manual scroll, even while focus was
+// on the body. Only that synchronous focusin should preserve the viewer's position.
+const restoring = new WeakMap<Element, HTMLElement>();
+
+export function restoreWorkspaceFocus(el: HTMLElement, preservedScroller: HTMLElement | null) {
+  if (preservedScroller) restoring.set(el, preservedScroller);
+  try {
+    el.focus({ preventScroll: !!preservedScroller });
+  } finally {
+    restoring.delete(el);
+  }
+}
+
+function outside(scroller: HTMLElement, active: Element) {
+  const box = scroller.getBoundingClientRect();
+  const item = active.getBoundingClientRect();
+  return item.bottom <= box.top || item.top >= box.bottom;
+}
+
 /** The middle has no box at regular heights. Changing scroll containers does not
  * refocus the active control, so browsers can leave it outside the new viewport. */
 export function followWorkspaceFocus(middle: HTMLElement) {
   let height = middle.clientHeight;
   let scrolledAway = false;
   const onFocus = () => {
-    scrolledAway = false;
+    const active = document.activeElement;
+    if (!active) return;
+    const scroller = restoring.get(active);
+    scrolledAway = !!scroller && outside(scroller, active);
   };
   const onScroll = (event: Event) => {
     const target = event.target;
@@ -17,9 +39,7 @@ export function followWorkspaceFocus(middle: HTMLElement) {
       middle.clientHeight !== height
     )
       return;
-    const box = target.getBoundingClientRect();
-    const item = active.getBoundingClientRect();
-    scrolledAway = item.bottom <= box.top || item.top >= box.bottom;
+    scrolledAway = outside(target, active);
   };
   const observer = new ResizeObserver(() => {
     const previous = height;

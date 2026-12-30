@@ -1,4 +1,5 @@
 import { Component, createRef, type ReactNode, type RefObject } from "react";
+import { restoreWorkspaceFocus } from "./sidebar/work-scroll";
 
 type Props = {
   scope: string | undefined;
@@ -54,7 +55,8 @@ function restoreFocus(list: HTMLElement, saved: Focus, position: Position) {
   const { scroller, top } = position;
   const followShrink =
     scroller.scrollTop === top && scroller.getBoundingClientRect().height < saved.visibleAtHeight;
-  el?.focus({ preventScroll: scrollOwner(list) === scroller && !followShrink });
+  if (el)
+    restoreWorkspaceFocus(el, scrollOwner(list) === scroller && !followShrink ? scroller : null);
   if (el instanceof HTMLInputElement && saved.selection) el.setSelectionRange(...saved.selection);
 }
 

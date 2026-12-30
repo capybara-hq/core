@@ -28,6 +28,7 @@ beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const at = (d: number, h: number, m: number) => new Date(2026, 9, d, h, m);
@@ -983,6 +984,18 @@ describe("Sidebar conversations", () => {
   ])(
     "restores a menu after its scroll region shrinks during a recheck (menu $menuTop, scroll $scrollTop)",
     ({ menuTop, scrollTop, preventScroll }) => {
+      let resize: (() => void) | undefined;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class extends ResizeObserver {
+          constructor(private callback: ResizeObserverCallback) {
+            super(callback);
+          }
+          override observe(target: Element) {
+            if (target.matches(".cb-sidebar-work-scroll")) resize = () => this.callback([], this);
+          }
+        },
+      );
       const p = props();
       const { rerender } = zh(<Sidebar {...p} mode="full" />);
       const middle = convSection().closest<HTMLElement>(".cb-sidebar-work-scroll");
@@ -990,6 +1003,7 @@ describe("Sidebar conversations", () => {
       middle.style.overflowY = "auto";
       middle.scrollTop = 236;
       let height = 440;
+      Object.defineProperty(middle, "clientHeight", { get: () => height });
       vi.spyOn(middle, "getBoundingClientRect").mockImplementation(
         () => new DOMRect(0, 0, 240, height),
       );
@@ -997,7 +1011,13 @@ describe("Sidebar conversations", () => {
         const menus = middle.querySelectorAll<HTMLElement>('[data-part="row-menu"]');
         return menus.item(menus.length - 1);
       };
-      vi.spyOn(menu(), "getBoundingClientRect").mockReturnValue(new DOMRect(0, menuTop, 28, 28));
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        return this.matches('[data-part="row-menu"]')
+          ? new DOMRect(0, menuTop, 28, 28)
+          : new DOMRect();
+      });
       menu().focus();
       const loading = {
         ...p.conversations,
@@ -1021,6 +1041,18 @@ describe("Sidebar conversations", () => {
       );
       expect(document.activeElement).toBe(menu());
       expect(focus).toHaveBeenCalledWith({ preventScroll });
+      if (!resize) throw new Error("Missing workspace observer");
+      const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+      resize();
+      height += 20;
+      resize();
+      expect(reveal).toHaveBeenCalledTimes(preventScroll ? 0 : 2);
+      reveal.mockClear();
+      menu().blur();
+      menu().focus();
+      height += 20;
+      resize();
+      expect(reveal).toHaveBeenCalledOnce();
     },
   );
 
