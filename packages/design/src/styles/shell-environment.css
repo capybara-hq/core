@@ -147,7 +147,7 @@
   .cb-shell:has(> .cb-sidebar[data-mode="rail"]:not([data-responsive="true"])) {
   --cb-shell-lead: var(--cb-layout-sidebar-rail);
 }
-@media (max-width: 840px) {
+@media not all and (min-width: 841px) {
   :root[data-shell="desktop"] .cb-shell:has(> .cb-sidebar[data-responsive="true"]) {
     --cb-shell-lead: var(--cb-layout-sidebar-rail);
   }
@@ -303,7 +303,7 @@
     --cb-shell-paper-drop: max(var(--cb-shell-rail-drop), var(--cb-shell-row-end));
   }
 }
-@media (min-width: 600px) and (max-width: 840px) {
+@media (min-width: 600px) and (not (min-width: 841px)) {
   :root[data-shell="desktop"]
     .cb-shell:not([data-banner="true"]):has(> .cb-sidebar[data-responsive="true"]) {
     --cb-shell-paper-drop: max(var(--cb-shell-rail-drop), var(--cb-shell-row-end));

@@ -27,6 +27,7 @@ import {
 } from "../src/index";
 import { ShellPageContext } from "../src/shell/shell-page";
 import { css, parseCss } from "./css-rules";
+import { matchMediaFor } from "./width";
 
 afterEach(() => {
   cleanup();
@@ -844,25 +845,12 @@ describe("final review a11y (m11, m13, m14)", () => {
 });
 
 describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => {
-  function phone(compact: boolean) {
-    vi.stubGlobal(
-      "matchMedia",
-      (q: string) =>
-        ({
-          matches: compact
-            ? q === "not all and (min-width: 600px)" ||
-              q === "(max-width: 599px)" ||
-              q === "(max-width: 1279px)"
-            : false,
-          media: q,
-          addEventListener: () => {},
-          removeEventListener: () => {},
-        }) as unknown as MediaQueryList,
-    );
+  function phone() {
+    vi.stubGlobal("matchMedia", matchMediaFor(390).matchMedia);
   }
 
   it("the open right area is a pushed full-screen page with a back control, not a dialog", async () => {
-    phone(true);
+    phone();
     const onCloseRight = vi.fn();
     wrap(<ConversationPage {...page({ right: "properties", layout: "auto", onCloseRight })} />);
     const root = document.querySelector('[data-template="ConversationPage"]') as HTMLElement;
@@ -876,7 +864,7 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
   });
 
   it("a panel is pushed too, and Esc goes back", async () => {
-    phone(true);
+    phone();
     const onCloseRight = vi.fn();
     wrap(<ConversationPage {...page({ right: "panel", layout: "auto", onCloseRight })} />);
     const pushed = document.querySelector('[data-part="pushed"]') as HTMLElement;
@@ -886,37 +874,28 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
   });
 
   it("closed, nothing is pushed and data-right stays none", () => {
-    phone(true);
+    phone();
     wrap(<ConversationPage {...page({ right: "none", layout: "auto" })} />);
     const root = document.querySelector('[data-template="ConversationPage"]') as HTMLElement;
     expect(root.getAttribute("data-right")).toBe("none");
     expect(document.querySelector('[data-part="pushed"]')).toBeNull();
   });
 
-  it("a wider window keeps the sheet (medium) and is never pushed", () => {
-    vi.stubGlobal(
-      "matchMedia",
-      (q: string) =>
-        ({
-          matches: q === "(max-width: 1279px)",
-          media: q,
-          addEventListener: () => {},
-          removeEventListener: () => {},
-        }) as unknown as MediaQueryList,
-    );
+  it.each([840.8, 1279.5])("uses a sheet without pushing at %s px", (width) => {
+    vi.stubGlobal("matchMedia", matchMediaFor(width).matchMedia);
     wrap(<ConversationPage {...page({ right: "properties", layout: "auto" })} />);
     expect(document.querySelector('[data-part="pushed"]')).toBeNull();
     expect(screen.getByRole("dialog")).toBeTruthy();
   });
 
   it("an explicit layout never pushes", () => {
-    phone(true);
+    phone();
     wrap(<ConversationPage {...page({ right: "properties", layout: "sheet" })} />);
     expect(document.querySelector('[data-part="pushed"]')).toBeNull();
   });
 
   it("without a shell the page draws its own cover and back bar and the thread is inert", () => {
-    phone(true);
+    phone();
     wrap(<ConversationPage {...page({ right: "properties", layout: "auto" })} />);
     const pushed = document.querySelector('[data-part="pushed"]') as HTMLElement;
     expect(pushed.getAttribute("data-shell")).toBeNull();
@@ -925,7 +904,7 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
   });
 
   it("inside a shell there is one back: the shell's, registered with onBack and a title", () => {
-    phone(true);
+    phone();
     const register = vi.fn();
     const onCloseRight = vi.fn();
     wrap(
@@ -954,7 +933,7 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
   });
 
   it("closing a pushed area returns focus to the overflow and keeps the reading anchor", () => {
-    phone(true);
+    phone();
     const register = vi.fn();
     const at = (right: "none" | "properties") => (
       <DesignProvider locale="zh">
@@ -1022,7 +1001,7 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
       document.querySelector('[data-part="floating-bar"] button[aria-label="返回"]') as HTMLElement;
 
     it("the shell's back steps within the panel first (opened from the conversation)", async () => {
-      phone(true);
+      phone();
       const panelBack = vi.fn();
       const onCloseRight = vi.fn();
       const { rerender } = render(inShell(panelBack, onCloseRight, false));
@@ -1033,7 +1012,7 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
     });
 
     it("the same when the page loads with the panel open (a deep link)", async () => {
-      phone(true);
+      phone();
       const panelBack = vi.fn();
       const onCloseRight = vi.fn();
       render(inShell(panelBack, onCloseRight));
@@ -1043,7 +1022,7 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
     });
 
     it("at the panel's root (no onBack) the shell's back closes the right area", async () => {
-      phone(true);
+      phone();
       const onCloseRight = vi.fn();
       render(inShell(undefined, onCloseRight));
       await userEvent.click(shellBack());
@@ -1052,7 +1031,7 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
   });
 
   it("a pushed RightPanel draws no ×, full-screen button or back chevron of its own", () => {
-    phone(true);
+    phone();
     wrap(
       <ConversationPage
         {...page({

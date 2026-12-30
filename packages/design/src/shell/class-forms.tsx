@@ -5,7 +5,7 @@ export type ClassForm = "compact" | "wide";
 
 /**
  * The one query both forms derive from: wide when it matches, compact otherwise, so a fractional
- * width between 599 and 600 (browser zoom), which no size-class query matches, still picks one.
+ * width between 599 and 600 at browser zoom stays compact, matching SIZE_CLASS_QUERIES.
  * class-forms.css spells the same query and its complement.
  */
 const WIDE_QUERY = "(min-width: 600px)";

@@ -8,19 +8,18 @@ export type SizeClass = "compact" | "medium" | "expanded";
 
 /**
  * The class queries, the one place JS reads them from. The stylesheets spell the same widths
- * (`design-breakpoint` allows nothing else). Compact is the complement of `(min-width: 600px)`
- * (as `ClassForms` and class-forms.css), so a zoomed width between 599 and 600 is compact here too
- * rather than in no class.
+ * (`design-breakpoint` allows nothing else). Each upper bound negates the next minimum so even
+ * fractional widths at browser zoom belong to exactly one class.
  */
 export const SIZE_CLASS_QUERIES: Record<SizeClass, string> = {
   compact: "not all and (min-width: 600px)",
-  medium: "(min-width: 600px) and (max-width: 840px)",
+  medium: "(min-width: 600px) and (not (min-width: 841px))",
   expanded: "(min-width: 841px)",
 };
 
 /** The conversation's right area is inline from this width (spec §5.4), a side sheet below. */
 export const INLINE_RIGHT_AREA_QUERY = "(min-width: 1280px)";
-export const INLINE_RIGHT_AREA_BELOW = "(max-width: 1279px)";
+export const INLINE_RIGHT_AREA_BELOW = "not all and (min-width: 1280px)";
 
 /** A window shorter than 480 CSS px (a phone in landscape): the shell sets `data-short`. */
 export const SHORT_WINDOW_QUERY = "(max-height: 479px)";
@@ -28,7 +27,7 @@ export const SHORT_WINDOW_QUERY = "(max-height: 479px)";
 /** The class of a window `width` CSS px wide. */
 export function sizeClassOf(width: number): SizeClass {
   if (width < 600) return "compact";
-  if (width <= 840) return "medium";
+  if (width < 841) return "medium";
   return "expanded";
 }
 

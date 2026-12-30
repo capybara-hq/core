@@ -11,6 +11,7 @@ import { json, stubApi } from "./support/api";
 import { FakeEventSource } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 import { ME, renderPage, testQueryClient } from "./support/render";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -23,22 +24,6 @@ const item = (id: string, compact: UiCompactForm): UiContributionItem => ({
   icon: "puzzle",
   compact,
 });
-
-const real = window.matchMedia;
-const widthStub = (width: number) =>
-  ((q: string) => {
-    const features = [...q.matchAll(/\((min|max)-width:\s*(\d+)px\)/g)];
-    const hit =
-      features.length > 0 &&
-      features.every(([, k, n]) => (k === "min" ? width >= Number(n) : width <= Number(n)));
-    return {
-      // the compact query is the complement of (min-width: 600px)
-      matches: q.trim().startsWith("not all and ") ? !hit : hit,
-      media: q,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    };
-  }) as unknown as typeof window.matchMedia;
 
 function draw(items: UiContributionItem[]) {
   stubApi(
@@ -63,14 +48,13 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  window.matchMedia = real;
   vi.unstubAllGlobals();
   FakeEventSource.instances = [];
 });
 
 describe("slot compact forms", () => {
   it("compact: a hidden contribution renders nothing, kept and drawer ones render", async () => {
-    window.matchMedia = widthStub(390);
+    stubWindowWidth(390);
     draw([item("gone", "hidden"), item("stays", "kept"), item("moved", "drawer")]);
     expect(await screen.findByRole("heading", { name: "body stays" })).toBeTruthy();
     expect(await screen.findByRole("heading", { name: "body moved" })).toBeTruthy();
@@ -78,14 +62,14 @@ describe("slot compact forms", () => {
   });
 
   it("expanded: a hidden contribution renders, inside a region CSS hides on compact", async () => {
-    window.matchMedia = widthStub(1000);
+    stubWindowWidth(1000);
     draw([item("gone", "hidden")]);
     const heading = await screen.findByRole("heading", { name: "body gone" });
     expect(heading.closest('[data-part="class-swap-regular"]')).not.toBeNull();
   });
 
   it("before the width is known (server render): hidden is drawn in the CSS-hidden region", async () => {
-    window.matchMedia = undefined as unknown as typeof window.matchMedia;
+    vi.stubGlobal("matchMedia", undefined);
     draw([item("gone", "hidden")]);
     const heading = await screen.findByRole("heading", { name: "body gone" });
     expect(heading.closest('[data-part="class-swap-regular"]')).not.toBeNull();

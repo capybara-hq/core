@@ -446,7 +446,7 @@ describe("the rail's top row inside the desktop shell (desktop client spec §7.3
     );
     expect(drops.map((r) => r.at).sort()).toEqual([
       "(min-width: 600px)",
-      "(min-width: 600px) and (max-width: 840px)",
+      "(min-width: 600px) and (not (min-width: 841px))",
       "(min-width: 841px)",
     ]);
     for (const r of drops) {

@@ -169,8 +169,8 @@
   visibility: hidden;
 }
 
-/* Medium (600–840): tokens at most 12em. */
-@media (min-width: 600px) and (max-width: 840px) {
+/* Medium: tokens at most 12em. */
+@media (min-width: 600px) and (not (min-width: 841px)) {
   .cb-inline-token {
     max-width: 12em;
   }

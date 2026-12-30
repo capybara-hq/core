@@ -244,9 +244,9 @@ describe("the control row with the top strip", () => {
 });
 
 describe("the medium and compact forms", () => {
-  it("hides the mode's label from 600 to 840 and in the forced medium form", () => {
+  it("hides the mode's label on medium windows and in the forced medium form", () => {
     expect(css).toMatch(
-      /@media \(min-width: 600px\) and \(max-width: 840px\) \{\s*\.cb-composer-mode \.cb-picker-value \{\s*display: none;/,
+      /@media \(min-width: 600px\) and \(not \(min-width: 841px\)\) \{\s*\.cb-composer-mode \.cb-picker-value \{\s*display: none;/,
     );
     wrap(<ComposerBox {...props({ referenceForm: "medium" })} />);
     const frame = document.querySelector('[data-part="composer"]') as HTMLElement;
