@@ -290,7 +290,7 @@ export class ServiceSupervisor {
   private restartRead?: {
     ctl: AbortController;
     probe: RestartOperation;
-    cancel?: () => Promise<void>;
+    cancel?: () => Promise<boolean>;
   };
 
   async recordRestart(input: RestartInput, probe: RestartOperation): Promise<boolean> {
@@ -308,18 +308,29 @@ export class ServiceSupervisor {
         return false;
       return new Promise<boolean>((resolve) => {
         active.cancel = async () => {
-          const ok = await recordSupervisedRestart(this.ctx, input, probe, active.ctl.signal);
-          resolve(ok);
+          try {
+            if (input.signal.aborted || !input.current()) {
+              resolve(false);
+              return false;
+            }
+            resolve(await recordSupervisedRestart(this.ctx, input, probe, active.ctl.signal));
+          } catch {
+            resolve(false);
+          }
+          // Even a failed sync may have published the cancellation. Suppress
+          // an older proof unless we know the request was dropped before entry.
+          return true;
         };
       });
     }
     const ctl = new AbortController();
     this.restartRead = { ctl, probe };
     try {
-      return await recordSupervisedRestart(this.ctx, input, probe, ctl.signal);
-    } finally {
+      const recorded = await recordSupervisedRestart(this.ctx, input, probe, ctl.signal);
       const cancel = this.restartRead.cancel;
-      if (cancel) await cancel();
+      if (cancel && (await cancel())) return false;
+      return recorded;
+    } finally {
       delete this.restartRead;
     }
   }

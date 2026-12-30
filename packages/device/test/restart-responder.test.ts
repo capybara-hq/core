@@ -566,7 +566,8 @@ it.each([false, true])(
       connected = !lost;
       return [row];
     });
-    await f.respond(wire(f.request));
+    const proof = await f.respond(wire(f.request));
+    expect(proof !== undefined).toBe(lost);
     expect(pending).toBeDefined();
     expect(await pending).toBeUndefined();
     expect(f.read().row.phase).toBe(lost ? "prepared" : "cancelled");
