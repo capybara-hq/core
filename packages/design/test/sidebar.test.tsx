@@ -17,6 +17,7 @@ import {
   type SidebarProps,
   untitledLabel,
 } from "../src/index";
+import { Conversations } from "../src/shell/sidebar-conversations";
 import { css, parseCss } from "./css-rules";
 import { matchMediaFor } from "./width";
 
@@ -28,6 +29,7 @@ beforeEach(() => localStorage.clear());
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const at = (d: number, h: number, m: number) => new Date(2026, 9, d, h, m);
@@ -975,6 +977,180 @@ describe("Sidebar conversations", () => {
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
+
+  it.each([
+    { menuTop: 395, scrollTop: 236, preventScroll: false },
+    { menuTop: -40, scrollTop: 236, preventScroll: true },
+    { menuTop: 395, scrollTop: 100, preventScroll: true },
+  ])(
+    "restores a menu after its scroll region shrinks during a recheck (menu $menuTop, scroll $scrollTop)",
+    ({ menuTop, scrollTop, preventScroll }) => {
+      let resize: (() => void) | undefined;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class extends ResizeObserver {
+          constructor(private callback: ResizeObserverCallback) {
+            super(callback);
+          }
+          override observe(target: Element) {
+            if (target.matches(".cb-sidebar-work-scroll")) resize = () => this.callback([], this);
+          }
+        },
+      );
+      const p = props();
+      const { rerender } = zh(<Sidebar {...p} mode="full" />);
+      const middle = convSection().closest<HTMLElement>(".cb-sidebar-work-scroll");
+      if (!middle) throw new Error("Missing workspace scroll region");
+      middle.style.overflowY = "auto";
+      middle.scrollTop = 236;
+      let height = 440;
+      Object.defineProperty(middle, "clientHeight", { get: () => height });
+      vi.spyOn(middle, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 0, 240, height),
+      );
+      const menu = () => {
+        const menus = middle.querySelectorAll<HTMLElement>('[data-part="row-menu"]');
+        return menus.item(menus.length - 1);
+      };
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        return this.matches('[data-part="row-menu"]')
+          ? new DOMRect(0, menuTop, 28, 28)
+          : new DOMRect();
+      });
+      menu().focus();
+      const loading = {
+        ...p.conversations,
+        state: "loading" as const,
+        groups: [],
+        rechecking: true,
+      };
+      rerender(
+        <DesignProvider locale="zh">
+          <Sidebar {...p} mode="full" conversations={loading} />
+        </DesignProvider>,
+      );
+      expect(document.activeElement).toBe(document.body);
+      height = 281;
+      middle.scrollTop = scrollTop;
+      const focus = vi.spyOn(HTMLElement.prototype, "focus");
+      rerender(
+        <DesignProvider locale="zh">
+          <Sidebar {...p} mode="full" />
+        </DesignProvider>,
+      );
+      expect(document.activeElement).toBe(menu());
+      expect(focus).toHaveBeenCalledWith({ preventScroll });
+      if (!resize) throw new Error("Missing workspace observer");
+      const reveal = vi.spyOn(HTMLElement.prototype, "scrollIntoView");
+      resize();
+      height += 20;
+      resize();
+      expect(reveal).toHaveBeenCalledTimes(preventScroll ? 0 : 2);
+      reveal.mockClear();
+      menu().blur();
+      menu().focus();
+      height += 20;
+      resize();
+      expect(reveal).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["drawer or rail", "regular web", "desktop shell"])(
+    "preserves the offset when the conversation list shrinks during a recheck in %s",
+    (layout) => {
+      const p = props();
+      const { conversations } = p;
+      const panel = (c: SidebarConversations) => (
+        <DesignProvider locale="zh">
+          {layout === "drawer or rail" ? (
+            <Conversations c={c} newHref="/" />
+          ) : (
+            <div data-shell={layout === "desktop shell" ? "desktop" : undefined}>
+              <Sidebar {...p} mode="full" conversations={c} />
+            </div>
+          )}
+        </DesignProvider>
+      );
+      const { rerender } = render(panel(conversations));
+      const region = convSection();
+      const middle = region.closest<HTMLElement>(".cb-sidebar-work-scroll");
+      expect(!!middle).toBe(layout !== "drawer or rail");
+      if (middle) middle.style.overflowY = "visible";
+      let height = 440;
+      vi.spyOn(region, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 0, 240, height),
+      );
+      const menu = region.querySelector<HTMLElement>('[data-part="row-menu"]');
+      if (!menu) throw new Error("Missing row menu");
+      vi.spyOn(menu, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 395, 28, 28));
+      menu.focus();
+      rerender(panel({ ...conversations, state: "loading", groups: [], rechecking: true }));
+      height = 281;
+      const focus = vi.spyOn(HTMLElement.prototype, "focus");
+      rerender(panel(conversations));
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    },
+  );
+
+  it.each([
+    [true, true, false],
+    [false, false, false],
+    [true, false, false],
+    [false, true, false],
+    [true, false, true],
+    [false, true, true],
+  ])(
+    "keeps the scrolling region and row menu through a recheck (shared=%s to %s, scrolled=%s)",
+    async (shared, after, scrolled) => {
+      const p = props();
+      const sidebar = (rechecking: boolean) => (
+        <DesignProvider locale="zh">
+          <Sidebar
+            {...p}
+            mode="full"
+            conversations={
+              rechecking
+                ? { ...p.conversations, state: "loading", groups: [], rechecking }
+                : p.conversations
+            }
+          />
+        </DesignProvider>
+      );
+      const { rerender } = render(sidebar(false));
+      const region = convSection();
+      const middle = region.closest<HTMLElement>(".cb-sidebar-work-scroll");
+      if (!middle) throw new Error("Missing workspace scroll region");
+      expect(middle.contains(mainNav())).toBe(true);
+      expect(middle.querySelector('[data-part="org-switcher"]')).toBeTruthy();
+      expect(middle.querySelector('[data-part="brand-row"], [data-part="account"]')).toBeNull();
+      middle.style.overflowY = shared ? "auto" : "visible";
+      // jsdom has no layout. Observe the write that restores the offset after removing rows.
+      const original = shared ? middle : region;
+      original.scrollTop = 236;
+      const restoreOffset = vi.spyOn(original, "scrollTop", "set");
+      const trigger = () => region.querySelector<HTMLElement>('[data-part="row-menu"]');
+      trigger()?.focus();
+      rerender(sidebar(true));
+      expect(restoreOffset).toHaveBeenCalledWith(236);
+      expect(document.activeElement).toBe(document.body);
+      middle.style.overflowY = after ? "auto" : "visible";
+      if (shared !== after) original.scrollTop = 0;
+      if (scrolled) (after ? middle : region).scrollTop = 80;
+      const focus = vi.spyOn(HTMLElement.prototype, "focus");
+      rerender(sidebar(false));
+      expect(document.activeElement).toBe(trigger());
+      expect(focus).toHaveBeenCalledWith({ preventScroll: shared === after || scrolled });
+      focus.mockRestore();
+      await userEvent.keyboard("{Enter}");
+      expect(await screen.findByRole("menu")).toBeTruthy();
+      await userEvent.keyboard("{Escape}");
+      await vi.waitFor(() => expect(document.activeElement).toBe(trigger()));
+      await userEvent.click(within(region).getByRole("button", { name: "显示更多" }));
+      expect(p.conversations.groups[0]?.onMore).toHaveBeenCalledOnce();
+    },
+  );
 
   it("group ＋ starts at that location; More loads the group; More groups pages groups", async () => {
     const p = props({});

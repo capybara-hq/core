@@ -1,4 +1,5 @@
 import { Component, createRef, type ReactNode, type RefObject } from "react";
+import { restoreWorkspaceFocus } from "./sidebar/work-scroll";
 
 type Props = {
   scope: string | undefined;
@@ -8,21 +9,47 @@ type Props = {
 
 type Focus = {
   row: string;
+  visibleAtHeight: number;
   part: "editor" | "link" | "menu";
   selection?: [number, number];
 };
 
-function focusIn(list: HTMLElement): Focus | undefined {
+function focusIn(list: HTMLElement, scroller: HTMLElement): Focus | undefined {
   const el = document.activeElement;
   if (!el || !list.contains(el)) return;
   const row = el.closest<HTMLElement>("[data-conversation-id]")?.dataset.conversationId;
   if (!row) return;
+  const box = scroller.getBoundingClientRect();
+  const item = el.getBoundingClientRect();
+  const visibleAtHeight = item.bottom > box.top && item.top < box.bottom ? box.height : 0;
   if (el instanceof HTMLInputElement)
-    return { row, part: "editor", selection: [el.selectionStart ?? 0, el.selectionEnd ?? 0] };
-  return { row, part: el.matches('[data-part="row-menu"]') ? "menu" : "link" };
+    return {
+      row,
+      visibleAtHeight,
+      part: "editor",
+      selection: [el.selectionStart ?? 0, el.selectionEnd ?? 0],
+    };
+  return { row, visibleAtHeight, part: el.matches('[data-part="row-menu"]') ? "menu" : "link" };
 }
 
-function restoreFocus(list: HTMLElement, saved: Focus) {
+// CSS moves scrolling to the workspace middle on short windows. The owner can change
+// while the focused row is absent and the resize observer cannot follow it.
+function scrollOwner(list: HTMLElement, middle: HTMLElement | null) {
+  return middle && getComputedStyle(middle).overflowY === "auto" ? middle : list.parentElement;
+}
+
+function preservedScroller(list: HTMLElement, saved: Focus, position: Position) {
+  const middle = list.closest<HTMLElement>(".cb-sidebar-work-scroll");
+  const current = scrollOwner(list, middle);
+  if (!middle || !current) return current;
+  // The inactive container has display: contents or overflow: visible. A nonzero
+  // offset on the new owner means the viewer scrolled after the CSS switch.
+  if (current !== position.scroller) return current.scrollTop === 0 ? null : current;
+  if (current !== middle || current.scrollTop !== position.top) return current;
+  return current.getBoundingClientRect().height < saved.visibleAtHeight ? null : current;
+}
+
+function restoreFocus(list: HTMLElement, saved: Focus, position: Position) {
   if (document.activeElement !== document.body) return;
   const row = Array.from(list.querySelectorAll<HTMLElement>("[data-conversation-id]")).find(
     (el) => el.dataset.conversationId === saved.row,
@@ -34,11 +61,11 @@ function restoreFocus(list: HTMLElement, saved: Focus) {
     menu: '[data-part="row-menu"]',
   };
   const el = row.querySelector<HTMLElement>(selector[saved.part]);
-  el?.focus({ preventScroll: true });
+  if (el) restoreWorkspaceFocus(el, preservedScroller(list, saved, position));
   if (el instanceof HTMLInputElement && saved.selection) el.setSelectionRange(...saved.selection);
 }
 
-type Position = { height: number; top: number; focus: Focus | undefined };
+type Position = { scroller: HTMLElement; height: number; top: number; focus: Focus | undefined };
 
 /** Snapshot geometry before React removes unverified rows. Keep their space, never their
  * DOM or labels. Restore focus only if the viewer stayed here and the row came back. */
@@ -55,10 +82,13 @@ export class SidebarList extends Component<Props, object, Position | null> {
       this.props.scope !== previous.scope
     )
       return null;
+    const scroller = scrollOwner(list, list.closest<HTMLElement>(".cb-sidebar-work-scroll"));
+    if (!scroller) return null;
     return {
+      scroller,
       height: list.getBoundingClientRect().height,
-      top: list.parentElement?.scrollTop ?? 0,
-      focus: focusIn(list),
+      top: scroller.scrollTop,
+      focus: focusIn(list, scroller),
     };
   }
 
@@ -68,13 +98,14 @@ export class SidebarList extends Component<Props, object, Position | null> {
     if (position) {
       this.position = position;
       list.style.minHeight = `${position.height}px`;
-      if (list.parentElement) list.parentElement.scrollTop = position.top;
+      position.scroller.scrollTop = position.top;
     }
     if (previous.scope !== this.props.scope || !this.props.rechecking) {
       const saved = this.position;
       this.position = null;
       list.style.removeProperty("min-height");
-      if (saved?.focus && previous.scope === this.props.scope) restoreFocus(list, saved.focus);
+      if (saved?.focus && previous.scope === this.props.scope)
+        restoreFocus(list, saved.focus, saved);
     }
   }
 

@@ -39,6 +39,7 @@ import {
   sidebarModeOf,
   useSidebarWidthMode,
 } from "./sidebar/types";
+import { followWorkspaceFocus } from "./sidebar/work-scroll";
 import { Conversations, useRoving } from "./sidebar-conversations";
 import { useSizeClass } from "./size-class";
 import { useHydrated } from "./use-media-query";
@@ -228,6 +229,19 @@ function SidebarBody({
   );
 }
 
+function WorkspaceMiddle({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (ref.current && typeof ResizeObserver !== "undefined")
+      return followWorkspaceFocus(ref.current);
+  }, []);
+  return (
+    <div className="cb-sidebar-work-scroll" ref={ref}>
+      {children}
+    </div>
+  );
+}
+
 export function SidebarPanel({
   p,
   variant,
@@ -262,7 +276,11 @@ export function SidebarPanel({
       compactDrawer={compactDrawer}
     />
   );
-  const fullBody = compactDrawer ? <div className="cb-sidebar-scroll">{body}</div> : body;
+  let fullBody = body;
+  if (compactDrawer) fullBody = <div className="cb-sidebar-scroll">{body}</div>;
+  else if (!rail && !inDrawer && ctx.kind === "work") {
+    fullBody = <WorkspaceMiddle>{body}</WorkspaceMiddle>;
+  }
   const adminEntry =
     ctx.kind !== "admin" && ctx.adminHref !== undefined ? (
       <AdminEntry href={ctx.adminHref} rail={rail} />
