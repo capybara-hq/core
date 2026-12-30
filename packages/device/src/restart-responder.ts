@@ -43,6 +43,8 @@ function evidence(c: RestartProbe): LocalRestartEvidence {
     nonce,
     attempt,
   } as const;
+  if (c.phase === "confirm")
+    return { ...base, phase: c.phase, observedBootId: c.observedBootId, reviewId: c.reviewId };
   return c.phase === "prepare"
     ? { ...base, phase: c.phase }
     : { ...base, phase: c.phase, observedBootId: c.observedBootId };
@@ -99,7 +101,7 @@ export function createRestartResponder(
       const c = decodeLocalRestartKernelFrame(wire, maxBytes);
       if (
         c.type !== "restart.challenge" ||
-        (c.phase !== "prepare" && c.phase !== "observe") ||
+        (c.phase !== "prepare" && c.phase !== "observe" && c.phase !== "confirm") ||
         !bound(c, enrollment, link)
       )
         return;
