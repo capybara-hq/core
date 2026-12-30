@@ -95,8 +95,8 @@ it("abandons the exact uncommitted preparation once and retains every stop oblig
             .executeTakeFirstOrThrow()
         ).observed_boot_id,
     );
-    if (!boot) throw Error("Missing reboot");
     function bind(pin = "a".repeat(64), lease = true) {
+      if (!boot) throw Error("Missing reboot");
       const { conn, hello, start } = restartSocket();
       conn.identity.machineId = first.machineId;
       conn.programRunId = hello.programRunId = link.programRunId;
