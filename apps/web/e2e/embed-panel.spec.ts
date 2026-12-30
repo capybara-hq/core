@@ -12,7 +12,7 @@ const CSRF = { "X-Capybara-Csrf": "1" };
  * reads its claims with it through the proxy and its `toast` reaches the host; the token works only
  * on the extension's routes, never on `/api`.
  */
-test("嵌入应用（假扩展 fake-embed）：「扩展」打开组织页面（沙箱 iframe、经消息桥拿令牌、经代理校验）；令牌不能调 /api；对话里有面板标签", async ({
+test("the sandboxed org embed resizes inside its page, uses scoped tokens and has a conversation panel", async ({
   page,
 }) => {
   await signIn(page);
@@ -78,7 +78,26 @@ test("嵌入应用（假扩展 fake-embed）：「扩展」打开组织页面（
   expect(sent.status(), await sent.text()).toBe(202);
   await expect(panel.locator("#event")).toHaveText("hello over sse");
 
-  // ---- 对话右侧的面板标签（panel-conv） ----
+  // Exercise the same resize bridge an embed uses, with actual scrollable content.
+  const resize = async (height: number) => {
+    await panel.locator("body").evaluate((body, pixels) => {
+      body.style.margin = "0";
+      body.style.height = `${pixels}px`;
+      window.parent.postMessage(
+        { protocol: "capybara-embed/1", type: "resize", height: pixels },
+        "*",
+      );
+    }, height);
+    await expect(iframe).toHaveAttribute("height", String(height));
+  };
+  await resize(2400);
+  await expect(iframe).toBeInViewport({ ratio: 1 });
+  await panel.locator("body").evaluate(() => window.scrollTo(0, 2400));
+  expect(await panel.locator("body").evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await resize(180);
+  expect(await iframe.evaluate((el) => el.clientHeight)).toBe(180);
+
+  // ---- Conversation panel (panel-conv) ----
   const agent = await page.request.post(`${base}/agents`, {
     headers: CSRF,
     data: {
