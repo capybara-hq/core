@@ -67,7 +67,6 @@ export async function acceptRestartProbe(
   )
     return false;
   if (reply.type === "restart.receipt") {
-    if (reply.phase !== "deliver") return false;
     return receiveDelivery(host, link, reply, live);
   }
   if (reply.phase === "confirm") return decide(host, link, reply, live);
@@ -228,7 +227,7 @@ async function decide(
   return true;
 }
 
-type Receipt = Extract<LocalRestartMachineFrame, { type: "restart.receipt"; phase: "deliver" }>;
+type Receipt = Extract<LocalRestartMachineFrame, { type: "restart.receipt" }>;
 
 async function receiveDelivery(
   host: RestartProofHost,
@@ -236,14 +235,14 @@ async function receiveDelivery(
   reply: Receipt,
   live: () => boolean,
 ) {
-  const { orgId, accountId, deviceId } = link;
+  const { orgId } = link;
   const { snapshotId } = reply.scope;
   const { decisionId, attempt, status } = reply;
   const start = performance.now();
   const db = host.db.db;
   const before = await restartClock(db);
   const frame = await readRestartDelivery(host, link, snapshotId, decisionId, attempt);
-  if (frame?.phase !== "deliver" || before < frame.issuedAt) return false;
+  if (frame?.phase !== reply.phase || before < frame.issuedAt) return false;
   const sendBy = start + (frame.deadline - before);
   const parent = await db
     .selectFrom("device_restart_attempts")
@@ -251,7 +250,7 @@ async function receiveDelivery(
     .where("org_id", "=", orgId)
     .where("snapshot_id", "=", snapshotId)
     .where("decision_id", "=", decisionId)
-    .where("phase", "=", "delivering")
+    .where("phase", "=", reply.phase === "finish" ? "finishing" : "delivering")
     .executeTakeFirstOrThrow();
   if (!verified(frame, reply, parent.pin) || !(await link.current())) return false;
   const now = await restartClock(db);
@@ -264,12 +263,44 @@ async function receiveDelivery(
     .where("snapshot_id", "=", snapshotId)
     .where("decision_id", "=", decisionId)
     .where("connection_id", "=", link.connectionId)
-    .where("phase", "=", "deliver")
+    .where("phase", "=", reply.phase)
     .where("attempt", "=", attempt)
     .where("nonce", "=", reply.nonce)
     .where("closed_at", "is", null)
     .returning("attempt")
     .executeTakeFirstOrThrow();
+  if (reply.phase === "finish") {
+    await db
+      .updateTable("device_restart_attempts")
+      .set({ phase: "finished", finished_at: at })
+      .where("org_id", "=", orgId)
+      .where("snapshot_id", "=", snapshotId)
+      .where("decision_id", "=", decisionId)
+      .where("phase", "=", "finishing")
+      .returning("decision_id")
+      .executeTakeFirstOrThrow();
+  } else await recordProgress(host, link, reply, at);
+  const lease = await link.current();
+  const final = await restartClock(db);
+  if (!lease || !live() || final < now || final >= frame.deadline || performance.now() >= sendBy)
+    throw Error("Restart receipt expired before commit");
+  return true;
+}
+
+async function recordProgress(
+  host: RestartProofHost,
+  link: RestartLink,
+  reply: Extract<Receipt, { phase: "deliver" }>,
+  at: Date,
+) {
+  const { orgId, accountId, deviceId } = link;
+  const {
+    decisionId,
+    attempt,
+    status,
+    scope: { snapshotId },
+  } = reply;
+  const db = host.db.db;
   // The SDK verifies an ordered subset for progress and the entire committed set
   // for completion. Preserve the first successful attempt for each durable row.
   await db
@@ -306,9 +337,4 @@ async function receiveDelivery(
       data: { orgId, snapshotId, decisionId },
     });
   }
-  const lease = await link.current();
-  const final = await restartClock(db);
-  if (!lease || !live() || final < now || final >= frame.deadline || performance.now() >= sendBy)
-    throw Error("Restart receipt expired before commit");
-  return true;
 }

@@ -69,17 +69,23 @@ async function state() {
 
 function receipt(
   frame: LocalRestartChallenge | undefined,
-  status: "progress" | "complete",
+  status: "progress" | "complete" | "finished",
   count = 3,
   invalid = false,
 ) {
-  if (frame?.phase !== "deliver") throw Error("Expected delivery challenge");
+  if (
+    !frame ||
+    !("decisionId" in frame) ||
+    frame.phase !== (status === "finished" ? "finish" : "deliver")
+  )
+    throw Error("Unexpected delivery phase");
   const { scope, attempt, nonce, connectionId, bootId, observedBootId, machineId, decisionId } =
     frame;
   const data = {
     type: "restart.receipt",
-    phase: "deliver",
-    status,
+    ...(status === "finished"
+      ? ({ phase: "finish", status } as const)
+      : ({ phase: "deliver", status } as const)),
     scope,
     attempt,
     nonce,
@@ -480,6 +486,22 @@ it("commits one audited owner decision and one durable delivery across replicas 
     });
     expect(sent[6]?.nonce).not.toBe(sent[5]?.nonce);
     expect((await state()).parent.phase).toBe("finishing");
+    const terminal = receipt(sent[6], "finished");
+    const prior = await state();
+    expect(await last.receive(one, receipt(sent[5], "finished"))).toBe(false);
+    expect(await last.receive(two, receipt(sent[6], "finished", 3, true))).toBe(false);
+    expect(await state()).toEqual(prior);
+    expect(
+      (await Promise.all([last.receive(one, terminal), last.receive(two, terminal)])).sort(),
+    ).toEqual([false, true]);
+    expect(await state()).toEqual({ ...prior, parent: { ...prior.parent, phase: "finished" } });
+    expect(await last.receive(one, terminal)).toBe(false);
+    expect(await resumeRestart(two, last)).toBe(false);
+    expect(await dispatchRestartNotice(one, [{ restart: last }], notice)).toBe(false);
+    retry.mockClear();
+    await reoweRestartDeliveries(two);
+    expect(retry).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(7);
   } finally {
     await peer.close();
   }
