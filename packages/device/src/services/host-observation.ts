@@ -6,8 +6,7 @@ import type { ServiceLaunch } from "./supervisor.js";
 // host-intents creates UUIDv4 placements. Only the supervisor can opt its own
 // launch into a private channel. Never inspect the owner's login environment.
 const PLACEMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-export function enabled(req: ServiceLaunch): boolean {
-  const id = req.localObservationPlacementId;
+export function enabled(req: ServiceLaunch, id: string | undefined): boolean {
   return (
     typeof id === "string" &&
     PLACEMENT.test(id) &&
@@ -20,12 +19,19 @@ export function enabled(req: ServiceLaunch): boolean {
 }
 
 /** Node claims its IPC descriptor before any --import guard can run. */
-export function nodeEnv(login: Record<string, string>, req: ServiceLaunch, observe: boolean) {
+export function nodeEnv(
+  login: Record<string, string>,
+  req: ServiceLaunch,
+  privateChannel: boolean,
+) {
   return {
     ...login,
     ...req.env,
     NODE_OPTIONS: undefined,
-    ...(observe && { NODE_CHANNEL_FD: undefined, NODE_CHANNEL_SERIALIZATION_MODE: undefined }),
+    ...(privateChannel && {
+      NODE_CHANNEL_FD: undefined,
+      NODE_CHANNEL_SERIALIZATION_MODE: undefined,
+    }),
   };
 }
 
@@ -34,12 +40,23 @@ export function nodeEnv(login: Record<string, string>, req: ServiceLaunch, obser
 export const MARKER =
   'Object.defineProperty(globalThis,Symbol.for("capybara.localObservationV1"),{value:4});';
 
+export const READ_MARKER =
+  'Object.defineProperty(globalThis,Symbol.for("capybara.localSessionReadV1"),{value:5});';
+
 /** Optional state transport only. No wait for a reader, a drain or a reply on shutdown. */
-export function pipe(child: ChildProcess) {
-  const socket = child.stdio[4];
+export function pipe(child: ChildProcess, fd: number) {
+  const socket = child.stdio[fd];
   if (!(socket instanceof Socket)) return undefined;
   socket.unref();
   socket.on("error", () => socket.destroy());
   child.once("exit", () => socket.destroy());
   return socket;
+}
+
+// Keep fd 3 for the lifeline and never shift the read channel into fd 4.
+export function stdio(observe: boolean, read: boolean): ("ignore" | "pipe")[] {
+  const descriptors: ("ignore" | "pipe")[] = ["ignore", "pipe", "pipe", "pipe"];
+  if (observe || read) descriptors.push(observe ? "pipe" : "ignore");
+  if (read) descriptors.push("pipe");
+  return descriptors;
 }

@@ -15,6 +15,7 @@ import type { NetworkAccessQueue } from "../network-access.js";
 import type { NetworkScopes } from "../network-scopes.js";
 import type { Placements } from "../placements.js";
 import type { LocalObservationSink, SupervisedHost } from "../supervised-observation.js";
+import type { LocalSessionReadSink } from "../supervised-read.js";
 
 /**
  * The longest unix socket path a service is given, in bytes: macOS's `sun_path` holds 104 bytes
@@ -175,6 +176,7 @@ export interface ServiceLaunch {
   verifyBeforeSpawn?: () => void;
   hostLifecycle?: { begin(token: string): void; confirmExit(name: string, token: string): void };
   localObservationPlacementId?: string;
+  localReadPlacementId?: string;
   name: string;
   /** `process.execPath`, the script, then the spec's arguments. */
   argv: string[];
@@ -200,6 +202,7 @@ export interface ServiceLaunch {
 export interface ServiceProcess {
   /** Private duplex for this host process only, independent of its lifeline. */
   readonly localObservation?: Socket;
+  readonly localSessionRead?: Socket;
   /** Resolves when the process is gone (exit code, or null when killed). */
   readonly exited: Promise<{ code: number | null }>;
   /** Ends the process: a polite signal, then a kill after `graceMs`. Resolves once it is gone. */
@@ -311,6 +314,7 @@ export interface ServiceSupervisorOptions {
    */
   hostConsent?: HostConsent;
   localObservation?: LocalObservationSink;
+  localSessionRead?: LocalSessionReadSink;
   /** The poll interval of the consent watch ({@link HOST_CONSENT_POLL_MS}). */
   hostConsentPollMs?: number;
   /** A test seam: false runs no consent watch (the reconcile and connection checks remain). */

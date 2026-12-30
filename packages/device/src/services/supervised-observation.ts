@@ -1,6 +1,7 @@
 import type { Socket } from "node:net";
 import { HOST_DIGEST_RE } from "./host-consent.js";
 import type { Placements } from "./placements.js";
+import { SupervisedRead } from "./supervised-read.js";
 import type { ServiceSupervisorOptions } from "./supervisor.js";
 
 export interface LocalObservationSink {
@@ -19,6 +20,7 @@ const PLACEMENT = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a
 export class SupervisedHost {
   readonly placementId: string;
   token?: string;
+  private readonly read?: SupervisedRead;
   private readonly sink?: LocalObservationSink;
   private readonly machineId: string | undefined;
   private retired = false;
@@ -37,15 +39,21 @@ export class SupervisedHost {
     this.placementId = current.placementId;
     this.machineId = current.machineId;
     if (
-      options.localObservation &&
-      (options.localObservation.daemonDigest === undefined ||
-        options.localObservation.daemonDigest === current.digest) &&
-      name === "local-agents.agents" &&
-      PLACEMENT.test(this.placementId) &&
-      this.machineId &&
-      this.enrolled()
+      name !== "local-agents.agents" ||
+      !PLACEMENT.test(this.placementId) ||
+      !this.machineId ||
+      !this.enrolled()
     )
-      this.sink = options.localObservation;
+      return;
+    const observer = options.localObservation;
+    if (
+      observer &&
+      (observer.daemonDigest === undefined || observer.daemonDigest === current.digest)
+    )
+      this.sink = observer;
+    const reader = options.localSessionRead;
+    if (reader && reader.daemonDigest === current.digest && HOST_DIGEST_RE.test(current.digest))
+      this.read = new SupervisedRead(reader, this.placementId, current.digest);
   }
 
   private verifyBeforeSpawn = () => {
@@ -55,6 +63,7 @@ export class SupervisedHost {
 
   launch() {
     return {
+      ...(this.read && { localReadPlacementId: this.placementId }),
       ...(this.sink && { localObservationPlacementId: this.placementId }),
       hostLifecycle: {
         begin: (token: string) => {
@@ -89,7 +98,7 @@ export class SupervisedHost {
       }
       return b?.digest === digest;
     } finally {
-      if (this.sink && !observed) this.retire();
+      if (this.sink && !observed) this.retireObserver();
     }
   }
 
@@ -100,6 +109,45 @@ export class SupervisedHost {
       return false;
     }
   }
+
+  readyRead(socket: Socket | undefined, digest: string | undefined, current: () => boolean) {
+    if (!socket) return;
+    if (
+      !this.read ||
+      !this.token ||
+      !digest ||
+      digest !== this.options.localSessionRead?.daemonDigest
+    ) {
+      socket.destroy();
+      return;
+    }
+    const token = this.token;
+    this.read.ready(socket, () => {
+      if (
+        !current() ||
+        !this.enrolled() ||
+        this.binding !== this.options.hostConsent?.binding() ||
+        this.options.hostConsent?.refusal() !== undefined
+      )
+        return false;
+      const b = this.placements.read(this.name);
+      return (
+        !!b &&
+        !b.retiredCurrent &&
+        !b.restartDecision &&
+        b.placementId === this.placementId &&
+        b.machineId === this.machineId &&
+        b.digest === digest &&
+        typeof b.launch === "object" &&
+        b.launch.token === token
+      );
+    });
+  }
+
+  retire = () => {
+    this.read?.retire();
+    this.retireObserver();
+  };
 
   ready(socket: Socket | undefined, digest: string | undefined, current: () => boolean) {
     if (!this.sink || !socket) return;
@@ -116,10 +164,10 @@ export class SupervisedHost {
       this.binding === this.options.hostConsent?.binding();
     try {
       if (!isCurrent() || !digest || !HOST_DIGEST_RE.test(digest)) {
-        this.retire();
+        this.retireObserver();
         return;
       }
-      socket.once("close", this.retire);
+      socket.once("close", this.retireObserver);
       const detach = this.sink.attachService({
         socket,
         placementId: this.placementId,
@@ -129,15 +177,15 @@ export class SupervisedHost {
       if (this.retired) detach();
       else this.detach = detach;
     } catch {
-      this.retire();
+      this.retireObserver();
     }
   }
 
   /** Lifecycle completion and stop processing never depend on the optional observer. */
-  retire = () => {
+  private retireObserver = () => {
     if (this.retired) return;
     this.retired = true;
-    this.socket?.off("close", this.retire);
+    this.socket?.off("close", this.retireObserver);
     try {
       this.detach?.();
     } catch {

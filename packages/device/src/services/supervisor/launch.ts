@@ -427,11 +427,9 @@ async function launchService(
     );
   }
   if (spec.host === true) ctx.watchHostConsent();
-  hostLaunch?.ready(
-    proc.localObservation,
-    o.hostDigest,
-    () => !isExited() && !record.stopping && ctx.running.get(spec.name) === record,
-  );
+  const current = () => !isExited() && !record.stopping && ctx.running.get(spec.name) === record;
+  hostLaunch?.ready(proc.localObservation, o.hostDigest, current);
+  hostLaunch?.readyRead(proc.localSessionRead, o.hostDigest, current);
   return ctx.status(spec.name);
 }
 
