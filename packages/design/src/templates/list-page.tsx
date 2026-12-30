@@ -194,7 +194,8 @@ export function ListPage({
   const [bar, setBar] = useState<HTMLElement | null>(null);
   const loading = loadingProp !== false;
   const spec = typeof loadingProp === "object" ? loadingProp : {};
-  const filterRow = useFilterTargets();
+  const hasFilters = filters != null && filters !== false;
+  const filterRow = useListFilterTargets(hasFilters, rail);
   const rootRef = useScrollRestore(!loading, form === "wide");
   const { head, fab, primaryAction } = resolveListHeader(header, empty, loading);
   useRegisterShellPage(buildListShellPage(primaryAction));
@@ -231,7 +232,6 @@ export function ListPage({
     </ListPageContent>
   );
   const slots = resolveLoadingStatsCount(loading, header.metrics, spec.stats);
-  const hasFilters = filters != null && filters !== false;
   const results = (
     <ListResults
       variant={variant}
@@ -279,12 +279,15 @@ export function ListPage({
       data-compact-bar={hasBar ? "true" : undefined}
     >
       <SkeletonGroup label={header.title || t("table.loading")} active={loading}>
-        <FilterRow.Provider value={hasFilters && rail == null ? filterRow : null}>
-          {page}
-        </FilterRow.Provider>
+        <FilterRow.Provider value={filterRow}>{page}</FilterRow.Provider>
       </SkeletonGroup>
     </TemplateFrame>
   );
+}
+
+function useListFilterTargets(hasFilters: boolean, rail: ReactNode) {
+  const targets = useFilterTargets();
+  return hasFilters && rail == null ? targets : null;
 }
 
 function resolveLoadingStatsCount(
