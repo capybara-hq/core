@@ -81,3 +81,42 @@ describe("callout layout", () => {
     });
   });
 });
+
+describe("touch checklist links", () => {
+  const row = ".cb-tasklist-item:has(> button.cb-tasklist-text)";
+  const link = ".cb-tasklist-item > button.cb-tasklist-text";
+  const rule = (selector: string) => under(touch, MOBILE_SIZE_QUERY, selector);
+
+  it("uses compact minimums only on linked rows, leaving read-only checklists alone", () => {
+    expect(rule(".cb-tasklist:not(:has(.cb-tasklist-text:not(button)))")?.gap).toBe("0");
+    expect(rule(row)?.position).toBe("relative");
+    expect(rule(link)).toMatchObject({
+      "min-height": "36px",
+      "line-height": "20px",
+      "font-size": "var(--cb-type-small-size)",
+    });
+    expect(rule(link)).not.toHaveProperty("height");
+    expect(rule(".cb-tasklist-item")).toBeUndefined();
+    expect(
+      touch.filter((r) => r.selector.includes(".cb-tasklist") && r.at !== MOBILE_SIZE_QUERY),
+    ).toEqual([]);
+  });
+
+  it("extends the link and its focus ring to the glyph without crossing the row", () => {
+    expect(rule(link)?.position).toBe("static");
+    expect(rule(`${link}::after`)).toMatchObject({ position: "absolute", inset: "0" });
+    expect(rule(`${link}:focus-visible::after`)).toMatchObject({
+      outline: "2px solid var(--cb-accent)",
+      "outline-offset": "-2px",
+    });
+  });
+
+  it("insets the current step by four pixels on each side vertically", () => {
+    const active = `${row}[data-status="in_progress"]`;
+    expect(rule(active)).toMatchObject({ "box-shadow": "none", background: "none" });
+    expect(rule(`${active}::before`)).toMatchObject({
+      inset: "var(--cb-space-1) 0",
+      background: "var(--cb-accent-tint)",
+    });
+  });
+});
