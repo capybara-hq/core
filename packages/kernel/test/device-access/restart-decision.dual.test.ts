@@ -14,6 +14,7 @@ import {
   confirmRestartReview,
   openRestartReview,
 } from "../../src/device-access/restart/review.js";
+import * as settlement from "../../src/device-access/restart/settle.js";
 import {
   dispatchRestartNotice,
   resumeRestart,
@@ -35,6 +36,25 @@ import {
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const pin = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
 withVisibleCursor(pin);
+
+function obligations() {
+  return run(async () => {
+    const { orgId, deviceId } = owner;
+    const { rows } = await sql`
+      SELECT b.status, b.stopped_at IS NOT NULL AS stopped,
+        s.settled_at IS NOT NULL AS settled, s.retired_at IS NOT NULL AS retired,
+        l.stop_acknowledged, l.death_reported,
+        (SELECT count(*)::int FROM capybara.device_work_dependencies d
+          WHERE d.org_id=b.org_id AND d.binding_id=b.id) AS dependencies
+      FROM capybara.device_work_bindings b
+      JOIN capybara.device_provider_stop_evidence s
+        ON s.org_id=b.org_id AND s.device_id=b.device_id AND s.source_kind='binding' AND s.source_id=b.id
+      JOIN capybara.device_local_launches l ON l.org_id=b.org_id AND l.binding_id=b.id
+      WHERE b.org_id=${orgId} AND b.device_id=${deviceId}
+      ORDER BY b.tree_id`.execute(host.db.db);
+    return rows;
+  });
+}
 
 async function state() {
   return run(async () => {
@@ -102,7 +122,7 @@ function receipt(
   return encodeLocalRestartMachineFrame({ ...data, proof }, 65536);
 }
 
-it("commits one audited owner decision and one durable delivery across replicas without settling any work", async () => {
+it("settles only the exact work after one authenticated finish across replicas", async () => {
   const { ctx, user, id, link, first } = await observed();
   const peer = await secondReplica();
   try {
@@ -471,10 +491,11 @@ it("commits one audited owner decision and one durable delivery across replicas 
     expect(await notify(notice)).toBe(false);
     expect(await reconnect.receive(one, full)).toBe(false);
     active = false;
+    let currentLease = true;
     const last = restartChannel({
       ...binding,
       live: () => true,
-      link: { ...binding.link, current: () => true, connectionId: randomUUID() },
+      link: { ...binding.link, current: () => currentLease, connectionId: randomUUID() },
     });
     expect(await resumeRestart(two, last)).toBe(true);
     expect(sent[6]).toMatchObject({
@@ -486,15 +507,62 @@ it("commits one audited owner decision and one durable delivery across replicas 
     });
     expect(sent[6]?.nonce).not.toBe(sent[5]?.nonce);
     expect((await state()).parent.phase).toBe("finishing");
+    const beforeFinish = {
+      status: "stopping",
+      stopped: false,
+      settled: false,
+      retired: false,
+      stop_acknowledged: false,
+      death_reported: false,
+      dependencies: 3,
+    };
+    expect(await obligations()).toEqual(Array(3).fill(beforeFinish));
     const terminal = receipt(sent[6], "finished");
     const prior = await state();
     expect(await last.receive(one, receipt(sent[5], "finished"))).toBe(false);
     expect(await last.receive(two, receipt(sent[6], "finished", 3, true))).toBe(false);
     expect(await state()).toEqual(prior);
+    expect(await obligations()).toEqual(Array(3).fill(beforeFinish));
+    const settle = settlement.settleRestartWork;
+    const apply = vi.spyOn(settlement, "settleRestartWork");
+    try {
+      apply.mockImplementationOnce(async (...args) => {
+        const [db, link] = args;
+        await sql`DELETE FROM capybara.device_work_dependencies
+          WHERE org_id=${link.orgId} AND authority_kind='person-mode'
+            AND binding_id=(SELECT min(binding_id) FROM capybara.device_restart_work
+              WHERE org_id=${link.orgId} AND snapshot_id=${args[2]})`.execute(db);
+        await settle(...args);
+      });
+      await expect(last.receive(one, terminal)).rejects.toThrow("Restart settlement did not cover");
+      expect(await state()).toEqual(prior);
+      expect(await obligations()).toEqual(Array(3).fill(beforeFinish));
+      apply.mockImplementationOnce(async (...args) => {
+        await settle(...args);
+        currentLease = false;
+      });
+      await expect(last.receive(two, terminal)).rejects.toThrow(
+        "Restart receipt expired before commit",
+      );
+    } finally {
+      currentLease = true;
+      apply.mockRestore();
+    }
+    expect(await state()).toEqual(prior);
+    expect(await obligations()).toEqual(Array(3).fill(beforeFinish));
     expect(
       (await Promise.all([last.receive(one, terminal), last.receive(two, terminal)])).sort(),
     ).toEqual([false, true]);
     expect(await state()).toEqual({ ...prior, parent: { ...prior.parent, phase: "finished" } });
+    expect(await obligations()).toEqual(
+      Array(3).fill({
+        ...beforeFinish,
+        status: "stopped",
+        settled: true,
+        stopped: true,
+        dependencies: 0,
+      }),
+    );
     expect(await last.receive(one, terminal)).toBe(false);
     expect(await resumeRestart(two, last)).toBe(false);
     expect(await dispatchRestartNotice(one, [{ restart: last }], notice)).toBe(false);

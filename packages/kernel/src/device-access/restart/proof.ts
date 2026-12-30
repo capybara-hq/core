@@ -20,6 +20,7 @@ import {
   restartClock,
 } from "./probe.js";
 import { invalidateRestartReview } from "./review.js";
+import { settleRestartWork } from "./settle.js";
 export type RestartProofHost = RestartProjectionHost & { outbox: Pick<OutboxService, "add"> };
 
 function verified(
@@ -279,6 +280,7 @@ async function receiveDelivery(
       .where("phase", "=", "finishing")
       .returning("decision_id")
       .executeTakeFirstOrThrow();
+    await settleRestartWork(db, link, snapshotId, decisionId, reply.treeIds.length);
   } else await recordProgress(host, link, reply, at);
   const lease = await link.current();
   const final = await restartClock(db);
