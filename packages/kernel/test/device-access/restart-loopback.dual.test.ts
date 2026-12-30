@@ -125,9 +125,10 @@ it("carries the original three pending conversations across a negotiated restart
     );
     if (challenge.type !== "restart.challenge") throw Error("missing challenge");
     expect(challenge.connectionId).toBe(ready.connectionId);
+    expect(challenge.machineId).toBe(ready.machineId);
     const targets = kernel.app.get(DeviceTargets);
     const route = await waitFor(
-      () => targets.restart(owner.deviceId, ready.machineId),
+      () => targets.restart(owner.deviceId, challenge.machineId),
       10000,
       "restart channel visible on API replica",
     );
