@@ -1062,7 +1062,7 @@ process.on("SIGTERM", () => process.exit(0));
     const hello = await k.waitFor("hello", () => k.of("hello")[0]);
     expect(hello.program.debtCommitment).toBeUndefined();
     expect(hello.program.debtOrigins).toBeUndefined();
-    expect(hello.program.bootId).toBe(boot);
+    expect(hello.program.bootId).toBe(boot?.toLowerCase());
     k.send(0, { type: "ready", connectionId: "c0", machineId, maxFrameBytes: 69632 });
     await vi.waitFor(() => expect(next.device.debtKeys?.machineId()).toBe(machineId));
     expect(log.mock.calls.filter(([line]) => line.includes("Automatic settlement"))).toEqual([
@@ -1131,7 +1131,7 @@ process.on("SIGTERM", () => process.exit(0));
       machineId,
       newMachineId,
       bootId: boot,
-      currentBootId: boot,
+      currentBootId: boot.toLowerCase(),
       work: [
         { tag: commandTag("missing") },
         { tag: commandTag("previous-boot") },
@@ -2235,6 +2235,41 @@ it("bounds retained private origins and requires matching reboot evidence and fi
   expect(await first.settle({ ...frame, attempt: randomUUID() }, verifyWork)).toMatchObject({
     ok: false,
   });
+});
+
+it("binds a canonical hello to prior uppercase records without counting casing as a reboot", async () => {
+  const boot = "ABCDEF01-0000-4000-8000-ABCDEF012345";
+  const machineId = randomUUID();
+  const prior = credential();
+  writeCredential(state, prior);
+  new DebtKeys(state, prior, () => boot).open(boot)?.ready(machineId);
+  const cred = { ...prior, credential: "second" };
+  writeCredential(state, cred);
+  const keys = new DebtKeys(state, cred, () => boot);
+  const conn = keys.open(boot);
+  if (!conn) throw Error("Missing connection");
+  const work = [{ tag: commandTag("owed") }];
+  const frame = {
+    type: "debt.settle" as const,
+    attempt: randomUUID(),
+    machineId,
+    newMachineId: randomUUID(),
+    bootId: boot,
+    currentBootId: boot.toLowerCase(),
+    work,
+  };
+  const verifyWork = vi.fn(async () => work);
+  expect(await conn.settle({ ...frame, currentBootId: randomUUID() }, verifyWork)).toMatchObject({
+    ok: false,
+  });
+  expect(verifyWork).not.toHaveBeenCalled();
+  expect(await conn.settle(frame, verifyWork)).toMatchObject({
+    ok: true,
+    mode: "exact",
+    bootId: frame.currentBootId,
+    work,
+  });
+  expect(verifyWork).toHaveBeenCalledOnce();
 });
 
 it("fits exact exits to the frame and refuses changed credentials during verification", async () => {

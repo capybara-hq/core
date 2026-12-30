@@ -9,7 +9,7 @@ import {
   type DeviceResponseBody,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import type WebSocket from "ws";
-import { currentBootId } from "./boot-id.js";
+import { currentBootId, isBootUuid } from "./boot-id.js";
 import { DeliveryProofs } from "./deadlines.js";
 import type { DebtKeys } from "./debt-keys.js";
 import type { MacOperationBackend } from "./exec/mac-operation-backend.js";
@@ -113,8 +113,8 @@ export function serveStagedSession(
     program: {
       ...report.envelope.program,
       ...debt?.program,
-      // the host's OS boot identity: the deployment's evidence that the host restarted (8.5)
-      ...(bootId !== undefined && { bootId }),
+      // Canonicalize the wire identity only. Local ownership and legacy checks use the OS spelling.
+      ...(bootId !== undefined && { bootId: isBootUuid(bootId) ? bootId.toLowerCase() : bootId }),
     },
     // stream data goes binary (no base64) once the kernel's ready agrees
     transport: { maxFrameBytes: cap, ...(offerBinary && { binaryStreamData: true as const }) },
