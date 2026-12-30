@@ -93,6 +93,7 @@ export async function provisionRestartCursor(host: RestartProjectionHost, target
     })
     .onConflict((oc) => oc.columns(["org_id", "machine_id", "service"]).doNothing())
     .execute();
+  return machineId;
 }
 
 /**

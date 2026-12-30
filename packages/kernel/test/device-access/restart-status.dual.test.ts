@@ -21,8 +21,13 @@ it("reports only saved owner progress across replicas without preparing or openi
   const peer = await secondReplica();
   try {
     const read = (p: Principal = user, id = owner.deviceId) =>
-      asOwner(() => readRestartStatus(peer.host, p, id));
-    expect(await read()).toEqual({ state: "none" });
+      asOwner(() => readRestartStatus({ ...peer.host, transactions: peer.transactions }, p, id));
+    expect(await read()).toEqual({ state: "eligible", count: 3 });
+    expect(await read({ ...user, sessionId: randomUUID() })).toEqual({ state: "none" });
+    expect(await read({ ...user, account: { ...user.account, id: "other" } })).toEqual({
+      state: "none",
+    });
+    expect(await read(user, "missing")).toEqual({ state: "none" });
     const first = await run(mustReserve);
     const saved = { snapshotId: first.scope.snapshotId, expiresAt: first.scope.expiresAt };
     expect(await read()).toEqual({ state: "preparing", ...saved });

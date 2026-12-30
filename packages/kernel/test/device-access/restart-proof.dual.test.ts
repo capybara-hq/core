@@ -56,7 +56,10 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
   const b = await secondReplica();
   try {
     const { user } = await principal();
-    const progress = () => asOwner(() => readRestartStatus(b.host, user, owner.deviceId));
+    const progress = () =>
+      asOwner(() =>
+        readRestartStatus({ ...b.host, transactions: b.transactions }, user, owner.deviceId),
+      );
     const first = await run(mustReserve);
     const snapshot = first.scope.snapshotId;
     const active: RestartLink = {
