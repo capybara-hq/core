@@ -38,28 +38,6 @@ export {
 } from "./conversation-page/panel-width";
 export type { ConversationPageProps } from "./conversation-page/types";
 
-function useComposerHeight() {
-  // The composer's height as `--cb-composer-h` on the center column: on touch the composer floats
-  // over the thread's bottom, and the thread's bottom padding clears it even with a grown
-  // (up to 8-line) textarea, so the newest lines are never hidden under it.
-  const observer = useRef<ResizeObserver | null>(null);
-  return useCallback((el: HTMLDivElement | null) => {
-    observer.current?.disconnect();
-    observer.current = null;
-    const center = el?.parentElement ?? null;
-    if (el === null || center === null || typeof ResizeObserver === "undefined") return;
-    const write = () => {
-      const h = Math.ceil(el.getBoundingClientRect().height);
-      center.style.setProperty("--cb-composer-h", `${h}px`);
-    };
-    write();
-    const ro = new ResizeObserver(write);
-    // Opening the keyboard can change only the safe-area padding.
-    ro.observe(el, { box: "border-box" });
-    observer.current = ro;
-  }, []);
-}
-
 function getMainInertProps(
   pushed: boolean,
   inShell: boolean,
@@ -100,7 +78,6 @@ function ConversationThreadCenter({
     },
     [follow],
   );
-  const composerBox = useComposerHeight();
   // One tap on the latest button: to the bottom (a reversed column's origin, scrollTop 0, is the
   // bottom); the scroll event lets the hook resume following and hide the button.
   const toLatest = () => {
@@ -130,7 +107,7 @@ function ConversationThreadCenter({
           )}
         </div>
       </div>
-      <div ref={composerBox} className="cb-conv-composer">
+      <div className="cb-conv-composer">
         {unseen ? (
           <div className="cb-conv-latest" data-part="latest">
             <IconButton

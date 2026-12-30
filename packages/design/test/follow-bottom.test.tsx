@@ -118,6 +118,131 @@ describe("useFollowBottom in a reversed scroller", () => {
   };
   const tick = () => new Promise((res) => setTimeout(res, 0));
 
+  it("applies the floating reserve before restoring the reader and revealing a covered action", () => {
+    const resize = stubResizeObserver();
+    vi.stubGlobal("CSS", { supports: () => false });
+    render(<style>{".cb-conv-scroll { display: flex; flex-direction: column-reverse; }"}</style>);
+    const { container } = render(
+      <DesignProvider locale="en">
+        <ConversationPage
+          titleBar={titleBar}
+          thread={
+            <div className="cb-hcard-actions">
+              <button type="button">Approve</button>
+            </div>
+          }
+          composer={<div>composer</div>}
+          right="none"
+          onCloseRight={() => {}}
+        />
+      </DesignProvider>,
+    );
+    const scroll = container.querySelector(".cb-conv-scroll") as HTMLElement;
+    const composer = container.querySelector(".cb-conv-composer") as HTMLElement;
+    const action = screen.getByRole("button", { name: "Approve" });
+    const center = container.querySelector(".cb-conv-center") as HTMLElement;
+    const reserve = () => Number.parseFloat(center.style.getPropertyValue("--cb-composer-h"));
+    Object.defineProperties(scroll, {
+      scrollTop: { value: 0, writable: true },
+      scrollHeight: { get: () => 900 + reserve() },
+      clientHeight: { value: 400 },
+    });
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 300, 400);
+    let height = 50;
+    composer.getBoundingClientRect = () => new DOMRect(0, 400 - height, 300, height);
+    scrollTo(scroll, -200);
+    act(() => resize(composer));
+    expect(scroll.scrollTop).toBe(-250);
+    action.getBoundingClientRect = () => new DOMRect(0, 320, 100, 20);
+    action.focus();
+    height = 100;
+    scroll.style.scrollPaddingBottom = "100px";
+    act(() => resize(composer));
+    // Preserve -300 first, then center the action at 150 in the uncovered viewport.
+    expect(scroll.scrollTop).toBe(-120);
+    // A keyboard resize can shrink the column without touching the composer.
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 300, 300);
+    action.getBoundingClientRect = () => new DOMRect(0, 200, 100, 20);
+    act(() => resize(center));
+    expect(scroll.scrollTop).toBe(-10);
+    expect(container.querySelector('[data-part="latest"]')).toBeNull();
+  });
+
+  function ThreadWithComposer({ attached }: { attached: boolean }) {
+    const follow = useFollowBottom<HTMLDivElement>();
+    return (
+      <div data-testid="center">
+        <div
+          ref={attached ? follow : null}
+          data-testid="scroll"
+          style={{ flexDirection: "column-reverse" }}
+        >
+          <div />
+        </div>
+        <div className="cb-conv-composer" data-testid="composer" />
+      </div>
+    );
+  }
+
+  it.each([false, true])(
+    "keeps a detached reader still when the browser supports anchoring and compensates padding: %s",
+    (compensates) => {
+      const resize = stubResizeObserver();
+      vi.stubGlobal("CSS", { supports: () => true });
+      const { getByTestId, rerender } = render(<ThreadWithComposer attached={false} />);
+      const scroll = getByTestId("scroll");
+      const composer = getByTestId("composer");
+      const center = getByTestId("center");
+      const thread = scroll.firstElementChild as HTMLElement;
+      const reserve = () =>
+        Number.parseFloat(center.style.getPropertyValue("--cb-composer-h")) || 189;
+      let height = 231;
+      let top = -220;
+      const adjustment = () => (compensates ? 189 - reserve() : 0);
+      const write = vi.fn((value: number) => {
+        top = value - adjustment();
+      });
+      Object.defineProperties(scroll, {
+        scrollTop: { get: () => top + adjustment(), set: write },
+        scrollHeight: { get: () => 900 + reserve() },
+        clientHeight: { value: 400 },
+      });
+      composer.getBoundingClientRect = () => new DOMRect(0, 400 - height, 300, height);
+      thread.getBoundingClientRect = () =>
+        new DOMRect(0, -500 - reserve() - scroll.scrollTop, 300, 900);
+      const before = thread.getBoundingClientRect().top;
+      rerender(<ThreadWithComposer attached />);
+      act(() => resize(composer));
+      expect(thread.getBoundingClientRect().top).toBe(before);
+      expect(scroll.scrollTop).toBe(-262);
+      height = 189;
+      act(() => resize(composer));
+      expect(thread.getBoundingClientRect().top).toBe(before);
+      expect(scroll.scrollTop).toBe(-220);
+      expect(write).toHaveBeenCalledTimes(compensates ? 0 : 2);
+    },
+  );
+
+  it("records a pre-hydration reading position before replacing the fallback reserve", () => {
+    const resize = stubResizeObserver();
+    vi.stubGlobal("CSS", { supports: () => false });
+    const { getByTestId, rerender } = render(<ThreadWithComposer attached={false} />);
+    const scroll = getByTestId("scroll");
+    const composer = getByTestId("composer");
+    const center = getByTestId("center");
+    const reserve = () => Number.parseFloat(center.style.getPropertyValue("--cb-composer-h")) || 80;
+    Object.defineProperties(scroll, {
+      scrollTop: { value: -200, writable: true },
+      scrollHeight: { get: () => 900 + reserve() },
+      clientHeight: { value: 400 },
+    });
+    composer.getBoundingClientRect = () => new DOMRect(0, 270, 300, 130);
+    rerender(<ThreadWithComposer attached />);
+    expect(reserve()).toBe(130);
+    act(() => resize(composer));
+    expect(scroll.scrollTop).toBe(-250);
+  });
+
   it("never scrolls on attach: a reader who scrolled up before hydration stays", () => {
     mockReversedLayout();
     const set = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")?.set as (
@@ -330,7 +455,8 @@ function stubResizeObserver() {
     constructor(private readonly cb: (entries: { target: Element }[]) => void) {
       live.add(this);
     }
-    observe(t: Element) {
+    observe(t: Element, options?: ResizeObserverOptions) {
+      if (t.matches(".cb-conv-center, .cb-conv-composer")) expect(options?.box).toBe("border-box");
       this.targets.add(t);
     }
     unobserve(t: Element) {
@@ -339,9 +465,10 @@ function stubResizeObserver() {
     disconnect() {
       live.delete(this);
     }
-    fire() {
+    fire(changed?: Element) {
+      if (changed && !this.targets.has(changed)) return;
       this.cb(
-        [...this.targets].map((target) => ({
+        (changed ? [changed] : [...this.targets]).map((target) => ({
           target,
           contentRect: target.getBoundingClientRect(),
         })),
@@ -349,9 +476,28 @@ function stubResizeObserver() {
     }
   }
   vi.stubGlobal("ResizeObserver", RO);
-  return () => {
-    for (const o of [...live]) o.fire();
+  function fire(changed?: Element) {
+    for (const o of [...live]) o.fire(changed);
+  }
+  fire.observersOf = (node: Element) => [...live].filter((o) => o.targets.has(node));
+  return fire;
+}
+
+function stubFrames() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  const request = vi.fn((callback: FrameRequestCallback) => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.stubGlobal("requestAnimationFrame", request);
+  vi.stubGlobal("cancelAnimationFrame", (key: number) => frames.delete(key));
+  const flush = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback(0);
   };
+  return { request, frames, flush };
 }
 
 /** scrollHeight 400; clientHeight is mutable (the keyboard). Not reversed: jsdom has no CSS. */
@@ -404,7 +550,7 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
     const el = r.getByTestId("s");
     expect(el.scrollTop).toBe(500);
     view.h = 200;
-    fire();
+    fire(el);
     expect(el.scrollTop).toBe(800);
     view.h = 500;
     fire();
@@ -464,6 +610,63 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
     expect(onUnseen).toHaveBeenLastCalledWith(false);
   });
 
+  it("batches the latest valid row heights outside resize delivery and skips unchanged styles", () => {
+    const { request, flush } = stubFrames();
+    const fire = stubResizeObserver();
+    const r = render(<Plain n={2} />);
+    const first = r.getByText("m 0");
+    const second = r.getByText("m 1");
+    const write = vi.spyOn(first.style, "setProperty");
+    let height = 60;
+    first.getBoundingClientRect = () => new DOMRect(0, 0, 300, height);
+    second.getBoundingClientRect = () => new DOMRect(0, 0, 300, 50);
+    fire();
+    height = 80;
+    fire(first);
+    height = 0;
+    fire(first);
+    expect(write).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    flush();
+    expect(first.style.getPropertyValue("contain-intrinsic-size")).toBe("none auto 80px");
+    expect(second.style.getPropertyValue("contain-intrinsic-size")).toBe("none auto 50px");
+
+    write.mockClear();
+    height = 80.1;
+    fire(first);
+    flush();
+    expect(write).not.toHaveBeenCalled();
+    height = 90;
+    fire(first);
+    flush();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith("contain-intrinsic-size", "none auto 90px");
+  });
+
+  it("drops replaced rows from the batch and cancels the frame on unmount", async () => {
+    const { frames, flush } = stubFrames();
+    const fire = stubResizeObserver();
+    const r = render(<Plain n={1} />);
+    const row = r.getByText("m 0");
+    const replacement = document.createElement("p");
+    row.getBoundingClientRect = () => new DOMRect(0, 0, 300, 60);
+    replacement.getBoundingClientRect = row.getBoundingClientRect;
+    fire(row);
+    row.replaceWith(replacement);
+    await Promise.resolve();
+    fire(replacement);
+    expect(replacement.style.getPropertyValue("content-visibility")).toBe("");
+    flush();
+    expect(row.style.getPropertyValue("content-visibility")).toBe("");
+    expect(replacement.style.getPropertyValue("content-visibility")).toBe("auto");
+
+    replacement.getBoundingClientRect = () => new DOMRect(0, 0, 300, 100);
+    fire(replacement);
+    expect(frames.size).toBe(1);
+    r.unmount();
+    expect(frames.size).toBe(0);
+  });
+
   it("the intrinsic size is the content box: a padded row is not grown by its padding at each measure", async () => {
     mockPlainLayout({ h: 100 });
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
@@ -477,14 +680,17 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
       y: 0,
       toJSON: () => ({}),
     });
+    const { flush } = stubFrames();
     const fire = stubResizeObserver();
     const r = render(<Plain n={1} />);
     const row = r.getByTestId("s").querySelector("p") as HTMLElement;
     row.style.padding = "10px 0";
     row.style.border = "2px solid";
     fire();
+    flush();
     expect(row.getAttribute("style")).toMatch(/contain-intrinsic-size:\s*none auto 96px/);
     fire();
+    flush();
     expect(row.getAttribute("style")).toMatch(/contain-intrinsic-size:\s*none auto 96px/);
   });
 
@@ -546,6 +752,7 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
   it.each([false, true])("observes new log rows with a nested stack: %s", async (stacked) => {
     mockPlainLayout({ h: 100 });
     mockRects();
+    const { flush } = stubFrames();
     const fire = stubResizeObserver();
     const onUnseen = vi.fn();
     function Logged({ n }: { n: number }) {
@@ -583,6 +790,7 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
       } as DOMRect;
     });
     fire();
+    flush();
     const rows = r.getByTestId("log").querySelectorAll("p");
     expect(rows[0]?.style.getPropertyValue("content-visibility")).toBe("auto");
     expect((r.getByTestId("log") as HTMLElement).style.getPropertyValue("content-visibility")).toBe(
@@ -608,12 +816,14 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
       y: 0,
       toJSON: () => ({}),
     });
+    const { flush } = stubFrames();
     const fire = stubResizeObserver();
     const r = render(<Plain n={2} />);
     const items = [...r.getByTestId("s").querySelectorAll("p")] as HTMLElement[];
     // not before the first measure: a first paint is never skipped
     expect(items[0]?.style.contentVisibility ?? "").toBe("");
     fire();
+    flush();
     for (const p of items) {
       expect(p.getAttribute("style")).toMatch(/content-visibility:\s*auto/);
       expect(p.getAttribute("style")).toMatch(/contain-intrinsic-size:\s*none auto 120px/);
@@ -678,10 +888,12 @@ it("pins only a fully departed prompt without moving a detached reader or coveri
   let bottom = 101;
   let height = 400;
   let focusTop = 105;
+  let composerTop = 500;
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     if (this.hasAttribute("data-prompt-key")) return new DOMRect(0, bottom - 800, 300, 800);
     if (this.matches(".cb-conv-scroll")) return new DOMRect(0, 100, 300, height);
-    if (this.matches(".cb-conv-composer")) return new DOMRect(0, 500, 300, 40);
+    if (this.matches(".cb-conv-composer"))
+      return new DOMRect(0, composerTop, 300, 540 - composerTop);
     if (this.matches("button")) return new DOMRect(0, focusTop, 50, 20);
     return new DOMRect(0, 100, 300, 32);
   });
@@ -724,6 +936,13 @@ it("pins only a fully departed prompt without moving a detached reader or coveri
   expect(pinned()).toBeFalsy();
   move(100);
   expect(pinned()).toBe(long);
+  const composer = container.querySelector(".cb-conv-composer") as HTMLElement;
+  composerTop = 150;
+  act(() => resize(composer));
+  expect(pinned()).toBeFalsy();
+  composerTop = 500;
+  act(() => resize(composer));
+  expect(pinned()).toBe(long);
   const overlay = container.querySelector(".cb-conv-prompt") as HTMLElement;
   expect(overlay.getAttribute("aria-hidden")).toBe("true");
   expect(overlay.children).toHaveLength(0);
@@ -746,8 +965,13 @@ it("pins only a fully departed prompt without moving a detached reader or coveri
   act(() => resize());
   expect(pinned()).toBe(long);
   expect(document.activeElement).toBe(button);
+  const center = container.querySelector(".cb-conv-center") as HTMLElement;
+  // A short keyboard viewport lets the reserve grow even the scroller's border box.
+  expect(resize.observersOf(scroll)).toHaveLength(0);
+  expect(resize.observersOf(center)).toHaveLength(2);
+  expect(resize.observersOf(composer)).toHaveLength(2);
   height = 40;
-  act(() => resize());
+  act(() => resize(center));
   expect(pinned()).toBeFalsy();
   height = 400;
   move(0);
@@ -772,6 +996,8 @@ it("pins only a fully departed prompt without moving a detached reader or coveri
   expect(pinned()).toBeFalsy();
   expect(cancel).toHaveBeenCalledWith(123);
   unmount();
+  expect(resize.observersOf(center)).toHaveLength(0);
+  expect(resize.observersOf(composer)).toHaveLength(0);
 });
 
 it("yields to floating Latest and center-pane focus rings while detached", async () => {

@@ -69,10 +69,24 @@ function logRows(log: HTMLElement): HTMLElement {
  */
 function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => void): () => void {
   if (!wrapper || typeof ResizeObserver === "undefined") return () => {};
-  const apply = (item: HTMLElement, height: number) => {
-    if (!(height > 0)) return;
-    item.style.setProperty("content-visibility", "auto");
-    item.style.setProperty("contain-intrinsic-size", `none auto ${Math.round(height)}px`);
+  // Either style can invalidate layout during resize delivery, even when a replacement row
+  // has the same height. Collect only measured rows and write them together in the next frame.
+  const pending = new Map<HTMLElement, number>();
+  let frame: number | undefined;
+  const flush = () => {
+    frame = undefined;
+    for (const [item, height] of pending) {
+      if (!item.isConnected || !wrapper.contains(item)) continue;
+      const { style } = item;
+      const size = `none auto ${Math.round(height)}px`;
+      if (style.getPropertyValue("content-visibility") !== "auto") {
+        style.setProperty("content-visibility", "auto");
+      }
+      if (style.getPropertyValue("contain-intrinsic-size") !== size) {
+        style.setProperty("contain-intrinsic-size", size);
+      }
+    }
+    pending.clear();
   };
   // `contain-intrinsic-size` is the content box: a border-box height would grow the row by its
   // padding and border at every measure.
@@ -96,9 +110,15 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
       ) {
         continue;
       }
-      apply(item, contentHeight(item, e));
+      const height = contentHeight(item, e);
+      if (height > 0) pending.set(item, height);
     }
+    if (pending.size && frame === undefined) frame = requestAnimationFrame(flush);
   });
+  const forget = (item: Element) => {
+    measure.unobserve(item);
+    if (item instanceof HTMLElement) pending.delete(item);
+  };
   let items: MutationObserver;
   const container = (c: Element) => {
     items.observe(c, { childList: true });
@@ -111,8 +131,8 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
     for (const r of records) {
       for (const n of Array.from(r.removedNodes)) {
         if (!(n instanceof HTMLElement)) continue;
-        measure.unobserve(n);
-        if (isLog(n)) for (const c of Array.from(logRows(n).children)) measure.unobserve(c);
+        forget(n);
+        if (isLog(n)) for (const c of Array.from(logRows(n).children)) forget(c);
       }
       for (const n of Array.from(r.addedNodes)) {
         if (!(n instanceof HTMLElement)) continue;
@@ -128,6 +148,8 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
   return () => {
     items.disconnect();
     measure.disconnect();
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    pending.clear();
   };
 }
 
@@ -178,7 +200,7 @@ export function useFollowBottom<T extends HTMLElement>(
       report.current?.(v);
     };
     let fromTop = range() - gap();
-    /** The topmost visible item and its offset from the scroller's top (no scroll anchoring). */
+    /** The item to hold still and its offset from the scroller's top. */
     let anchor: HTMLElement | null = null;
     let anchorAt = 0;
     const offsetOf = (a: HTMLElement) =>
@@ -210,7 +232,7 @@ export function useFollowBottom<T extends HTMLElement>(
       if (following) {
         el.scrollTop = reversed ? 0 : el.scrollHeight;
       } else if (reversed && (!anchoring || anchor?.isConnected)) {
-        // No scroll anchoring: a reversed container keeps the distance from the bottom, so growth
+        // Without effective anchoring a reversed container keeps the bottom gap, so growth
         // below would push what the reader looks at up while history prepended above leaves it
         // still. Keep the topmost visible item where it was; without layout, the distance from
         // the top.
@@ -225,6 +247,29 @@ export function useFollowBottom<T extends HTMLElement>(
     // scrolled here, so a reader who scrolled up before the script ran stays where they are.
     if (!reversed) el.scrollTop = el.scrollHeight;
     remember();
+    // The sibling is in the DOM before React attaches refs inside it. Measure it
+    // after remembering the pre-hydration position so the first resize delivery
+    // can compensate for any difference from the CSS fallback.
+    const sibling = el.nextElementSibling;
+    const composer = sibling?.matches(".cb-conv-composer") ? sibling : null;
+    // When a keyboard leaves less space than the reserve, padding grows even the
+    // scroller's border box. The column is sized independently of that write.
+    const viewportTarget = composer?.parentElement ?? el;
+    const reserveComposerHeight = (editor: Element) => {
+      const height = `${Math.ceil(editor.getBoundingClientRect().height)}px`;
+      const style = editor.parentElement?.style;
+      if (!style || style.getPropertyValue("--cb-composer-h") === height) return;
+      // Even with native anchoring, a padding change can shift the entire thread.
+      // Snapshot its wrapper just for this write. The next onGrow corrects only
+      // residual movement and keeps any more precise row anchor already in use.
+      const thread = el.firstElementChild;
+      if (reversed && !following && anchoring && !anchor && thread instanceof HTMLElement) {
+        anchor = thread;
+        anchorAt = offsetOf(thread);
+      }
+      style.setProperty("--cb-composer-h", height);
+    };
+    if (composer && typeof ResizeObserver !== "undefined") reserveComposerHeight(composer);
     el.addEventListener("scroll", remember, { passive: true });
     // Keyboard expansion scrolls to the beginning of a tool result before focusing it.
     // Record that position before the mutation observer can follow the thread to its end.
@@ -272,6 +317,8 @@ export function useFollowBottom<T extends HTMLElement>(
       typeof ResizeObserver === "undefined"
         ? undefined
         : new ResizeObserver((entries) => {
+            const composerChanged = entries.some((entry) => entry.target === composer);
+            if (composer && composerChanged) reserveComposerHeight(composer);
             onGrow();
             // A pending action may move to another row while retaining focus. Only reposition
             // on viewport changes, never on a streamed update or the reader's own scrolling.
@@ -279,12 +326,13 @@ export function useFollowBottom<T extends HTMLElement>(
             if (
               !action?.closest(".cb-hcard-actions") ||
               !el.contains(action) ||
-              !entries.some((entry) => entry.target === el)
+              !(composerChanged || entries.some((entry) => entry.target === viewportTarget))
             )
               return;
             reveal(action);
           });
-    resize?.observe(el);
+    resize?.observe(viewportTarget, { box: "border-box" });
+    if (composer) resize?.observe(composer, { box: "border-box" });
     if (el.firstElementChild) resize?.observe(el.firstElementChild);
     const lighten = lightenItems(el.firstElementChild, (row) => {
       // New content at the newest end while away from the bottom: it extends past the view's bottom
