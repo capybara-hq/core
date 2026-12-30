@@ -231,6 +231,20 @@ it("keeps toggle tracks, marks and disabled states distinct in forced colors", (
   }
 });
 
+it("marks files unavailable at the selection limit in forced colors", () => {
+  const forced = parseCss(style("project-file-picker.css")).filter(
+    (r) => r.at === "(forced-colors: active)",
+  );
+  for (const part of [".cb-pfp-name", ".cb-pfp-size", ".cb-type-badge", ".cb-box"]) {
+    const selector = `.cb-pfp-row[data-disabled="true"] ${part}`;
+    const rules = forced.filter((r) => r.selector.split(", ").includes(selector));
+    expect(rules.some((r) => r.decls.color === "GrayText")).toBe(true);
+    if (part === ".cb-type-badge" || part === ".cb-box") {
+      expect(rules.some((r) => r.decls["border-color"] === "GrayText")).toBe(true);
+    }
+  }
+});
+
 it("distinguishes composer menu focus from the selected effort in forced colors", () => {
   const forced = style("conversation-page.css")
     .split("@media (forced-colors: active) {")
