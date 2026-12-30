@@ -44,6 +44,8 @@ it("consumes one owner confirmation across replicas, rolling back on lost lease 
     const two = add(second);
     const confirm = (base = one, r = view.reviewId, p = user) =>
       asOwner(() => confirmRestartReview(base, p, owner.deviceId, r));
+    const upper = view.reviewId.toUpperCase();
+    if (upper !== view.reviewId) expect(await confirm(one, upper)).toBe(false);
     expect(await confirm(one, "bad")).toBe(false);
     expect(await confirm(two, randomUUID())).toBe(false);
     expect(await confirm(two, view.reviewId, other.user)).toBe(false);

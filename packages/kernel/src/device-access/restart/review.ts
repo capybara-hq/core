@@ -280,7 +280,7 @@ export async function cancelRestartReview(
   reviewId: string,
 ) {
   const who = actor(p, deviceId);
-  if (!z.uuidv4().safeParse(reviewId).success) return false;
+  if (!z.uuidv4().safeParse(reviewId).success || reviewId !== reviewId.toLowerCase()) return false;
   const { orgId, accountId } = who.owner;
   return host.transactions.run(async () => {
     await host.owners.lock(who.owner);
@@ -329,7 +329,7 @@ export async function confirmRestartReview(
   reviewId: string,
 ) {
   const who = actor(p, deviceId);
-  if (!z.uuidv4().safeParse(reviewId).success) return false;
+  if (!z.uuidv4().safeParse(reviewId).success || reviewId !== reviewId.toLowerCase()) return false;
   const { owner, sessionHash } = who;
   const { orgId, accountId } = owner;
   return host.transactions.run(async () => {
