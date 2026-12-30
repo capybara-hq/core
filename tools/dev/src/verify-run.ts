@@ -14,6 +14,12 @@ import {
   type VerifyStep,
   verifySteps,
 } from "./verify.ts";
+import {
+  acquireVerifyLock,
+  isTruthyEnv,
+  resolveVerifyEnv,
+  resolveVerifyLockPath,
+} from "./verify-guard.ts";
 
 const defaultRoot = fileURLToPath(new URL("../../../", import.meta.url)).replace(/\/$/, "");
 
@@ -135,10 +141,42 @@ export function runVerifyCli(argv: string[], opts: VerifyCliOptions = {}): numbe
   const full = argv.includes("--full");
   const fast = argv.includes("--fast");
   const planOnly = argv.includes("--plan-only");
+  const noLock =
+    argv.includes("--no-lock") ||
+    planOnly ||
+    isTruthyEnv(env.CAPYBARA_VERIFY_NO_LOCK) ||
+    isTruthyEnv(env.CI);
   // In --json mode stdout carries only the report; progress goes to stderr.
   const say = (s: string) => (json ? console.error(s) : console.log(s));
 
-  if (fast) return runFastVerify({ root, env, full, planOnly, json, say });
+  const guarded = planOnly ? { env, applied: [], cpuCount: 0, load1m: 0 } : resolveVerifyEnv(env);
+  if (guarded.applied.length > 0) {
+    say(
+      `[verify] resource guard: ${guarded.applied.join(" ")} ` +
+        `(load ${guarded.load1m.toFixed(1)}/${guarded.cpuCount})`,
+    );
+  }
+  const runEnv = guarded.env;
+  const lock = noLock
+    ? null
+    : acquireVerifyLock({ lockPath: resolveVerifyLockPath(root, runEnv), cwd: root, say });
+
+  try {
+    if (fast) return runFastVerify({ root, env: runEnv, full, planOnly, json, say });
+    return runPlannedVerify({ root, env: runEnv, full, json, say });
+  } finally {
+    lock?.release();
+  }
+}
+
+function runPlannedVerify(opts: {
+  root: string;
+  env: NodeJS.ProcessEnv;
+  full: boolean;
+  json: boolean;
+  say: (s: string) => void;
+}): number {
+  const { root, env, full, json, say } = opts;
 
   const upstream = findUpstream(readRemotes(root, env), "core");
   if (upstream === null) {
