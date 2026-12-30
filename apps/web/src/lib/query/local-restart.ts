@@ -57,9 +57,13 @@ export const restartStatusQuery = (org: string, id: string, accountId: string, b
     fn: ({ signal }) => apiFetch<RestartStatus>(endpoint(org, id), { signal }),
   });
 
-export function restartActions(org: string, id: string) {
+export function restartActions(org: string, id: string, signal: AbortSignal) {
   const post = <T>(action: string, body: object) =>
-    apiFetch<T>(`${endpoint(org, id)}/${action}`, { method: "POST", body: JSON.stringify(body) });
+    apiFetch<T>(`${endpoint(org, id)}/${action}`, {
+      signal,
+      method: "POST",
+      body: JSON.stringify(body),
+    });
   return {
     prepare: () => post<{ state: "preparing"; snapshotId: string }>("prepare", {}),
     check: (snapshotId: string) => post<Check>("check", { snapshotId }),

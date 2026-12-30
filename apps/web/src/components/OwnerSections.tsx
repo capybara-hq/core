@@ -530,12 +530,11 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
       )}
       {recovery && device.machine && (
         <OwnerRestart
-          key={JSON.stringify([orgId, id, recovery, device.machine.name, device.online])}
+          key={JSON.stringify([orgId, id, recovery, device.machine.name])}
           binding={recovery}
           orgId={orgId}
           deviceId={id}
           deviceName={device.machine.name}
-          online={device.online === true}
           serviceName={serviceName}
         />
       )}

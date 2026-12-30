@@ -2,6 +2,7 @@ import { onlineManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { OwnerRestart } from "../src/components/OwnerRestart";
+import { deviceQuery } from "../src/lib/query/devices";
 import { restartStatusQuery } from "../src/lib/query/local-restart";
 import { meQuery } from "../src/lib/query/shell";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
@@ -16,6 +17,7 @@ function setup(initial: string, online = true, other = false, failed = () => fal
   let state = initial;
   const record = { snapshotId: "snapshot", expiresAt: Date.now() + 7200000 };
   const calls = stubApi({
+    ["GET /api/v1/orgs/o1/devices/mac"]: () => json(200, { device: { online } }),
     [`GET ${base}`]: () =>
       failed()
         ? json(503, { error: { code: "unavailable" } })
@@ -42,6 +44,7 @@ function setup(initial: string, online = true, other = false, failed = () => fal
     [`POST ${base}/cancel`]: () => noContent(),
   });
   const client = testQueryClient();
+  client.setQueryData(deviceQuery("o1", "mac").queryKey, { device: { online } });
   client.setQueryData(meQuery().queryKey, ME);
   renderPage(
     <OwnerRestart
@@ -49,7 +52,6 @@ function setup(initial: string, online = true, other = false, failed = () => fal
       orgId="o1"
       deviceId="mac"
       deviceName="Test Mac"
-      online={online}
       serviceName={() => "Local tools"}
     />,
     { client },
@@ -189,4 +191,71 @@ it("withdraws fresh restart guidance on lost browser connectivity and requires a
     ["/prepare", {}],
     ["/check", { snapshotId: "snapshot" }],
   ]);
+});
+
+it("allows acknowledged abandonment while the Mac is disconnected, but never checks readiness", async () => {
+  const sent = setup("preparationRecorded", false);
+  expect(((await button("Check restart conditions")) as HTMLButtonElement).disabled).toBe(true);
+  const abandon = await button("Abandon preparation");
+  expect((abandon as HTMLButtonElement).disabled).toBe(false);
+  fireEvent.click(abandon);
+  fireEvent.click(await screen.findByRole("checkbox"));
+  fireEvent.click(await button("Confirm abandonment"));
+  await waitFor(() =>
+    expect(sent()).toEqual([["/abandon", { snapshotId: "snapshot", acknowledged: true }]]),
+  );
+});
+
+it("does not retry confirmation on a different page after a delayed login refresh", async () => {
+  setup("observationRecorded");
+  fireEvent.click(await button("Review conversations"));
+  fireEvent.click(await screen.findByRole("checkbox"));
+  let release!: () => void;
+  const refreshed = new Promise<void>((done) => {
+    release = done;
+  });
+  let attempts = 0;
+  const original = globalThis.fetch;
+  const refresh = vi.fn(async () => {
+    await refreshed;
+    return noContent();
+  });
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === "/api/v1/auth/refresh") return refresh();
+    if (String(input) === `${base}/confirm`) {
+      init?.signal?.throwIfAborted();
+      attempts++;
+      return json(401, { error: { code: "auth.required" } });
+    }
+    return original(input, init);
+  });
+  try {
+    fireEvent.click(await button("Confirm and recover"));
+    await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+    act(() => {
+      window.dispatchEvent(new Event("pagehide"));
+    });
+  } finally {
+    release();
+  }
+  await waitFor(() => expect(currentPageClient().isMutating()).toBe(0));
+  expect(attempts).toBe(1);
+});
+
+it("withdraws instructions when the Mac disconnects while the browser stays online", async () => {
+  const sent = setup("eligible");
+  fireEvent.click(await button("Prepare recovery"));
+  await screen.findByText(/Apple menu/);
+  const key = deviceQuery("o1", "mac").queryKey;
+  act(() => {
+    currentPageClient().setQueryData(key, { device: { online: false } });
+  });
+  await screen.findByText(/reconnect/);
+  expect(screen.queryByText(/Apple menu/)).toBeNull();
+  act(() => {
+    currentPageClient().setQueryData(key, { device: { online: true } });
+  });
+  await button("Check restart conditions");
+  expect(screen.queryByText(/Apple menu/)).toBeNull();
+  expect(sent()).toHaveLength(2);
 });

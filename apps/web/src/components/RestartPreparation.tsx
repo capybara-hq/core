@@ -26,6 +26,7 @@ type Props = {
   // Supplied only by the current page's successful preparation action, never by GET.
   firstSave?: string;
   busy: boolean;
+  disconnected?: boolean;
   onPrepare(): void;
   onCheck(id: string): Promise<Check>;
   onAbandon(id: string): void;
@@ -71,7 +72,11 @@ export function RestartPreparation(props: Props) {
           <Text variant="small" tone="muted">
             {t("wait")}
           </Text>
-          <Button variant="primary" disabled={props.busy} onClick={props.onPrepare}>
+          <Button
+            variant="primary"
+            disabled={props.busy || props.disconnected}
+            onClick={props.onPrepare}
+          >
             {t("prepare")}
           </Button>
         </Stack>
@@ -84,7 +89,8 @@ export function RestartPreparation(props: Props) {
 
 function Preparation({
   progress,
-  busy,
+  busy: writing,
+  disconnected,
   firstSave,
   onCheck,
   onAbandon,
@@ -97,6 +103,7 @@ function Preparation({
   progress: Saved & { state: "preparing" | "preparationRecorded" };
 }) {
   const t = useTranslations("devices.restartPreparation");
+  const busy = writing || disconnected;
   const zone = useTimeZone() ?? "UTC";
   const now = useNow(1000);
   const { snapshotId, expiresAt } = progress;
@@ -228,7 +235,7 @@ function Preparation({
       )}
       <Button
         variant="ghost"
-        disabled={busy || checking}
+        disabled={writing || checking}
         onClick={() => {
           clear();
           submitted.current = false;
@@ -252,9 +259,9 @@ function Preparation({
               </Button>
               <Button
                 variant="danger"
-                disabled={!checked || busy}
+                disabled={!checked || writing}
                 onClick={() => {
-                  if (!checked || submitted.current || busy || Date.now() >= expiresAt) return;
+                  if (!checked || submitted.current || writing || Date.now() >= expiresAt) return;
                   submitted.current = true;
                   clear();
                   onAbandon(snapshotId);

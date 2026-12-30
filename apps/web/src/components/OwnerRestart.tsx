@@ -22,7 +22,6 @@ type Props = {
   orgId: string;
   deviceId: string;
   deviceName: string;
-  online: boolean;
   serviceName: (id: string) => string;
 };
 type Write =
@@ -31,10 +30,19 @@ type Write =
 
 export function OwnerRestart(props: Props) {
   const me = useQuery({ ...meQuery(), enabled: false });
+  const device = useQuery({ ...deviceQuery(props.orgId, props.deviceId), enabled: false });
   if (!me.isSuccess || me.data.via !== "session" || me.data.currentOrgId !== props.orgId)
     return null;
   const accountId = me.data.account.id;
-  return <Flow {...props} key={accountId} accountId={accountId} />;
+  const online = device.isSuccess && device.data.device.online === true;
+  return (
+    <Flow
+      {...props}
+      online={online}
+      key={JSON.stringify([accountId, online])}
+      accountId={accountId}
+    />
+  );
 }
 
 function Flow({
@@ -45,7 +53,7 @@ function Flow({
   online,
   serviceName,
   accountId,
-}: Props & { accountId: string }) {
+}: Props & { accountId: string; online: boolean }) {
   const client = useQueryClient();
   function current() {
     const session = client.getQueryState<Me>(meQuery().queryKey);
@@ -57,7 +65,12 @@ function Flow({
     );
   }
   const t = useTranslations("devices.restartFlow");
-  const actions = restartActions(orgId, deviceId);
+  const pending = useRef<AbortController | null>(null);
+  function actions(started: number) {
+    assertActive(started);
+    pending.current ??= new AbortController();
+    return restartActions(orgId, deviceId, pending.current.signal);
+  }
   const query = restartStatusQuery(orgId, deviceId, accountId, binding);
   const [firstSave, setFirstSave] = useState<string>();
   const [review, setReview] = useState<{ snapshotId: string; value: RestartReview }>();
@@ -84,6 +97,15 @@ function Flow({
   });
   const progress = status.isSuccess ? status.data : undefined;
   const snapshotId = progress && "snapshotId" in progress ? progress.snapshotId : undefined;
+  // Observe the existing platform read only during an active recovery.
+  // A reconnect never creates readiness or restores a previous review.
+  useQuery({
+    ...deviceQuery(orgId, deviceId),
+    enabled: !!snapshotId,
+    refetchOnMount: false,
+    refetchInterval: 10000,
+    retry: false,
+  });
   useLayoutEffect(() => {
     if (
       !progress ||
@@ -95,8 +117,13 @@ function Flow({
       setReview(undefined);
   }, [progress, firstSave, snapshotId, review]);
   useLayoutEffect(() => {
-    const leave = () => {
+    const revoke = () => {
       generation.current++;
+      pending.current?.abort();
+      pending.current = null;
+    };
+    const leave = () => {
+      revoke();
       setVisit(generation.current);
       setFirstSave(undefined);
       setReview(undefined);
@@ -110,7 +137,7 @@ function Flow({
     window.addEventListener("pagehide", leave);
     document.addEventListener("visibilitychange", hide);
     return () => {
-      generation.current++;
+      revoke();
       unsubscribe();
       window.removeEventListener("pagehide", leave);
       document.removeEventListener("visibilitychange", hide);
@@ -126,8 +153,7 @@ function Flow({
   }
   const check = useAppMutation({
     fn: async ({ id, started }: { id: string; started: number }) => {
-      assertActive(started);
-      const value = await actions.check(id);
+      const value = await actions(started).check(id);
       assertActive(started);
       return value;
     },
@@ -135,18 +161,18 @@ function Flow({
   });
   const write = useAppMutation({
     fn: async ({ action, started }: { action: Write; started: number }) => {
-      assertActive(started);
+      const api = actions(started);
       switch (action.kind) {
         case "prepare":
-          return actions.prepare();
+          return api.prepare();
         case "review":
-          return actions.review();
+          return api.review();
         case "confirm":
-          return actions.confirm(action.id);
+          return api.confirm(action.id);
         case "cancel":
-          return actions.cancel(action.id);
+          return api.cancel(action.id);
         case "abandon":
-          return actions.abandon(action.id);
+          return api.abandon(action.id);
       }
     },
     invalidates: () => [query.queryKey],
@@ -222,7 +248,8 @@ function Flow({
           serviceLabel={serviceLabel}
           progress={progress}
           firstSave={firstSave}
-          busy={busy || !online}
+          busy={busy}
+          disconnected={!online}
           onPrepare={() => void send({ kind: "prepare" })}
           onCheck={(id) => {
             setFirstSave(undefined);
