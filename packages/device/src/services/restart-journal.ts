@@ -50,6 +50,8 @@ interface Connection {
   platform: NodeJS.Platform;
   now?: () => number;
   nonBlocking?: boolean;
+  /** Only for probes, under the lock after the final sync and validation. */
+  recorded?: () => void;
 }
 
 interface Source extends Connection {
@@ -266,6 +268,7 @@ function update(c: Connection, change: (u: Update) => Journal, passive = false):
         if (next === existing) syncDir(c.stateDir);
         else writePrivate(file, encode(next));
         valid();
+        c.recorded?.();
         return true;
       },
       passive || c.nonBlocking ? { waitMs: 0 } : {},
