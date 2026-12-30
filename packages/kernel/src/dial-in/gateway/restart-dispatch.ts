@@ -51,6 +51,44 @@ function admitted(orgId: string) {
   return !currentStore() && (!scope || (scope.kind === "org" && scope.orgId === orgId));
 }
 
+function phases(deliver: boolean, confirm: boolean) {
+  if (deliver) return ["delivering", "finishing"] as const;
+  if (confirm) return ["observed"] as const;
+  return ["preparing", "abandoned"] as const;
+}
+
+// The device may still have a predecessor when an owner reserves a new
+// preparation before the old wakeup reaches its gateway. Replay cancellations
+// first, in journal order. A send is never proof of device state. The worker
+// separately rotates through unexpired records, including longer histories.
+async function sendPredecessors(
+  host: RestartGatewayHost,
+  channel: RestartChannel,
+  sequence: string,
+) {
+  const { orgId, accountId, deviceId, machineId } = channel.link;
+  const rows = await withOrgScope(orgId, () =>
+    host.db.db
+      .selectFrom("device_restart_attempts")
+      .select("snapshot_id")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("device_id", "=", deviceId)
+      .where("machine_id", "=", machineId)
+      .where("service", "=", LOCAL_SERVICE)
+      .where("phase", "=", "abandoned")
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .where("sequence", "<", sequence)
+      .orderBy("sequence", "desc")
+      .limit(16)
+      .execute(),
+  );
+  for (const { snapshot_id } of rows.reverse()) {
+    if (!channel.live()) return;
+    await channel.cancel(host, snapshot_id);
+  }
+}
+
 // A notice cannot establish tenant scope. Use an authenticated local channel
 // for that and look up routing information only once per replica, never per tool.
 export async function dispatchRestartNotice(
@@ -71,15 +109,23 @@ export async function dispatchRestartNotice(
   const confirm = typeof attempt === "string";
   const decisionId = "decisionId" in payload ? payload.decisionId : undefined;
   const deliver = typeof decisionId === "string";
-  const phase = confirm ? "observed" : "preparing";
+
   const row = await withOrgScope(orgId, () =>
     host.db.db
       .selectFrom("device_restart_attempts")
-      .select(["device_id", "account_id", "machine_id", "boot_id", "observed_boot_id"])
+      .select([
+        "sequence",
+        "phase",
+        "device_id",
+        "account_id",
+        "machine_id",
+        "boot_id",
+        "observed_boot_id",
+      ])
       .where("org_id", "=", orgId)
       .where("service", "=", LOCAL_SERVICE)
       .where("snapshot_id", "=", snapshotId)
-      .where("phase", "in", deliver ? ["delivering", "finishing"] : [phase])
+      .where("phase", "in", phases(deliver, confirm))
       .$if(!deliver, (q) => q.where("expires_at", ">", sql<Date>`clock_timestamp()`))
       .executeTakeFirst(),
   );
@@ -89,11 +135,14 @@ export async function dispatchRestartNotice(
       link.deviceId === row.device_id &&
       link.accountId === row.account_id &&
       link.machineId === row.machine_id &&
-      link.bootId === (confirm || deliver ? row.observed_boot_id : row.boot_id) &&
+      (row.phase === "abandoned" ||
+        link.bootId === (confirm || deliver ? row.observed_boot_id : row.boot_id)) &&
       live(),
   );
   const [channel] = matches;
   if (matches.length !== 1 || !channel) return false;
+  if (row.phase === "abandoned") return channel.cancel(host, snapshotId);
+  if (row.phase === "preparing") await sendPredecessors(host, channel, row.sequence);
   if (deliver) return channel.deliver(host, snapshotId, decisionId);
   return confirm
     ? channel.confirm(host, snapshotId, attempt)
@@ -108,22 +157,33 @@ export async function resumeRestart(host: RestartGatewayHost, channel: RestartCh
   const row = await withOrgScope(orgId, () =>
     host.db.db
       .selectFrom("device_restart_attempts")
-      .select(["snapshot_id", "decision_id", "phase", "boot_id", "observed_boot_id"])
+      .select(["sequence", "snapshot_id", "decision_id", "phase", "boot_id", "observed_boot_id"])
       .where("org_id", "=", orgId)
       .where("account_id", "=", accountId)
       .where("device_id", "=", deviceId)
       .where("machine_id", "=", machineId)
       .where("service", "=", LOCAL_SERVICE)
-      .where("phase", "in", ["preparing", "prepared", "observed", "delivering", "finishing"])
+      .where("phase", "in", [
+        "preparing",
+        "prepared",
+        "observed",
+        "delivering",
+        "finishing",
+        "abandoned",
+      ])
       .where((eb) =>
         eb.or([
           eb("phase", "in", ["delivering", "finishing"]),
           eb("expires_at", ">", sql<Date>`clock_timestamp()`),
         ]),
       )
+      .orderBy("sequence", "desc")
       .executeTakeFirst(),
   );
   if (!row || !channel.live()) return false;
+  if (row.phase === "preparing" || row.phase === "abandoned")
+    await sendPredecessors(host, channel, row.sequence);
+  if (row.phase === "abandoned") return channel.cancel(host, row.snapshot_id);
   if (row.phase === "preparing")
     return row.boot_id === bootId && channel.send(host, row.snapshot_id, "prepare");
   if (row.boot_id === bootId || (row.observed_boot_id !== null && row.observed_boot_id !== bootId))

@@ -5783,6 +5783,7 @@
         "deviceLocalAgentMode": "Set the mode for an agent on a device",
         "deviceLocalAgentAnswer": "Answered a request from an agent on a device",
         "deviceLocalAgentRestartDecision": "Confirmed agent recovery after a device restart",
+        "deviceLocalAgentRestartAbandoned": "Abandoned preparation for agent recovery after a device restart",
         "deviceHostServiceDecision": "Reviewed a host service request",
         "deviceEnrollmentDebtSettled": "Verified that work from a previous device login stopped",
         "deviceProjectConfirmed": "Confirmed a device project",
