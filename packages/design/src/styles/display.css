@@ -1030,7 +1030,7 @@
   border-top: 1px solid var(--cb-line);
 }
 
-/* 任务清单：进行中主色高亮，已完成划线 faint */
+/* Checklist: accent highlight for the current step, muted strikethrough for completed items. */
 .cb-tasklist {
   display: flex;
   flex-direction: column;
@@ -1080,7 +1080,7 @@
   color: var(--cb-accent);
 }
 .cb-tasklist-item[data-status="completed"] {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
 }
 .cb-tasklist-item[data-status="completed"] .cb-tasklist-glyph {
   color: var(--cb-ok);

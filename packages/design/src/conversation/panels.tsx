@@ -121,7 +121,7 @@ export function InlineCard({
       <div className="cb-tool-line cb-icard-head" data-part="inline-card-head">
         <span className="cb-tool-label">{title ?? fillCopy(t("card.from"), { name: source })}</span>
         <span className="cb-icard-grow" />
-        {badge ? <span className="cb-faint">{badge}</span> : null}
+        {badge ? <span className="cb-muted">{badge}</span> : null}
         {live ? <span className="cb-muted">{t("card.live")}</span> : null}
         {onExpand ? (
           <IconButton

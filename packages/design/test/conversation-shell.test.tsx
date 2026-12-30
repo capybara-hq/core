@@ -498,6 +498,11 @@ describe("blocks that fail show the failure in place", () => {
     expect(screen.getByText("任务看板 加载失败")).toBeTruthy();
   });
 
+  it("InlineCard uses muted text for the badge", () => {
+    wrap(<InlineCard source="Tasks" state="ready" badge="2 / 4" />);
+    expect(screen.getByText("2 / 4").classList.contains("cb-muted")).toBe(true);
+  });
+
   it("InlineCard ⤢ opens the right panel", async () => {
     const onExpand = vi.fn();
     wrap(<InlineCard source="待办" state="ready" badge="2 / 4" onExpand={onExpand} />);
