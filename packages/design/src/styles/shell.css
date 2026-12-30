@@ -1027,7 +1027,7 @@ a.cb-stat-card:focus-visible {
 .cb-body {
   container: cb-frame / inline-size;
 }
-@container cb-frame (max-width: 791px) {
+@container cb-frame not (min-width: 792px) {
   .cb-body [data-rail-fit="inline"] {
     display: none;
   }

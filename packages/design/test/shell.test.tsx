@@ -1042,7 +1042,7 @@ describe("Body", () => {
     expect(css).toMatch(/\.cb-body \{\s*container: cb-frame \/ inline-size;/);
     // content-min (552) beside the 240 rail: 792
     expect(css).toMatch(
-      /@container cb-frame \(max-width: 791px\) \{\s*\.cb-body \[data-rail-fit="inline"\] \{\s*display: none;/,
+      /@container cb-frame not \(min-width: 792px\) \{\s*\.cb-body \[data-rail-fit="inline"\] \{\s*display: none;/,
     );
     expect(css).toMatch(
       /@container cb-frame \(min-width: 792px\) \{\s*\.cb-body \[data-rail-fit="button"\] \{\s*display: none;/,
