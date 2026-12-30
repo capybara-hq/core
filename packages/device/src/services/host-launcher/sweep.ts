@@ -21,6 +21,24 @@ import {
 // its scans, then decides and mutates them in one synchronous step.
 const sweeps = new Map<string, Promise<unknown>>();
 
+// A probe may never delay ordinary cleanup. Any new sweep invalidates
+// the read, including one which finishes before the process scan returns.
+const probes = new Map<string, AbortController>();
+
+export async function withoutHostSweep(
+  dir: string,
+  read: (signal: AbortSignal) => Promise<boolean>,
+) {
+  if (sweeps.has(dir) || probes.has(dir)) return false;
+  const ctl = new AbortController();
+  probes.set(dir, ctl);
+  try {
+    return await read(ctl.signal);
+  } finally {
+    probes.delete(dir);
+  }
+}
+
 const VALID_OBSERVATIONS = new Set(["pending", "session", "quiesced", "neverReleased"]);
 
 function isValidSweepRecord(rec: Partial<HostProcessRecord> | undefined): rec is HostProcessRecord {
@@ -266,6 +284,7 @@ async function sweepOnce(dir: string, o: SweepOptions): Promise<number[] | null>
  * launched; the lifeline guard is the first defense, this the backstop. Returns the pids it killed.
  */
 export function sweepHostLeftovers(dir: string, o: SweepOptions = {}): Promise<number[] | null> {
+  probes.get(dir)?.abort();
   const run = (sweeps.get(dir) ?? Promise.resolve()).then(() => sweepOnce(dir, o));
   const tail = run.catch(() => {});
   sweeps.set(dir, tail);

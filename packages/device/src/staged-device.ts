@@ -465,6 +465,12 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   };
   // Started now, before anything can launch; launches and exit checks wait for it.
   const sweptAtStart = cred.protocol !== 8 ? sweep().catch(() => false) : Promise.resolve(false);
+  // A pending launcher may itself be why the startup sweep could not finish cleanup.
+  // Wait for its observation to end, then require a fresh independent occupancy check.
+  let startupObserved = false;
+  void sweptAtStart.then(() => {
+    startupObserved = true;
+  });
   const hostLauncher = sweptHostLauncher(
     hostServiceLauncher({
       loginEnv: o.hostLoginEnv ?? loginEnvironment(),
@@ -486,6 +492,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     // host services depend only on the consent's hostServices switch
     hostConsent: new HostConsent(consent),
     ...(localObservation && { localObservation }),
+    restartInitialized: () => startupObserved && platform === "darwin" && cred.protocol === 10,
     verifyHostExit: (service) => sweep(service).catch(() => false),
     installCache,
     warn: o.log ?? ((line) => console.error(line)),

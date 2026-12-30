@@ -1,8 +1,28 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { currentBootId } from "../src/boot-id.js";
+import { ConsentStore } from "../src/consent/consent-store.js";
+import { HostConsent } from "../src/services/host-consent.js";
+import { hostSessions, readProcesses } from "../src/services/host-launcher/process-scan.js";
+import { sweepHostLeftovers } from "../src/services/host-launcher/sweep.js";
+import { Placements } from "../src/services/placements.js";
+import {
+  captureRestartEvidence,
+  checkpointRestartExit,
+  stageRestartExit,
+} from "../src/services/restart-journal.js";
 import { inspectRestartOccupancy } from "../src/services/restart-occupancy.js";
+import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { writePrivate } from "../src/state.js";
-import { probeFixture, token } from "./restart-fixture.js";
+import { nextBoot, oldBoot, probeFixture, token } from "./restart-fixture.js";
+
+vi.mock("../src/boot-id.js", () => ({ currentBootId: vi.fn() }));
+vi.mock("../src/services/host-launcher/process-scan.js", async (original) => ({
+  ...(await original<typeof import("../src/services/host-launcher/process-scan.js")>()),
+  readProcesses: vi.fn(),
+  hostSessions: vi.fn(),
+}));
 
 function occupancyFixture() {
   const f = probeFixture();
@@ -113,3 +133,118 @@ it.each(["pgid", "sid"] as const)(
     expect(await check()).toBeUndefined();
   },
 );
+
+function admissionFixture() {
+  const f = occupancyFixture();
+  const { source, prepare, observe, scan, signal } = f;
+  const { stateDir, cred } = source;
+  const consent = new ConsentStore(stateDir, cred.credential);
+  consent.initialize(false, true, cred.credential);
+  const { epoch, revision } = consent.readFile();
+  const scope = { ...prepare.scope, epoch };
+  const state = { initialized: true, machineId: prepare.machineId, boot: oldBoot };
+  vi.mocked(readProcesses).mockImplementation(scan.processes);
+  vi.mocked(hostSessions).mockImplementation(scan.sessions);
+  vi.mocked(currentBootId).mockImplementation(() => state.boot);
+  const supervisor = new ServiceSupervisor({
+    deviceDir: cred.dir,
+    workspace: join(cred.dir, "workspace"),
+    launcher: () => undefined,
+    machineId: () => state.machineId,
+    enrollment: { orgId: cred.orgId, deviceId: cred.deviceId },
+    hostConsent: new HostConsent(consent),
+    restartInitialized: () => state.initialized,
+  });
+  const input = {
+    stateDir,
+    cred,
+    platform: source.platform,
+    current: () => true,
+    revision,
+    now: source.now,
+    signal: signal.signal,
+  };
+  const probe = (phase: "prepare" | "observe" = "prepare") =>
+    supervisor.recordRestart(
+      { ...input, currentBootId: state.boot },
+      phase === "prepare" ? { ...prepare, scope } : { ...observe, scope },
+    );
+  return { ...f, consent, state, supervisor, probe };
+}
+
+it("prepares and observes across a simulated boot only after ordinary exit capture", async () => {
+  const { probe, host, capture, state, scan } = admissionFixture();
+  expect(await probe()).toBe(true);
+  state.boot = nextBoot;
+  expect(await probe("observe")).toBe(false);
+  expect(captureRestartEvidence(capture)).toBe(true);
+  new Placements(capture.cred.dir).confirmExit(capture.service, token, (st) =>
+    stageRestartExit(capture, st),
+  );
+  expect(checkpointRestartExit(capture)).toBe(true);
+  rmSync(host);
+  expect(await probe("observe")).toBe(true);
+  expect(scan.sessions).toHaveBeenCalledOnce();
+});
+
+it("checks initialization, enrollment and service activity before inspecting a launch", async () => {
+  const { probe, supervisor, state, prepare, scan, path } = admissionFixture();
+  const service = prepare.work.service;
+  state.initialized = false;
+  expect(await probe()).toBe(false);
+  state.initialized = true;
+  state.machineId = prepare.attempt;
+  expect(await probe()).toBe(false);
+  state.machineId = prepare.machineId;
+  supervisor["starting"].set(service, Promise.resolve());
+  expect(await probe()).toBe(false);
+  supervisor["starting"].clear();
+  supervisor["startCtl"].set(service, { ctl: new AbortController(), host: true });
+  expect(await probe()).toBe(false);
+  supervisor["startCtl"].clear();
+  supervisor["recoveringLaunches"].add(token);
+  expect(await probe()).toBe(false);
+  supervisor["recoveringLaunches"].clear();
+  supervisor["running"].set(service, {} as never);
+  expect(await probe()).toBe(false);
+  expect(scan.sessions).not.toHaveBeenCalled();
+  expect(existsSync(path)).toBe(false);
+});
+
+it.each(["consent", "serialized", "sweep", "parallel"] as const)(
+  "refuses overlapping %s changes even after they finish",
+  async (change) => {
+    const { probe, supervisor, prepare, scan, path, consent, rows, host } = admissionFixture();
+    const name = prepare.work.service;
+    scan.sessions.mockImplementationOnce(async () => {
+      if (change === "consent") {
+        consent.set("hostServices", false);
+        consent.set("hostServices", true);
+      }
+      if (change === "serialized") await supervisor["serialize"](name, async () => {});
+      if (change === "sweep") await sweepHostLeftovers(dirname(host), { service: "other" });
+      if (change === "parallel") expect(await probe()).toBe(false);
+      return rows;
+    });
+    expect(await probe()).toBe(change === "parallel");
+    expect(existsSync(path)).toBe(change === "parallel");
+  },
+);
+
+it("rejects a changed boot observation while checking occupancy", async () => {
+  const { probe, state, scan, rows, path } = admissionFixture();
+  scan.sessions.mockImplementationOnce(async () => {
+    state.boot = nextBoot;
+    return rows;
+  });
+  expect(await probe()).toBe(false);
+  expect(existsSync(path)).toBe(false);
+});
+
+it("leaves an in-flight host sweep alone and never starts a scan beside it", async () => {
+  const { probe, host, scan } = admissionFixture();
+  const sweep = sweepHostLeftovers(dirname(host), { service: "other" });
+  expect(await probe()).toBe(false);
+  expect(await sweep).toEqual([]);
+  expect(scan.sessions).not.toHaveBeenCalled();
+});
