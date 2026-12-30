@@ -38,6 +38,7 @@
   "device-access/restart-expiry.dual.test.ts",
   "device-access/restart-http.dual.test.ts",
   "device-access/restart-intent.dual.test.ts",
+  "device-access/restart-preflight-http.dual.test.ts",
   "device-access/restart-proof.dual.test.ts",
   "device-access/restart-review.dual.test.ts",
   "device-access/restart-status.dual.test.ts",

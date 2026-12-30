@@ -1127,3 +1127,55 @@ it.each(["zh", "en"] as const)(
     expect(calls.filter((c) => c.method !== "GET" && c.url.includes("/delegations"))).toEqual([]);
   },
 );
+
+it.each([true, false])(
+  "hydrates passive local recovery only for an active service grant (%s)",
+  async (active) => {
+    const device = `${BASE}/e1`;
+    const browser = expectNoFirstPaintFetch();
+    const status = vi.fn(() => json(200, { state: "eligible", count: 3 }));
+    const { html, errors, unmount } = await hydrateRouteWithCache(
+      "/devices/e1",
+      {
+        [`GET ${device}`]: () => json(200, { device: dev(true) }),
+        [`GET ${device}/projects`]: () => json(200, { projects: [], base: null, supported: true }),
+        [`GET ${HOSTS}`]: () => json(200, { items: [] }),
+        ...ownerRoutes(device),
+        [`GET ${device}/machine-consents`]: () =>
+          json(200, {
+            ...machine,
+            consents: [
+              {
+                kind: "service",
+                id: "grant",
+                service: "local-agents.agents",
+                revision: 1,
+                filesDigest: "abc",
+                revokedAt: active ? null : T,
+              },
+            ],
+          }),
+        [`GET ${device}/local-restart`]: status,
+        "GET /api/v1/orgs/o1/extensions": () =>
+          json(200, {
+            extensions: [
+              { plugin: "local-agents", displayName: { en: "Local tools", zh: "本地智能体" } },
+            ],
+          }),
+      },
+      {},
+    );
+    try {
+      expect(errors).toEqual([]);
+      expect(status).toHaveBeenCalledTimes(active ? 1 : 0);
+      expect(browser).toEqual([]);
+      expect(html.includes(E.restartPreparation.prepare)).toBe(active);
+      expect(screen.queryByRole("button", { name: E.restartPreparation.prepare }) !== null).toBe(
+        active,
+      );
+      expect(screen.queryByText(/Apple menu/)).toBeNull();
+    } finally {
+      unmount();
+    }
+  },
+);

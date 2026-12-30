@@ -22,6 +22,7 @@ import { type Device, deviceHasOwner } from "../lib/devices";
 
 import { retryOnMountOf } from "../lib/query/client";
 import { keys } from "../lib/query/keys";
+import { restartBinding } from "../lib/query/local-restart";
 import { useAppMutation } from "../lib/query/mutation";
 import {
   activeGrant,
@@ -40,6 +41,7 @@ import {
 } from "../lib/query/owner";
 import { useErrorMessage } from "../lib/use-error-message";
 import { ConversationGrantEditor, GrantSummary, useServiceName } from "./Grant";
+import { OwnerRestart } from "./OwnerRestart";
 import { useIncomingReview } from "./owner-review";
 
 function HostDecisionExpiry({ expiresAt }: { expiresAt: number }) {
@@ -397,7 +399,8 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     refetchInterval: 10000,
   });
   const m = machine.data;
-  const hostRead = hostDecisionsQuery(orgId, id, owner && machine.isSuccess ? m : undefined);
+  const ownedMachine = owner && machine.isSuccess ? m : undefined;
+  const hostRead = hostDecisionsQuery(orgId, id, ownedMachine);
   const enrollmentReady = hostRead.enabled;
   const hosts = useQuery({
     ...hostRead,
@@ -525,6 +528,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
           onDecide={setDecision}
         />
       )}
+      <Recovery orgId={orgId} device={device} machine={ownedMachine} serviceName={serviceName} />
       {owner && m && !hasOldWork(m) && (
         <ConsentsSection
           orgId={orgId}
@@ -618,5 +622,31 @@ function DecisionDialog({
         )}
       </Stack>
     </Dialog>
+  );
+}
+
+function Recovery({
+  orgId,
+  device,
+  machine,
+  serviceName,
+}: {
+  orgId: string;
+  device: Device;
+  machine: Machine | undefined;
+  serviceName: (id: string) => string;
+}) {
+  const binding = restartBinding(device, machine);
+  if (!binding || !device.machine) return null;
+  const { name } = device.machine;
+  return (
+    <OwnerRestart
+      key={JSON.stringify([orgId, device.id, binding, name])}
+      binding={binding}
+      orgId={orgId}
+      deviceId={device.id}
+      deviceName={name}
+      serviceName={serviceName}
+    />
   );
 }

@@ -11,7 +11,12 @@ import { readRestartWork } from "./work.js";
 type Progress =
   | { state: "none" | "unresolved" | "delivering" | "finishing" }
   | {
-      state: "preparing" | "preparationRecorded" | "awaitingObservation" | "observationRecorded";
+      state:
+        | "preparing"
+        | "preparationRecorded"
+        | "awaitingObservation"
+        | "observationNeeded"
+        | "observationRecorded";
       snapshotId: string;
       expiresAt: number;
     };
@@ -153,7 +158,32 @@ async function readSaved(
   if (phase === "delivering" || phase === "finishing") return { state: phase };
   const scope = { snapshotId: row.snapshot_id, expiresAt: row.expires_at.getTime() };
   if (phase === "preparing") return { state: phase, ...scope };
-  if (phase === "observed") return { state: "observationRecorded", ...scope };
+  if (phase === "observed") {
+    // A cancelled review invalidates the earlier observation. GET never
+    // requests another proof, even when the same socket is still connected.
+    const invalidated = await db
+      .selectFrom("device_restart_reviews as r")
+      .select("r.review_id")
+      .where("r.org_id", "=", orgId)
+      .where("r.snapshot_id", "=", row.snapshot_id)
+      .where("r.invalidated_at", "is not", null)
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("device_restart_challenges as c")
+              .select("c.attempt")
+              .where("c.org_id", "=", orgId)
+              .whereRef("c.snapshot_id", "=", "r.snapshot_id")
+              .where("c.phase", "=", "observe")
+              .where("c.verified_outcome", "=", "proof")
+              .whereRef("c.issued_at", ">", "r.invalidated_at"),
+          ),
+        ),
+      )
+      .executeTakeFirst();
+    return { state: invalidated ? "observationNeeded" : "observationRecorded", ...scope };
+  }
   return {
     state: row.currentBoot === row.boot_id ? "preparationRecorded" : "awaitingObservation",
     ...scope,

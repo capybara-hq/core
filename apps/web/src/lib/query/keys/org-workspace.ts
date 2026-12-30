@@ -29,6 +29,14 @@ export function orgWorkspaceKeys(all: OrgPrefix) {
     /** One of the person's devices. */
     device: (id: string): readonly unknown[] => [...all, "device", id],
     deviceOwner: (id: string, part: string): readonly unknown[] => [...all, "device", id, part],
+    deviceRestart: (id: string, accountId: string, binding: string): readonly unknown[] => [
+      ...all,
+      "device",
+      id,
+      "local-restart",
+      accountId,
+      binding,
+    ],
     deviceHostDecisions: (
       id: string,
       binding: { machineId: string; epoch: string; ceilingRevision: number } | undefined,
