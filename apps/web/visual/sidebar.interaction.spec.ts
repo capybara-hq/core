@@ -375,6 +375,25 @@ test.describe("short windows: the nav scrolls, the account stays pinned (#1705)"
         await expect(middle).toHaveCSS("display", "contents");
         await expect(nav).toHaveCSS("overflow-y", "auto");
         await expect(list).toHaveCSS("overflow-y", "auto");
+        await expect(trigger).toBeFocused();
+        await expect(trigger).toBeInViewport({ ratio: 1 });
+        for (const height of [479, 320, 700, 320]) {
+          await page.setViewportSize({ width: 932, height });
+          await expect(sidebar).toHaveCSS("height", `${height}px`);
+          await expect(trigger).toBeFocused();
+          await expect(trigger).toBeInViewport({ ratio: 1 });
+        }
+        // A manual scroll away from focus wins over subsequent resizes.
+        await middle.evaluate((el) => {
+          const scrolled = new Promise<void>((resolve) => {
+            el.addEventListener("scroll", () => resolve(), { once: true });
+          });
+          el.scrollTop = 0;
+          return scrolled;
+        });
+        await page.setViewportSize({ width: 932, height: 390 });
+        await expect(sidebar).toHaveCSS("height", "390px");
+        expect(await middle.evaluate((el) => el.scrollTop)).toBe(0);
       });
     });
   }
