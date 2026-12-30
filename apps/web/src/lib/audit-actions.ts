@@ -163,6 +163,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "device.local_agent.mode": "deviceLocalAgentMode",
   "device.local_agent.answer": "deviceLocalAgentAnswer",
   "device.local_agent.restart_decision": "deviceLocalAgentRestartDecision",
+  "device.local_agent.restart_abandoned": "deviceLocalAgentRestartAbandoned",
   "device.host_service.decision": "deviceHostServiceDecision",
   "device.enrollment_debt_settled": "deviceEnrollmentDebtSettled",
   "device.project_confirmed": "deviceProjectConfirmed",
