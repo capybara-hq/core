@@ -3,6 +3,7 @@ import {
   decodeLocalRestartKernelFrame,
   encodeLocalRestartMachineFrame,
   isLocalRestartChallengeCurrent,
+  type LocalRestartChallenge,
   type LocalRestartEvidence,
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
@@ -43,11 +44,28 @@ function evidence(c: RestartProbe): LocalRestartEvidence {
     nonce,
     attempt,
   } as const;
+  if (c.phase === "deliver") {
+    return {
+      ...base,
+      type: "restart.receipt",
+      phase: c.phase,
+      decisionId: c.decisionId,
+      observedBootId: c.observedBootId,
+      status: "complete",
+      treeIds: c.work.treeIds,
+    };
+  }
   if (c.phase === "confirm")
     return { ...base, phase: c.phase, observedBootId: c.observedBootId, reviewId: c.reviewId };
   return c.phase === "prepare"
     ? { ...base, phase: c.phase }
     : { ...base, phase: c.phase, observedBootId: c.observedBootId };
+}
+
+function supported(c: LocalRestartChallenge): c is RestartProbe {
+  return (
+    c.phase === "prepare" || c.phase === "observe" || c.phase === "confirm" || c.phase === "deliver"
+  );
 }
 
 function bound(c: RestartProbe, e: Enrollment, l: RestartLink) {
@@ -99,12 +117,7 @@ export function createRestartResponder(
         return;
       const start = sample();
       const c = decodeLocalRestartKernelFrame(wire, maxBytes);
-      if (
-        c.type !== "restart.challenge" ||
-        (c.phase !== "prepare" && c.phase !== "observe" && c.phase !== "confirm") ||
-        !bound(c, enrollment, link)
-      )
-        return;
+      if (c.type !== "restart.challenge" || !supported(c) || !bound(c, enrollment, link)) return;
       const current = () => {
         if (signal.aborted || !link.current() || !enrollment.valid()) return false;
         const { wall, tick } = sample();
