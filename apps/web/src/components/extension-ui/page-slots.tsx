@@ -38,7 +38,6 @@ export function OrgPageSlot({
   host: SlotHost["org.page"] | undefined;
   CompactGate: CompactGateComponent;
 }) {
-  const locale = uiLocale(useLocale());
   const { items } = useSlotContributions(args.orgId, "org.page");
   const c = items.find((x) => matches(x, select)) ?? args.direct;
   const params = args.params ?? NO_PARAMS;
@@ -61,17 +60,7 @@ export function OrgPageSlot({
       </CompactGate>
     );
   }
-  return (
-    <CompactGate c={c}>
-      <BlockBoundary name={c.title[locale]}>
-        {c.kind === "embed" ? (
-          <OrgPageEmbed key={key} orgId={args.orgId} c={c} />
-        ) : (
-          <OrgPageView key={key} orgId={args.orgId} c={c} />
-        )}
-      </BlockBoundary>
-    </CompactGate>
-  );
+  return <StandalonePageBody key={key} orgId={args.orgId} c={c} CompactGate={CompactGate} />;
 }
 
 /**
@@ -87,7 +76,6 @@ export function PlatformPageSlot({
   select: { plugin: string; id: string };
   CompactGate: CompactGateComponent;
 }) {
-  const locale = uiLocale(useLocale());
   const { items } = usePlatformPages();
   const c = items.find((x) => matches(x, select)) ?? args.direct;
   if (!c) return null;
@@ -104,16 +92,41 @@ export function PlatformPageSlot({
         />
       </CompactGate>
     );
-  return (
+  return <StandalonePageBody key={key} orgId={null} c={c} CompactGate={CompactGate} />;
+}
+
+function StandalonePageBody({
+  orgId,
+  c,
+  CompactGate,
+}: {
+  orgId: string | null;
+  c: UiContributionItem;
+  CompactGate: CompactGateComponent;
+}) {
+  const locale = uiLocale(useLocale());
+  const body = (
     <CompactGate c={c}>
       <BlockBoundary name={c.title[locale]}>
         {c.kind === "embed" ? (
-          <OrgPageEmbed key={key} orgId={null} c={c} />
+          <EmbedTab
+            orgId={orgId}
+            plugin={c.plugin}
+            id={c.id}
+            title={c.title[locale]}
+            standalonePage
+          />
         ) : (
-          <OrgPageView key={key} orgId={null} c={c} />
+          <OrgPageView orgId={orgId} c={c} />
         )}
       </BlockBoundary>
     </CompactGate>
+  );
+  if (c.kind !== "embed") return body;
+  return (
+    <div data-cb-fill-body="true" data-part="page-embed">
+      {body}
+    </div>
   );
 }
 
@@ -164,7 +177,7 @@ function OrgSettingsSection({ orgId, c }: { orgId: string; c: UiContributionItem
       <div data-extension-section={uiKey(c.plugin, c.id)}>
         <BlockBoundary name={title}>
           {c.kind === "embed" ? (
-            <OrgPageEmbed orgId={orgId} c={c} />
+            <EmbedTab orgId={orgId} plugin={c.plugin} id={c.id} title={title} />
           ) : (
             <OrgPageView orgId={orgId} c={c} />
           )}
@@ -261,11 +274,6 @@ function AgentSectionView({
       onAction={runAction({ plugin, id })}
     />
   );
-}
-
-function OrgPageEmbed({ orgId, c }: { orgId: string | null; c: UiContributionItem }) {
-  const locale = uiLocale(useLocale());
-  return <EmbedTab orgId={orgId} plugin={c.plugin} id={c.id} title={c.title[locale]} />;
 }
 
 /**

@@ -387,7 +387,7 @@ describe("嵌入应用（第二档）", () => {
     expect(failed.getAttribute("data-inset")).toBe("pane");
   });
 
-  it("组织页面 /p/<plugin>/<id>：kind embed 渲染沙箱 iframe（不带 conversationId，不开组织流）", async () => {
+  it("a standalone org embed occupies the detail body without a conversation or org stream", async () => {
     params.current = { plugin: "board", id: "live" };
     const calls = stubApi({
       [`GET ${UI}/contributions`]: () =>
@@ -405,7 +405,13 @@ describe("嵌入应用（第二档）", () => {
     expect(frame.getAttribute("title")).toBe("Live");
     expect(frame.getAttribute("src")).toBe("/plugin-ui/board/live");
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
-    expect(container.querySelector('[data-template="DetailPage"]')).not.toBeNull();
+    expect(
+      frame.closest(
+        '[data-template="DetailPage"] .cb-body-frame > [data-cb-fill-body="true"]:only-child',
+      ),
+    ).not.toBeNull();
+    expect(frame.getAttribute("data-framed")).toBe("false");
+    expect(frame.hasAttribute("data-fill")).toBe(false);
     expect(bodyOf(calls.find((c) => c.url.includes("/embeds/")))).toEqual({});
     expect(FakeEventSource.instances.find((s) => s.url === `${UI}/stream`)).toBeUndefined();
   });

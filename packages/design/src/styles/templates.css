@@ -139,6 +139,25 @@
   }
 }
 
+/* A standalone embed gets the space below the title. Keep its requested height out of
+   the template's intrinsic size so a long document scrolls inside the sandbox, even on
+   compact. Leave loading and retry content in flow. */
+.cb-body-frame > [data-part="page-embed"]:only-child {
+  position: relative;
+  min-height: 0;
+}
+.cb-body-frame > [data-part="page-embed"]:only-child .cb-stack:has(> .cb-embed) {
+  position: absolute;
+  inset: 0;
+}
+.cb-body-frame > [data-part="page-embed"]:only-child .cb-embed {
+  flex: 0 1 auto;
+  min-height: 0;
+  /* Use the reported document height and stretch the borderless frame to the available width. */
+  box-sizing: content-box;
+  width: auto;
+}
+
 /* The first filter or table toolbar can touch the body's scrollport. Give its focus
    outline (2px + 2px offset, spec §2.5) room inside the scrollport without moving
    the controls or changing the head-to-content gap. Compact scrolls the whole template. */
