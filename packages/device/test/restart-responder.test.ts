@@ -1,5 +1,5 @@
-import { generateKeyPairSync, randomUUID, verify } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { createPublicKey, generateKeyPairSync, randomUUID, verify } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   decodeLocalRestartMachineFrame,
@@ -10,6 +10,7 @@ import {
 import { expect, it, vi } from "vitest";
 import { currentBootId } from "../src/boot-id.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
+import { DebtKeys } from "../src/debt-keys.js";
 import { createRestartResponder } from "../src/restart-responder.js";
 import { HostConsent } from "../src/services/host-consent.js";
 import { hostSessions, readProcesses } from "../src/services/host-launcher/process-scan.js";
@@ -20,9 +21,13 @@ import {
   stageRestartExit,
 } from "../src/services/restart-journal.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
+import { writeCredential, writePrivate } from "../src/state.js";
 import { nextBoot, oldBoot, probeFixture, token } from "./restart-fixture.js";
 
-vi.mock("../src/boot-id.js", () => ({ currentBootId: vi.fn() }));
+vi.mock("../src/boot-id.js", async (original) => ({
+  ...(await original<typeof import("../src/boot-id.js")>()),
+  currentBootId: vi.fn(),
+}));
 vi.mock("../src/services/host-launcher/process-scan.js", async (original) => ({
   ...(await original<typeof import("../src/services/host-launcher/process-scan.js")>()),
   readProcesses: vi.fn(),
@@ -230,4 +235,103 @@ it("cannot use a clean supervisor return value as a substitute for a durable jou
   vi.spyOn(link.services, "recordRestart").mockResolvedValueOnce(true);
   expect(await respond(wire(request))).toBeUndefined();
   expect(existsSync(path)).toBe(false);
+});
+
+function enrolled() {
+  const f = fixture();
+  const { cred, stateDir } = f.source;
+  const keys = new DebtKeys(stateDir, cred, () => f.state.boot, vi.fn());
+  const open = () => keys.open(f.state.boot);
+  const first = open();
+  if (!first?.program.debtCommitment) throw Error("Fixture lost its pin");
+  const pin = first.program.debtCommitment;
+  const id = f.request.machineId;
+  const issuedAt = Date.now();
+  const request = {
+    ...f.request,
+    issuedAt,
+    deadline: issuedAt + 15000,
+    scope: { ...f.request.scope, expiresAt: issuedAt + 7200000 },
+  };
+  const marker = join(stateDir, "continuity");
+  const dir = join(stateDir, readdirSync(stateDir).find((n) => n.startsWith("debt-")) ?? "");
+  const file = join(dir, readdirSync(dir).find((n) => n.endsWith(".json")) ?? "");
+  return { ...f, keys, open, first, id, pin, request, marker, file };
+}
+
+it("only binds a negotiated ready once to a previously enrolled machine and its original pin", async () => {
+  const { first, open, link, id, pin, request } = enrolled();
+  expect(first.ready(id, link)).toBeUndefined();
+  const unnegotiated = open();
+  expect(unnegotiated?.ready(id)).toBeUndefined();
+  expect(unnegotiated?.ready(id, link)).toBeUndefined();
+  const session = open();
+  const answer = session?.ready(id, link);
+  if (!answer) throw Error("No responder");
+  const bytes = await answer(wire(request));
+  if (!bytes) throw Error("No response");
+  const proof = decodeLocalRestartMachineFrame(bytes, cap);
+  if (proof.type !== "restart.proof") throw Error("No proof");
+  const key = createPublicKey({
+    format: "jwk",
+    key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(pin, "hex").toString("base64url") },
+  });
+  expect(
+    verify(null, localRestartProofBytes(request, proof, pin), key, Buffer.from(proof.proof, "hex")),
+  ).toBe(true);
+  expect(session?.ready(id, link)).toBeUndefined();
+});
+
+it.each([
+  "open",
+  "failed open",
+  "key",
+  "marker",
+  "machine",
+  "boot",
+  "credential",
+  "same login",
+] as const)("invalidates a pending proof on %s replacement", async (change) => {
+  const { first, open, link, id, request, keys, marker, file, path, source } = enrolled();
+  first.ready(id);
+  const answer = open()?.ready(id, link);
+  if (!answer) throw Error("No responder");
+  vi.mocked(hostSessions).mockImplementationOnce(async () => {
+    if (change === "open") open();
+    if (change === "failed open") keys.open(undefined);
+    if (change === "key") rmSync(file);
+    if (change === "marker") rmSync(marker);
+    if (change === "credential")
+      writeCredential(source.stateDir, { ...source.cred, credential: "different" });
+    if (change === "same login") writeCredential(source.stateDir, source.cred);
+    if (change === "machine" || change === "boot") {
+      const prior = JSON.parse(readFileSync(file, "utf8"));
+      writePrivate(
+        file,
+        JSON.stringify({ ...prior, [change === "boot" ? "bootId" : "machineId"]: randomUUID() }),
+      );
+    }
+    return [row];
+  });
+  expect(await answer(wire(request))).toBeUndefined();
+  expect(existsSync(path)).toBe(false);
+  expect(vi.mocked(hostSessions)).toHaveBeenCalledOnce();
+});
+
+it("refuses a superseded ready and does not authorize on a missing marker", () => {
+  const { first, open, link, id, marker } = enrolled();
+  first.ready(id);
+  const stale = open();
+  open();
+  expect(stale?.ready(id, link)).toBeUndefined();
+  rmSync(marker);
+  expect(open()?.ready(id, link)).toBeUndefined();
+});
+
+it("still enforces ordinary machine identity checks after another open", () => {
+  const { first, open, id } = enrolled();
+  first.ready(id);
+  const stale = open();
+  open();
+  expect(() => stale?.ready(randomUUID())).toThrow("Mismatched enrollment");
 });
