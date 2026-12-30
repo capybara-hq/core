@@ -483,6 +483,23 @@ function stubResizeObserver() {
   return fire;
 }
 
+function stubFrames() {
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 0;
+  const request = vi.fn((callback: FrameRequestCallback) => {
+    frames.set(++id, callback);
+    return id;
+  });
+  vi.stubGlobal("requestAnimationFrame", request);
+  vi.stubGlobal("cancelAnimationFrame", (key: number) => frames.delete(key));
+  const flush = () => {
+    const callbacks = [...frames.values()];
+    frames.clear();
+    for (const callback of callbacks) callback(0);
+  };
+  return { request, frames, flush };
+}
+
 /** scrollHeight 400; clientHeight is mutable (the keyboard). Not reversed: jsdom has no CSS. */
 function mockPlainLayout(view: { h: number }) {
   const tops = new WeakMap<Element, number>();
@@ -591,6 +608,63 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
     el.scrollTop = 300;
     el.dispatchEvent(new Event("scroll"));
     expect(onUnseen).toHaveBeenLastCalledWith(false);
+  });
+
+  it("batches the latest valid row heights outside resize delivery and skips unchanged styles", () => {
+    const { request, flush } = stubFrames();
+    const fire = stubResizeObserver();
+    const r = render(<Plain n={2} />);
+    const first = r.getByText("m 0");
+    const second = r.getByText("m 1");
+    const write = vi.spyOn(first.style, "setProperty");
+    let height = 60;
+    first.getBoundingClientRect = () => new DOMRect(0, 0, 300, height);
+    second.getBoundingClientRect = () => new DOMRect(0, 0, 300, 50);
+    fire();
+    height = 80;
+    fire(first);
+    height = 0;
+    fire(first);
+    expect(write).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    flush();
+    expect(first.style.getPropertyValue("contain-intrinsic-size")).toBe("none auto 80px");
+    expect(second.style.getPropertyValue("contain-intrinsic-size")).toBe("none auto 50px");
+
+    write.mockClear();
+    height = 80.1;
+    fire(first);
+    flush();
+    expect(write).not.toHaveBeenCalled();
+    height = 90;
+    fire(first);
+    flush();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledWith("contain-intrinsic-size", "none auto 90px");
+  });
+
+  it("drops replaced rows from the batch and cancels the frame on unmount", async () => {
+    const { frames, flush } = stubFrames();
+    const fire = stubResizeObserver();
+    const r = render(<Plain n={1} />);
+    const row = r.getByText("m 0");
+    const replacement = document.createElement("p");
+    row.getBoundingClientRect = () => new DOMRect(0, 0, 300, 60);
+    replacement.getBoundingClientRect = row.getBoundingClientRect;
+    fire(row);
+    row.replaceWith(replacement);
+    await Promise.resolve();
+    fire(replacement);
+    expect(replacement.style.getPropertyValue("content-visibility")).toBe("");
+    flush();
+    expect(row.style.getPropertyValue("content-visibility")).toBe("");
+    expect(replacement.style.getPropertyValue("content-visibility")).toBe("auto");
+
+    replacement.getBoundingClientRect = () => new DOMRect(0, 0, 300, 100);
+    fire(replacement);
+    expect(frames.size).toBe(1);
+    r.unmount();
+    expect(frames.size).toBe(0);
   });
 
   it("the intrinsic size is the content box: a padded row is not grown by its padding at each measure", async () => {
