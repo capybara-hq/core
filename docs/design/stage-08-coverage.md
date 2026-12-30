@@ -24,10 +24,105 @@ also includes registrations outside the historical matrix.
   denials), 32 graph interaction cases and eight project list cases. The role
   checks used member, org admin and super admin accounts at 320, 390, 840 and 1440px.
   Project and graph interactions used fixtures.
-- **Open checks**. In the same build, the selected node can fall below the graph
+- **Original findings**. In the same build, the selected node can fall below the graph
   at 932 × 360 (`gate44/land.csv`). At 932 × 320 the full sidebar can clip keyboard
   stops (`short45/walk.json`). Both paths are relative to `08-data280/keys`.
   Hardware input, screen reader output and deployment sign-off remain separate.
+
+## Follow-up checks on December 30
+
+The evidence paths below are relative to the local handoff directory
+`08-data280/keys`. Each run used its own build and test data.
+
+- **Inventory**. Core `9146cff52` still had 112 routes (`audit89/routes89.csv`).
+  Plugins `54ddbd477` had 23 registered surfaces in the 32 packages inspected
+  (`audit89/surface-register.csv`). The register counts each contribution once.
+  Several interactive states can belong to a single registration.
+- **Short windows**. Core #2930 combined navigation and conversation scrolling
+  below 480px. At candidate `ad98e0501`, the workspace catalog passed 80 checks
+  across Chromium and WebKit. With focus initially on the last conversation menu button, 28 observations
+  across repeated height changes retained focus. Another 72 cases exercised window
+  sizes across layout boundaries (`shell90/verified.txt`, `shell90/natural.log`).
+  The installed memory build from [plugins #691](https://github.com/capybara-hq/plugins/pull/691)
+  kept the selected node visible at 932 × 360. Across four sizes, two themes and
+  both browsers, all 16 cases passed. Long details scroll independently
+  (`memory67/{chromium,webkit}-{dark,light}.log`).
+- **Embedded board**. The isolated host build at `c90f79249` with the example
+  board from [plugins #692](https://github.com/capybara-hq/plugins/pull/692)
+  exercised creation, moves, reloads and synchronization between two windows.
+  The full-page host keeps its heading visible while the board scrolls
+  (`gate78/board.mts`, `gate78/scroll78.mts`, `gate78/pair78.mts`).
+  This run does not establish availability in an upgraded deployment.
+- **Identity and erasure**. Isolated views for `/apps/authorize`, `/login/link`,
+  `/handoff/[ticket]` and `/admin/erasure-requests/[workId]` exercised keyboard
+  navigation using fixture data. The 128 cases covered Chromium and WebKit,
+  Chinese and English, both themes and four widths (`audit89/matrix.log`).
+  Valid live entry flows, access checks and completed operations remain open.
+
+### Revisiting 37 routes with fallback-only observations
+
+The [original route table](#core-routes) preserves what the first pass rendered.
+The additional evidence below is scoped to the named fixture and build.
+
+**13 routes in isolated browsers.** A super admin who owned the test organization
+opened 22 pages in Chromium and WebKit, including ten capability sections.
+Each page used English light at 320px, Chinese dark at 390px, English dark at
+840px and Chinese light at 1440px. All 176 captures fit horizontally. The first
+content focus target was visible and its center was unobstructed. These observations
+do not cover the remaining tab order, writes or other roles.
+
+The capability sections and run wizard used `24a42a9c8` (`zones81/results.csv`).
+Other rows used Web `c90f79249` and kernel `41b6d1b16` (`routes80/isolated/results.csv`).
+The automation fixture exposed a time zone error tracked in #2937. The original
+observation remains a failure for that behavior.
+
+| Route | Template | Fixture |
+| --- | --- | --- |
+| `/admin/agents/[id]` | DetailPage | Setup agent |
+| `/admin/agents/templates/[id]` | DetailPage | review-notes |
+| `/admin/capabilities/[section]` | SettingsPage | All ten sections |
+| `/admin/connectors/[id]` | DetailPage | Project reports |
+| `/admin/connectors/templates/[id]` | DetailPage | GitHub |
+| `/admin/plugins/extensions/[name]/permissions` | WizardPage | crm-core |
+| `/admin/skills/[id]` | DetailPage | crm-notes |
+| `/admin/themes/[id]` | DetailPage | Brand Kit |
+| `/agents/templates/[id]` | SettingsPage | review-notes |
+| `/automations/[id]` | FormPage | Weekly digest (time zone error) |
+| `/evals/[setId]/cases/[caseId]` | TracePage | echo:eval me please |
+| `/evals/[setId]/run` | WizardPage | First step of the run wizard |
+| `/onboarding/[step]` | ConversationPage | invite a few colleagues |
+
+**17 routes with workflow evidence.** Each scenario links to the exact test revision
+and its successful browser job. Scope is limited to the assertions in that test.
+A passing navigation or submission does not verify other sizes, themes or roles.
+
+| Route | Role | Scenario | Run |
+| --- | --- | --- | --- |
+| `/admin/capabilities/models/[plugin]` | Super admin | [Open a provider, check its models and the missing provider response](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/models.spec.ts#L149-L169) | [Job 162915921540](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921540) |
+| `/admin/p/[plugin]/[id]` | Super admin and member | [Follow the platform navigation and verify denial for a member](https://github.com/capybara-hq/core/blob/23cfa5262dce24ad768516fcddcb9982852485f4/apps/web/e2e/ui-slots.spec.ts#L287) | [Job 163026667548](https://github.com/capybara-hq/core/actions/runs/52678393144/job/163026667548) |
+| `/admin/plugins/extensions/[name]` | Platform test admin | [Save a preset and model, reload and check configuration status](https://github.com/capybara-hq/core/blob/23cfa5262dce24ad768516fcddcb9982852485f4/apps/web/e2e/extension-config-form.spec.ts#L15) | [Job 163026667577](https://github.com/capybara-hq/core/actions/runs/52678393144/job/163026667577) |
+| `/capabilities/models/[plugin]` | Super admin | [Open the provider and check its model table and controls](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/models.spec.ts#L171-L193) | [Job 162915921540](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921540) |
+| `/channels/[id]` | Super admin | [Inspect the channel detail and check that the secret stays hidden](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/im-channels.spec.ts#L90-L112) | [Job 162915921710](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921710) |
+| `/chat/[conversationId]` | Super admin | [Stream, stop, interrupt and reload the conversation history](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/chat.spec.ts#L87-L164) | [Job 162915921540](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921540) |
+| `/connectors/[connectorId]` | Super admin | [Open an installed connector and check its tool switches](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/connector-openapi-wizard.spec.ts#L80-L102) | [Job 162915921540](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921540) |
+| `/evals/[setId]` | Super admin | [Sample a conversation and check the new evaluation case](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/evals.spec.ts#L35-L52) | [Job 162915921540](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921540) |
+| `/evals/runs/[runId]` | Super admin | [Open a completed evaluation and check the pass rate after grading](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/evals.spec.ts#L73-L97) | [Job 162915921540](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921540) |
+| `/plugins/[itemId]/enable` | Org test admin | [Review dependencies and enable the CRM bundle](https://github.com/capybara-hq/core/blob/23cfa5262dce24ad768516fcddcb9982852485f4/apps/web/e2e/catalog-flow.spec.ts#L52) | [Job 163026667577](https://github.com/capybara-hq/core/actions/runs/52678393144/job/163026667577) |
+| `/plugins/extensions/[name]` | Org test admin | [Follow the old link and open the appearance confirmation](https://github.com/capybara-hq/core/blob/23cfa5262dce24ad768516fcddcb9982852485f4/apps/web/e2e/client-extensions.spec.ts#L191) | [Job 163026667577](https://github.com/capybara-hq/core/actions/runs/52678393144/job/163026667577) |
+| `/skills/[id]` | Super admin | [Read SKILL.md after uploading a skill package](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/skills.spec.ts#L121-L148) | [Job 162915921710](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921710) |
+| `/trajectories/[conversationId]` | Test admin | [Inspect the waterfall, approvals and results of a completed run](https://github.com/capybara-hq/core/blob/23cfa5262dce24ad768516fcddcb9982852485f4/apps/web/e2e/tools.spec.ts#L195) | [Job 163026667548](https://github.com/capybara-hq/core/actions/runs/52678393144/job/163026667548) |
+| `/bind/[token]` | Guest to super admin | [Return from sign-in and confirm the binding once](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/im-channels.spec.ts#L122-L166) | [Job 162915921710](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921710) |
+| `/devices/link` | Super admin | [Confirm a device and check the completion heading](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/device-connect.spec.ts#L65-L113) | [Job 162915921710](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921710) |
+| `/invite/[token]` | Guest to new member | [Register from an invitation and enter the home page](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/members.spec.ts#L43-L70) | [Job 162915921540](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921540) |
+| `/s/[code]` | Guest | [Open a shared HTML report without signing in](https://github.com/capybara-hq/core/blob/d6751da02beb866ddd0e6cd284402cf064a7fee7/apps/web/e2e/file-sharing.spec.ts#L195-L226) | [Job 162915921710](https://github.com/capybara-hq/core/actions/runs/52644935831/job/162915921710) |
+
+**Seven other routes.** The catch-all route intentionally renders a fallback.
+At `f13e94357`, eight isolated visits to `/handoff/done` rendered the completion
+page without horizontal overflow using simulated parameters
+(`routes68/auth/data.jsonl`). The installed plugin checks above cover sample
+pages under `/p/[plugin]/[id]`. The four identity and erasure routes above still
+need valid entry data. A component fixture cannot verify the transition from
+the previous page or the permissions of the signed-in user.
 
 ## Earlier browser observations
 
