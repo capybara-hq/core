@@ -399,7 +399,8 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     refetchInterval: 10000,
   });
   const m = machine.data;
-  const hostRead = hostDecisionsQuery(orgId, id, owner && machine.isSuccess ? m : undefined);
+  const ownedMachine = owner && machine.isSuccess ? m : undefined;
+  const hostRead = hostDecisionsQuery(orgId, id, ownedMachine);
   const enrollmentReady = hostRead.enabled;
   const hosts = useQuery({
     ...hostRead,
@@ -502,7 +503,6 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     if (d.returnToSetup) submitted.current = d;
     write.mutate(d);
   };
-  const recovery = owner && machine.isSuccess ? restartBinding(device, m) : undefined;
   const failure = machine.error ?? (owner ? (grants.error ?? hostError) : null);
   if (failure && (failure.status === 403 || failure.status === 404) && !m) return null;
   const identity = t("yourDevice", { device: device.name ?? personal });
@@ -528,16 +528,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
           onDecide={setDecision}
         />
       )}
-      {recovery && device.machine && (
-        <OwnerRestart
-          key={JSON.stringify([orgId, id, recovery, device.machine.name])}
-          binding={recovery}
-          orgId={orgId}
-          deviceId={id}
-          deviceName={device.machine.name}
-          serviceName={serviceName}
-        />
-      )}
+      <Recovery orgId={orgId} device={device} machine={ownedMachine} serviceName={serviceName} />
       {owner && m && !hasOldWork(m) && (
         <ConsentsSection
           orgId={orgId}
@@ -631,5 +622,31 @@ function DecisionDialog({
         )}
       </Stack>
     </Dialog>
+  );
+}
+
+function Recovery({
+  orgId,
+  device,
+  machine,
+  serviceName,
+}: {
+  orgId: string;
+  device: Device;
+  machine: Machine | undefined;
+  serviceName: (id: string) => string;
+}) {
+  const binding = restartBinding(device, machine);
+  if (!binding || !device.machine) return null;
+  const { name } = device.machine;
+  return (
+    <OwnerRestart
+      key={JSON.stringify([orgId, device.id, binding, name])}
+      binding={binding}
+      orgId={orgId}
+      deviceId={device.id}
+      deviceName={name}
+      serviceName={serviceName}
+    />
   );
 }

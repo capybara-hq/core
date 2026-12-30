@@ -52,7 +52,7 @@ const endpoint = (org: string, id: string) =>
 
 export const restartStatusQuery = (org: string, id: string, accountId: string, binding: string) =>
   defineQuery({
-    key: [...keys.org(org).deviceOwner(id, "local-restart"), accountId, binding],
+    key: keys.org(org).deviceRestart(id, accountId, binding),
     freshness: "live",
     fn: ({ signal }) => apiFetch<RestartStatus>(endpoint(org, id), { signal }),
   });

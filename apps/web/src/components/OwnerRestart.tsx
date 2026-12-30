@@ -247,7 +247,7 @@ function Flow({
           deviceName={deviceName}
           serviceLabel={serviceLabel}
           progress={progress}
-          firstSave={firstSave}
+          {...(firstSave ? { firstSave } : {})}
           busy={busy}
           disconnected={!online}
           onPrepare={() => void send({ kind: "prepare" })}
