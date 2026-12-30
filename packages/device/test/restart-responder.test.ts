@@ -379,3 +379,57 @@ it("checks stale linked identities without changing the active binding", () => {
   writeCredential(source.stateDir, { ...source.cred, credential: "changed" });
   expect(() => stale?.ready(id, link)).toThrow("Enrollment changed");
 });
+
+it("reissues only the committed complete receipt on a fresh authenticated connection", async () => {
+  const f = responder();
+  const { request, respond, publicKey, pin, capture, host, state, link, placement } = f;
+  expect(await respond(wire(request))).toBeDefined();
+  state.boot = nextBoot;
+  expect(captureRestartEvidence(capture)).toBe(true);
+  new Placements(capture.cred.dir).confirmExit(capture.service, token, (st) =>
+    stageRestartExit(capture, st),
+  );
+  expect(checkpointRestartExit(capture)).toBe(true);
+  rmSync(host);
+  const before = readFileSync(placement);
+  const decisionId = randomUUID();
+  state.at = request.scope.expiresAt + 10;
+  const challenge = () => ({
+    ...request,
+    phase: "deliver" as const,
+    observedBootId: nextBoot,
+    issuedAt: state.at,
+    deadline: state.at + 100,
+    decisionId,
+    attempt: randomUUID(),
+    nonce: randomUUID(),
+    connectionId: randomUUID(),
+  });
+  for (const c of [challenge(), challenge()]) {
+    const next = f.bind({ ...link, connectionId: c.connectionId });
+    expect(await next(wire({ ...c, phase: "finish" }))).toBeUndefined();
+    const raw = await next(wire(c));
+    if (!raw) throw Error("Missing durable receipt");
+    const receipt = decodeLocalRestartMachineFrame(raw, cap);
+    if (receipt.type !== "restart.receipt") throw Error("Not a receipt");
+    expect(receipt).toMatchObject({
+      phase: "deliver",
+      decisionId,
+      status: "complete",
+      treeIds: c.work.treeIds,
+    });
+    expect(
+      verify(
+        null,
+        localRestartProofBytes(c, receipt, pin),
+        publicKey,
+        Buffer.from(receipt.proof, "hex"),
+      ),
+    ).toBe(true);
+    expect(await next(wire(c))).toBeUndefined();
+    expect(
+      await next(wire({ ...challenge(), connectionId: c.connectionId, decisionId: randomUUID() })),
+    ).toBeUndefined();
+    expect(readFileSync(placement)).toEqual(before);
+  }
+});
