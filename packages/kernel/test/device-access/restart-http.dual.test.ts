@@ -5,10 +5,13 @@ import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { ACCESS_COOKIE } from "../../src/identity/cookies.js";
 import { SessionService } from "../../src/identity/sessions.js";
 import { asUser, cookieJar } from "../helpers/http.js";
+import { createOrg } from "../helpers/runs.js";
 import { observed, reviews } from "./restart-review-fixture.js";
 import {
+  host,
   obligations,
   owner,
+  run,
   secondReplica,
   withVisibleCursor,
 } from "./restart-snapshot-fixture.js";
@@ -16,18 +19,31 @@ import {
 withVisibleCursor();
 
 it("reads saved progress without a relay and binds review decisions to the browser that opened them", async () => {
+  const adminId = randomUUID();
+  await run(async () => {
+    await host.db.db
+      .insertInto("accounts")
+      .values({ id: adminId, display_name: "Test admin", email: null })
+      .execute();
+    await host.db.db
+      .insertInto("memberships")
+      .values({ org_id: owner.orgId, account_id: adminId, role: "admin" })
+      .execute();
+  });
   const { link, first } = await observed();
   const peer = await secondReplica();
   const { app, http } = peer.replica;
   const target = vi.spyOn(app.get(DeviceTargets), "cleanup").mockResolvedValue(link);
   try {
     const url = `/api/v1/orgs/${owner.orgId}/devices/${owner.deviceId}/local-restart`;
-    async function browser() {
-      const issued = await app.get(SessionService).create(owner.accountId, {});
+    async function browser(accountId = owner.accountId) {
+      const issued = await app.get(SessionService).create(accountId, {});
       return asUser(http, cookieJar({ [ACCESS_COOKIE]: issued.accessToken }));
     }
     const req = await browser();
     const other = await browser();
+    const admin = await browser(adminId);
+    const secondOrg = await createOrg(req, "Second");
     const before = await obligations();
     expect(before).toHaveLength(3);
     const status = await req({ method: "GET", url });
@@ -62,6 +78,19 @@ it("reads saved progress without a relay and binds review decisions to the brows
     expect((await req(review)).json()).toEqual(opened.json());
     const confirm = { method: "POST", url: `${url}/confirm`, payload: { reviewId } } as const;
     const cancel = { ...confirm, url: `${url}/cancel` };
+    for (const [request, path] of [
+      [admin, url],
+      [req, `/api/v1/orgs/${secondOrg}/devices/${owner.deviceId}/local-restart`],
+    ] as const) {
+      const hidden = await request({ method: "GET", url: path });
+      expect(hidden.json()).toEqual({ state: "none" });
+      for (const action of [review, confirm, cancel]) {
+        const denied = await request({ ...action, url: action.url.replace(url, path) });
+        expect([404, 409]).toContain(denied.statusCode);
+        expect(denied.body).not.toContain(reviewId);
+      }
+    }
+    expect((await req(review)).json()).toEqual(opened.json());
     const { token } = await app
       .get(ApiTokenService)
       .createPersonal(owner.accountId, { name: "fixture" });
