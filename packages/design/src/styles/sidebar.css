@@ -1402,6 +1402,8 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
     flex-direction: column;
     gap: inherit;
     min-height: 0;
+    /* Borrow focus space from the brand gap without moving the rows or the bottom edge. */
+    margin-block-start: calc(-1 * var(--cb-space-1));
     margin-inline: calc(-1 * var(--cb-space-2));
     padding: var(--cb-space-1) var(--cb-space-2);
     overflow-y: auto;
@@ -1417,8 +1419,6 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
     mask-image: none;
   }
   .cb-sidebar-work-scroll:not([data-shell] *, [data-native-nav] *) .cb-sidebar-convs {
-    margin-top: var(--cb-space-1);
-    padding-block: 6px;
-    scroll-padding-block-end: 0;
+    padding-block-end: 6px;
   }
 }

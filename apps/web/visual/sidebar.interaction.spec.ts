@@ -340,6 +340,29 @@ test.describe("short windows: the nav scrolls, the account stays pinned (#1705)"
   for (const hasTouch of [false, true]) {
     test.describe(hasTouch ? "touch" : "mouse", () => {
       test.use({ hasTouch });
+      test("sharing the scroller preserves resting positions and the gap above the footer", async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 844, height: 700 });
+        await openInteractive(page, "/dev/ui/templates/list");
+        const sidebar = full(page);
+        const positions = () =>
+          sidebar
+            .locator(
+              '[data-part="org-switcher"], .cb-sidebar-nav, .cb-sidebar-convs, .cb-sidebar-group-head',
+            )
+            .evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().top));
+        const resting = await positions();
+        await page.setViewportSize({ width: 844, height: 390 });
+        const middle = sidebar.locator(".cb-sidebar-work-scroll");
+        await expect(middle).toHaveCSS("overflow-y", "auto");
+        expect(await positions()).toEqual(resting);
+        const viewport = await middle.boundingBox();
+        const footer = await sidebar.locator(".cb-sidebar-foot").boundingBox();
+        if (!viewport || !footer) throw new Error("Missing workspace geometry");
+        expect(footer.y - viewport.y - viewport.height).toBe(hasTouch ? 4 : 8);
+      });
+
       test("the full workspace shares one scroller below 480px and keeps row actions reachable", async ({
         page,
       }) => {
