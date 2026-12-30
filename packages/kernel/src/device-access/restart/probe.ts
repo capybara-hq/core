@@ -254,6 +254,8 @@ export async function readRestartConfirmation(
     .forShare()
     .executeTakeFirst();
   if (!session || !(await link.current())) return;
+  // Charge database round-trip and commit time against the remaining budget.
+  const sampleStart = performance.now();
   const now = await restartClock(db);
   if (now < state.now || session.expires_at.getTime() <= now) return;
   const frame = {
@@ -272,5 +274,6 @@ export async function readRestartConfirmation(
   } as const;
   if (!isLocalRestartChallengeCurrent(frame, now)) return;
   encodeLocalRestartKernelFrame(frame, link.maxBytes);
-  return frame;
+  const until = Math.min(frame.deadline, session.expires_at.getTime());
+  return { frame, sendBy: sampleStart + (until - now) };
 }

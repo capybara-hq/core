@@ -18,10 +18,10 @@ interface RestartSocketBinding {
   readonly pin: string;
   live(): boolean;
   publish(
-    probe: NonNullable<
-      Awaited<ReturnType<typeof readRestartProbe | typeof readRestartConfirmation>>
-    >,
-    start: number,
+    probe:
+      | NonNullable<Awaited<ReturnType<typeof readRestartProbe>>>
+      | NonNullable<Awaited<ReturnType<typeof readRestartConfirmation>>>["frame"],
+    sendBy: number,
   ): Promise<boolean>;
 }
 export type RestartGatewayHost = RestartProjectionHost & { transactions: TransactionHost };
@@ -85,7 +85,7 @@ async function sendRestartProbe(
       readRestartProbe(host, link, snapshotId, issued.attempt),
     );
     if (!probe || probe.phase !== phase || currentStore()) return false;
-    return binding.publish(probe, start);
+    return binding.publish(probe, start + (probe.deadline - probe.issuedAt));
   });
 }
 
@@ -115,12 +115,11 @@ export function restartChannel(binding: RestartSocketBinding) {
       if (!admitted(binding)) return false;
       const link = checkedLink(host, binding);
       return withOrgScope(link.orgId, async () => {
-        const start = performance.now();
-        const frame = await host.transactions.run(() =>
+        const result = await host.transactions.run(() =>
           readRestartConfirmation(host, link, snapshotId, attempt),
         );
-        if (!frame || currentStore()) return false;
-        return binding.publish(frame, start);
+        if (!result || currentStore()) return false;
+        return binding.publish(result.frame, result.sendBy);
       });
     },
     receive: (host: RestartGatewayHost, wire: Uint8Array) =>

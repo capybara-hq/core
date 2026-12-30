@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import { restartClock } from "../../src/device-access/restart/probe.js";
 import { confirmRestartReview, openRestartReview } from "../../src/device-access/restart/review.js";
+import { captureRestartOffer } from "../../src/dial-in/gateway/restart-binding.js";
 import { dispatchRestartNotice } from "../../src/dial-in/gateway/restart-dispatch.js";
 import { restartChannel } from "../../src/dial-in/gateway/restart-gateway.js";
 import { currentStore } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { restartSocket } from "../dial-in/restart-binding-fixture.js";
 import { asOwner, observed } from "./restart-review-fixture.js";
 import { owner, run, withVisibleCursor } from "./restart-snapshot-fixture.js";
 
@@ -84,6 +87,39 @@ it("publishes only the committed attempt to its negotiated lease and rejects rep
     }),
     expect.any(Number),
   );
+  // Deliver a valid notice after part of its database lifetime has elapsed.
+  // The gateway wall clock trails the database, and its final lease check
+  // takes almost the full original lifetime after the transaction commits.
+  const { conn, hello, start } = restartSocket();
+  conn.connectionId = link.connectionId;
+  conn.programRunId = hello.programRunId = link.programRunId;
+  conn.identity.machineId = first.machineId;
+  hello.program.bootId = c.observed_boot_id;
+  const write = vi.fn();
+  conn.socket.send = write;
+  let elapsed = 0;
+  conn.ownsLease = async () => {
+    if (!currentStore()) elapsed = 14999;
+    return true;
+  };
+  const delayed = captureRestartOffer(
+    conn,
+    hello,
+  )?.({ ...start(), machineId: first.machineId, connectionId: link.connectionId });
+  if (!delayed) throw Error("Missing binding");
+  await vi.waitFor(async () =>
+    expect(await run(() => restartClock(ctx.db.db))).toBeGreaterThan(c.issued_at.getTime() + 1),
+  );
+  const wall = vi.spyOn(Date, "now").mockReturnValue(c.deadline.getTime() - 1000);
+  const mono = vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+  try {
+    expect(await send(pointer, delayed)).toBe(false);
+    expect(elapsed).toBe(14999);
+    expect(write).not.toHaveBeenCalled();
+  } finally {
+    mono.mockRestore();
+    wall.mockRestore();
+  }
   await run(() =>
     ctx.db.db
       .updateTable("sessions")
