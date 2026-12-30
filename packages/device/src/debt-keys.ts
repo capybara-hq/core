@@ -16,10 +16,13 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_PROTOCOL_VERSION } from "@capybara-hq/plugin-sdk/device-protocol";
 import { currentBootId, isBootUuid } from "./boot-id.js";
+import { createRestartResponder, type RestartLink } from "./restart-responder.js";
 import {
   type Credential,
   mkdirDurable,
+  pinCredential,
   readCredential,
+  samePin,
   withStateLock,
   writePrivate,
 } from "./state.js";
@@ -138,6 +141,7 @@ function retain(state: string, current: string, scope: string) {
 // index, never a credential that can authenticate to the deployment.
 export class DebtKeys {
   private bound: string | undefined;
+  private latest = Symbol();
   private disabled = false;
   private disable() {
     if (this.disabled) return;
@@ -161,6 +165,8 @@ export class DebtKeys {
     );
   }
   open(bootId: string | undefined) {
+    // Even a failed new hello permanently supersedes the previous responder.
+    this.latest = Symbol();
     if (!this.active()) return;
     if (!this.disabled) {
       try {
@@ -172,7 +178,10 @@ export class DebtKeys {
     }
     return {
       program: {} as { debtCommitment?: string; debtOrigins?: string[] },
-      ready: (machineId: string | undefined) => this.bind(machineId),
+      ready: (machineId: string | undefined, _link?: RestartLink) => {
+        this.bind(machineId);
+        return undefined;
+      },
       settle: async ({ machineId, attempt }: DebtChallenge): Promise<DebtReceipt> => ({
         type: "debt.settled",
         machineId,
@@ -182,10 +191,13 @@ export class DebtKeys {
       complete: () => {},
     };
   }
-  private bind(machineId: string | undefined) {
+  private checkBinding(machineId: string | undefined) {
     if (!this.active()) throw Error("Enrollment changed");
     if (machineId && (!uuid.test(machineId) || (this.bound && machineId !== this.bound)))
       throw Error("Mismatched enrollment");
+  }
+  private bind(machineId: string | undefined) {
+    this.checkBinding(machineId);
     this.bound = machineId;
   }
   private prepare(bootId: string | undefined) {
@@ -200,6 +212,8 @@ export class DebtKeys {
       return;
     return withStateLock(this.stateDir, () => {
       if (!this.active()) return;
+      const generation = this.latest;
+      const login = pinCredential(this.stateDir);
       const scope = deployment(this.cred);
       const dir = join(this.stateDir, `debt-${scope}`);
       mkdirDurable(dir);
@@ -257,23 +271,85 @@ export class DebtKeys {
           (current.machineId && current.machineId !== target)
         )
           throw Error("Enrollment changed");
+        return current;
+      };
+      let admitted = false;
+      const restart = (machineId: string, link: RestartLink) => {
+        if (
+          !link.negotiated ||
+          prior !== fingerprint ||
+          own.machineId !== machineId ||
+          !own.bootId ||
+          own.pending ||
+          "refused" in login
+        )
+          return;
+        let lost = false;
+        const valid = () => {
+          if (lost || generation !== this.latest || this.bound !== machineId) return false;
+          try {
+            const record = validate();
+            const selected = pinCredential(this.stateDir);
+            if (
+              record.machineId === machineId &&
+              record.bootId === bootId &&
+              !record.pending &&
+              !("refused" in selected) &&
+              samePin(selected, login) &&
+              readPrivate(marker) === fingerprint
+            )
+              return true;
+          } catch {
+            // Do not reacquire identity on the same connection.
+          }
+          lost = true;
+          return false;
+        };
+        if (!valid()) return;
+        return createRestartResponder(
+          {
+            stateDir: this.stateDir,
+            cred: this.cred,
+            machineId,
+            bootId,
+            key: privateKey(own),
+            pin: debtCommitment,
+            valid,
+          },
+          link,
+        );
       };
       return {
         program: { debtCommitment, ...(debtOrigins.length ? { debtOrigins } : {}) },
-        ready: (machineId: string | undefined) => {
+        ready: (machineId: string | undefined, link?: RestartLink) => {
           if (machineId && target && target !== machineId) throw Error("Mismatched enrollment");
+          if (link && (admitted || generation !== this.latest)) {
+            this.checkBinding(machineId);
+            return;
+          }
+          admitted = true;
           this.bind(machineId);
           if (!machineId) return;
           target = machineId;
           try {
             withStateLock(this.stateDir, () => {
-              validate();
+              const current = validate();
+              if (
+                link &&
+                (current.machineId !== own.machineId ||
+                  current.bootId !== own.bootId ||
+                  current.pending ||
+                  readPrivate(marker) !== fingerprint)
+              )
+                throw Error("Enrollment changed");
               writePrivate(file, JSON.stringify({ ...own, machineId, bootId }));
             });
           } catch {
             if (!this.active()) throw Error("Enrollment changed");
             this.disable();
+            return;
           }
+          if (link) return restart(machineId, link);
         },
         settle: async (
           challenge: DebtChallenge,

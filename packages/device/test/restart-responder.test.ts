@@ -1,0 +1,349 @@
+import { createPublicKey, generateKeyPairSync, randomUUID, verify } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import {
+  decodeLocalRestartMachineFrame,
+  encodeLocalRestartKernelFrame,
+  type LocalRestartChallenge,
+  localRestartProofBytes,
+} from "@capybara-hq/plugin-sdk";
+import { expect, it, vi } from "vitest";
+import { currentBootId } from "../src/boot-id.js";
+import { ConsentStore } from "../src/consent/consent-store.js";
+import { DebtKeys } from "../src/debt-keys.js";
+import { createRestartResponder, type RestartLink } from "../src/restart-responder.js";
+import { HostConsent } from "../src/services/host-consent.js";
+import { hostSessions, readProcesses } from "../src/services/host-launcher/process-scan.js";
+import { Placements } from "../src/services/placements.js";
+import {
+  captureRestartEvidence,
+  checkpointRestartExit,
+  stageRestartExit,
+} from "../src/services/restart-journal.js";
+import { ServiceSupervisor } from "../src/services/supervisor.js";
+import { writeCredential, writePrivate } from "../src/state.js";
+import { nextBoot, oldBoot, probeFixture, token } from "./restart-fixture.js";
+
+vi.mock("../src/boot-id.js", async (original) => ({
+  ...(await original<typeof import("../src/boot-id.js")>()),
+  currentBootId: vi.fn(),
+}));
+vi.mock("../src/services/host-launcher/process-scan.js", async (original) => ({
+  ...(await original<typeof import("../src/services/host-launcher/process-scan.js")>()),
+  readProcesses: vi.fn(),
+  hostSessions: vi.fn(),
+}));
+
+const cap = 8192;
+const wire = (c: LocalRestartChallenge) => encodeLocalRestartKernelFrame(c, cap);
+const row = { pid: 42, ppid: 1, pgid: 42, sid: 42 };
+function fixture() {
+  const f = probeFixture();
+  const {
+    source: { stateDir, cred },
+    prepare,
+  } = f;
+  const store = new ConsentStore(stateDir, cred.credential);
+  store.initialize(false, true, cred.credential);
+  const { epoch, revision } = store.readFile();
+  const state = { at: 1000, tick: 10, connected: true, valid: true, boot: oldBoot.toUpperCase() };
+  vi.mocked(currentBootId).mockImplementation(() => state.boot);
+  vi.mocked(readProcesses)
+    .mockReset()
+    .mockResolvedValue([{ pid: 42, text: "fixture" }]);
+  vi.mocked(hostSessions).mockReset().mockResolvedValue([row]);
+  const services = new ServiceSupervisor({
+    deviceDir: cred.dir,
+    workspace: join(cred.dir, "workspace"),
+    launcher: () => undefined,
+    machineId: () => prepare.machineId,
+    enrollment: { orgId: cred.orgId, deviceId: cred.deviceId },
+    hostConsent: new HostConsent(store),
+    restartInitialized: () => true,
+  });
+  const scope = { ...prepare.scope, epoch };
+  const request = { ...prepare, scope };
+  const abort = new AbortController();
+  const link = {
+    services,
+    connectionId: request.connectionId,
+    negotiated: true as const,
+    platform: "darwin" as const,
+    epoch,
+    revision,
+    signal: abort.signal,
+    maxBytes: cap,
+    current: () => state.connected,
+  };
+  const clock = { now: () => state.at, monotonic: () => state.tick };
+  return { ...f, state, abort, link, clock, store, request };
+}
+function responder() {
+  const f = fixture();
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const pin = Buffer.from(publicKey.export({ format: "jwk" }).x ?? "", "base64url").toString("hex");
+  const bind = (link: RestartLink = f.link) =>
+    createRestartResponder(
+      {
+        stateDir: f.source.stateDir,
+        cred: f.source.cred,
+        bootId: f.state.boot,
+        machineId: f.request.machineId,
+        pin,
+        key: privateKey,
+        valid: () => f.state.valid,
+      },
+      link,
+      f.clock,
+    );
+  return { ...f, bind, respond: bind(), pin, publicKey };
+}
+it("proves only a durable preparation and its captured observation on the next boot", async () => {
+  const f = responder();
+  const { request, respond, publicKey, pin, capture, host, state, observe, link } = f;
+  const result = await respond(wire(request));
+  if (!result) throw Error("Missing proof");
+  expect(f.read().row.phase).toBe("prepared");
+  const response = decodeLocalRestartMachineFrame(result, cap);
+  if (response.type !== "restart.proof") throw Error("No proof");
+  expect(
+    verify(
+      null,
+      localRestartProofBytes(request, response, pin),
+      publicKey,
+      Buffer.from(response.proof, "hex"),
+    ),
+  ).toBe(true);
+  expect(Buffer.from(result).toString()).not.toContain(token);
+  state.boot = nextBoot;
+  const connectionId = randomUUID();
+  const next = f.bind({ ...link, connectionId });
+  const check = {
+    ...observe,
+    connectionId,
+    scope: request.scope,
+    nonce: randomUUID(),
+    attempt: randomUUID(),
+  };
+  expect(await next(wire(check))).toBeUndefined();
+  expect(captureRestartEvidence(capture)).toBe(true);
+  new Placements(capture.cred.dir).confirmExit(capture.service, token, (st) =>
+    stageRestartExit(capture, st),
+  );
+  expect(checkpointRestartExit(capture)).toBe(true);
+  rmSync(host);
+  const retry = { ...check, nonce: randomUUID(), attempt: randomUUID() };
+  const raw = await next(wire(retry));
+  if (!raw) throw Error("Missing observation");
+  const observed = decodeLocalRestartMachineFrame(raw, cap);
+  if (observed.type !== "restart.proof") throw Error("No observation");
+  expect(
+    verify(
+      null,
+      localRestartProofBytes(retry, observed, pin),
+      publicKey,
+      Buffer.from(observed.proof, "hex"),
+    ),
+  ).toBe(true);
+});
+
+it("consumes attempt and nonce before yielding, even on a failed scan", async () => {
+  const { request, respond, path } = responder();
+  vi.mocked(readProcesses).mockRejectedValueOnce(Error("fixture"));
+  const first = respond(wire(request));
+  expect(await respond(wire(request))).toBeUndefined();
+  expect(await first).toBeUndefined();
+  expect(await respond(wire({ ...request, attempt: randomUUID() }))).toBeUndefined();
+  expect(await respond(wire({ ...request, nonce: randomUUID() }))).toBeUndefined();
+  expect(existsSync(path)).toBe(false);
+  expect(
+    await respond(wire({ ...request, nonce: randomUUID(), attempt: randomUUID() })),
+  ).toBeDefined();
+});
+it.each([
+  "wall",
+  "monotonic",
+  "rollback",
+  "closed",
+  "superseded",
+  "credential",
+  "revision",
+] as const)("refuses %s changes during the scan", async (change) => {
+  const { request, respond, path, state, abort, store } = responder();
+  vi.mocked(hostSessions).mockImplementationOnce(async () => {
+    if (change === "wall") state.at = request.deadline;
+    if (change === "monotonic") state.tick += request.deadline - state.at;
+    if (change === "rollback") state.at--;
+    if (change === "closed") abort.abort();
+    if (change === "superseded") state.connected = false;
+    if (change === "credential") state.valid = false;
+    if (change === "revision") store.set("hostServices", false);
+    return [row];
+  });
+  expect(await respond(wire(request))).toBeUndefined();
+  expect(existsSync(path)).toBe(false);
+});
+it("rejects wrong identities, unnegotiated, oversized and non-probe frames before scanning", async () => {
+  const { request, respond, path, bind, link, observe } = responder();
+  for (const changed of [
+    { machineId: randomUUID() },
+    { connectionId: randomUUID() },
+    { bootId: nextBoot },
+    { scope: { ...request.scope, epoch: "other" } },
+    { scope: { ...request.scope, deviceId: "other" } },
+    { scope: { ...request.scope, orgId: "other" } },
+  ]) {
+    expect(await respond(wire({ ...request, ...changed }))).toBeUndefined();
+  }
+  expect(
+    await respond(wire({ ...observe, phase: "confirm", reviewId: randomUUID() })),
+  ).toBeUndefined();
+  expect(await respond(Buffer.from('{"type":"debt.settle"}'))).toBeUndefined();
+  expect(await bind({ ...link, maxBytes: 100 })(wire(request))).toBeUndefined();
+  expect(await bind({ ...link, negotiated: false })(wire(request))).toBeUndefined();
+  expect(vi.mocked(readProcesses)).not.toHaveBeenCalled();
+  expect(existsSync(path)).toBe(false);
+});
+
+it("refuses a proof when time expires immediately after persistence", async () => {
+  const f = responder();
+  const { path, request, bind, link } = f;
+  const check = bind({
+    ...link,
+    current: () => {
+      if (existsSync(path)) f.state.at = request.deadline;
+      return true;
+    },
+  });
+  expect(await check(wire(request))).toBeUndefined();
+  expect(existsSync(path)).toBe(true);
+});
+
+it("rejects duplicate keys before normalization without consuming a valid request", async () => {
+  const { request, respond, path } = responder();
+  const bytes = wire(request);
+  const duplicate = Buffer.from(
+    Buffer.from(bytes).toString().replace('{"', '{"type":"restart.challenge","'),
+  );
+  expect(await respond(duplicate)).toBeUndefined();
+  expect(existsSync(path)).toBe(false);
+  expect(await respond(bytes)).toBeDefined();
+});
+
+it("cannot use a clean supervisor return value as a substitute for a durable journal write", async () => {
+  const { request, respond, path, link } = responder();
+  vi.spyOn(link.services, "recordRestart").mockResolvedValueOnce(true);
+  expect(await respond(wire(request))).toBeUndefined();
+  expect(existsSync(path)).toBe(false);
+});
+
+function enrolled() {
+  const f = fixture();
+  const { cred, stateDir } = f.source;
+  const keys = new DebtKeys(stateDir, cred, () => f.state.boot, vi.fn());
+  const open = () => keys.open(f.state.boot);
+  const first = open();
+  if (!first?.program.debtCommitment) throw Error("Fixture lost its pin");
+  const pin = first.program.debtCommitment;
+  const id = f.request.machineId;
+  const issuedAt = Date.now();
+  const request = {
+    ...f.request,
+    issuedAt,
+    deadline: issuedAt + 15000,
+    scope: { ...f.request.scope, expiresAt: issuedAt + 7200000 },
+  };
+  const marker = join(stateDir, "continuity");
+  const dir = join(stateDir, readdirSync(stateDir).find((n) => n.startsWith("debt-")) ?? "");
+  const file = join(dir, readdirSync(dir).find((n) => n.endsWith(".json")) ?? "");
+  return { ...f, keys, open, first, id, pin, request, marker, file };
+}
+
+it("only binds a negotiated ready once to a previously enrolled machine and its original pin", async () => {
+  const { first, open, link, id, pin, request } = enrolled();
+  expect(first.ready(id, link)).toBeUndefined();
+  const unnegotiated = open();
+  expect(unnegotiated?.ready(id)).toBeUndefined();
+  expect(unnegotiated?.ready(id, link)).toBeUndefined();
+  const session = open();
+  const answer = session?.ready(id, link);
+  if (!answer) throw Error("No responder");
+  const bytes = await answer(wire(request));
+  if (!bytes) throw Error("No response");
+  const proof = decodeLocalRestartMachineFrame(bytes, cap);
+  if (proof.type !== "restart.proof") throw Error("No proof");
+  const key = createPublicKey({
+    format: "jwk",
+    key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(pin, "hex").toString("base64url") },
+  });
+  expect(
+    verify(null, localRestartProofBytes(request, proof, pin), key, Buffer.from(proof.proof, "hex")),
+  ).toBe(true);
+  expect(session?.ready(id, link)).toBeUndefined();
+});
+
+it.each([
+  "open",
+  "failed open",
+  "key",
+  "marker",
+  "machine",
+  "boot",
+  "credential",
+  "same login",
+] as const)("invalidates a pending proof on %s replacement", async (change) => {
+  const { first, open, link, id, request, keys, marker, file, path, source } = enrolled();
+  first.ready(id);
+  const answer = open()?.ready(id, link);
+  if (!answer) throw Error("No responder");
+  vi.mocked(hostSessions).mockImplementationOnce(async () => {
+    if (change === "open") open();
+    if (change === "failed open") keys.open(undefined);
+    if (change === "key") rmSync(file);
+    if (change === "marker") rmSync(marker);
+    if (change === "credential")
+      writeCredential(source.stateDir, { ...source.cred, credential: "different" });
+    if (change === "same login") writeCredential(source.stateDir, source.cred);
+    if (change === "machine" || change === "boot") {
+      const prior = JSON.parse(readFileSync(file, "utf8"));
+      writePrivate(
+        file,
+        JSON.stringify({ ...prior, [change === "boot" ? "bootId" : "machineId"]: randomUUID() }),
+      );
+    }
+    return [row];
+  });
+  expect(await answer(wire(request))).toBeUndefined();
+  expect(existsSync(path)).toBe(false);
+  expect(vi.mocked(hostSessions)).toHaveBeenCalledOnce();
+});
+
+it("refuses a superseded ready and does not authorize on a missing marker", () => {
+  const { first, open, link, id, marker } = enrolled();
+  first.ready(id);
+  const stale = open();
+  open();
+  expect(stale?.ready(id, link)).toBeUndefined();
+  rmSync(marker);
+  expect(open()?.ready(id, link)).toBeUndefined();
+});
+
+it("still enforces ordinary machine identity checks after another open", () => {
+  const { first, open, id } = enrolled();
+  first.ready(id);
+  const stale = open();
+  open();
+  expect(() => stale?.ready(randomUUID())).toThrow("Mismatched enrollment");
+});
+
+it("checks stale linked identities without changing the active binding", () => {
+  const { first, open, id, link, keys, source } = enrolled();
+  first.ready(id);
+  const stale = open();
+  open();
+  expect(() => stale?.ready(randomUUID(), link)).toThrow("Mismatched enrollment");
+  expect(stale?.ready(undefined, link)).toBeUndefined();
+  expect(keys.machineId()).toBe(id);
+  writeCredential(source.stateDir, { ...source.cred, credential: "changed" });
+  expect(() => stale?.ready(id, link)).toThrow("Enrollment changed");
+});
