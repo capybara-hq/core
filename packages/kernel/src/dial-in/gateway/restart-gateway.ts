@@ -1,0 +1,114 @@
+import { sql } from "kysely";
+import type { RestartProjectionHost } from "../../device-access/restart/locked.js";
+import {
+  issueRestartProbe,
+  type RestartLink,
+  readRestartProbe,
+} from "../../device-access/restart/probe.js";
+import { acceptRestartProbe } from "../../device-access/restart/proof.js";
+import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
+import { currentStore, type TransactionHost } from "../../infra/database/transaction-host.js";
+
+interface RestartSocketBinding {
+  readonly link: RestartLink;
+  readonly epoch: string;
+  readonly revision: number;
+  readonly programRunId: string;
+  readonly pin: string;
+  live(): boolean;
+  publish(
+    probe: NonNullable<Awaited<ReturnType<typeof readRestartProbe>>>,
+    start: number,
+  ): Promise<boolean>;
+}
+export type RestartGatewayHost = RestartProjectionHost & { transactions: TransactionHost };
+
+// Gateway entry only. Never inherit a caller's uncommitted intent or switch
+// an existing tenant scope. The authenticated socket supplies the owner.
+function admitted(binding: RestartSocketBinding) {
+  const scope = currentScope();
+  return (
+    !currentStore() &&
+    (!scope || (scope.kind === "org" && scope.orgId === binding.link.orgId)) &&
+    binding.live()
+  );
+}
+
+// Repeated inside each transaction, including after the projection acquired
+// enrollment locks. Reads never acquire a second set of locks.
+function checkedLink(host: RestartGatewayHost, binding: RestartSocketBinding): RestartLink {
+  const { link, programRunId, epoch, revision, pin } = binding;
+  return {
+    ...link,
+    current: async () => {
+      if (!binding.live()) return false;
+      const machine = await host.db.db
+        .selectFrom("device_machines")
+        .select("id")
+        .where("org_id", "=", link.orgId)
+        .where("device_id", "=", link.deviceId)
+        .where("account_id", "=", link.accountId)
+        .where("id", "=", link.machineId)
+        .where("program_run_id", "=", programRunId)
+        .where("boot_id", "=", link.bootId)
+        .where("debt_commitment", "=", pin)
+        .where("consent_revision", "=", revision)
+        .where(sql<boolean>`consent->>'epoch'=${epoch}`)
+        .where("revoked_at", "is", null)
+        .executeTakeFirst();
+      return !!machine && link.current();
+    },
+  };
+}
+
+/** Called for a committed intent by its gateway holder. Reconstruct from the
+ * committed lease before sending. A send failure leaves a bounded open attempt
+ * for the next dispatch to fence. Sending is never evidence of preparation. */
+async function sendRestartProbe(
+  host: RestartGatewayHost,
+  binding: RestartSocketBinding,
+  snapshotId: string,
+  phase: "prepare" | "observe",
+) {
+  if (!admitted(binding)) return false;
+  const link = checkedLink(host, binding);
+  return withOrgScope(link.orgId, async () => {
+    const start = performance.now();
+    const issued = await host.transactions.run(() =>
+      issueRestartProbe(host, link, snapshotId, phase),
+    );
+    if (!issued) return false;
+    const probe = await host.transactions.run(() =>
+      readRestartProbe(host, link, snapshotId, issued.attempt),
+    );
+    if (!probe || probe.phase !== phase || currentStore()) return false;
+    return binding.publish(probe, start);
+  });
+}
+
+/** Raw bounded frame from this connection only. Never decode a provider event
+ * as proof. Report success only once the consuming transaction commits. */
+async function receiveRestartProof(
+  host: RestartGatewayHost,
+  binding: RestartSocketBinding,
+  wire: Uint8Array,
+) {
+  if (!admitted(binding)) return false;
+  const link = checkedLink(host, binding);
+  return withOrgScope(link.orgId, () =>
+    host.transactions.run(() => acceptRestartProbe(host, link, wire)),
+  );
+}
+
+// Keep the transport private. Callers can request a specific committed
+// snapshot but cannot supply a challenge or its wire representation.
+export function restartChannel(binding: RestartSocketBinding) {
+  return Object.freeze({
+    link: binding.link,
+    live: binding.live,
+    send: (host: RestartGatewayHost, snapshotId: string, phase: "prepare" | "observe") =>
+      sendRestartProbe(host, binding, snapshotId, phase),
+    receive: (host: RestartGatewayHost, wire: Uint8Array) =>
+      receiveRestartProof(host, binding, wire),
+  });
+}

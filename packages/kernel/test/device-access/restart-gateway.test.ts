@@ -1,0 +1,178 @@
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import {
+  decodeLocalRestartKernelFrame,
+  encodeLocalRestartMachineFrame,
+  localRestartProofBytes,
+} from "@capybara-hq/plugin-sdk";
+import { expect, it } from "vitest";
+import { captureRestartOffer } from "../../src/dial-in/gateway/restart-binding.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { currentStore } from "../../src/infra/database/transaction-host.js";
+import { restartSocket } from "../dial-in/restart-binding-fixture.js";
+import {
+  gatewayHost,
+  host,
+  limit,
+  mustReserve,
+  owner,
+  read,
+  reboot,
+  run,
+  withVisibleCursor,
+} from "./restart-snapshot-fixture.js";
+
+const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+const pin = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+withVisibleCursor(pin);
+
+it("sends only committed work to the captured socket and checks the enrollment again on response", async () => {
+  const first = await run(mustReserve);
+  const id = first.scope.snapshotId;
+  const g = gatewayHost();
+  const machine = await run(() =>
+    host.db.db
+      .selectFrom("device_machines")
+      .select("program_run_id")
+      .where("org_id", "=", owner.orgId)
+      .where("id", "=", first.machineId)
+      .executeTakeFirstOrThrow(),
+  );
+  const sent: string[] = [];
+  function socket() {
+    const s = restartSocket();
+    const { conn, hello } = s;
+    conn.identity.machineId = first.machineId;
+    conn.programRunId = hello.programRunId = machine.program_run_id ?? "";
+    hello.program.bootId = first.bootId;
+    hello.program.debtCommitment = pin;
+    conn.socket.send = (text) => {
+      expect(currentStore()).toBeUndefined();
+      sent.push(text);
+    };
+    const bind = () => {
+      const binding = captureRestartOffer(
+        conn,
+        hello,
+      )?.({ ...s.start(), machineId: first.machineId });
+      if (!binding) throw Error("no binding");
+      return binding;
+    };
+    return { ...s, bind };
+  }
+  const initial = socket();
+  const binding = initial.bind();
+  const send = (b = binding) => b.send(g, id, "prepare");
+  expect(await run(() => send())).toBe(false);
+  expect(await withOrgScope("other", () => send())).toBe(false);
+  expect(await binding.send(g, randomUUID(), "prepare")).toBe(false);
+  const mismatch = socket();
+  mismatch.hello.program.debtCommitment = "c".repeat(64);
+  expect(await send(mismatch.bind())).toBe(false);
+  mismatch.hello.program.debtCommitment = pin;
+  mismatch.conn.programRunId = mismatch.hello.programRunId = randomUUID();
+  expect(await send(mismatch.bind())).toBe(false);
+  const rotated = socket();
+  rotated.conn.helloEpoch = "epoch-2";
+  const body = rotated.hello.body as { consent: { epoch: string } };
+  body.consent.epoch = "epoch-2";
+  expect(await send(rotated.bind())).toBe(false);
+  const changedConsent = socket();
+  const revised = changedConsent.hello.body as { consent: { revision: number } };
+  revised.consent.revision++;
+  expect(await send(changedConsent.bind())).toBe(false);
+  const stale = socket();
+  stale.conn.ownsLease = async () => Boolean(currentStore());
+  expect(await send(stale.bind())).toBe(false);
+  expect(sent).toEqual([]);
+  expect(await send()).toBe(true);
+  expect(await send()).toBe(false);
+  expect(sent).toHaveLength(1);
+  const probe = decodeLocalRestartKernelFrame(new TextEncoder().encode(sent[0]), limit);
+  if (probe.type !== "restart.challenge" || probe.phase !== "prepare")
+    throw Error("unexpected probe");
+  expect(probe.scope).toEqual(first.scope);
+  const { scope, bootId, machineId, connectionId, nonce, attempt } = probe;
+  const evidence = {
+    scope,
+    bootId,
+    machineId,
+    connectionId,
+    nonce,
+    attempt,
+    type: "restart.proof",
+    phase: "prepare",
+  } as const;
+  const wire = encodeLocalRestartMachineFrame(
+    {
+      ...evidence,
+      proof: sign(null, localRestartProofBytes(probe, evidence, pin), privateKey).toString("hex"),
+    },
+    limit,
+  );
+  const receive = () => binding.receive(g, wire);
+  expect(await socket().bind().receive(g, wire)).toBe(false);
+  expect(await run(receive)).toBe(false);
+  expect(await withOrgScope("other", receive)).toBe(false);
+  const changeRun = (value: string) =>
+    run(() =>
+      host.db.db
+        .updateTable("device_machines")
+        .set({ program_run_id: value })
+        .where("org_id", "=", owner.orgId)
+        .where("id", "=", machineId)
+        .execute(),
+    );
+  await changeRun(randomUUID());
+  expect(await receive()).toBe(false);
+  expect((await run(() => read(id)))?.phase).toBe("preparing");
+  await changeRun(initial.conn.programRunId);
+  expect(await receive()).toBe(true);
+  expect(await receive()).toBe(false);
+  expect((await run(() => read(id)))?.phase).toBe("prepared");
+
+  const next = socket();
+  const newBoot = randomUUID();
+  next.hello.program.bootId = newBoot;
+  const nextRun = randomUUID();
+  next.hello.programRunId = next.conn.programRunId = nextRun;
+  await run(() => reboot(newBoot));
+  await changeRun(nextRun);
+  const connected = next.bind();
+  expect(await binding.send(g, id, "observe")).toBe(false);
+  expect(await connected.send(g, id, "observe")).toBe(true);
+  expect(sent).toHaveLength(2);
+  const observation = decodeLocalRestartKernelFrame(new TextEncoder().encode(sent[1]), limit);
+  if (observation.type !== "restart.challenge" || observation.phase !== "observe")
+    throw Error("expected observation");
+  expect(observation).toMatchObject({
+    scope,
+    bootId,
+    observedBootId: newBoot,
+    connectionId: next.conn.connectionId,
+  });
+  const observed = {
+    ...evidence,
+    phase: "observe",
+    observedBootId: newBoot,
+    connectionId: next.conn.connectionId,
+    attempt: observation.attempt,
+    nonce: observation.nonce,
+  } as const;
+  const result = encodeLocalRestartMachineFrame(
+    {
+      ...observed,
+      proof: sign(null, localRestartProofBytes(observation, observed, pin), privateKey).toString(
+        "hex",
+      ),
+    },
+    limit,
+  );
+  expect(await binding.receive(g, result)).toBe(false);
+  expect(await connected.receive(g, result)).toBe(true);
+  expect(await connected.receive(g, result)).toBe(false);
+  expect(await run(() => read(id))).toMatchObject({
+    phase: "observed",
+    bootId,
+    observedBootId: newBoot,
+  });
+});

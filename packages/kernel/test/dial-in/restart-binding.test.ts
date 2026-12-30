@@ -73,3 +73,11 @@ it("rechecks the captured socket on both sides of a lease wait", async () => {
   }
 });
 type Socket = ReturnType<typeof restartSocket>;
+
+it("rejects a socket that locally looks live after losing its shared lease", async () => {
+  const { conn, hello, start } = restartSocket();
+  const bound = captureRestartOffer(conn, hello)?.(start());
+  conn.ownsLease = async () => false;
+  expect(bound?.live()).toBe(true);
+  expect(await bound?.link.current()).toBe(false);
+});

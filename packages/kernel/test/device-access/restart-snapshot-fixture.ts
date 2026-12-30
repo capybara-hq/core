@@ -195,3 +195,7 @@ export {
   reserve,
   run,
 };
+
+export function gatewayHost() {
+  return { ...host, transactions: kernel.app.get(TransactionHost) };
+}

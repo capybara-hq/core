@@ -1,7 +1,14 @@
-import { type DialInKernelFrame, offersLocalRestartV1 } from "@capybara-hq/plugin-sdk";
+import {
+  type DialInKernelFrame,
+  encodeLocalRestartKernelFrame,
+  isLocalRestartChallengeCurrent,
+  type LocalRestartChallenge,
+  offersLocalRestartV1,
+} from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import type { RestartLink } from "../../device-access/restart/probe.js";
 import { helloConsent, isUuidV4 } from "./protocol.js";
+import { restartChannel } from "./restart-gateway.js";
 import type { ConnectionContext, HelloFrame } from "./types.js";
 
 type Socket = Pick<
@@ -112,6 +119,31 @@ export function captureRestartOffer(conn: Socket, hello: HelloFrame) {
       negotiated: true,
       current: async () => live() && (await conn.ownsLease()) && live(),
     });
-    return Object.freeze({ link, programRunId, epoch, revision, pin, live });
+    const publish = async (
+      probe: Extract<LocalRestartChallenge, { phase: "prepare" | "observe" }>,
+      start: number,
+    ) => {
+      if (
+        probe.connectionId !== connectionId ||
+        probe.machineId !== machineId ||
+        probe.scope.orgId !== orgId ||
+        probe.scope.deviceId !== deviceId ||
+        probe.scope.ownerId !== accountId ||
+        probe.scope.epoch !== epoch ||
+        (probe.phase === "prepare" ? probe.bootId : probe.observedBootId) !== bootId
+      )
+        return false;
+      const text = Buffer.from(encodeLocalRestartKernelFrame(probe, maxBytes)).toString("utf8");
+      if (
+        !(await link.current()) ||
+        !isLocalRestartChallengeCurrent(probe, Date.now()) ||
+        performance.now() - start >= probe.deadline - probe.issuedAt ||
+        !live()
+      )
+        return false;
+      socket.send(text);
+      return true;
+    };
+    return restartChannel({ link, programRunId, epoch, revision, pin, live, publish });
   };
 }
