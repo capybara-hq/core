@@ -60,6 +60,9 @@ describe("touch behaviour", () => {
     const touch = (suffix: string) =>
       auth.find((r) => r.at === MOBILE_SIZE_QUERY && r.selector.endsWith(suffix))?.decls;
 
+    const withTheme = touch(" .cb-prefs:has(> .cb-prefs-theme)");
+    expect(withTheme?.["margin-inline-end"]).toBe("-10px");
+    expect(touch(" .cb-prefs")?.["margin-inline-end"]).toBeUndefined();
     expect(touch(" .cb-select")).toMatchObject({
       "--cb-field-height": "30px",
       "margin-block": "7px",

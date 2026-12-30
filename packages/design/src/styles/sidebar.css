@@ -1273,7 +1273,7 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
 }
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* Align the visible edge of the inset theme switch with the page gutter. */
-  .cb-auth-prefs .cb-prefs {
+  .cb-auth-prefs .cb-prefs:has(> .cb-prefs-theme) {
     gap: 2px;
     margin-inline-end: -10px;
   }
