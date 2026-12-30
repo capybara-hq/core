@@ -2540,6 +2540,19 @@
       "risk": "如果这台 Mac 已经重启，放弃后可能永久失去通过这次重启恢复的机会。",
       "acknowledge": "我了解后果，仍要放弃这份恢复记录"
     },
+    "restartFlow": {
+      "awaitingObservation": "正在等待这台 Mac 报告重启结果。请勿再次重启。",
+      "observationRecorded": "已检测到系统重启。请先核对设备和会话，再确认恢复。",
+      "unresolved": "无法核对已保存的记录。请勿再次重启，请联系支持人员。",
+      "delivering": "这台 Mac 正在记录已确认的会话。",
+      "finishing": "正在等待这台 Mac 完成恢复。",
+      "confirming": "已提交确认，正在等待这台 Mac 回复。若超过 15 秒，请刷新状态。",
+      "failed": "未能核实操作结果。请先刷新状态再试，暂时不要重启。",
+      "offline": "请等待这台 Mac 重新连接后再继续。",
+      "review": "核对会话",
+      "refresh": "刷新状态",
+      "notice": "恢复状态"
+    },
     "restartReview": {
       "title": "确认这台 Mac 已重启？",
       "device": "{name} · {service}",

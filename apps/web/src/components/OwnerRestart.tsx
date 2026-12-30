@@ -1,0 +1,279 @@
+"use client";
+import { Button, FormSection, Stack, Text } from "@capybara-hq/design";
+import { onlineManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslations } from "next-intl";
+import { useLayoutEffect, useRef, useState } from "react";
+import { retryOnMountOf } from "../lib/query/client";
+import { deviceQuery } from "../lib/query/devices";
+import {
+  type RestartReview,
+  restartActions,
+  restartStatusQuery,
+  restartService as service,
+} from "../lib/query/local-restart";
+import { useAppMutation } from "../lib/query/mutation";
+import { meQuery } from "../lib/query/shell";
+import type { Me } from "../lib/session";
+import { RestartPreparation } from "./RestartPreparation";
+import { RestartReviewDialog } from "./RestartReviewDialog";
+
+type Props = {
+  binding: string;
+  orgId: string;
+  deviceId: string;
+  deviceName: string;
+  online: boolean;
+  serviceName: (id: string) => string;
+};
+type Write =
+  | { kind: "prepare" | "review" }
+  | { kind: "abandon" | "confirm" | "cancel"; id: string };
+
+export function OwnerRestart(props: Props) {
+  const me = useQuery({ ...meQuery(), enabled: false });
+  if (!me.isSuccess || me.data.via !== "session" || me.data.currentOrgId !== props.orgId)
+    return null;
+  const accountId = me.data.account.id;
+  return <Flow {...props} key={accountId} accountId={accountId} />;
+}
+
+function Flow({
+  binding,
+  orgId,
+  deviceId,
+  deviceName,
+  online,
+  serviceName,
+  accountId,
+}: Props & { accountId: string }) {
+  const client = useQueryClient();
+  function current() {
+    const session = client.getQueryState<Me>(meQuery().queryKey);
+    return (
+      session?.status === "success" &&
+      session.data?.via === "session" &&
+      session.data.currentOrgId === orgId &&
+      session.data.account.id === accountId
+    );
+  }
+  const t = useTranslations("devices.restartFlow");
+  const actions = restartActions(orgId, deviceId);
+  const query = restartStatusQuery(orgId, deviceId, accountId, binding);
+  const [firstSave, setFirstSave] = useState<string>();
+  const [review, setReview] = useState<{ snapshotId: string; value: RestartReview }>();
+  const [failed, setFailed] = useState(false);
+  const [confirming, setConfirming] = useState<string>();
+  const [visit, setVisit] = useState(0);
+  const generation = useRef(0);
+  const submitting = useRef(false);
+  const status = useQuery({
+    ...query,
+    retryOnMount: retryOnMountOf(query.queryKey),
+    gcTime: 0,
+    retry: false,
+    refetchInterval: ({ state: { data } }) => {
+      if (
+        !data ||
+        data.state === "none" ||
+        data.state === "unresolved" ||
+        data.state === "eligible"
+      )
+        return false;
+      return 10000;
+    },
+  });
+  const progress = status.isSuccess ? status.data : undefined;
+  const snapshotId = progress && "snapshotId" in progress ? progress.snapshotId : undefined;
+  useLayoutEffect(() => {
+    if (
+      !progress ||
+      !(progress.state === "preparing" || progress.state === "preparationRecorded") ||
+      firstSave !== snapshotId
+    )
+      setFirstSave(undefined);
+    if (progress?.state !== "observationRecorded" || review?.snapshotId !== snapshotId)
+      setReview(undefined);
+  }, [progress, firstSave, snapshotId, review]);
+  useLayoutEffect(() => {
+    const leave = () => {
+      generation.current++;
+      setVisit(generation.current);
+      setFirstSave(undefined);
+      setReview(undefined);
+    };
+    const hide = () => {
+      if (document.hidden) leave();
+    };
+    const unsubscribe = onlineManager.subscribe((connected) => {
+      if (!connected) leave();
+    });
+    window.addEventListener("pagehide", leave);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      generation.current++;
+      unsubscribe();
+      window.removeEventListener("pagehide", leave);
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, []);
+  // A paused mutation may run after navigation. Bind both the click and
+  // dispatch to the visible owner page, including its connection lifetime.
+  function ticket() {
+    return onlineManager.isOnline() && current() && !document.hidden ? generation.current : -1;
+  }
+  function assertActive(started: number) {
+    if (started < 0 || started !== ticket()) throw Error("Inactive owner");
+  }
+  const check = useAppMutation({
+    fn: async ({ id, started }: { id: string; started: number }) => {
+      assertActive(started);
+      const value = await actions.check(id);
+      assertActive(started);
+      return value;
+    },
+    invalidates: () => [],
+  });
+  const write = useAppMutation({
+    fn: async ({ action, started }: { action: Write; started: number }) => {
+      assertActive(started);
+      switch (action.kind) {
+        case "prepare":
+          return actions.prepare();
+        case "review":
+          return actions.review();
+        case "confirm":
+          return actions.confirm(action.id);
+        case "cancel":
+          return actions.cancel(action.id);
+        case "abandon":
+          return actions.abandon(action.id);
+      }
+    },
+    invalidates: () => [query.queryKey],
+  });
+  async function send(action: Write) {
+    if (submitting.current || document.hidden || !current()) return;
+    submitting.current = true;
+    const started = ticket();
+    setReview(undefined);
+    setFirstSave(undefined);
+    setFailed(false);
+    try {
+      const result = await write.mutateAsync({ action, started });
+      if (started !== generation.current || document.hidden || !current() || !result) return;
+      if ("reviewId" in result) {
+        if (
+          !snapshotId ||
+          result.deviceId !== deviceId ||
+          result.service !== service ||
+          result.deviceName !== deviceName
+        ) {
+          setFailed(true);
+          return;
+        }
+        setReview({ snapshotId, value: result });
+      } else if (result.state === "preparing") setFirstSave(result.snapshotId);
+      else setConfirming(snapshotId);
+    } catch {
+      if (started === generation.current) setFailed(true);
+      void status.refetch();
+    } finally {
+      submitting.current = false;
+    }
+  }
+  async function refresh() {
+    await client.invalidateQueries({
+      queryKey: deviceQuery(orgId, deviceId).queryKey,
+      exact: true,
+    });
+    const latest = await status.refetch();
+    if (latest.isSuccess && current()) setFailed(false);
+  }
+  const serviceLabel = serviceName(service);
+
+  if (status.isError) {
+    if (status.error.status === 403 || status.error.status === 404) return null;
+    return (
+      <FormSection title={serviceLabel} id="restart-unavailable">
+        <Stack gap={12}>
+          <Text tone="warn">{t("failed")}</Text>
+          <Button onClick={() => void refresh()}>{t("refresh")}</Button>
+        </Stack>
+      </FormSection>
+    );
+  }
+  if (!progress || progress.state === "none") return null;
+  const busy = write.isPending;
+  const checking =
+    progress.state === "observationRecorded" && !!snapshotId && confirming === snapshotId;
+  const observed = progress.state === "observationRecorded";
+  const canReview = observed && online && !checking;
+  const preparation =
+    progress.state === "eligible" ||
+    progress.state === "preparationRecorded" ||
+    progress.state === "preparing";
+  return (
+    <>
+      {preparation ? (
+        <RestartPreparation
+          key={visit}
+          deviceId={deviceId}
+          deviceName={deviceName}
+          serviceLabel={serviceLabel}
+          progress={progress}
+          firstSave={firstSave}
+          busy={busy || !online}
+          onPrepare={() => void send({ kind: "prepare" })}
+          onCheck={(id) => {
+            setFirstSave(undefined);
+            setFailed(false);
+            return check.mutateAsync({ id, started: ticket() });
+          }}
+          onAbandon={(id) => void send({ kind: "abandon", id })}
+        />
+      ) : (
+        <FormSection id="restart-progress" title={serviceLabel}>
+          <Stack gap={12}>
+            <div role="status">
+              <Text variant="prose">{t(checking ? "confirming" : progress.state)}</Text>
+            </div>
+            {checking && (
+              <Button
+                disabled={busy || status.isFetching}
+                onClick={async () => {
+                  const latest = await status.refetch();
+                  if (latest.isSuccess) setConfirming(undefined);
+                }}
+              >
+                {t("refresh")}
+              </Button>
+            )}
+            {canReview && (
+              <Button disabled={busy} onClick={() => void send({ kind: "review" })}>
+                {t("review")}
+              </Button>
+            )}
+          </Stack>
+        </FormSection>
+      )}
+      {(!online || failed) && (
+        <FormSection id="restart-notice" title={t("notice")}>
+          <Stack gap={12}>
+            <Text tone="warn">{t(online ? "failed" : "offline")}</Text>
+            <Button disabled={busy} onClick={() => void refresh()}>
+              {t("refresh")}
+            </Button>
+          </Stack>
+        </FormSection>
+      )}
+      {canReview && review && review.snapshotId === snapshotId && (
+        <RestartReviewDialog
+          review={review.value}
+          serviceName={serviceName}
+          onCancel={(id) => void send({ kind: "cancel", id })}
+          onConfirm={(id) => void send({ kind: "confirm", id })}
+        />
+      )}
+    </>
+  );
+}

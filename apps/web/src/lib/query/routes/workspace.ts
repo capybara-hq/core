@@ -38,6 +38,7 @@ import {
 import { draftReference, prefetchDraftDevice } from "../draft-location";
 import { inboxQuery, skillChangeQuery } from "../inbox";
 import { libraryFileQuery, libraryFilesQuery, libraryUsageQuery } from "../library";
+import { restartBinding, restartStatusQuery } from "../local-restart";
 import {
   activeGrant,
   delegationsQuery,
@@ -275,7 +276,7 @@ export const workspaceRoutes = {
           [q(deviceQuery(orgId, params.id)), q(deviceProjectsQuery(orgId, params.id))],
     // a device with an owner shows its remembered private hosts on the overview
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's dependent prefetch step
-    then: async ({ orgId, params }, qc) => {
+    then: async ({ orgId, params, me }, qc) => {
       if (orgId === null || params.id === undefined) return;
       const read = qc.getQueryData<{ device: Device }>(deviceQuery(orgId, params.id).queryKey);
       if (!read) return;
@@ -296,7 +297,17 @@ export const workspaceRoutes = {
       const state = qc.getQueryState<Machine>(machine.queryKey);
       const m = state?.status === "success" ? state.data : undefined;
       const hosts = hostDecisionsQuery(orgId, id, m);
-      if (hosts.enabled) await qc.prefetchQuery({ ...hosts, retry: false });
+      const binding = restartBinding(read.device, m);
+      await Promise.all([
+        hosts.enabled && qc.prefetchQuery({ ...hosts, retry: false }),
+        binding &&
+          me?.via === "session" &&
+          me.currentOrgId === orgId &&
+          qc.prefetchQuery({
+            ...restartStatusQuery(orgId, id, me.account.id, binding),
+            retry: false,
+          }),
+      ]);
       // OwnerSections and GrantSummary resolve service labels on the first paint.
       if (needsDeviceServiceLabels(qc, hosts, m, grants.queryKey)) {
         await qc.prefetchQuery({ ...orgExtensionsQuery(orgId), retry: false });

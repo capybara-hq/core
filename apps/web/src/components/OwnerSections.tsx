@@ -22,6 +22,7 @@ import { type Device, deviceHasOwner } from "../lib/devices";
 
 import { retryOnMountOf } from "../lib/query/client";
 import { keys } from "../lib/query/keys";
+import { restartBinding } from "../lib/query/local-restart";
 import { useAppMutation } from "../lib/query/mutation";
 import {
   activeGrant,
@@ -40,6 +41,7 @@ import {
 } from "../lib/query/owner";
 import { useErrorMessage } from "../lib/use-error-message";
 import { ConversationGrantEditor, GrantSummary, useServiceName } from "./Grant";
+import { OwnerRestart } from "./OwnerRestart";
 import { useIncomingReview } from "./owner-review";
 
 function HostDecisionExpiry({ expiresAt }: { expiresAt: number }) {
@@ -500,6 +502,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     if (d.returnToSetup) submitted.current = d;
     write.mutate(d);
   };
+  const recovery = owner && machine.isSuccess ? restartBinding(device, m) : undefined;
   const failure = machine.error ?? (owner ? (grants.error ?? hostError) : null);
   if (failure && (failure.status === 403 || failure.status === 404) && !m) return null;
   const identity = t("yourDevice", { device: device.name ?? personal });
@@ -523,6 +526,17 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
           isError={machine.isError}
           busy={machine.isFetching || write.isPending}
           onDecide={setDecision}
+        />
+      )}
+      {recovery && device.machine && (
+        <OwnerRestart
+          key={JSON.stringify([orgId, id, recovery, device.machine.name, device.online])}
+          binding={recovery}
+          orgId={orgId}
+          deviceId={id}
+          deviceName={device.machine.name}
+          online={device.online === true}
+          serviceName={serviceName}
         />
       )}
       {owner && m && !hasOldWork(m) && (
