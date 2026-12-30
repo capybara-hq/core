@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
+import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { beforeAll, expect, it, vi } from "vitest";
+import { HostServiceAccess } from "../../src/device-access/host-services.js";
 import { prepareRestartIntent } from "../../src/device-access/restart/intent.js";
 import type { Principal } from "../../src/identity/principal.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { KERNEL_BUS } from "../../src/infra/tokens.js";
 import {
   gatewayHost,
   host,
+  kernel,
   limit,
   owner,
   run,
@@ -136,4 +140,25 @@ it("owes only a snapshot pointer once across concurrent owner requests", async (
   expect(jobs).toEqual([
     { job_id: `device-restart-prepare-${snapshotId}`, data: { orgId: "o", snapshotId } },
   ]);
+});
+
+it("publishes only the pointer and leaves a failed publish retryable", async () => {
+  const bus = kernel.app.get<ExtensionContext["bus"]>(KERNEL_BUS);
+  const services = kernel.app.get(HostServiceAccess);
+  const publish = vi
+    .spyOn(bus, "publish")
+    .mockRejectedValueOnce(Error("bus unavailable"))
+    .mockResolvedValueOnce(undefined);
+  try {
+    const pointer = { orgId: owner.orgId, snapshotId: randomUUID() };
+    const job = { ...pointer, extra: "untrusted" };
+    await expect(services.announceRestartPreparation(job)).rejects.toThrow("bus unavailable");
+    await services.announceRestartPreparation(job);
+    expect(publish.mock.calls).toEqual([
+      ["device.restart-prepare", pointer],
+      ["device.restart-prepare", pointer],
+    ]);
+  } finally {
+    publish.mockRestore();
+  }
 });

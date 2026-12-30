@@ -211,6 +211,7 @@ export {
   generation,
   host,
   isolated,
+  kernel,
   limit,
   mustReserve,
   observe,
