@@ -17,6 +17,54 @@ async function surface(page: Page, path: string, template: string) {
     .toBe(0);
 }
 
+test("login keeps the language focus ring visible when tabbing in a short window", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 568, height: 260 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await surface(page, "/login", "AuthPage");
+  const card = page.locator('[data-part="auth-card"]');
+  const form = card.locator("form");
+  const login = form.getByLabel(zh.login.loginLabel);
+  await expect(login).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const language = page.getByRole("combobox", { name: zh.common.language });
+  // The form appears once sign-in sources resolve. Their buttons follow it in the card.
+  const ssoButtons = await card.locator("button:not(form button)").all();
+  const controls = [
+    login,
+    form.getByLabel(zh.login.passwordLabel),
+    form.getByRole("button", { name: zh.login.submit, exact: true }),
+    ...ssoButtons,
+    language,
+    page.getByRole("radio", { checked: true }),
+  ];
+  for (const [index, control] of [...controls, ...controls.slice(0, -1).reverse()].entries()) {
+    await page.keyboard.press(index >= controls.length ? "Shift+Tab" : "Tab");
+    await expect(control).toBeFocused();
+    if (control === language) {
+      // The select draws a 3px focus ring outside its border.
+      await expect
+        .poll(() =>
+          language.evaluate((node) => {
+            const rect = node.getBoundingClientRect();
+            return Math.min(rect.top, innerHeight - rect.bottom);
+          }),
+        )
+        .toBeGreaterThanOrEqual(3);
+      // Extra SSO buttons can move the select clear of the edge even without scroll padding.
+      const clearance = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        return Math.min(
+          Number.parseFloat(style.scrollPaddingBlockStart),
+          Number.parseFloat(style.scrollPaddingBlockEnd),
+        );
+      });
+      expect(clearance).toBeGreaterThanOrEqual(3);
+    }
+  }
+});
+
 test("an unavailable invitation retains the public layout and a route back to login", async ({
   page,
 }) => {
