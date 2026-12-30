@@ -131,6 +131,11 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
   };
 }
 
+function reserveComposerHeight(composer: Element) {
+  const height = Math.ceil(composer.getBoundingClientRect().height);
+  composer.parentElement?.style.setProperty("--cb-composer-h", `${height}px`);
+}
+
 /**
  * A thread that follows the newest message. The thread's scroll container is anchored at the
  * bottom by CSS (`flex-direction: column-reverse` around one content wrapper, so its scroll origin,
@@ -225,6 +230,12 @@ export function useFollowBottom<T extends HTMLElement>(
     // scrolled here, so a reader who scrolled up before the script ran stays where they are.
     if (!reversed) el.scrollTop = el.scrollHeight;
     remember();
+    // The sibling is in the DOM before React attaches refs inside it. Measure it
+    // after remembering the pre-hydration position so the first resize delivery
+    // can compensate for any difference from the CSS fallback.
+    const sibling = el.nextElementSibling;
+    const composer = sibling?.matches(".cb-conv-composer") ? sibling : null;
+    if (composer && typeof ResizeObserver !== "undefined") reserveComposerHeight(composer);
     el.addEventListener("scroll", remember, { passive: true });
     // Keyboard expansion scrolls to the beginning of a tool result before focusing it.
     // Record that position before the mutation observer can follow the thread to its end.
@@ -272,6 +283,8 @@ export function useFollowBottom<T extends HTMLElement>(
       typeof ResizeObserver === "undefined"
         ? undefined
         : new ResizeObserver((entries) => {
+            const composerChanged = entries.some((entry) => entry.target === composer);
+            if (composer && composerChanged) reserveComposerHeight(composer);
             onGrow();
             // A pending action may move to another row while retaining focus. Only reposition
             // on viewport changes, never on a streamed update or the reader's own scrolling.
@@ -279,12 +292,15 @@ export function useFollowBottom<T extends HTMLElement>(
             if (
               !action?.closest(".cb-hcard-actions") ||
               !el.contains(action) ||
-              !entries.some((entry) => entry.target === el)
+              !(composerChanged || entries.some((entry) => entry.target === el))
             )
               return;
             reveal(action);
           });
-    resize?.observe(el);
+    // Updating the reserve changes the scroll padding in this same delivery. Watching
+    // the content box would feed that write back into ResizeObserver in WebKit.
+    resize?.observe(el, { box: "border-box" });
+    if (composer) resize?.observe(composer, { box: "border-box" });
     if (el.firstElementChild) resize?.observe(el.firstElementChild);
     const lighten = lightenItems(el.firstElementChild, (row) => {
       // New content at the newest end while away from the bottom: it extends past the view's bottom

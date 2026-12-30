@@ -171,10 +171,11 @@ describe("the thread's bottom reserve follows the floating composer", () => {
     vi.stubGlobal(
       "ResizeObserver",
       class {
-        constructor(cb: (entries: unknown[]) => void) {
-          observers.push(() => cb([]));
+        constructor(private readonly cb: (entries: unknown[]) => void) {}
+        observe(target: Element, options?: ResizeObserverOptions) {
+          observe(target, options);
+          if (target.matches(".cb-conv-composer")) observers.push(() => this.cb([{ target }]));
         }
-        observe = observe;
         unobserve() {}
         disconnect() {}
       },

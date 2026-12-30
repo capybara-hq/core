@@ -118,6 +118,86 @@ describe("useFollowBottom in a reversed scroller", () => {
   };
   const tick = () => new Promise((res) => setTimeout(res, 0));
 
+  it("applies the floating reserve before restoring the reader and revealing a covered action", () => {
+    const resize = stubResizeObserver();
+    vi.stubGlobal("CSS", { supports: () => false });
+    render(<style>{".cb-conv-scroll { display: flex; flex-direction: column-reverse; }"}</style>);
+    const { container } = render(
+      <DesignProvider locale="en">
+        <ConversationPage
+          titleBar={titleBar}
+          thread={
+            <div className="cb-hcard-actions">
+              <button type="button">Approve</button>
+            </div>
+          }
+          composer={<div>composer</div>}
+          right="none"
+          onCloseRight={() => {}}
+        />
+      </DesignProvider>,
+    );
+    const scroll = container.querySelector(".cb-conv-scroll") as HTMLElement;
+    const composer = container.querySelector(".cb-conv-composer") as HTMLElement;
+    const action = screen.getByRole("button", { name: "Approve" });
+    const center = container.querySelector(".cb-conv-center") as HTMLElement;
+    const reserve = () => Number.parseFloat(center.style.getPropertyValue("--cb-composer-h"));
+    Object.defineProperties(scroll, {
+      scrollTop: { value: 0, writable: true },
+      scrollHeight: { get: () => 900 + reserve() },
+      clientHeight: { value: 400 },
+    });
+    scroll.getBoundingClientRect = () => new DOMRect(0, 0, 300, 400);
+    let height = 50;
+    composer.getBoundingClientRect = () => new DOMRect(0, 400 - height, 300, height);
+    scrollTo(scroll, -200);
+    act(() => resize(composer));
+    expect(scroll.scrollTop).toBe(-250);
+    action.getBoundingClientRect = () => new DOMRect(0, 320, 100, 20);
+    action.focus();
+    height = 100;
+    scroll.style.scrollPaddingBottom = "100px";
+    act(() => resize(composer));
+    // Preserve -300 first, then center the action at 150 in the uncovered viewport.
+    expect(scroll.scrollTop).toBe(-120);
+    expect(container.querySelector('[data-part="latest"]')).toBeNull();
+  });
+
+  it("records a pre-hydration reading position before replacing the fallback reserve", () => {
+    const resize = stubResizeObserver();
+    vi.stubGlobal("CSS", { supports: () => false });
+    function ThreadWithComposer({ attached }: { attached: boolean }) {
+      const follow = useFollowBottom<HTMLDivElement>();
+      return (
+        <div data-testid="center">
+          <div
+            ref={attached ? follow : null}
+            data-testid="scroll"
+            style={{ flexDirection: "column-reverse" }}
+          >
+            <div />
+          </div>
+          <div className="cb-conv-composer" data-testid="composer" />
+        </div>
+      );
+    }
+    const { getByTestId, rerender } = render(<ThreadWithComposer attached={false} />);
+    const scroll = getByTestId("scroll");
+    const composer = getByTestId("composer");
+    const center = getByTestId("center");
+    const reserve = () => Number.parseFloat(center.style.getPropertyValue("--cb-composer-h")) || 80;
+    Object.defineProperties(scroll, {
+      scrollTop: { value: -200, writable: true },
+      scrollHeight: { get: () => 900 + reserve() },
+      clientHeight: { value: 400 },
+    });
+    composer.getBoundingClientRect = () => new DOMRect(0, 270, 300, 130);
+    rerender(<ThreadWithComposer attached />);
+    expect(reserve()).toBe(130);
+    act(() => resize(composer));
+    expect(scroll.scrollTop).toBe(-250);
+  });
+
   it("never scrolls on attach: a reader who scrolled up before hydration stays", () => {
     mockReversedLayout();
     const set = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")?.set as (
@@ -330,7 +410,8 @@ function stubResizeObserver() {
     constructor(private readonly cb: (entries: { target: Element }[]) => void) {
       live.add(this);
     }
-    observe(t: Element) {
+    observe(t: Element, options?: ResizeObserverOptions) {
+      if (t.matches(".cb-conv-scroll, .cb-conv-composer")) expect(options?.box).toBe("border-box");
       this.targets.add(t);
     }
     unobserve(t: Element) {
@@ -339,9 +420,10 @@ function stubResizeObserver() {
     disconnect() {
       live.delete(this);
     }
-    fire() {
+    fire(changed?: Element) {
+      if (changed && !this.targets.has(changed)) return;
       this.cb(
-        [...this.targets].map((target) => ({
+        (changed ? [changed] : [...this.targets]).map((target) => ({
           target,
           contentRect: target.getBoundingClientRect(),
         })),
@@ -349,8 +431,8 @@ function stubResizeObserver() {
     }
   }
   vi.stubGlobal("ResizeObserver", RO);
-  return () => {
-    for (const o of [...live]) o.fire();
+  return (changed?: Element) => {
+    for (const o of [...live]) o.fire(changed);
   };
 }
 
@@ -678,10 +760,12 @@ it("pins only a fully departed prompt without moving a detached reader or coveri
   let bottom = 101;
   let height = 400;
   let focusTop = 105;
+  let composerTop = 500;
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
     if (this.hasAttribute("data-prompt-key")) return new DOMRect(0, bottom - 800, 300, 800);
     if (this.matches(".cb-conv-scroll")) return new DOMRect(0, 100, 300, height);
-    if (this.matches(".cb-conv-composer")) return new DOMRect(0, 500, 300, 40);
+    if (this.matches(".cb-conv-composer"))
+      return new DOMRect(0, composerTop, 300, 540 - composerTop);
     if (this.matches("button")) return new DOMRect(0, focusTop, 50, 20);
     return new DOMRect(0, 100, 300, 32);
   });
@@ -723,6 +807,13 @@ it("pins only a fully departed prompt without moving a detached reader or coveri
   const pinned = () => container.querySelector(".cb-conv-prompt")?.textContent;
   expect(pinned()).toBeFalsy();
   move(100);
+  expect(pinned()).toBe(long);
+  const composer = container.querySelector(".cb-conv-composer") as HTMLElement;
+  composerTop = 150;
+  act(() => resize(composer));
+  expect(pinned()).toBeFalsy();
+  composerTop = 500;
+  act(() => resize(composer));
   expect(pinned()).toBe(long);
   const overlay = container.querySelector(".cb-conv-prompt") as HTMLElement;
   expect(overlay.getAttribute("aria-hidden")).toBe("true");

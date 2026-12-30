@@ -87,7 +87,10 @@ export function PromptPreview({
     };
     // A jump can skip the viewport entirely. Observe the wrapper too for history and rail growth.
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    for (const node of [el, el.firstElementChild, el.nextElementSibling, row, preview, latest])
+    // Observe the viewport and floating cover directly, independent of the reserve padding.
+    resize?.observe(el, { box: "border-box" });
+    if (el.nextElementSibling) resize?.observe(el.nextElementSibling, { box: "border-box" });
+    for (const node of [el.firstElementChild, row, preview, latest])
       if (node) resize?.observe(node);
     const crossing =
       typeof IntersectionObserver === "undefined"
