@@ -11,6 +11,7 @@ import {
   DetailPage,
   Dialog,
   Icon,
+  InlineFilterGroup,
   Input,
   KeyValue,
   PersonName,
@@ -305,12 +306,14 @@ function ConnectorTools({ tools }: { tools: Tool[] }) {
           value={f.search.value}
           onChange={(e) => f.search.onChange(e.target.value)}
         />
-        <WideFilters filters={filterControls} />
-        <CompactFilters
-          inline
-          filters={filterControls}
-          count={Number(filters.status !== "") + Number(filters.defaultPolicy !== "")}
-        />
+        <InlineFilterGroup>
+          <WideFilters filters={filterControls} />
+          <CompactFilters
+            inline
+            filters={filterControls}
+            count={Number(filters.status !== "") + Number(filters.defaultPolicy !== "")}
+          />
+        </InlineFilterGroup>
       </Stack>
       <ToolTable key={JSON.stringify(filters)} tools={shown} onClear={f.clear} />
     </ContentSection>

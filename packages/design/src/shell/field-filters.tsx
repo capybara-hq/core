@@ -3,7 +3,7 @@ import { Button } from "../controls/index";
 import { BottomSheet } from "../overlays/index";
 import { useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "./class-forms";
-import { FilterRow, useFilterFocus } from "./filter-focus";
+import { FilterRow, useFilterFocus, useFilterTargets } from "./filter-focus";
 import { HeadSearch, type PageHeaderProps } from "./page-header";
 
 /**
@@ -34,6 +34,12 @@ export function FilterButton({
       ) : null}
     </Button>
   );
+}
+
+/** Scope focus to one WideFilters and CompactFilters pair in a standalone toolbar. */
+export function InlineFilterGroup({ children }: { children: ReactNode }) {
+  const targets = useFilterTargets();
+  return <FilterRow.Provider value={targets}>{children}</FilterRow.Provider>;
 }
 
 /**

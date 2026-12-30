@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { createMcpConnector, currentOrg, designZh } from "./support/chat";
 import { hydrated } from "./support/nav";
 import { signIn } from "./support/sign-in";
 
@@ -120,6 +122,37 @@ for (const [path, template] of [
         ]),
       ).toEqual([1, 4, "backward"]);
     }
+  });
+}
+
+for (const area of ["capacity", "connector"]) {
+  test(`inline filters keep keyboard focus across a resize on ${area}`, async ({ page }) => {
+    await signIn(page, { agent: false });
+    const org = await currentOrg(page);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 390, height: 740 });
+    if (area === "capacity") {
+      await surface(page, `/admin/capacity?orgId=${org}`, "ListPage");
+    } else {
+      const slug = `filters${randomUUID().slice(0, 8)}`;
+      const id = await createMcpConnector(page, org, "Filter reports", slug);
+      await surface(page, `/admin/connectors/${id}`, "DetailPage");
+    }
+    const trigger = page.getByRole("button", { name: new RegExp(`^${designZh("shell.filter")}`) });
+    const sheet = page.getByRole("dialog");
+    const first = page.locator('[data-part="list-filters"]').getByRole("combobox").first();
+    await trigger.press("Enter");
+    await sheet.getByRole("combobox").first().focus();
+    await page.setViewportSize({ width: 600, height: 740 });
+    await expect(sheet).toHaveCount(0);
+    await expect(first).toBeFocused();
+    await page.setViewportSize({ width: 599, height: 740 });
+    await expect(trigger).toBeFocused();
+    await expect(sheet).toHaveCount(0);
+    await page.setViewportSize({ width: 840, height: 740 });
+    await expect(first).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 740 });
+    await expect(trigger).toBeFocused();
   });
 }
 
