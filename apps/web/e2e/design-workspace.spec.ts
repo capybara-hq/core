@@ -220,10 +220,24 @@ for (const javaScriptEnabled of [false, true]) {
     test("one frame includes filters and table", async ({ page }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto("/dev/ui/templates/list");
+      if (javaScriptEnabled) await expect(page.locator("[data-ref-pending]")).toHaveCount(0);
       const records = page.locator(".cb-list-records");
       await expect(records).toHaveCSS("border-left-width", "1px");
       await expect(records.locator(".cb-list-filters")).toHaveCSS("padding-left", "12px");
       await expect(records.locator(".cb-table-box")).toHaveCSS("border-left-width", "0px");
+
+      const body = page.locator(".cb-body");
+      const rail = body.locator('[data-rail-fit="inline"]');
+      const filter = body.locator('[data-rail-fit="button"] button');
+      // Zoom can leave a fractional CSS pixel between the last two integer widths.
+      for (const width of [791, 791.5, 792]) {
+        await body.evaluate((el, w) => {
+          el.style.width = `${w}px`;
+        }, width);
+        await expect(body).toHaveCSS("width", `${width}px`);
+        await expect(width < 792 ? filter : rail).toBeVisible();
+        await expect(width < 792 ? rail : filter).toBeHidden();
+      }
     });
   });
 }
