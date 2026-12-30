@@ -193,6 +193,20 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
       .where("invalidated_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
+    // A lost wakeup must not hold the owner until the longer review deadline.
+    // Only an outstanding confirmation may keep a consumed review alive.
+    const pending = prior?.consumed_at
+      ? await db
+          .selectFrom("device_restart_challenges")
+          .select(["deadline", "issued_at"])
+          .where("org_id", "=", owner.orgId)
+          .where("snapshot_id", "=", target.snapshotId)
+          .where("review_id", "=", prior.review_id)
+          .where("phase", "=", "confirm")
+          .where("closed_at", "is", null)
+          .forUpdate()
+          .executeTakeFirst()
+      : undefined;
     const fields = await display(host, owner, target);
     const expires = await lockSession(host, who);
     const now = await restartClock(db);
@@ -204,7 +218,9 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
         prior.observed_boot_id !== target.bootId ||
         prior.issued_at.getTime() > now ||
         prior.deadline.getTime() <= now ||
-        (!prior.consumed_at && (proofAt === undefined || prior.issued_at.getTime() < proofAt)))
+        (prior.consumed_at
+          ? !pending || pending.issued_at.getTime() > now || pending.deadline.getTime() <= now
+          : proofAt === undefined || prior.issued_at.getTime() < proofAt))
     ) {
       await invalidate(host, owner.orgId, target.snapshotId, prior.review_id);
       return;
