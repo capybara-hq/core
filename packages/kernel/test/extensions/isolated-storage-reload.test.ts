@@ -30,7 +30,13 @@ let onProbe: ReturnType<typeof armProbe> | undefined;
 
 // Previously published lanes can still receive revocations during a replacement probe.
 function armProbe(run: () => Promise<void>) {
-  const probe = { run, revoke: vi.fn() };
+  const probe = {
+    run,
+    revoke: vi.fn(),
+    retain: async (): Promise<void> => {
+      throw new Error("Storage probe not bound");
+    },
+  };
   onProbe = probe;
   return probe;
 }
@@ -90,6 +96,12 @@ beforeAll(async () => {
     setup(ctx) {
       ctx.provide("object-store@1", unusedStore() as never);
       const probe = onProbe;
+      if (probe)
+        probe.retain = async () => {
+          const call = await options.authorize(undefined);
+          if (!call) throw new Error("Published storage grant missing");
+          call.release();
+        };
       options.onLanes?.({
         warmTargets: () => [{ mode: "deployment", count: 1 }],
         warmStatus: () => 1,
@@ -305,6 +317,11 @@ it.each(admissionFailures)(
     if (scenario === "revoked after read") {
       previous = armProbe(async () => {});
       await host.reload(name);
+      // Periodic revalidation visits retained grants only. Exercise a cold
+      // cache and establish a real idle grant for the published instance.
+      host["isolatedGrants"].revoke({ plugin: name });
+      await previous.retain();
+      expect(previous.revoke).not.toHaveBeenCalled();
     }
     const epochs = host["grantEpoch"];
     // Observe setup commits first so an old cached epoch cannot supply the crossing.
