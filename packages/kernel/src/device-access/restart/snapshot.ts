@@ -81,7 +81,7 @@ async function sameRows(db: KernelSchemaDb, p: Projection, id: string) {
   );
 }
 
-async function revalidate(
+async function exactMaterial(
   db: KernelSchemaDb,
   p: Projection,
   a: Attempt & { aligned: boolean },
@@ -101,6 +101,17 @@ async function revalidate(
   )
     return;
   if (!(await sameRows(db, p, a.snapshot_id))) return;
+  return material;
+}
+
+async function revalidate(
+  db: KernelSchemaDb,
+  p: Projection,
+  a: Attempt & { aligned: boolean },
+  maxBytes: number,
+) {
+  const material = await exactMaterial(db, p, a, maxBytes);
+  if (!material) return;
   // Check time after all lock waits and exact comparison. Committed work
   // remains owed after preflight expiry, subject to separate fresh leases.
   const phase = restartSnapshotPhase(a, p.enrollment.bootId, await clock(db));
@@ -130,13 +141,32 @@ export async function readRestartSnapshot(
   if (a && a.snapshot_id === snapshotId) return revalidate(db, p, a, maxBytes);
 }
 
-async function insert(db: KernelSchemaDb, p: Projection, maxBytes: number) {
+async function insert(
+  db: KernelSchemaDb,
+  p: Projection,
+  maxBytes: number,
+  prior: Attempt | undefined,
+) {
   const createdAt = await clock(db);
   const snapshotId = randomUUID();
   const sequence = (BigInt(p.highWater) + 1n).toString();
   const bootId = p.enrollment.bootId;
   const material = snapshotMaterial(p, { snapshotId, sequence, bootId, createdAt }, maxBytes);
   if (!material) return;
+  if (prior) {
+    if (createdAt < prior.expires_at.getTime()) return;
+    await db
+      .updateTable("device_restart_attempts")
+      .set({ phase: "expired" })
+      .where("org_id", "=", p.owner.orgId)
+      .where("snapshot_id", "=", prior.snapshot_id)
+      .where("phase", "in", ["prepared", "preparing"])
+      .where("decision_id", "is", null)
+      .where("observed_boot_id", "is", null)
+      .where("expires_at", "<=", sql<Date>`clock_timestamp()`)
+      .returning("snapshot_id")
+      .executeTakeFirstOrThrow();
+  }
   // 0317 advances the cursor conditionally on this insert. Leave rollback
   // to the caller's transaction if any row, transition or final check fails.
   await db
@@ -171,21 +201,37 @@ async function insert(db: KernelSchemaDb, p: Projection, maxBytes: number) {
   return snapshotId;
 }
 
+async function renewable(
+  db: KernelSchemaDb,
+  p: Projection,
+  prior: Attempt & { aligned: boolean },
+  maxBytes: number,
+) {
+  if (prior.phase !== "preparing" && prior.phase !== "prepared") return false;
+  if (prior.boot_id !== p.enrollment.bootId || prior.observed_boot_id || prior.decision_id)
+    return false;
+  return !!(await exactMaterial(db, p, prior, maxBytes));
+}
+
 /** Explicit preparation only, inside the caller's owner transaction. No
  * implicit expiry, cancellation, observation or change to ordinary stops. */
 export async function reserveRestartSnapshot(
   host: RestartProjectionHost,
   owner: DeviceOwner,
   maxBytes: number,
+  renewal?: "owner-prepare",
 ) {
   const p = await readLockedRestartProjection(host, owner, true);
   if (!p) return;
   const db = host.db.db;
   const prior = await active(db, p);
-  if (prior) {
+  if (prior && (!renewal || (await clock(db)) < prior.expires_at.getTime())) {
     if (prior.phase !== "preparing") return;
     return revalidate(db, p, prior, maxBytes);
   }
+  // A fresh owner preparation may supersede an elapsed reservation only
+  // on its original boot, with every immutable row still accounted for.
+  if (prior && !(await renewable(db, p, prior, maxBytes))) return;
   // Match 0301's conservative xid ordering. Reject a cursor inserted or
   // updated in this transaction (including a savepoint). Source writers
   // must be able to observe the fence before a snapshot can be allocated.
@@ -209,7 +255,7 @@ export async function reserveRestartSnapshot(
     .where("service", "=", LOCAL_SERVICE)
     .where("account_id", "=", p.owner.accountId)
     .where("device_id", "=", p.owner.deviceId);
-  if (p.highWater !== "0") {
+  if (!prior && p.highWater !== "0") {
     const latest = await history
       .select("phase")
       .where("sequence", "=", p.highWater)
@@ -233,7 +279,7 @@ export async function reserveRestartSnapshot(
     )
     .executeTakeFirst();
   if (stale) return;
-  const id = await insert(db, p, maxBytes);
+  const id = await insert(db, p, maxBytes, prior);
   if (!id) return;
   const saved = await readRestartSnapshot(host, p.owner, id, maxBytes);
   if (saved?.phase !== "preparing") throw new Error("Restart snapshot did not match");

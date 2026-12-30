@@ -20,6 +20,10 @@ interface Original {
 
 const lifetime = 86400000;
 
+export function preparationTimeValid(now: number, expiresAt: number) {
+  return now >= expiresAt - lifetime && now < expiresAt;
+}
+
 function tuple(w: RestartWorkEvidence) {
   return [
     w.ordinal,

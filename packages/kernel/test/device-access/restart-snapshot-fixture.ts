@@ -148,6 +148,36 @@ function reboot(boot_id: string) {
     .execute();
 }
 
+export async function verifiedLease(snapshot_id: string, issue: Date, next: string | null) {
+  const db = host.db.db;
+  const phase = next === null ? "prepare" : "observe";
+  const attempt = randomUUID();
+  await db
+    .insertInto("device_restart_challenges")
+    .values({
+      org_id: "o",
+      device_id: "d",
+      account_id: "a",
+      snapshot_id,
+      attempt,
+      phase,
+      nonce: randomUUID(),
+      connection_id: randomUUID(),
+      observed_boot_id: next,
+      review_id: null,
+      decision_id: null,
+      issued_at: issue,
+      deadline: new Date(issue.getTime() + 15000),
+    })
+    .execute();
+  await db
+    .updateTable("device_restart_challenges")
+    .set({ closed_at: issue, verified_outcome: "proof" })
+    .where("org_id", "=", "o")
+    .where("attempt", "=", attempt)
+    .execute();
+}
+
 async function observe(first: Awaited<ReturnType<typeof mustReserve>>, stopAtHello = false) {
   const db = host.db.db;
   const snapshot_id = first.scope.snapshotId;
@@ -160,34 +190,7 @@ async function observe(first: Awaited<ReturnType<typeof mustReserve>>, stopAtHel
   const next = randomUUID();
   // Exercise the guarded state machine with synthetic verified lease records.
   const issue = new Date(first.scope.expiresAt - 86400000);
-  async function verified(phase: "prepare" | "observe") {
-    const attempt = randomUUID();
-    await db
-      .insertInto("device_restart_challenges")
-      .values({
-        org_id: "o",
-        device_id: "d",
-        account_id: "a",
-        snapshot_id,
-        attempt,
-        phase,
-        nonce: randomUUID(),
-        connection_id: randomUUID(),
-        observed_boot_id: phase === "prepare" ? null : next,
-        review_id: null,
-        decision_id: null,
-        issued_at: issue,
-        deadline: new Date(issue.getTime() + 15000),
-      })
-      .execute();
-    await db
-      .updateTable("device_restart_challenges")
-      .set({ closed_at: issue, verified_outcome: "proof" })
-      .where("org_id", "=", "o")
-      .where("attempt", "=", attempt)
-      .execute();
-  }
-  await verified("prepare");
+  await verifiedLease(snapshot_id, issue, null);
   await update().set({ phase: "prepared" }).execute();
   expect(await reserve()).toBeUndefined();
   expect((await read(snapshot_id))?.currentBootId).toBe(first.bootId);
@@ -201,7 +204,7 @@ async function observe(first: Awaited<ReturnType<typeof mustReserve>>, stopAtHel
   if (stopAtHello) return;
   await update().set({ observed_boot_id: next }).execute();
 
-  await verified("observe");
+  await verifiedLease(snapshot_id, issue, next);
   await update().set({ phase: "observed" }).execute();
   expect(await read(snapshot_id)).toMatchObject({
     phase: "observed",

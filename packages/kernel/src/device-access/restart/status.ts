@@ -100,6 +100,7 @@ async function readSaved(
       "a.observed_boot_id",
       "m.boot_id as currentBoot",
     ])
+    .select(sql<boolean>`a.sequence>c.boot_changed_through`.as("originalBoot"))
     .select(sql<boolean>`c.authority_generation=a.authority_generation`.as("unchanged"))
     .select(sql<Date>`statement_timestamp()`.as("now"))
     .where("a.org_id", "=", orgId)
@@ -137,6 +138,16 @@ async function readSaved(
   if (!row) return { state: "none" };
   const unresolved = { state: "unresolved" } as const;
   if (rows.length !== 1 || !row.unchanged || !row.currentBoot) return unresolved;
+  // Re-offer explicit preparation only. Elapsed time proves no stop.
+  // The write must independently validate the locked projection.
+  if (
+    row.originalBoot &&
+    row.currentBoot === row.boot_id &&
+    !row.observed_boot_id &&
+    (row.phase === "preparing" || row.phase === "prepared") &&
+    row.expires_at <= row.now
+  )
+    return { state: "none" };
   const phase = restartSnapshotPhase(row, row.currentBoot, row.now.getTime());
   if (!phase) return unresolved;
   if (phase === "delivering" || phase === "finishing") return { state: phase };
