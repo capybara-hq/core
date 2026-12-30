@@ -23,14 +23,19 @@ test("login keeps the language focus ring visible when tabbing in a short window
   await page.setViewportSize({ width: 568, height: 260 });
   await page.emulateMedia({ colorScheme: "light" });
   await surface(page, "/login", "AuthPage");
-  const login = page.getByLabel(zh.login.loginLabel);
+  const card = page.locator('[data-part="auth-card"]');
+  const form = card.locator("form");
+  const login = form.getByLabel(zh.login.loginLabel);
   await expect(login).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   const language = page.getByRole("combobox", { name: zh.common.language });
+  // The form appears once sign-in sources resolve. Their buttons follow it in the card.
+  const ssoButtons = await card.locator("button:not(form button)").all();
   const controls = [
     login,
-    page.getByLabel(zh.login.passwordLabel),
-    page.getByRole("button", { name: zh.login.submit, exact: true }),
+    form.getByLabel(zh.login.passwordLabel),
+    form.getByRole("button", { name: zh.login.submit, exact: true }),
+    ...ssoButtons,
     language,
     page.getByRole("radio", { checked: true }),
   ];
