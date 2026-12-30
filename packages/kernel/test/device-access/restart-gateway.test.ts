@@ -281,7 +281,8 @@ it("sends only committed work to the captured socket and checks the enrollment a
     await dispatchRestartNotice(g, [{ restart: connected }, { restart: connected }], messages[0]),
   ).toBe(false);
   expect(await withOrgScope("other", wake)).toBe(false);
-  expect(await wake()).toBe(true);
+  expect((await Promise.all([wake(), wake()])).sort()).toEqual([false, true]);
+  expect(sent).toHaveLength(3);
   expect(await retry()).toBe(false);
   expect(await wake()).toBe(false);
   expect(await open()).toBeUndefined();
