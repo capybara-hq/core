@@ -34,9 +34,19 @@ function focusIn(list: HTMLElement, scroller: HTMLElement): Focus | undefined {
 
 // CSS moves scrolling to the workspace middle on short windows. The owner can change
 // while the focused row is absent and the resize observer cannot follow it.
-function scrollOwner(list: HTMLElement) {
-  const middle = list.closest<HTMLElement>(".cb-sidebar-work-scroll");
+function scrollOwner(list: HTMLElement, middle: HTMLElement | null) {
   return middle && getComputedStyle(middle).overflowY === "auto" ? middle : list.parentElement;
+}
+
+function preservedScroller(list: HTMLElement, saved: Focus, position: Position) {
+  const middle = list.closest<HTMLElement>(".cb-sidebar-work-scroll");
+  const current = scrollOwner(list, middle);
+  if (!middle || !current) return current;
+  // The inactive container has display: contents or overflow: visible. A nonzero
+  // offset on the new owner means the viewer scrolled after the CSS switch.
+  if (current !== position.scroller) return current.scrollTop === 0 ? null : current;
+  if (current.scrollTop !== position.top) return current;
+  return current.getBoundingClientRect().height < saved.visibleAtHeight ? null : current;
 }
 
 function restoreFocus(list: HTMLElement, saved: Focus, position: Position) {
@@ -51,12 +61,7 @@ function restoreFocus(list: HTMLElement, saved: Focus, position: Position) {
     menu: '[data-part="row-menu"]',
   };
   const el = row.querySelector<HTMLElement>(selector[saved.part]);
-  // Follow a visible control through a resize unless the viewer scrolled while it was absent.
-  const { scroller, top } = position;
-  const followShrink =
-    scroller.scrollTop === top && scroller.getBoundingClientRect().height < saved.visibleAtHeight;
-  if (el)
-    restoreWorkspaceFocus(el, scrollOwner(list) === scroller && !followShrink ? scroller : null);
+  if (el) restoreWorkspaceFocus(el, preservedScroller(list, saved, position));
   if (el instanceof HTMLInputElement && saved.selection) el.setSelectionRange(...saved.selection);
 }
 
@@ -77,7 +82,7 @@ export class SidebarList extends Component<Props, object, Position | null> {
       this.props.scope !== previous.scope
     )
       return null;
-    const scroller = scrollOwner(list);
+    const scroller = scrollOwner(list, list.closest<HTMLElement>(".cb-sidebar-work-scroll"));
     if (!scroller) return null;
     return {
       scroller,

@@ -17,6 +17,7 @@ import {
   type SidebarProps,
   untitledLabel,
 } from "../src/index";
+import { Conversations } from "../src/shell/sidebar-conversations";
 import { css, parseCss } from "./css-rules";
 import { matchMediaFor } from "./width";
 
@@ -1056,14 +1057,40 @@ describe("Sidebar conversations", () => {
     },
   );
 
+  it("preserves the offset when the drawer or rail conversation list shrinks during a recheck", () => {
+    const { conversations } = props();
+    const panel = (c: SidebarConversations) => (
+      <DesignProvider locale="zh">
+        <Conversations c={c} newHref="/" />
+      </DesignProvider>
+    );
+    const { rerender } = render(panel(conversations));
+    const region = convSection();
+    let height = 440;
+    vi.spyOn(region, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, 0, 240, height),
+    );
+    const menu = region.querySelector<HTMLElement>('[data-part="row-menu"]');
+    if (!menu) throw new Error("Missing row menu");
+    vi.spyOn(menu, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 395, 28, 28));
+    menu.focus();
+    rerender(panel({ ...conversations, state: "loading", groups: [], rechecking: true }));
+    height = 281;
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    rerender(panel(conversations));
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
   it.each([
-    [true, true],
-    [false, false],
-    [true, false],
-    [false, true],
+    [true, true, false],
+    [false, false, false],
+    [true, false, false],
+    [false, true, false],
+    [true, false, true],
+    [false, true, true],
   ])(
-    "keeps the scrolling region and row menu through a recheck (shared=%s to %s)",
-    async (shared, after) => {
+    "keeps the scrolling region and row menu through a recheck (shared=%s to %s, scrolled=%s)",
+    async (shared, after, scrolled) => {
       const p = props();
       const sidebar = (rechecking: boolean) => (
         <DesignProvider locale="zh">
@@ -1087,21 +1114,21 @@ describe("Sidebar conversations", () => {
       expect(middle.querySelector('[data-part="brand-row"], [data-part="account"]')).toBeNull();
       middle.style.overflowY = shared ? "auto" : "visible";
       // jsdom has no layout. Observe the write that restores the offset after removing rows.
-      const restore = vi.fn();
-      Object.defineProperty(shared ? middle : region, "scrollTop", {
-        get: () => 236,
-        set: restore,
-      });
+      const original = shared ? middle : region;
+      original.scrollTop = 236;
+      const restoreOffset = vi.spyOn(original, "scrollTop", "set");
       const trigger = () => region.querySelector<HTMLElement>('[data-part="row-menu"]');
       trigger()?.focus();
       rerender(sidebar(true));
-      expect(restore).toHaveBeenCalledWith(236);
+      expect(restoreOffset).toHaveBeenCalledWith(236);
       expect(document.activeElement).toBe(document.body);
       middle.style.overflowY = after ? "auto" : "visible";
+      if (shared !== after) original.scrollTop = 0;
+      if (scrolled) (after ? middle : region).scrollTop = 80;
       const focus = vi.spyOn(HTMLElement.prototype, "focus");
       rerender(sidebar(false));
       expect(document.activeElement).toBe(trigger());
-      expect(focus).toHaveBeenCalledWith({ preventScroll: shared === after });
+      expect(focus).toHaveBeenCalledWith({ preventScroll: shared === after || scrolled });
       focus.mockRestore();
       await userEvent.keyboard("{Enter}");
       expect(await screen.findByRole("menu")).toBeTruthy();
