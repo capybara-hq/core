@@ -287,7 +287,14 @@ it("keeps a separate read launch identity and detaches it before replacement", a
   expect(f.readDetach).toHaveBeenCalledBefore(f.beforeStop);
   expect(first.isCurrent()).toBe(false);
   expect(first.socket.destroyed).toBe(true);
-  expect(f.readAttach.mock.calls[1]?.[0].launchId).not.toBe(first.launchId);
+  expect(f.readAttach).toHaveBeenCalledTimes(2);
+  const second = f.readAttach.mock.calls[1]?.[0];
+  if (!second) throw Error("Missing replacement read attachment");
+  expect(second.isCurrent()).toBe(true);
+  expect(second.launchId).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  expect(second.launchId).not.toBe(first.launchId);
 });
 
 it.each(["exit", "enrollment", "consent"] as const)(

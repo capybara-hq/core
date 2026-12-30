@@ -224,15 +224,21 @@ it("disables inherited IPC and stops even if the daemon ignores reads", async ()
   expect(proc.localSessionRead?.destroyed).toBe(true);
 });
 
-it.each([
-  { name: "other.agents" },
-  { env: {} },
-  { verifyBeforeSpawn: undefined },
-  { hostLifecycle: undefined },
-])("rejects an unqualified read opt-in %j", async (overrides) => {
-  const { proc } = await (
-    await fixture({ localReadPlacementId: placement, ...overrides })
-  ).launch();
+it.each([{ name: "other.agents" }, { env: {} }, { localReadPlacementId: randomUUID() }])(
+  "rejects an unqualified read opt-in %j",
+  async (overrides) => {
+    const { proc } = await (
+      await fixture({ localReadPlacementId: placement, ...overrides })
+    ).launch();
+    expect(proc.output()).toBe("ready\n");
+    expect(proc.localSessionRead).toBeUndefined();
+  },
+);
+
+it.each(["hostLifecycle", "verifyBeforeSpawn"] as const)("requires %s for reads", async (key) => {
+  const f = await fixture({ localReadPlacementId: placement });
+  delete f.req[key];
+  const { proc } = await f.launch();
   expect(proc.output()).toBe("ready\n");
   expect(proc.localSessionRead).toBeUndefined();
 });
