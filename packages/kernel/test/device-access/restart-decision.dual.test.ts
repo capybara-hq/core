@@ -7,6 +7,7 @@ import {
 import { expect, it, vi } from "vitest";
 import * as clock from "../../src/device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
+import { reoweRestartDeliveries } from "../../src/device-access/restart/retry.js";
 import {
   cancelRestartReview,
   confirmRestartReview,
@@ -173,6 +174,7 @@ it("commits one audited owner decision and one durable delivery across replicas 
       audit.mockRestore();
     }
     expect(await state()).toEqual(before);
+    const insert = one.outbox.add.bind(one.outbox);
     const add = vi.spyOn(one.outbox, "add");
     add.mockRejectedValueOnce(Error("outbox failure"));
     await expect(channel.receive(one, wire)).rejects.toThrow("outbox failure");
@@ -185,13 +187,14 @@ it("commits one audited owner decision and one durable delivery across replicas 
     live = true;
     expect(await state()).toEqual(before);
     const realClock = clock.restartClock;
-    add.mockImplementationOnce(async () => {
+    add.mockImplementationOnce(async (job) => {
+      const inserted = await insert(job);
       vi.spyOn(clock, "restartClock").mockImplementationOnce(async (db) => {
         const value = await realClock(db);
         live = false;
         return value;
       });
-      return true;
+      return inserted;
     });
     try {
       await expect(channel.receive(one, wire)).rejects.toThrow();
@@ -201,9 +204,37 @@ it("commits one audited owner decision and one durable delivery across replicas 
       live = true;
     }
     expect(await state()).toEqual(before);
-    expect(
-      (await Promise.all([channel.receive(one, wire), channel.receive(two, wire)])).sort(),
-    ).toEqual([false, true]);
+    // Start the competing replica and owner cancellation while the first
+    // decision is still uncommitted and owns the parent row.
+    let entered = () => {};
+    let release = () => {};
+    const writing = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    add.mockImplementationOnce(async (job) => {
+      const inserted = await insert(job);
+      entered();
+      await resume;
+      return inserted;
+    });
+    const committing = channel.receive(one, wire);
+    const concurrent = async () => {
+      await Promise.race([writing, committing]);
+      const duplicate = channel.receive(two, wire);
+      const cancel = asOwner(() =>
+        cancelRestartReview({ ...two, targets: ctx.targets }, user, owner.deviceId, reviewId),
+      );
+      release();
+      return Promise.all([committing, duplicate, cancel]);
+    };
+    try {
+      expect(await concurrent()).toEqual([true, false, false]);
+    } finally {
+      release();
+    }
     const after = await state();
     const decisionId = after.parent.decision_id;
     expect(decisionId).toBeTruthy();
@@ -235,7 +266,24 @@ it("commits one audited owner decision and one durable delivery across replicas 
     expect(await send({ ...notice, decisionId: randomUUID() })).toBe(false);
     expect(await send({ ...notice, attempt })).toBe(false);
     expect(await send({ ...notice, treeIds: [] })).toBe(false);
-    expect(await send(notice)).toBe(true);
+    await run(() =>
+      host.db.db
+        .updateTable("device_machines")
+        .set({ last_seen_at: new Date() })
+        .where("org_id", "=", owner.orgId)
+        .where("id", "=", first.machineId)
+        .execute(),
+    );
+    const retry = vi.spyOn(two.outbox, "add");
+    await reoweRestartDeliveries(two);
+    expect(retry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "device-restart-deliver",
+        data: notice,
+        jobId: expect.stringContaining(decisionId),
+      }),
+    );
+    expect((await Promise.all([send(notice), send(notice)])).sort()).toEqual([false, true]);
     const firstDelivery = sent[1];
     expect(firstDelivery).toMatchObject({
       phase: "deliver",
@@ -264,7 +312,10 @@ it("commits one audited owner decision and one durable delivery across replicas 
     });
     expect(sent[2]?.nonce).not.toBe(firstDelivery?.nonce);
     expect(sent).toHaveLength(3);
-    expect(await state()).toEqual(after);
+    const final = await state();
+    expect(final.events).toEqual(after.events);
+    expect(final.jobs).toHaveLength(2);
+    expect(final.receipts).toEqual([]);
   } finally {
     await peer.close();
   }

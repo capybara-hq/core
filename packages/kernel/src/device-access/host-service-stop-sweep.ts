@@ -10,6 +10,7 @@ import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { oweHostServicesDelivery } from "./host-service-stop.js";
+import { reoweRestartDeliveries } from "./restart/retry.js";
 
 /** The name of the owed host service stop sweep (`@LockedCron`). */
 export const HOST_SERVICES_STOP_SWEEP_JOB = "device-host-services-stop-sweep";
@@ -51,6 +52,10 @@ export class HostServiceStopSweepJob {
   @LockedCron("*/5 * * * *", { name: HOST_SERVICES_STOP_SWEEP_JOB })
   async sweep(signal?: AbortSignal): Promise<void> {
     const n = await this.runOnce(signal);
+    await reoweRestartDeliveries(
+      { db: this.kdb, transactions: this.txHost, outbox: this.outbox },
+      signal,
+    );
     // debug only: a stop the device's provider cannot deliver (`capability_missing`) stays owed
     // and is owed again every window while its machine stays connected; each delivery logs its
     // own failure (a warning the first time for such a stop)
