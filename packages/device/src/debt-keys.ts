@@ -15,7 +15,7 @@ import {
   debtProofBytes,
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_PROTOCOL_VERSION } from "@capybara-hq/plugin-sdk/device-protocol";
-import { currentBootId } from "./boot-id.js";
+import { currentBootId, isBootUuid } from "./boot-id.js";
 import {
   type Credential,
   mkdirDurable,
@@ -26,7 +26,6 @@ import {
 
 const hash = (input: unknown) => createHash("sha256").update(JSON.stringify(input)).digest("hex");
 const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
-const bootUuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 interface KeyRecord {
   scope: string;
   key: string;
@@ -66,7 +65,7 @@ function read(path: string, scope: string): KeyRecord {
     typeof row.key !== "string" ||
     (row.machineId !== undefined &&
       (typeof row.machineId !== "string" || !uuid.test(row.machineId))) ||
-    (row.bootId !== undefined && (typeof row.bootId !== "string" || !bootUuid.test(row.bootId)))
+    (row.bootId !== undefined && (typeof row.bootId !== "string" || !isBootUuid(row.bootId)))
   )
     throw Error("Invalid settlement record");
   return row;
@@ -190,7 +189,9 @@ export class DebtKeys {
     this.bound = machineId;
   }
   private prepare(bootId: string | undefined) {
-    if (!bootId || !bootUuid.test(bootId) || bootId !== this.boot()) return;
+    if (!bootId || !isBootUuid(bootId) || bootId !== this.boot()) return;
+    // The current boot on the wire must match the canonical hello exactly.
+    const wireBootId = bootId.toLowerCase();
     const url = new URL(this.cred.connectUrl);
     if (
       url.protocol !== "wss:" &&
@@ -288,7 +289,7 @@ export class DebtKeys {
               attempts.has(attempt) ||
               !debtOrigins.includes(machineId) ||
               (target && target !== newMachineId) ||
-              challenge.currentBootId !== bootId
+              challenge.currentBootId !== wireBootId
             )
               return no;
             attempts.add(attempt);
@@ -301,7 +302,7 @@ export class DebtKeys {
               record.bootId?.toLowerCase() !== challenge.bootId.toLowerCase()
             )
               return no;
-            const reboot = challenge.bootId.toLowerCase() !== bootId.toLowerCase();
+            const reboot = challenge.bootId.toLowerCase() !== wireBootId;
             const work = reboot ? [] : await verify(machineId, challenge.work);
             if (!reboot && !work.length) return no;
             validate();
@@ -319,7 +320,7 @@ export class DebtKeys {
               machineId,
               ok: true,
               mode: reboot ? "reboot" : "exact",
-              bootId,
+              bootId: wireBootId,
               work: [...work],
             };
             // A signature can make the receipt larger than the challenge.

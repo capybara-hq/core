@@ -54,3 +54,10 @@ export function currentBootId(): string | undefined {
   cached ??= { value: readBootId() };
   return cached.value;
 }
+
+const bootUuid = /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
+
+/** Only v4 UUIDs have a canonical spelling in the restart protocol. */
+export function isBootUuid(value: string): boolean {
+  return bootUuid.test(value);
+}

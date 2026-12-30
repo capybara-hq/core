@@ -1068,46 +1068,52 @@ it("a request body for a removed policy op closes the socket with 4400 and reach
   expect(f.responses).toEqual([]);
 });
 
-it("the hello is the dial-in envelope around the device protocol body", async () => {
-  const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-  await once(server, "listening");
-  const address = server.address();
-  if (typeof address === "string" || !address) throw Error();
-  cleanups.push(async () => {
-    for (const c of server.clients) c.terminate();
-    await new Promise<void>((r) => server.close(() => r()));
-  });
-  const accepted = once(server, "connection");
-  const client = new WebSocket(`ws://127.0.0.1:${address.port}`);
-  await once(client, "open");
-  const [socket] = (await accepted) as [WebSocket];
-  const first = once(socket, "message");
-  const body = {
-    roots: { workspace: "/w", skills: "/s", tmp: "/t" },
-    sessionIsolation: false,
-    consent: { epoch: "e1", revision: 1, outsideSandbox: false, hostServices: false },
-  } satisfies DeviceHello;
-  serveStagedSession(
-    client,
-    {
-      envelope: { program: { version: "1.0.0", os: "linux", arch: "x64", bootId: "boot-1" } },
+it.each([
+  ["linux", "Boot-1", "Boot-1"],
+  ["darwin", "ABCDEF01-0000-4000-8000-ABCDEF012345", "abcdef01-0000-4000-8000-abcdef012345"],
+])(
+  "the hello is the dial-in envelope around the device protocol body on %s",
+  async (os, bootId, expected) => {
+    const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+    await once(server, "listening");
+    const address = server.address();
+    if (typeof address === "string" || !address) throw Error();
+    cleanups.push(async () => {
+      for (const c of server.clients) c.terminate();
+      await new Promise<void>((r) => server.close(() => r()));
+    });
+    const accepted = once(server, "connection");
+    const client = new WebSocket(`ws://127.0.0.1:${address.port}`);
+    await once(client, "open");
+    const [socket] = (await accepted) as [WebSocket];
+    const first = once(socket, "message");
+    const body = {
+      roots: { workspace: "/w", skills: "/s", tmp: "/t" },
+      sessionIsolation: false,
+      consent: { epoch: "e1", revision: 1, outsideSandbox: false, hostServices: false },
+    } satisfies DeviceHello;
+    serveStagedSession(
+      client,
+      {
+        envelope: { program: { version: "1.0.0", os, arch: "x64", bootId } },
+        body,
+      },
+      { maxFrameBytes: 69632 },
+      {} as Parameters<typeof serveStagedSession>[3],
+      createStagedSessionState({ graceMs: 0 }),
+      {},
+    );
+    const [raw] = (await first) as [Buffer];
+    expect(JSON.parse(raw.toString())).toEqual({
+      type: "hello",
+      protocol: "capybara-device/10",
+      programRunId: PROGRAM_RUN_ID,
+      program: { version: "1.0.0", os, arch: "x64", bootId: expected },
+      transport: { maxFrameBytes: 69632, binaryStreamData: true },
       body,
-    },
-    { maxFrameBytes: 69632 },
-    {} as Parameters<typeof serveStagedSession>[3],
-    createStagedSessionState({ graceMs: 0 }),
-    {},
-  );
-  const [raw] = (await first) as [Buffer];
-  expect(JSON.parse(raw.toString())).toEqual({
-    type: "hello",
-    protocol: "capybara-device/10",
-    programRunId: PROGRAM_RUN_ID,
-    program: { version: "1.0.0", os: "linux", arch: "x64", bootId: "boot-1" },
-    transport: { maxFrameBytes: 69632, binaryStreamData: true },
-    body,
-  });
-});
+    });
+  },
+);
 
 it("refuses obsolete signed control operations", async () => {
   const f = await fixture();
