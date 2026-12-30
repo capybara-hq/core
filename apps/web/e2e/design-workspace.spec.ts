@@ -263,6 +263,39 @@ for (const width of [390, 840]) {
   });
 }
 
+test("list facet focus follows the inline choice while a nonmodal sheet stays open", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTemplate(page, "list", 840);
+  const filter = page.locator('.cb-body [data-rail-fit="button"] button');
+  const rail = page.locator('.cb-body [data-rail-fit="inline"]');
+  const sheet = page.getByRole("dialog");
+  const scope = page.getByRole("combobox", { name: "来源" });
+  const draft = (root: Locator) => root.getByRole("checkbox", { name: "草稿" });
+
+  await filter.press("Enter");
+  await expect(sheet).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await draft(rail).press("Space");
+  await expect(draft(rail)).toBeFocused();
+  await page.setViewportSize({ width: 840, height: 800 });
+  await expect(rail).toBeHidden();
+  await expect(draft(sheet)).toBeFocused();
+  await expect(draft(sheet)).toBeChecked();
+
+  await scope.focus();
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await expect(rail).toBeVisible();
+  await expect(scope).toBeFocused();
+  await page.setViewportSize({ width: 840, height: 800 });
+  await expect(rail).toBeHidden();
+  await expect(scope).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(filter).toBeFocused();
+});
+
 test("list facets survive reopening the sheet and switching between sheet and rail", async ({
   page,
 }) => {
