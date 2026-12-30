@@ -3,21 +3,24 @@
 
 import { AuthPage } from "@capybara-hq/design";
 import { cleanup, screen, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import zh from "../messages/zh.json";
 import type { ThemeRef } from "../src/lib/themes";
 import { resetNavigation } from "./support/navigation";
 import { withPageUrl } from "./support/page";
-import { ME, renderPage, testQueryClient } from "./support/render";
+import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 import { renderFrame, shellOf } from "./support/shell";
 import { themeCssUrl } from "./support/themes";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
 const { themeIcons } = await import("../src/lib/server/theme");
+const { KernelStarting } = await import("../src/components/shell/KernelStarting");
+const { StaticTheme } = await import("../src/components/static-theme");
 const { ThemeLink } = await import("../src/components/theme-link");
 const { brandOf, ThemeRoot } = await import("../src/components/theme-root");
-const { platformThemeQuery } = await import("../src/lib/query/themes");
+const { orgThemesQuery, platformThemeQuery } = await import("../src/lib/query/themes");
 const {
   BRAND_COOKIE_HTTP,
   BRAND_COOKIE_HTTPS,
@@ -193,6 +196,98 @@ describe("ThemeRoot in the workspace frame", () => {
     expect(within(brandRow()).queryByText("NEON GRID")).toBeNull();
     expect(within(brandRow()).getByText("CAPYBARA")).toBeTruthy();
     expect(schemeToggle()).not.toBeNull();
+  });
+});
+
+describe("theme recovery after KernelStarting", () => {
+  function start(theme: ThemeRef, sheet: object | null, starting = true) {
+    const client = testQueryClient();
+    const view = renderPage(
+      <StaticTheme brand={brandRefOf(theme)}>
+        {starting ? <KernelStarting /> : <p>Outside page</p>}
+      </StaticTheme>,
+      { client },
+    );
+    const link = document.querySelector<HTMLLinkElement>(
+      `link[rel="stylesheet"][href="${theme.cssUrl}"]`,
+    );
+    if (!link) throw new Error("Missing theme stylesheet");
+    Object.defineProperty(link, "sheet", { value: sheet, configurable: true });
+    const changes = new MutationObserver(() => {});
+    changes.observe(link, { attributeFilter: ["href"], attributeOldValue: true });
+    const recover = (resolved: ThemeRef) => {
+      client.setQueryData(orgThemesQuery("o1").queryKey, { resolved });
+      view.rerender(
+        pageElement(
+          <StrictMode>
+            <ThemeRoot orgId="o1">
+              <p>Workspace</p>
+            </ThemeRoot>
+          </StrictMode>,
+        ),
+      );
+    };
+    const leave = () => view.rerender(pageElement(<p>Other page</p>));
+    return { link, recover, leave, mutations: () => changes.takeRecords().map((m) => m.oldValue) };
+  }
+
+  it.each([
+    ["missing", null],
+    ["empty", { cssRules: [] }],
+    [
+      "unreadable",
+      {
+        get cssRules() {
+          throw new DOMException("Failed stylesheet", "SecurityError");
+        },
+      },
+    ],
+  ] as const)("restarts the %s sheet once on the original node", (kind, sheet) => {
+    const theme = at(PAPER, `recovery-${kind}`);
+    const { link, recover, mutations } = start(theme, sheet);
+    recover(theme);
+    expect(mutations()).toEqual([theme.cssUrl, null]);
+    expect(link.isConnected).toBe(true);
+    expect(themeLinks()).toEqual([theme.cssUrl]);
+    expect(linksTo(theme.cssUrl)).toBe(1);
+  });
+
+  it("leaves a cached theme intact", () => {
+    const theme = at(PAPER, "cached");
+    const { recover, mutations } = start(theme, { cssRules: [{}] });
+    recover(theme);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("does not retry an old theme after recovering with a different theme", () => {
+    const theme = at(PAPER, "old");
+    const { link, recover, mutations } = start(theme, null);
+    recover(NEON_GRID);
+    expect(link.disabled).toBe(true);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("does not restart a disabled link", () => {
+    const theme = at(PAPER, "disabled");
+    const { link, recover, mutations } = start(theme, null);
+    link.disabled = true;
+    recover(theme);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("forgets the failed link on other exits", () => {
+    const theme = at(PAPER, "stale");
+    const { leave, recover, mutations } = start(theme, null);
+    leave();
+    recover(theme);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("does not retry when returning from another StaticTheme page", () => {
+    const theme = at(PAPER, "outside");
+    const { recover, mutations } = start(theme, null, false);
+    recover(theme);
+    expect(mutations()).toEqual([]);
   });
 });
 

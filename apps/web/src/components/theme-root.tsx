@@ -69,6 +69,46 @@ function PlatformTheme({ children }: { children: ReactNode }) {
 /** The theme stylesheets React hoisted into `<head>` (`ThemeLink`). */
 const THEME_SHEETS = 'link[rel="stylesheet"][data-precedence="theme"]';
 
+// StaticTheme has enabled just the cookie sheet by the time KernelStarting's passive effect
+// runs. A replacement's layout effect can claim it before passive cleanup. Other exits forget it.
+let startingSheet: HTMLLinkElement | undefined;
+
+export function useStartingThemeSheet(): void {
+  useEffect(() => {
+    startingSheet = [...document.querySelectorAll<HTMLLinkElement>(THEME_SHEETS)].find(
+      (link) => !link.disabled,
+    );
+    return () => {
+      startingSheet = undefined;
+    };
+  }, []);
+}
+
+function failedThemeSheet(link: HTMLLinkElement): boolean {
+  // Even a theme without overrides has an @layer rule. A failed same-origin sheet may
+  // still exist, with no rules or a SecurityError when reading them.
+  try {
+    return !link.sheet?.cssRules.length;
+  } catch (error) {
+    return error instanceof DOMException && error.name === "SecurityError";
+  }
+}
+
+function useRecoverThemeSheet(cssUrl: string | null): void {
+  useLayoutEffect(() => {
+    const link = startingSheet;
+    startingSheet = undefined;
+    if (!link?.isConnected || link.disabled || !cssUrl || link.getAttribute("href") !== cssUrl)
+      return;
+    if (!failedThemeSheet(link)) return;
+
+    // React reuses the failed precedence resource. Reset the same node in place because
+    // assigning the unchanged href alone does not restart the request.
+    link.removeAttribute("href");
+    link.setAttribute("href", cssUrl);
+  }, [cssUrl]);
+}
+
 /**
  * Leaves only the current theme's stylesheet active. A `precedence` link is a React 19 resource:
  * React never removes a superseded one from `<head>` (an href change or an unmount only drops its
@@ -137,6 +177,7 @@ function Themed({
   answered: boolean;
   children: ReactNode;
 }) {
+  useRecoverThemeSheet(theme?.cssUrl ?? null);
   useOnlyThemeSheet(theme?.cssUrl ?? null);
   useBrandCookieWrite(theme, answered);
   useThemeColorMeta(theme?.cssUrl ?? null);

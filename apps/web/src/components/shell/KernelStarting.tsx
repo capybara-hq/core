@@ -4,6 +4,7 @@ import { Button, StatusPage } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
+import { useStartingThemeSheet } from "../theme-root";
 
 /** How often the frame asks the server again, and for how long before it offers a manual retry. */
 const RETRY_MS = 3_000;
@@ -16,6 +17,7 @@ const GIVE_UP_MS = 60_000;
  * then shows 重试, which starts the same round again.
  */
 export function KernelStarting() {
+  useStartingThemeSheet();
   const t = useTranslations("errors.page");
   const router = useRouter();
   const [round, setRound] = useState(0);
