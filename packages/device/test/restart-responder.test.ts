@@ -335,3 +335,15 @@ it("still enforces ordinary machine identity checks after another open", () => {
   open();
   expect(() => stale?.ready(randomUUID())).toThrow("Mismatched enrollment");
 });
+
+it("checks stale linked identities without changing the active binding", () => {
+  const { first, open, id, link, keys, source } = enrolled();
+  first.ready(id);
+  const stale = open();
+  open();
+  expect(() => stale?.ready(randomUUID(), link)).toThrow("Mismatched enrollment");
+  expect(stale?.ready(undefined, link)).toBeUndefined();
+  expect(keys.machineId()).toBe(id);
+  writeCredential(source.stateDir, { ...source.cred, credential: "changed" });
+  expect(() => stale?.ready(id, link)).toThrow("Enrollment changed");
+});

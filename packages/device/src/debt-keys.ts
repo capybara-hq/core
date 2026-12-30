@@ -191,10 +191,13 @@ export class DebtKeys {
       complete: () => {},
     };
   }
-  private bind(machineId: string | undefined) {
+  private checkBinding(machineId: string | undefined) {
     if (!this.active()) throw Error("Enrollment changed");
     if (machineId && (!uuid.test(machineId) || (this.bound && machineId !== this.bound)))
       throw Error("Mismatched enrollment");
+  }
+  private bind(machineId: string | undefined) {
+    this.checkBinding(machineId);
     this.bound = machineId;
   }
   private prepare(bootId: string | undefined) {
@@ -319,9 +322,12 @@ export class DebtKeys {
       return {
         program: { debtCommitment, ...(debtOrigins.length ? { debtOrigins } : {}) },
         ready: (machineId: string | undefined, link?: RestartLink) => {
-          if (link && (admitted || generation !== this.latest)) return;
-          admitted = true;
           if (machineId && target && target !== machineId) throw Error("Mismatched enrollment");
+          if (link && (admitted || generation !== this.latest)) {
+            this.checkBinding(machineId);
+            return;
+          }
+          admitted = true;
           this.bind(machineId);
           if (!machineId) return;
           target = machineId;
