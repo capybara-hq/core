@@ -3,6 +3,7 @@ import type { RestartProjectionHost } from "../../device-access/restart/locked.j
 import {
   issueRestartProbe,
   type RestartLink,
+  readRestartConfirmation,
   readRestartProbe,
 } from "../../device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../device-access/restart/proof.js";
@@ -17,8 +18,10 @@ interface RestartSocketBinding {
   readonly pin: string;
   live(): boolean;
   publish(
-    probe: NonNullable<Awaited<ReturnType<typeof readRestartProbe>>>,
-    start: number,
+    probe:
+      | NonNullable<Awaited<ReturnType<typeof readRestartProbe>>>
+      | NonNullable<Awaited<ReturnType<typeof readRestartConfirmation>>>["frame"],
+    sendBy: number,
   ): Promise<boolean>;
 }
 export type RestartGatewayHost = RestartProjectionHost & { transactions: TransactionHost };
@@ -82,7 +85,7 @@ async function sendRestartProbe(
       readRestartProbe(host, link, snapshotId, issued.attempt),
     );
     if (!probe || probe.phase !== phase || currentStore()) return false;
-    return binding.publish(probe, start);
+    return binding.publish(probe, start + (probe.deadline - probe.issuedAt));
   });
 }
 
@@ -108,6 +111,17 @@ export function restartChannel(binding: RestartSocketBinding) {
     live: binding.live,
     send: (host: RestartGatewayHost, snapshotId: string, phase: "prepare" | "observe") =>
       sendRestartProbe(host, binding, snapshotId, phase),
+    confirm: async (host: RestartGatewayHost, snapshotId: string, attempt: string) => {
+      if (!admitted(binding)) return false;
+      const link = checkedLink(host, binding);
+      return withOrgScope(link.orgId, async () => {
+        const result = await host.transactions.run(() =>
+          readRestartConfirmation(host, link, snapshotId, attempt),
+        );
+        if (!result || currentStore()) return false;
+        return binding.publish(result.frame, result.sendBy);
+      });
+    },
     receive: (host: RestartGatewayHost, wire: Uint8Array) =>
       receiveRestartProof(host, binding, wire),
   });

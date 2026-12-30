@@ -108,7 +108,7 @@ it("serializes duplicate owner tabs and cancels only the exact review and its pe
     expect((await reviews()).every((r) => r.invalidated_at !== null)).toBe(true);
     expect(await open()).toBeUndefined();
     await challenge("observe", null, true);
-    for (const cause of ["deadline", "replacement"]) {
+    for (const cause of ["deadline", "replacement", "challenge"]) {
       const review = await open();
       if (!review) throw Error("Expected fresh review");
       const pending = await challenge("confirm", review.reviewId, false);
@@ -116,9 +116,18 @@ it("serializes duplicate owner tabs and cancels only the exact review and its pe
       expect(
         (await reviews()).find((r) => r.review_id === review.reviewId)?.invalidated_at,
       ).toBeNull();
+      const last = await run(() =>
+        host.db.db
+          .selectFrom("device_restart_challenges")
+          .select("deadline")
+          .where("org_id", "=", owner.orgId)
+          .where("attempt", "=", pending)
+          .executeTakeFirstOrThrow(),
+      );
       const clock = vi.spyOn(probe, "restartClock");
       try {
         if (cause === "deadline") clock.mockResolvedValue(review.deadline);
+        else if (cause === "challenge") clock.mockResolvedValue(last.deadline.getTime());
         else cleanup.mockResolvedValueOnce({ ...link, connectionId: randomUUID() });
         expect(await open(second)).toBeUndefined();
       } finally {

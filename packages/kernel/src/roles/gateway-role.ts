@@ -103,8 +103,8 @@ export class GatewayRole {
       });
     });
     checkpoint();
-    this.unsubscribeRestart = await this.bus.subscribe("device.restart-prepare", (payload) => {
-      devices.restartPreparation(payload);
+    this.unsubscribeRestart = await this.bus.subscribe("device.restart-wakeup", (payload) => {
+      devices.restartWakeup(payload);
     });
     checkpoint();
   }

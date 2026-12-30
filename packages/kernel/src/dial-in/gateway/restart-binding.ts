@@ -120,8 +120,8 @@ export function captureRestartOffer(conn: Socket, hello: HelloFrame) {
       current: async () => live() && (await conn.ownsLease()) && live(),
     });
     const publish = async (
-      probe: Extract<LocalRestartChallenge, { phase: "prepare" | "observe" }>,
-      start: number,
+      probe: Extract<LocalRestartChallenge, { phase: "prepare" | "observe" | "confirm" }>,
+      sendBy: number,
     ) => {
       if (
         probe.connectionId !== connectionId ||
@@ -137,7 +137,7 @@ export function captureRestartOffer(conn: Socket, hello: HelloFrame) {
       if (
         !(await link.current()) ||
         !isLocalRestartChallengeCurrent(probe, Date.now()) ||
-        performance.now() - start >= probe.deadline - probe.issuedAt ||
+        performance.now() >= sendBy ||
         !live()
       )
         return false;

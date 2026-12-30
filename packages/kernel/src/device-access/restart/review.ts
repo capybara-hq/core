@@ -1,4 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import {
+  encodeLocalRestartKernelFrame,
+  isLocalRestartChallengeCurrent,
+} from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { z } from "zod";
 import { type DeviceOwner, staleDecision } from "../../devices/owner-consent.js";
@@ -6,6 +10,8 @@ import type { DeviceTargets } from "../../dial-in/targets.js";
 import type { Principal } from "../../identity/principal.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import { currentStore, type TransactionHost } from "../../infra/database/transaction-host.js";
+import type { OutboxService } from "../../infra/outbox/outbox.service.js";
+import { MAINTENANCE_QUEUE_NAME } from "../../runtime/maintenance-queue.js";
 import { LOCAL_SERVICE } from "../host-decisions.js";
 import type { RestartProjectionHost } from "./locked.js";
 import { restartClock } from "./probe.js";
@@ -91,6 +97,8 @@ async function observed(host: ReviewHost, owner: DeviceOwner) {
     snapshotId: id,
     machineId,
     bootId: snapshot.observedBootId,
+    scope: snapshot.scope,
+    originalBoot: snapshot.bootId,
     deviceName: machine.name,
     expiresAt: snapshot.scope.expiresAt,
     count: snapshot.work.treeIds.length,
@@ -185,6 +193,20 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
       .where("invalidated_at", "is", null)
       .forUpdate()
       .executeTakeFirst();
+    // A lost wakeup must not hold the owner until the longer review deadline.
+    // Only an outstanding confirmation may keep a consumed review alive.
+    const pending = prior?.consumed_at
+      ? await db
+          .selectFrom("device_restart_challenges")
+          .select(["deadline", "issued_at"])
+          .where("org_id", "=", owner.orgId)
+          .where("snapshot_id", "=", target.snapshotId)
+          .where("review_id", "=", prior.review_id)
+          .where("phase", "=", "confirm")
+          .where("closed_at", "is", null)
+          .forUpdate()
+          .executeTakeFirst()
+      : undefined;
     const fields = await display(host, owner, target);
     const expires = await lockSession(host, who);
     const now = await restartClock(db);
@@ -196,7 +218,9 @@ export async function openRestartReview(host: ReviewHost, p: Principal, deviceId
         prior.observed_boot_id !== target.bootId ||
         prior.issued_at.getTime() > now ||
         prior.deadline.getTime() <= now ||
-        (!prior.consumed_at && (proofAt === undefined || prior.issued_at.getTime() < proofAt)))
+        (prior.consumed_at
+          ? !pending || pending.issued_at.getTime() > now || pending.deadline.getTime() <= now
+          : proofAt === undefined || prior.issued_at.getTime() < proofAt))
     ) {
       await invalidate(host, owner.orgId, target.snapshotId, prior.review_id);
       return;
@@ -272,7 +296,7 @@ export async function cancelRestartReview(
   reviewId: string,
 ) {
   const who = actor(p, deviceId);
-  if (!z.uuidv4().safeParse(reviewId).success) return false;
+  if (!z.uuidv4().safeParse(reviewId).success || reviewId !== reviewId.toLowerCase()) return false;
   const { orgId, accountId } = who.owner;
   return host.transactions.run(async () => {
     await host.owners.lock(who.owner);
@@ -305,6 +329,114 @@ export async function cancelRestartReview(
     const expires = await lockSession(host, who);
     await invalidate(host, orgId, parent.snapshot_id, reviewId);
     if ((await restartClock(db)) >= expires) throw staleDecision();
+    return true;
+  });
+}
+
+export const RESTART_CONFIRM_JOB = "device-restart-confirm";
+export type RestartConfirmNotice = { orgId: string; snapshotId: string; attempt: string };
+
+// The owner supplies only an opaque review ID. Commit the fresh challenge and
+// its wakeup together. No caller can obtain a wire frame from this operation.
+export async function confirmRestartReview(
+  host: ReviewHost & { outbox: Pick<OutboxService, "add"> },
+  p: Principal,
+  deviceId: string,
+  reviewId: string,
+) {
+  const who = actor(p, deviceId);
+  if (!z.uuidv4().safeParse(reviewId).success || reviewId !== reviewId.toLowerCase()) return false;
+  const { owner, sessionHash } = who;
+  const { orgId, accountId } = owner;
+  return host.transactions.run(async () => {
+    const target = await observed(host, owner);
+    if (!target) return false;
+    const { snapshotId, link } = target;
+    const db = host.db.db;
+    const review = await db
+      .selectFrom("device_restart_reviews")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("device_id", "=", deviceId)
+      .where("snapshot_id", "=", snapshotId)
+      .where("review_id", "=", reviewId)
+      .where("session_hash", "=", sessionHash)
+      .where("invalidated_at", "is", null)
+      .where("consumed_at", "is", null)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!review) return false;
+    const proofAt = await observation(host, owner, target);
+    const expires = await lockSession(host, who);
+    const now = await restartClock(db);
+    const deadline = Math.min(now + 15000, target.expiresAt, review.deadline.getTime(), expires);
+    if (
+      proofAt === undefined ||
+      proofAt > review.issued_at.getTime() ||
+      now < review.issued_at.getTime() ||
+      deadline <= now ||
+      review.connection_id !== link.connectionId ||
+      review.observed_boot_id !== target.bootId
+    ) {
+      await invalidate(host, orgId, snapshotId, reviewId);
+      return false;
+    }
+    const attempt = randomUUID();
+    const nonce = randomUUID();
+    const issued = new Date(now);
+    const frame = {
+      type: "restart.challenge",
+      phase: "confirm",
+      scope: target.scope,
+      machineId: target.machineId,
+      bootId: target.originalBoot,
+      observedBootId: target.bootId,
+      connectionId: link.connectionId,
+      attempt,
+      nonce,
+      reviewId,
+      issuedAt: now,
+      deadline,
+    } as const;
+    encodeLocalRestartKernelFrame(frame, link.maxFrameBytes);
+    await db
+      .updateTable("device_restart_reviews")
+      .set({ consumed_at: issued })
+      .where("org_id", "=", orgId)
+      .where("review_id", "=", reviewId)
+      .where("snapshot_id", "=", snapshotId)
+      .where("consumed_at", "is", null)
+      .where("invalidated_at", "is", null)
+      .returning("review_id")
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("device_restart_challenges")
+      .values({
+        org_id: orgId,
+        account_id: accountId,
+        device_id: deviceId,
+        snapshot_id: snapshotId,
+        connection_id: link.connectionId,
+        attempt,
+        nonce,
+        phase: "confirm",
+        review_id: reviewId,
+        observed_boot_id: target.bootId,
+        issued_at: issued,
+        deadline: new Date(deadline),
+        decision_id: null,
+      })
+      .execute();
+    await host.outbox.add<RestartConfirmNotice>({
+      queue: MAINTENANCE_QUEUE_NAME,
+      name: RESTART_CONFIRM_JOB,
+      jobId: `device-restart-confirm-${attempt}`,
+      orgId,
+      data: { orgId, snapshotId, attempt },
+    });
+    await checkLease(host, owner, target.machineId, link);
+    if (!isLocalRestartChallengeCurrent(frame, await restartClock(db))) throw staleDecision();
     return true;
   });
 }

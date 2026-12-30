@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import { LOCAL_SERVICE } from "../../device-access/host-decisions.js";
 import type { RestartPrepareNotice } from "../../device-access/restart/intent.js";
+import type { RestartConfirmNotice } from "../../device-access/restart/review.js";
 import { currentScope, withOrgScope } from "../../infra/database/org-scope.js";
 import { currentStore } from "../../infra/database/transaction-host.js";
 import { isUuidV4 } from "./protocol.js";
@@ -11,11 +12,16 @@ interface Socket {
   readonly restart?: RestartChannel | undefined;
 }
 
-function notice(value: unknown): value is RestartPrepareNotice {
+function notice(value: unknown): value is RestartPrepareNotice | RestartConfirmNotice {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const { orgId, snapshotId } = value as Partial<RestartPrepareNotice>;
   return (
-    Object.keys(value).length === 2 &&
+    ("attempt" in value
+      ? Object.keys(value).length === 3 &&
+        Object.hasOwn(value, "attempt") &&
+        typeof value.attempt === "string" &&
+        isUuidV4(value.attempt)
+      : Object.keys(value).length === 2) &&
     Object.hasOwn(value, "orgId") &&
     Object.hasOwn(value, "snapshotId") &&
     typeof orgId === "string" &&
@@ -46,14 +52,15 @@ export async function dispatchRestartNotice(
   const first = channels[0];
   if (!first) return false;
   const { orgId } = first.link;
+  const confirm = "attempt" in payload;
   const row = await withOrgScope(orgId, () =>
     host.db.db
       .selectFrom("device_restart_attempts")
-      .select(["device_id", "account_id", "machine_id", "boot_id"])
+      .select(["device_id", "account_id", "machine_id", "boot_id", "observed_boot_id"])
       .where("org_id", "=", orgId)
       .where("service", "=", LOCAL_SERVICE)
       .where("snapshot_id", "=", snapshotId)
-      .where("phase", "=", "preparing")
+      .where("phase", "=", confirm ? "observed" : "preparing")
       .where("expires_at", ">", sql<Date>`clock_timestamp()`)
       .executeTakeFirst(),
   );
@@ -63,12 +70,14 @@ export async function dispatchRestartNotice(
       link.deviceId === row.device_id &&
       link.accountId === row.account_id &&
       link.machineId === row.machine_id &&
-      link.bootId === row.boot_id &&
+      link.bootId === (confirm ? row.observed_boot_id : row.boot_id) &&
       live(),
   );
   const [channel] = matches;
   if (matches.length !== 1 || !channel) return false;
-  return channel.send(host, snapshotId, "prepare");
+  return confirm
+    ? channel.confirm(host, snapshotId, payload.attempt)
+    : channel.send(host, snapshotId, "prepare");
 }
 
 // Recover missed wakeups on negotiated ready. The lookup only selects a

@@ -639,6 +639,13 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     opts: EXP_5S_10_CLEAN_OPTS,
   },
+  "device-restart-confirm": {
+    queue: "cap-kernel-maintenance",
+    idempotent:
+      "Repeats only wake the same committed confirmation attempt. A cancelled, expired or replaced challenge cannot advance.",
+    processedIn: "packages/kernel/src/runtime/maintenance.ts",
+    opts: EXP_2S_5_CLEAN_OPTS,
+  },
   "device-restart-prepare": {
     queue: "cap-kernel-maintenance",
     idempotent:
