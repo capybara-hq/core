@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -795,6 +795,138 @@ describe("final review a11y (m11, m13, m14)", () => {
     expect(document.activeElement).toBe(opener);
   });
 
+  function TasksPage({
+    layout,
+    initial,
+    overflow,
+  }: {
+    layout: "inline" | "sheet";
+    initial: boolean;
+    overflow?: boolean;
+  }) {
+    const [open, setOpen] = useState(initial ? "Tasks" : "");
+    const close = () => setOpen("");
+    return (
+      <main tabIndex={-1}>
+        <ConversationPage
+          {...page({
+            layout,
+            right: open ? "panel" : "none",
+            titleBar: titleBar({
+              panels: [
+                ...titleBar().panels,
+                {
+                  id: "other",
+                  label: "Other",
+                  icon: "file-text",
+                  pressed: open === "Other",
+                  onOpen: () => setOpen("Other"),
+                },
+                {
+                  id: "todo/tasks-panel",
+                  label: "Tasks",
+                  icon: "file-text",
+                  pressed: open === "Tasks",
+                  onOpen: () => setOpen("Tasks"),
+                },
+              ],
+              ...(overflow ? { reference: { visiblePanels: 1 } } : {}),
+            }),
+            panel: <RightPanel title={open} onClose={close} />,
+            onCloseRight: close,
+          })}
+        />
+      </main>
+    );
+  }
+
+  it.each(["inline", "sheet"] as const)(
+    "closing a deep-linked %s panel returns focus to its formerly pressed icon",
+    async (layout) => {
+      wrap(<TasksPage layout={layout} initial />, "en");
+      const close = screen.getByRole("button", { name: "Close" });
+      close.focus();
+      await userEvent.keyboard("{Enter}");
+      const tasks = screen.getByRole("button", { name: "Tasks" });
+      expect(tasks.getAttribute("aria-pressed")).toBe("false");
+      await waitFor(() => expect(document.activeElement).toBe(tasks));
+    },
+  );
+
+  it("a sheet remembers a tapped icon even when WebKit leaves focus on main", async () => {
+    wrap(<TasksPage layout="sheet" initial={false} />, "en");
+    const tasks = screen.getByRole("button", { name: "Tasks" });
+    screen.getByRole("main").focus();
+    fireEvent.click(tasks);
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(tasks));
+  });
+
+  it.each(["inline", "sheet"] as const)(
+    "returns to More when closing the %s panel moves its icon back into the menu",
+    async (layout) => {
+      wrap(<TasksPage layout={layout} initial overflow />, "en");
+      const close = screen.getByRole("button", { name: "Close" });
+      close.focus();
+      await userEvent.keyboard("{Enter}");
+      expect(screen.queryByRole("button", { name: "Tasks" })).toBeNull();
+      const more = screen.getByRole("button", { name: "More" });
+      await waitFor(() => expect(document.activeElement).toBe(more));
+    },
+  );
+
+  it("a tapped sheet trigger takes precedence over an unrelated focused control", async () => {
+    wrap(<TasksPage layout="sheet" initial={false} />, "en");
+    const tasks = screen.getByRole("button", { name: "Tasks" });
+    screen.getByRole("button", { name: "Other" }).focus();
+    fireEvent.click(tasks);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(tasks));
+  });
+
+  it("returns to the replacement panel icon after switching panels", async () => {
+    wrap(<TasksPage layout="inline" initial={false} />, "en");
+    const tasks = screen.getByRole("button", { name: "Tasks" });
+    await userEvent.click(screen.getByRole("button", { name: "Other" }));
+    await userEvent.click(tasks);
+    expect(tasks.getAttribute("aria-pressed")).toBe("true");
+    screen.getByRole("button", { name: "Close" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(document.activeElement).toBe(tasks);
+  });
+
+  it.each([false, true])(
+    "restores a reappearing panel icon unless focus moved (moved: %s)",
+    async (moved) => {
+      let resize = (_width: number) => {};
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private report: (e: { contentRect: { width: number } }[]) => void) {}
+          observe(el: Element) {
+            if (el.matches('[data-part="title-bar"]')) {
+              resize = (width) => this.report([{ contentRect: { width } }]);
+            }
+          }
+          disconnect() {}
+        },
+      );
+      wrap(<TasksPage layout="inline" initial={false} />, "en");
+      await userEvent.click(screen.getByRole("button", { name: "Tasks" }));
+      act(() => resize(350));
+      screen.getByRole("button", { name: "Close" }).focus();
+      await userEvent.keyboard("{Enter}");
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "More" }));
+      const main = screen.getByRole("main");
+      if (moved) main.focus();
+      act(() => resize(900));
+      expect(document.activeElement).toBe(
+        moved ? main : screen.getByRole("button", { name: "Tasks" }),
+      );
+    },
+  );
+
   it("m13: PanelTabs move with the arrow keys, Home and End, and name their panel", async () => {
     const onSelect = vi.fn();
     const items = [
@@ -931,6 +1063,36 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
     last.onBack();
     expect(onCloseRight).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["auto", "inline"] as const)(
+    "returns to the compact overflow after a panel initially in %s layout closes as a pushed page",
+    (initialLayout) => {
+      phone(true);
+      const ui = (layout: "auto" | "inline", open: boolean) => (
+        <DesignProvider locale="en">
+          <ConversationPage
+            {...page({
+              layout,
+              right: open ? "panel" : "none",
+              titleBar: titleBar({
+                panels: titleBar().panels.map((panel) => ({ ...panel, pressed: open })),
+              }),
+              panel: <RightPanel title="Files" onClose={noop} />,
+            })}
+          />
+        </DesignProvider>
+      );
+      const { rerender } = render(ui(initialLayout, true));
+      rerender(ui("auto", true));
+      const pushed = document.querySelector<HTMLElement>('[data-part="pushed-body"] > aside');
+      expect(pushed).toBeTruthy();
+      pushed?.focus();
+      rerender(ui("auto", false));
+      expect(document.activeElement).toBe(
+        document.querySelector('[data-part="title-overflow"] button'),
+      );
+    },
+  );
 
   it("closing a pushed area returns focus to the overflow and keeps the reading anchor", () => {
     phone();
