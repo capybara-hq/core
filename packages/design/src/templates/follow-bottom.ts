@@ -69,10 +69,24 @@ function logRows(log: HTMLElement): HTMLElement {
  */
 function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => void): () => void {
   if (!wrapper || typeof ResizeObserver === "undefined") return () => {};
-  const apply = (item: HTMLElement, height: number) => {
-    if (!(height > 0)) return;
-    item.style.setProperty("content-visibility", "auto");
-    item.style.setProperty("contain-intrinsic-size", `none auto ${Math.round(height)}px`);
+  // Either style can invalidate layout during resize delivery, even when a replacement row
+  // has the same height. Collect only measured rows and write them together in the next frame.
+  const pending = new Map<HTMLElement, number>();
+  let frame: number | undefined;
+  const flush = () => {
+    frame = undefined;
+    for (const [item, height] of pending) {
+      if (!item.isConnected || !wrapper.contains(item)) continue;
+      const { style } = item;
+      const size = `none auto ${Math.round(height)}px`;
+      if (style.getPropertyValue("content-visibility") !== "auto") {
+        style.setProperty("content-visibility", "auto");
+      }
+      if (style.getPropertyValue("contain-intrinsic-size") !== size) {
+        style.setProperty("contain-intrinsic-size", size);
+      }
+    }
+    pending.clear();
   };
   // `contain-intrinsic-size` is the content box: a border-box height would grow the row by its
   // padding and border at every measure.
@@ -96,9 +110,15 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
       ) {
         continue;
       }
-      apply(item, contentHeight(item, e));
+      const height = contentHeight(item, e);
+      if (height > 0) pending.set(item, height);
     }
+    if (pending.size && frame === undefined) frame = requestAnimationFrame(flush);
   });
+  const forget = (item: Element) => {
+    measure.unobserve(item);
+    if (item instanceof HTMLElement) pending.delete(item);
+  };
   let items: MutationObserver;
   const container = (c: Element) => {
     items.observe(c, { childList: true });
@@ -111,8 +131,8 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
     for (const r of records) {
       for (const n of Array.from(r.removedNodes)) {
         if (!(n instanceof HTMLElement)) continue;
-        measure.unobserve(n);
-        if (isLog(n)) for (const c of Array.from(logRows(n).children)) measure.unobserve(c);
+        forget(n);
+        if (isLog(n)) for (const c of Array.from(logRows(n).children)) forget(c);
       }
       for (const n of Array.from(r.addedNodes)) {
         if (!(n instanceof HTMLElement)) continue;
@@ -128,6 +148,8 @@ function lightenItems(wrapper: Element | null, onAdded: (row: HTMLElement) => vo
   return () => {
     items.disconnect();
     measure.disconnect();
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    pending.clear();
   };
 }
 

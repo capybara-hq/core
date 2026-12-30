@@ -680,14 +680,17 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
       y: 0,
       toJSON: () => ({}),
     });
+    const { flush } = stubFrames();
     const fire = stubResizeObserver();
     const r = render(<Plain n={1} />);
     const row = r.getByTestId("s").querySelector("p") as HTMLElement;
     row.style.padding = "10px 0";
     row.style.border = "2px solid";
     fire();
+    flush();
     expect(row.getAttribute("style")).toMatch(/contain-intrinsic-size:\s*none auto 96px/);
     fire();
+    flush();
     expect(row.getAttribute("style")).toMatch(/contain-intrinsic-size:\s*none auto 96px/);
   });
 
@@ -749,6 +752,7 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
   it.each([false, true])("observes new log rows with a nested stack: %s", async (stacked) => {
     mockPlainLayout({ h: 100 });
     mockRects();
+    const { flush } = stubFrames();
     const fire = stubResizeObserver();
     const onUnseen = vi.fn();
     function Logged({ n }: { n: number }) {
@@ -786,6 +790,7 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
       } as DOMRect;
     });
     fire();
+    flush();
     const rows = r.getByTestId("log").querySelectorAll("p");
     expect(rows[0]?.style.getPropertyValue("content-visibility")).toBe("auto");
     expect((r.getByTestId("log") as HTMLElement).style.getPropertyValue("content-visibility")).toBe(
@@ -811,12 +816,14 @@ describe("a resize is not a scroll (the keyboard opening, a sheet closing)", () 
       y: 0,
       toJSON: () => ({}),
     });
+    const { flush } = stubFrames();
     const fire = stubResizeObserver();
     const r = render(<Plain n={2} />);
     const items = [...r.getByTestId("s").querySelectorAll("p")] as HTMLElement[];
     // not before the first measure: a first paint is never skipped
     expect(items[0]?.style.contentVisibility ?? "").toBe("");
     fire();
+    flush();
     for (const p of items) {
       expect(p.getAttribute("style")).toMatch(/content-visibility:\s*auto/);
       expect(p.getAttribute("style")).toMatch(/contain-intrinsic-size:\s*none auto 120px/);
