@@ -287,21 +287,45 @@ export class ServiceSupervisor {
     return launcher?.networkKey ? await launcher.networkKey(network) : networkKey(network);
   }
 
-  private restartRead?: AbortController;
+  private restartRead?: {
+    ctl: AbortController;
+    probe: RestartOperation;
+    cancel?: () => Promise<void>;
+  };
 
   async recordRestart(input: RestartInput, probe: RestartOperation): Promise<boolean> {
-    if (this.restartRead) return false;
+    const active = this.restartRead;
+    if (active) {
+      // A one-way cancel cannot ask the peer to retry after an occupancy scan.
+      // Retain one matching request and recheck its own authority after the scan.
+      if (
+        probe.type !== "restart.cancel" ||
+        active.probe.type === "restart.cancel" ||
+        active.cancel ||
+        active.probe.machineId !== probe.machineId ||
+        JSON.stringify(active.probe.scope) !== JSON.stringify(probe.scope)
+      )
+        return false;
+      return new Promise<boolean>((resolve) => {
+        active.cancel = async () => {
+          const ok = await recordSupervisedRestart(this.ctx, input, probe, active.ctl.signal);
+          resolve(ok);
+        };
+      });
+    }
     const ctl = new AbortController();
-    this.restartRead = ctl;
+    this.restartRead = { ctl, probe };
     try {
       return await recordSupervisedRestart(this.ctx, input, probe, ctl.signal);
     } finally {
+      const cancel = this.restartRead.cancel;
+      if (cancel) await cancel();
       delete this.restartRead;
     }
   }
 
   private serialize<T>(name: string, fn: () => Promise<T>): Promise<T> {
-    if (name === RESTART_SERVICE) this.restartRead?.abort();
+    if (name === RESTART_SERVICE) this.restartRead?.ctl.abort();
     const previous = this.starting.get(name);
     const run = (async () => {
       await previous?.catch(() => {});

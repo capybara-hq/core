@@ -547,3 +547,28 @@ it("retains preparation if the socket closes while staging cancellation", async 
     setFsForTest(undefined);
   }
 });
+
+it.each([false, true])(
+  "serializes an exact cancellation during the scan and rechecks its socket (lost %s)",
+  async (lost) => {
+    const f = responder();
+    const { scope, machineId, connectionId } = f.request;
+    let pending: Promise<Uint8Array | undefined> | undefined;
+    let connected = true;
+    const cancel = f.bind({ ...f.link, current: () => connected });
+    vi.mocked(hostSessions).mockImplementationOnce(async () => {
+      pending = cancel(
+        encodeLocalRestartKernelFrame(
+          { type: "restart.cancel", scope, machineId, connectionId },
+          cap,
+        ),
+      );
+      connected = !lost;
+      return [row];
+    });
+    await f.respond(wire(f.request));
+    expect(pending).toBeDefined();
+    expect(await pending).toBeUndefined();
+    expect(f.read().row.phase).toBe(lost ? "prepared" : "cancelled");
+  },
+);
