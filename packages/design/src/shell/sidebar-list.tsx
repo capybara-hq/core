@@ -45,7 +45,7 @@ function preservedScroller(list: HTMLElement, saved: Focus, position: Position) 
   // The inactive container has display: contents or overflow: visible. A nonzero
   // offset on the new owner means the viewer scrolled after the CSS switch.
   if (current !== position.scroller) return current.scrollTop === 0 ? null : current;
-  if (current.scrollTop !== position.top) return current;
+  if (current !== middle || current.scrollTop !== position.top) return current;
   return current.getBoundingClientRect().height < saved.visibleAtHeight ? null : current;
 }
 

@@ -1057,29 +1057,42 @@ describe("Sidebar conversations", () => {
     },
   );
 
-  it("preserves the offset when the drawer or rail conversation list shrinks during a recheck", () => {
-    const { conversations } = props();
-    const panel = (c: SidebarConversations) => (
-      <DesignProvider locale="zh">
-        <Conversations c={c} newHref="/" />
-      </DesignProvider>
-    );
-    const { rerender } = render(panel(conversations));
-    const region = convSection();
-    let height = 440;
-    vi.spyOn(region, "getBoundingClientRect").mockImplementation(
-      () => new DOMRect(0, 0, 240, height),
-    );
-    const menu = region.querySelector<HTMLElement>('[data-part="row-menu"]');
-    if (!menu) throw new Error("Missing row menu");
-    vi.spyOn(menu, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 395, 28, 28));
-    menu.focus();
-    rerender(panel({ ...conversations, state: "loading", groups: [], rechecking: true }));
-    height = 281;
-    const focus = vi.spyOn(HTMLElement.prototype, "focus");
-    rerender(panel(conversations));
-    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
-  });
+  it.each(["drawer or rail", "regular web", "desktop shell"])(
+    "preserves the offset when the conversation list shrinks during a recheck in %s",
+    (layout) => {
+      const p = props();
+      const { conversations } = p;
+      const panel = (c: SidebarConversations) => (
+        <DesignProvider locale="zh">
+          {layout === "drawer or rail" ? (
+            <Conversations c={c} newHref="/" />
+          ) : (
+            <div data-shell={layout === "desktop shell" ? "desktop" : undefined}>
+              <Sidebar {...p} mode="full" conversations={c} />
+            </div>
+          )}
+        </DesignProvider>
+      );
+      const { rerender } = render(panel(conversations));
+      const region = convSection();
+      const middle = region.closest<HTMLElement>(".cb-sidebar-work-scroll");
+      expect(!!middle).toBe(layout !== "drawer or rail");
+      if (middle) middle.style.overflowY = "visible";
+      let height = 440;
+      vi.spyOn(region, "getBoundingClientRect").mockImplementation(
+        () => new DOMRect(0, 0, 240, height),
+      );
+      const menu = region.querySelector<HTMLElement>('[data-part="row-menu"]');
+      if (!menu) throw new Error("Missing row menu");
+      vi.spyOn(menu, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 395, 28, 28));
+      menu.focus();
+      rerender(panel({ ...conversations, state: "loading", groups: [], rechecking: true }));
+      height = 281;
+      const focus = vi.spyOn(HTMLElement.prototype, "focus");
+      rerender(panel(conversations));
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    },
+  );
 
   it.each([
     [true, true, false],
