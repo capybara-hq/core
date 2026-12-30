@@ -380,3 +380,26 @@ it("reads back a lost confirmation without replaying it even when the read also 
     vi.useRealTimers();
   }
 });
+
+it("withdraws restart guidance when a new hello arrives between two online readings", async () => {
+  const sent = setup("eligible");
+  const key = deviceQuery("o1", "mac").queryKey;
+  act(() => {
+    currentPageClient().setQueryData(key, {
+      device: { online: true, machine: { id: "m1", lastSeenAt: "2030-01-01T00:00:00.000Z" } },
+    });
+  });
+  fireEvent.click(await button("Prepare recovery"));
+  await screen.findByText(/Apple menu/);
+  act(() => {
+    currentPageClient().setQueryData(key, {
+      device: { online: true, machine: { id: "m1", lastSeenAt: "2030-01-01T00:01:00.000Z" } },
+    });
+  });
+  await waitFor(() => expect(screen.queryByText(/Apple menu/)).toBeNull());
+  await button("Check restart conditions");
+  expect(sent()).toEqual([
+    ["/prepare", {}],
+    ["/check", { snapshotId: "snapshot" }],
+  ]);
+});

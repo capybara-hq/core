@@ -42,6 +42,7 @@ export function OwnerRestart(props: Props) {
     <Flow
       {...props}
       online={online}
+      lastSeen={device.data?.device.machine?.lastSeenAt ?? null}
       key={JSON.stringify([accountId, online])}
       accountId={accountId}
     />
@@ -54,9 +55,10 @@ function Flow({
   deviceId,
   deviceName,
   online,
+  lastSeen,
   serviceName,
   accountId,
-}: Props & { accountId: string; online: boolean }) {
+}: Props & { accountId: string; lastSeen: string | null; online: boolean }) {
   const client = useQueryClient();
   function current() {
     const session = client.getQueryState<Me>(meQuery().queryKey);
@@ -248,6 +250,7 @@ function Flow({
       {preparation ? (
         <RestartPreparation
           key={visit}
+          lastSeen={lastSeen}
           deviceId={deviceId}
           deviceName={deviceName}
           serviceLabel={serviceLabel}

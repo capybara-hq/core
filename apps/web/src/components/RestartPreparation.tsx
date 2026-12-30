@@ -12,7 +12,7 @@ import {
   useTimeZone,
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RestartRetry } from "./RestartRetry";
 
 type Saved = { snapshotId: string; expiresAt: number };
@@ -26,6 +26,7 @@ type Props = {
     | (Saved & { state: "preparing" | "preparationRecorded" });
   // Supplied only by the current page's successful preparation action, never by GET.
   firstSave?: string;
+  lastSeen?: string | null;
   busy: boolean;
   disconnected?: boolean;
   onPrepare(): void;
@@ -94,6 +95,7 @@ function Preparation({
   busy: writing,
   disconnected,
   firstSave,
+  lastSeen,
   onCheck,
   onAbandon,
   onRetry,
@@ -118,6 +120,17 @@ function Preparation({
   const [checked, setChecked] = useState(false);
   const generation = useRef(0);
   const submitted = useRef(false);
+  // A new hello can land between two online polls. A heartbeat can also
+  // advance this timestamp. Only withdraw guidance, never infer a reboot
+  // or discard an open abandonment dialog from a change here.
+  const seen = useRef(lastSeen);
+  useLayoutEffect(() => {
+    if (seen.current === lastSeen) return;
+    seen.current = lastSeen;
+    generation.current++;
+    setResult(undefined);
+    setChecking(false);
+  }, [lastSeen]);
   const expired = !snapshotId || !Number.isSafeInteger(expiresAt) || now >= expiresAt;
   const clear = useCallback(() => {
     generation.current++;
