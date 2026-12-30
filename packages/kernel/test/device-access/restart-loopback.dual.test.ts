@@ -13,7 +13,10 @@ import WebSocket from "ws";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
 import * as transport from "../../src/dial-in/restart-transport.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
+import { ACCESS_COOKIE } from "../../src/identity/cookies.js";
 import { sha256Hex } from "../../src/identity/hash.js";
+import { SessionService } from "../../src/identity/sessions.js";
+import { asUser, cookieJar } from "../helpers/http.js";
 import { waitFor } from "../helpers/runs.js";
 import {
   host,
@@ -158,7 +161,16 @@ it("carries the original three pending conversations across a negotiated restart
         dependencies: 3,
       }),
     );
+    const issued = await kernel.app.get(SessionService).create(owner.accountId, {});
+    const req = asUser(kernel.http, cookieJar({ [ACCESS_COOKIE]: issued.accessToken }));
+    const check = () =>
+      req({
+        method: "POST",
+        url: `/api/v1/orgs/${owner.orgId}/devices/${owner.deviceId}/local-restart/check`,
+        payload: { snapshotId: id },
+      });
     const before = await connect(snapshot.bootId);
+    expect((await check()).statusCode).toBe(409);
     expect(publication.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(await kernel.app.get(DeviceTargets).current(owner.deviceId)).toMatchObject({
       connectionId: before.challenge.connectionId,
@@ -171,6 +183,15 @@ it("carries the original three pending conversations across a negotiated restart
       10000,
       "committed preparation",
     );
+    const response = await check();
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["cache-control"]).toContain("no-store");
+    expect(response.json()).toEqual({
+      state: "ready",
+      snapshotId: id,
+      checkedAt: expect.any(Number),
+      expiresAt: scope.expiresAt,
+    });
     before.socket.close();
     await before.closed;
     const newBoot = randomUUID();
@@ -182,6 +203,7 @@ it("carries the original three pending conversations across a negotiated restart
       phase: "observe",
     });
     expect(after.challenge.connectionId).not.toBe(before.challenge.connectionId);
+    expect((await check()).statusCode).toBe(409);
     after.socket.send(first);
     await waitFor(async () => received.mock.calls.length === 2, 10000, "stale reply received");
     expect(await received.mock.results[1]?.value).toBe(false);

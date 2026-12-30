@@ -7,6 +7,16 @@ import { OrgAction } from "../orgs/org.guard.js";
 import { DeviceParamsDto } from "./dto.js";
 import { LocalRestartService } from "./local-restart.service.js";
 
+class PrepareDto extends createZodDto(z.strictObject({}), "PrepareLocalRestart") {}
+class CheckDto extends createZodDto(
+  z.strictObject({ snapshotId: z.uuidv4() }),
+  "CheckLocalRestart",
+) {}
+class AbandonDto extends createZodDto(
+  z.strictObject({ snapshotId: z.uuidv4(), acknowledged: z.literal(true) }),
+  "AbandonLocalRestart",
+) {}
+
 class OpenReviewDto extends createZodDto(z.strictObject({}), "OpenLocalRestartReview") {}
 class ReviewIdDto extends createZodDto(
   z.strictObject({ reviewId: z.uuidv4() }),
@@ -26,6 +36,45 @@ export class LocalRestartController {
   ): ReturnType<LocalRestartService["status"]> {
     return this.service.status(p, params.id);
   }
+  @Post("prepare")
+  @HttpCode(202)
+  @Header("Cache-Control", "no-store")
+  @SessionOnly()
+  @OrgAction("approvals.decide")
+  prepare(
+    @CurrentPrincipal() p: Principal,
+    @ZParam(DeviceParamsDto) params: DeviceParamsDto,
+    @ZBody(PrepareDto) _body: PrepareDto,
+  ): ReturnType<LocalRestartService["prepare"]> {
+    return this.service.prepare(p, params.id);
+  }
+
+  @Post("check")
+  @HttpCode(200)
+  @Header("Cache-Control", "no-store")
+  @SessionOnly()
+  @OrgAction("approvals.decide")
+  check(
+    @CurrentPrincipal() p: Principal,
+    @ZParam(DeviceParamsDto) params: DeviceParamsDto,
+    @ZBody(CheckDto) body: CheckDto,
+  ): ReturnType<LocalRestartService["check"]> {
+    return this.service.check(p, params.id, body.snapshotId);
+  }
+
+  @Post("abandon")
+  @HttpCode(204)
+  @Header("Cache-Control", "no-store")
+  @SessionOnly()
+  @OrgAction("approvals.decide")
+  abandon(
+    @CurrentPrincipal() p: Principal,
+    @ZParam(DeviceParamsDto) params: DeviceParamsDto,
+    @ZBody(AbandonDto) body: AbandonDto,
+  ): ReturnType<LocalRestartService["abandon"]> {
+    return this.service.abandon(p, params.id, body.snapshotId);
+  }
+
   @Post("review")
   @HttpCode(200)
   @Header("Cache-Control", "no-store")

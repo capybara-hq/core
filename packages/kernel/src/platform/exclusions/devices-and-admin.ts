@@ -8,6 +8,21 @@ export const DEVICES_AND_ADMIN_EXCLUSIONS: readonly Exclusion[] = [
     reason: "Restart evidence and decisions require the device owner in an interactive session.",
   },
   {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/local-restart/prepare",
+    category: "human-only",
+    reason: "Restart evidence and decisions require the device owner in an interactive session.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/local-restart/check",
+    category: "human-only",
+    reason: "Restart evidence and decisions require the device owner in an interactive session.",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/devices/:id/local-restart/abandon",
+    category: "human-only",
+    reason: "Restart evidence and decisions require the device owner in an interactive session.",
+  },
+  {
     route: "POST /api/v1/orgs/:orgId/devices/:id/local-restart/review",
     category: "human-only",
     reason: "Restart evidence and decisions require the device owner in an interactive session.",
