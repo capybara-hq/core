@@ -26,6 +26,7 @@ import {
   rawDataToBuffer,
   withinDeviceLimit,
 } from "./protocol.js";
+import { routeRestartReply } from "./restart-ingress.js";
 import type { ConnectionContext, HelloFrame } from "./types.js";
 
 /**
@@ -357,11 +358,10 @@ export async function handleTextFrame(conn: ConnectionContext, text: string): Pr
     frame = parseDialInMachineFrame(text, conn.effectiveCap ?? conn.gw.maxFrameBytes());
     if (conn.effectiveCap !== undefined && conn.gw.maxFrameBytes() < conn.effectiveCap)
       throw new Error("Frame capacity changed; reconnect");
-  } catch (e) {
-    conn.gw.log.warn("device sent an invalid frame", {
-      deviceId: conn.deviceId,
-      error: errMsg(e),
-    });
+  } catch {
+    const reply = routeRestartReply(conn, text);
+    if (reply) return reply;
+    conn.gw.log.warn("device sent an invalid frame", { deviceId: conn.deviceId });
     conn.close(DEVICE_CLOSE.protocol, "invalid frame");
     return;
   }
