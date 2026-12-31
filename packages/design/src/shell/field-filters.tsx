@@ -1,8 +1,9 @@
-import { type ReactNode, useState } from "react";
+import { type ReactNode, type Ref, useContext, useEffect, useState } from "react";
 import { Button } from "../controls/index";
 import { BottomSheet } from "../overlays/index";
 import { useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "./class-forms";
+import { FilterRow, useFilterFocus } from "./filter-focus";
 import { HeadSearch, type PageHeaderProps } from "./page-header";
 
 /**
@@ -10,10 +11,18 @@ import { HeadSearch, type PageHeaderProps } from "./page-header";
  * with the count of active filters (0 or absent: none). Shared by `Body` (filters beside a rail)
  * and {@link FieldFilters}.
  */
-export function FilterButton({ count, onClick }: { count?: number; onClick(): void }) {
+export function FilterButton({
+  count,
+  onClick,
+  ref = null,
+}: {
+  count?: number;
+  onClick(): void;
+  ref?: Ref<HTMLButtonElement>;
+}) {
   const t = useDesignT();
   return (
-    <Button onClick={onClick}>
+    <Button ref={ref} onClick={onClick}>
       {t("shell.filter")}
       {(count ?? 0) > 0 ? (
         <span className="cb-body-tool-count" data-part="filter-count">
@@ -40,11 +49,12 @@ export function WideFilters({
   filters?: ReactNode;
   search?: NonNullable<PageHeaderProps["search"]>;
 }) {
+  const row = useContext(FilterRow)?.wide;
   return (
     <ClassForms
       compact={null}
       wide={
-        <div className="cb-list-filters" data-part="list-filters">
+        <div ref={row} className="cb-list-filters" data-part="list-filters">
           {search ? (
             <div className="cb-list-search" data-part="list-search">
               <HeadSearch search={search} />
@@ -76,8 +86,16 @@ export function CompactFilters({
   const t = useDesignT();
   const form = useClassForm();
   const [open, setOpen] = useState(false);
+  const trigger = useFilterFocus(form, open);
+  useEffect(() => {
+    if (form === "wide") setOpen(false);
+  }, [form]);
   const button = (
-    <FilterButton {...(count !== undefined ? { count } : {})} onClick={() => setOpen(true)} />
+    <FilterButton
+      ref={trigger}
+      {...(count !== undefined ? { count } : {})}
+      onClick={() => setOpen(true)}
+    />
   );
   return (
     <>
@@ -99,6 +117,7 @@ export function CompactFilters({
           onOpenChange={setOpen}
           title={t("shell.filter")}
           part="filter-sheet"
+          returnFocus={() => trigger.current !== null}
         >
           <div className="cb-body-filter-fields">{filters}</div>
         </BottomSheet>

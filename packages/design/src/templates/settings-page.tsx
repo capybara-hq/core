@@ -4,6 +4,7 @@ import { Tabs } from "../display/tabs";
 import { Stack } from "../layout/index";
 import { useDesignT } from "../provider";
 import { CompactFilters } from "../shell/field-filters";
+import { FilterRow, useFilterTargets } from "../shell/filter-focus";
 import {
   ActionRow,
   type ActionRowProps,
@@ -167,8 +168,9 @@ function SettingsFilterBar({
   filterCount: number | undefined;
 }) {
   const hasFilters = filters != null && filters !== false;
+  const row = useFilterTargets();
   return (
-    <div className="cb-list-filters" data-part="list-filters">
+    <div ref={row.wide} className="cb-list-filters" data-part="list-filters">
       {search ? (
         <div className="cb-list-search" data-part="list-search">
           <HeadSearch search={search} />
@@ -177,10 +179,12 @@ function SettingsFilterBar({
       {hasFilters ? (
         <>
           <ClassForms compact={null} wide={filters} />
-          <CompactFilters
-            filters={filters}
-            {...(filterCount !== undefined ? { count: filterCount } : {})}
-          />
+          <FilterRow.Provider value={row}>
+            <CompactFilters
+              filters={filters}
+              {...(filterCount !== undefined ? { count: filterCount } : {})}
+            />
+          </FilterRow.Provider>
         </>
       ) : null}
     </div>

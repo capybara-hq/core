@@ -90,6 +90,43 @@ describe("ListPage filter row", () => {
     },
   );
 
+  it("keeps search selection separate from the list scope and the field filters", () => {
+    const { resize } = renderAtClass(
+      840,
+      <ListPage
+        header={{
+          path: [],
+          title: "Audit",
+          search: { label: "Search", value: "design", onChange: () => {} },
+        }}
+        filters={filters}
+        scope={{
+          label: "Source",
+          value: "all",
+          options: [{ label: "All", value: "all" }],
+          onChange: () => {},
+        }}
+      >
+        <div />
+      </ListPage>,
+    );
+    const search = () => screen.getByRole<HTMLInputElement>("searchbox");
+    search().focus();
+    fireEvent.keyDown(search(), { key: "ArrowLeft" });
+    search().setSelectionRange(1, 4, "backward");
+    for (const width of [390, 840]) {
+      resize(width);
+      expect(document.activeElement).toBe(search());
+      expect(search().selectionStart).toBe(1);
+      expect(search().selectionEnd).toBe(4);
+      expect(search().selectionDirection).toBe("backward");
+    }
+    resize(390);
+    fireEvent.click(screen.getByRole("button", { name: /^筛选/ }));
+    resize(840);
+    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "时间" }));
+  });
+
   it("leaves unframed tables on the page ground", () => {
     const { container } = renderAtClass(
       768,
