@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConversationEvent } from "../src/lib/conversations";
+import type { ConversationEvent, ExternalConversationState } from "../src/lib/conversations";
 import { groupProcess, type ProcessEntry } from "../src/lib/process";
 import {
   buildExternalTimeline,
@@ -229,6 +229,30 @@ describe("process blocks of an external thread", () => {
   it("groups the activities between messages into one block each", () => {
     const blocks = grouped().filter((e): e is ProcessEntry => e.kind === "process");
     expect(blocks.map((b) => b.steps.length)).toEqual([2, 1]);
+  });
+
+  function completions(events: ConversationEvent[], state: ExternalConversationState) {
+    return settleExternalBlocks(groupProcess(buildExternalTimeline(events)), state)
+      .filter((e) => e.kind === "process")
+      .map((block) => block.completion);
+  }
+
+  it("defers the last activity announcement until the target settles the turn", () => {
+    expect(completions(log.slice(0, 4), "running")).toEqual([undefined]);
+    expect(completions(log.slice(0, 5), "running")).toEqual([undefined]);
+    expect(completions(log, "running")).toEqual(["silent", undefined]);
+    const done = [...log, act(7, "a3", "Test", "done")];
+    expect(completions(done, "running")).toEqual(["silent", undefined]);
+    expect(completions(done, "waiting")).toEqual(["silent", undefined]);
+    expect(completions(done, "idle")).toEqual(["silent", "announce"]);
+    expect(completions(done, "ended")).toEqual(["silent", "announce"]);
+  });
+
+  it("preserves explicit turn completion while the target reports running", () => {
+    const ended = [...log, ev(7, "external_turn", { state: "ended" })];
+    expect(completions(ended, "running")).toEqual(["silent", "announce"]);
+    const next = [...ended, user(8, "u2", "again"), act(9, "a4", "Read", "done")];
+    expect(completions(next, "running")).toEqual(["silent", "announce", undefined]);
   });
 
   it("settles the blocks from the reported state, with the time the activities took", () => {

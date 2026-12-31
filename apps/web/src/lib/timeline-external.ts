@@ -332,8 +332,8 @@ export function settleExternalBlocks(
     const ended = rows.every((r) => r.row.durationMs !== undefined);
     const end = Math.max(...rows.map((r) => (r.row.startedAt ?? 0) + (r.row.durationMs ?? 0)));
     const block: ProcessEntry = { ...e };
-    // Targets can settle activities through conversation state alone, without a turn event.
-    block.completion ??= i === lastAt ? "announce" : "silent";
+    // Without a turn event, the last activity can finish before the target settles the turn.
+    if (!live) block.completion ??= i === lastAt ? "announce" : "silent";
     // The conversation state can lag the final activity event.
     if (live && (state === "waiting" || rows.some((r) => r.row.status === "running"))) {
       block.state = state === "waiting" ? "waiting" : "running";
