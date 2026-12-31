@@ -10,6 +10,7 @@ import {
   EmptyState,
   Icon,
   IconButton,
+  InlineFilterGroup,
   KeyValue,
   ListPage,
   Select,
@@ -138,16 +139,18 @@ function Capacity() {
           {t("description")}
         </Text>
         <Stack direction="row" align="center" justify="between" wrap>
-          <WideFilters
-            filters={
-              <Stack direction="row" align="center">
-                <Text>{t("org")}</Text>
-                {selector}
-              </Stack>
-            }
-          />
-          <ClassSwap compact={<Text truncate>{selected?.label ?? orgId}</Text>} />
-          <CompactFilters inline filters={selector} count={orgId ? 1 : 0} />
+          <InlineFilterGroup>
+            <WideFilters
+              filters={
+                <Stack direction="row" align="center">
+                  <Text>{t("org")}</Text>
+                  {selector}
+                </Stack>
+              }
+            />
+            <ClassSwap compact={<Text truncate>{selected?.label ?? orgId}</Text>} />
+            <CompactFilters inline filters={selector} count={orgId ? 1 : 0} />
+          </InlineFilterGroup>
           <Stack direction="row" align="center" wrap>
             <Text>{t(end === Date.parse(latest) ? "window" : "earlier")}</Text>
             <Stack direction="row" gap={4}>

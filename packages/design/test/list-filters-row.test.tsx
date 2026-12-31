@@ -3,7 +3,17 @@
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
-import { Button, DataTable, DesignProvider, ListPage, Select, Stack } from "../src/index";
+import {
+  Button,
+  CompactFilters,
+  DataTable,
+  DesignProvider,
+  InlineFilterGroup,
+  ListPage,
+  Select,
+  Stack,
+  WideFilters,
+} from "../src/index";
 import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
 
@@ -37,6 +47,48 @@ const page = () => (
     <div />
   </ListPage>
 );
+
+it("keeps inline filter focus local to each toolbar while resizing", () => {
+  function group(label: string) {
+    const field = <Select aria-label={label} options={[{ value: "", label }]} />;
+    return (
+      <InlineFilterGroup>
+        <WideFilters filters={field} />
+        <CompactFilters inline filters={field} />
+      </InlineFilterGroup>
+    );
+  }
+  const { resize } = renderAtClass(
+    390,
+    <Stack>
+      {group("Organization")}
+      <input aria-label="Search" />
+      {group("Status")}
+    </Stack>,
+  );
+  function triggers() {
+    const buttons = screen.getAllByRole("button", { name: "筛选" });
+    const [organization, status] = buttons;
+    if (buttons.length !== 2 || !organization || !status) {
+      throw new Error(`Expected two filter triggers, found ${buttons.length}`);
+    }
+    return { organization, status };
+  }
+  fireEvent.click(triggers().status);
+  resize(600);
+  expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Status" }));
+  resize(599);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(triggers().status);
+
+  triggers().organization.focus();
+  resize(840);
+  expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Organization" }));
+  const search = screen.getByRole("textbox", { name: "Search" });
+  search.focus();
+  resize(390);
+  expect(document.activeElement).toBe(search);
+});
 
 describe("ListPage filter row", () => {
   const rules = parseCss(css("list-page.css")).filter((r) => r.at === "(min-width: 600px)");
