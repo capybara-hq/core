@@ -57,14 +57,19 @@ export function readBudget(
   request: Pick<LocalSessionReadRequest, "expiresAt" | "remainingMs">,
   start: number,
   wall: number,
+  parent: () => number,
 ) {
+  // Projection and queueing can stall between sampling a parent clock and
+  // starting a child. Never replenish the shared budget at that boundary.
   return () => {
+    const limit = parent();
+    if (!Number.isSafeInteger(limit) || limit <= 0) return 0;
     const now = Date.now();
     const elapsed = performance.now() - start;
     const delta = now - wall;
     if (elapsed < 0 || delta < 0 || Math.abs(elapsed - delta) > 50) return 0;
     return Math.floor(
-      Math.min(request.expiresAt - now, request.remainingMs - Math.max(delta, elapsed)),
+      Math.min(limit, request.expiresAt - now, request.remainingMs - Math.max(delta, elapsed)),
     );
   };
 }
@@ -122,12 +127,7 @@ export class SessionReadExchange {
       transitMs <= 0
     )
       return;
-    const local = readBudget(request, start, wall);
-    // Request projection and parsing may have paused after the gateway sampled its clock.
-    const remaining = () => {
-      const parent = permit.remaining();
-      return Number.isSafeInteger(parent) ? Math.min(local(), parent) : 0;
-    };
+    const remaining = readBudget(request, start, wall, permit.remaining.bind(permit));
     if (remaining() <= transitMs) return;
     const life = linkSignals([signal, this.wire.ended, this.wire.lost]);
     const slot: Slot = { treeId: request.treeId, cancel: () => life.abort() };

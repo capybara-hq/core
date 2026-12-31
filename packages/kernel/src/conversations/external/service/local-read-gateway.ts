@@ -17,7 +17,7 @@ type Host = Parameters<typeof claimLocalReadPermit>[0] & {
   points: Pick<ExtensionPointServing, "pinLocalRead">;
 };
 
-function independent(orgId: string) {
+export function independent(orgId: string) {
   const scope = currentScope();
   return !currentStore() && scope?.kind === "org" && scope.orgId === orgId;
 }
@@ -25,7 +25,7 @@ function independent(orgId: string) {
 // The caller can stop waiting before a pooled connection or row lock is
 // available. Recheck after admission and before commit. Preserve shorter
 // database limits. PG 17+ also provides a whole-transaction timer.
-function boundedTransaction<T>(
+export function boundedTransaction<T>(
   host: Host,
   signal: AbortSignal,
   remaining: () => number,
@@ -163,12 +163,14 @@ export function captureLocalReadGateway(
   const route = Object.freeze({ machineId, connectionId, epoch, consentRevision, ready });
   return Object.freeze({
     route,
+    current: source.current,
+    live: () => conn.sessionReads === lane && lane?.snapshot()?.ready === ready,
     async dispatch(
       context: Host,
       reservation: LocalReadSlot,
       key: string,
       remainingMs: number,
-      caller: Omit<ReadPermit, "remaining">,
+      caller: ReadPermit,
     ) {
       const start = performance.now();
       const wall = Date.now();
@@ -192,9 +194,16 @@ export function captureLocalReadGateway(
         remainingMs <= transitMs
       )
         return;
-      const remaining = readBudget({ remainingMs, expiresAt: slot.expiresAt }, start, wall);
+      const remaining = readBudget(
+        { remainingMs, expiresAt: slot.expiresAt },
+        start,
+        wall,
+        caller.remaining.bind(caller),
+      );
+      const initial = remaining();
+      if (!(initial > transitMs)) return;
       const life = linkSignals([signal]);
-      life.deadline(remainingMs);
+      life.deadline(initial);
       const active = () =>
         !life.signal.aborted &&
         independent(orgId) &&

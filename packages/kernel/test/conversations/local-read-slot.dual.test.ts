@@ -41,6 +41,7 @@ import {
   readSocket,
   withBlockedSlot,
 } from "./gateway-read-fixture.js";
+import { holderCases } from "./read-holder-cases.js";
 
 type User = Extract<Principal, { via: "session" }>;
 let user: User;
@@ -854,3 +855,27 @@ it.each([
     }
   },
 );
+
+holderCases(async () => {
+  const f = await permitFixture();
+  onTestFinished(() => {
+    f.live.mockRestore();
+  });
+  const check = vi.spyOn(bindings, "revalidateLocalReadBinding").mockResolvedValue(true);
+  onTestFinished(() => {
+    check.mockRestore();
+  });
+  return {
+    slot: f.slot,
+    route: f.route,
+    issue: () => f.issue(a),
+    supersede: () => reserve(a, f.who, goal),
+    host: {
+      points: gatewayTarget().points,
+      actor: user,
+      db: b.app.get(KernelDb),
+      authority: b.app.get(PermissionAuthorityLock),
+      transactions: b.app.get(TransactionHost),
+    },
+  };
+});
