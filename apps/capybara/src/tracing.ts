@@ -13,8 +13,7 @@ import { NestInstrumentation } from "@opentelemetry/instrumentation-nestjs-core"
 import { PgInstrumentation } from "@opentelemetry/instrumentation-pg";
 import { UndiciInstrumentation } from "@opentelemetry/instrumentation-undici";
 import { resourceFromAttributes } from "@opentelemetry/resources";
-import { NodeSDK } from "@opentelemetry/sdk-node";
-import type { SpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { NodeSDK, type tracing } from "@opentelemetry/sdk-node";
 import { addShutdownHook } from "./shutdown.js";
 import { metricsEnabled, tracingEnabled } from "./tracing-env.js";
 
@@ -47,7 +46,7 @@ export interface StartTracingOptions {
   /** `--role`, when given; else `CAPYBARA_ROLES` is reported as is (the config may still differ). */
   roles?: readonly string[];
   /** Replaces the OTLP exporter (tests: an in-memory exporter). */
-  spanProcessors?: SpanProcessor[];
+  spanProcessors?: tracing.SpanProcessor[];
 }
 
 /**

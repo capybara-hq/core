@@ -1,15 +1,15 @@
 // Run in a child process by tracing.test.ts: starts tracing (in-memory exporter) before the kernel
 // loads, then serves one HTTP request that queries PG through the kernel's pool and logs a record,
 // called with fetch. Prints the spans and the log records as one JSON line.
-import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { tracing } from "@opentelemetry/sdk-node";
 import { runShutdownHooks } from "../../src/shutdown.js";
 import { startTracing } from "../../src/tracing.js";
 
-const exporter = new InMemorySpanExporter();
+const exporter = new tracing.InMemorySpanExporter();
 await startTracing({
   env: process.env,
   roles: ["api"],
-  spanProcessors: [new SimpleSpanProcessor(exporter)],
+  spanProcessors: [new tracing.SimpleSpanProcessor(exporter)],
 });
 
 const { createServer } = await import("node:http");
