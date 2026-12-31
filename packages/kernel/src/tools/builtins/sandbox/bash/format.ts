@@ -87,9 +87,38 @@ export function formatExec(
   budgetClamped = false,
   workspace: string = DEFAULT_SANDBOX_ROOTS.workspace,
 ): string {
-  const parts: string[] = [];
-  if (r.stdout !== "") parts.push(r.stdout.replace(/\n$/, ""));
-  if (r.stderr !== "") parts.push(`[stderr]\n${r.stderr.replace(/\n$/, "")}`);
+  return formatCommand(r, seconds, workspace, {
+    notices: [],
+    clamped: budgetClamped,
+    lowered: "",
+    hint: "",
+    deferHint: false,
+  }).text;
+}
+
+/** Build the range alongside the text, before any spill, approval or pipeline notes. */
+export function formatCommand(
+  r: ExecResult,
+  seconds: number,
+  workspace: string,
+  presentation: ExecPresentation,
+) {
+  const {
+    notices,
+    clamped: budgetClamped,
+    lowered,
+    hint,
+    deferHint,
+    projectRefusal,
+  } = presentation;
+  const prefix = withNotices(notices, "");
+  const streams: string[] = [];
+  if (r.stdout !== "") streams.push(r.stdout.replace(/\n$/, ""));
+  if (r.stderr !== "") streams.push(`[stderr]\n${r.stderr.replace(/\n$/, "")}`);
+  const output = streams.join("\n");
+  // Even a single LF in stdout used to contribute a separator before the exit line.
+  const parts = streams.length ? [output] : [];
+  const notes = mergeNotes(r);
   if (r.truncated)
     parts.push(`[Output truncated: only the first ${MAX_OUTPUT_BYTES} bytes were kept.]`);
   if (r.timedOut && budgetClamped) {
@@ -108,16 +137,37 @@ export function formatExec(
     parts.push(`[exit code: ${r.exitCode}]`);
     if (budgetClamped) parts.push(`[${runBudgetNote(seconds)}]`);
   }
-  parts.push(...mergeNotes(r));
-  return parts.join("\n");
+  parts.push(...notes);
+  const text = prefix + parts.join("\n") + lowered + (deferHint ? "" : hint);
+  const complete =
+    Number.isSafeInteger(r.exitCode) &&
+    !r.timedOut &&
+    !r.truncated &&
+    !budgetClamped &&
+    !deferHint &&
+    !lowered &&
+    !hint &&
+    projectRefusal === undefined &&
+    r.writeRefused === undefined &&
+    notes.length === 0 &&
+    (r.stdout.trim() !== "" || r.stderr.trim() !== "");
+  const preview = complete
+    ? { start: prefix.length, end: prefix.length + output.length }
+    : undefined;
+  return { text, preview };
 }
 
-export function commandView(description: string | undefined, r: ExecResult) {
+export function commandView(
+  description: string | undefined,
+  r: ExecResult,
+  preview: ReturnType<typeof formatCommand>["preview"],
+) {
   return {
     kind: "command" as const,
     ...(description !== undefined && { description }),
     exitCode: r.exitCode,
     timedOut: r.timedOut,
+    ...(preview && { preview }),
   };
 }
 
@@ -159,17 +209,19 @@ export function recoveredBashResult(
   const ms = recorded.timeoutMs ?? asked;
   const r = recorded.result;
   const saved = recorded.presentation;
-  const lowered = saved?.lowered ?? timeoutReduction(input.timeout, maxSeconds * 1000);
+  const { text, preview } = formatCommand(r, ms / 1000, recorded.workspace, {
+    notices: saved?.notices ?? [],
+    clamped: saved?.clamped ?? ms < asked,
+    lowered: saved?.lowered ?? timeoutReduction(input.timeout, maxSeconds * 1000),
+    hint: saved?.hint ?? "",
+    deferHint: saved?.deferHint ?? false,
+    ...(saved?.projectRefusal !== undefined && { projectRefusal: saved.projectRefusal }),
+  });
   return {
-    text: withNotices(
-      saved?.notices ?? [],
-      formatExec(r, ms / 1000, saved?.clamped ?? ms < asked, recorded.workspace) +
-        lowered +
-        (saved?.deferHint ? "" : (saved?.hint ?? "")),
-    ),
+    text,
     deferredHint: saved?.deferHint ? saved.hint : "",
     isError: r.timedOut || r.exitCode === null || saved?.projectRefusal !== undefined,
-    view: commandView(input.description, r),
+    view: commandView(input.description, r, preview),
     display: commandDisplay(input.command, r, ms / 1000),
   };
 }

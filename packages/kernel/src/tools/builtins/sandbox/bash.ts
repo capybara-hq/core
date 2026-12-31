@@ -28,6 +28,7 @@ import {
   type BashInput,
   commandDisplay,
   commandView,
+  formatCommand,
   formatExec,
   MAX_OUTPUT_BYTES,
   msFor,
@@ -41,7 +42,6 @@ import {
   type SandboxToolDeps,
   sandboxBaseTimeoutMs,
   unavailableWhenNoSandbox,
-  withNotices,
 } from "./common.js";
 import { parseDeviceCode } from "./device-code.js";
 
@@ -238,24 +238,18 @@ export function sandboxBashTool(deps: SandboxToolDeps): BuiltinTool {
       // pipeline shows to the person. It never becomes part of the result the model sees.
       const loginCode = parseDeviceCode(`${r.stdout}\n${r.stderr}`);
       const seconds = ms / 1000;
-      const {
-        clamped,
-        lowered,
-        projectRefusal,
-        hint,
-        deferHint: reported,
-      } = saved ?? (await present(r, notices));
+      const presentation = saved ?? (await present(r, notices));
+      const { projectRefusal, hint, deferHint: reported } = presentation;
       const denialHint: DenialHint = {
         full: hint,
         afterAddressFact: sandboxDenialHint(r, facts, true),
       };
-      const text =
-        formatExec(r, seconds, clamped, workspace) + lowered + (reported ? "" : denialHint.full);
+      const { text, preview } = formatCommand(r, seconds, workspace, { ...presentation, notices });
       return {
-        content: [{ type: "text", text: withNotices(notices, text) }],
+        content: [{ type: "text", text }],
         isError: r.timedOut || r.exitCode === null || projectRefusal !== undefined,
         // display only: a non-zero exit is information on the row (not a failure), like `isError`
-        view: commandView(description, r),
+        view: commandView(description, r, preview),
         display: commandDisplay(command, r, seconds),
         // kernel-internal: the pipeline asks the device owner or writes notes (spec §6.2)
         ...((reported || (owner.privateAccess.length > 0 && deviceId !== "")) && {

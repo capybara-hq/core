@@ -122,3 +122,33 @@ describe("lineDiff", () => {
     expect(ToolViewSchema.safeParse(view).success).toBe(true);
   });
 });
+
+describe("command view preview", () => {
+  const command = { kind: "command", timedOut: false, exitCode: 0 };
+
+  it("preserves command views without offsets", () => {
+    expect(ToolViewSchema.parse(command)).toStrictEqual(command);
+  });
+
+  it.each([
+    { start: 0, end: 1 },
+    { start: 12, end: Number.MAX_SAFE_INTEGER },
+  ])("preserves a nonempty UTF-16 range %j", (preview) => {
+    const view = { ...command, preview };
+    expect(ToolViewSchema.parse(view)).toStrictEqual(view);
+  });
+
+  it.each([
+    { start: -1, end: 1 },
+    { start: 0.5, end: 1 },
+    { start: 0, end: 1.5 },
+    { start: 0, end: Number.MAX_SAFE_INTEGER + 1 },
+    { start: 1, end: 1 },
+    { start: 2, end: 1 },
+    { start: "0", end: 1 },
+    { start: 0 },
+    { end: 1 },
+  ])("rejects malformed offsets %j", (preview) => {
+    expect(ToolViewSchema.safeParse({ ...command, preview }).success).toBe(false);
+  });
+});

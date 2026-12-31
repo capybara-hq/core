@@ -128,7 +128,14 @@ export interface ToolResultImage {
 
 /** `tool_result.view` (kernel `ToolViewSchema`): display only. */
 export type ToolView =
-  | { kind: "command"; description?: string; exitCode: number | null; timedOut: boolean }
+  | {
+      kind: "command";
+      description?: string;
+      exitCode: number | null;
+      timedOut: boolean;
+      /** Half-open UTF-16 range of formatted output in the original tool_result.content. */
+      preview?: { start: number; end: number };
+    }
   | {
       kind: "edit";
       path: string;

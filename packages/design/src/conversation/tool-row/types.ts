@@ -111,6 +111,8 @@ export type ToolRowData = {
     commandStart?: number;
     /** The output, or a prefix of it when `outputBytes` is larger. */
     output?: string;
+    /** Validated display slices of a complete command result. Copy always reads `output`. */
+    commandOutput?: { notice?: string; body: string };
     /** An archive exists even when its size is unknown or the notice exceeds the result. */
     partial?: boolean;
     /** Size of the whole output (the archive), when `output` may be a prefix. */

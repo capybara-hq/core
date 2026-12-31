@@ -12,6 +12,7 @@ import {
   knownTool,
   launchUnconfirmed,
   plainResult,
+  plainTextResult,
   QUESTION_TOOL,
   questionPreview,
   STARTED_TASK,
@@ -200,6 +201,48 @@ function applyToolViewFields(c: CallState, view: ToolResultEvent["payload"]["vie
   }
 }
 
+/** Offsets index the unnormalized event. Both interior boundaries must abut a
+ * literal LF, so neither can split a UTF-16 surrogate pair. */
+function commandOutput(
+  state: TimelineBuilderState,
+  tool: TimelineTool,
+  p: ToolResultEvent["payload"],
+): NonNullable<ToolRowData["detail"]>["commandOutput"] {
+  const { view, content } = p;
+  if (
+    view?.kind !== "command" ||
+    !view.preview ||
+    view.timedOut !== false ||
+    !Number.isSafeInteger(view.exitCode) ||
+    tool.row.status !== "done" ||
+    tool.row.kind !== "command" ||
+    tool.background ||
+    tool.toolKey !== BASH_TOOL ||
+    p.toolKey !== BASH_TOOL ||
+    !plainTextResult(p)
+  )
+    return undefined;
+  const info = state.info.get(BASH_TOOL);
+  if (info?.source.kind !== "builtin" || info.key !== BASH_TOOL || !info.sandbox) return undefined;
+
+  const { start, end } = view.preview;
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    end <= start ||
+    end > content.length ||
+    content.slice(end) !== `\n[exit code: ${view.exitCode}]`
+  )
+    return undefined;
+  const body = content.slice(start, end);
+  if (!body.trim()) return undefined;
+  if (start === 0) return { body };
+  if (start <= 2 || !content.endsWith("\n\n", start)) return undefined;
+  const notice = content.slice(0, start - 2);
+  return notice.trim() ? { notice, body } : undefined;
+}
+
 function applyToolResultDetails(
   state: TimelineBuilderState,
   c: CallState,
@@ -230,6 +273,9 @@ function applyToolResultDetails(
       output: p.content,
       ...(failed ? { errorText: p.content } : {}),
     };
+    const output = commandOutput(state, c.tool, p);
+    if (output) row.detail.commandOutput = output;
+    else delete row.detail.commandOutput;
   } else if (failed) {
     row.detail = { ...row.detail, errorText: p.content };
   }

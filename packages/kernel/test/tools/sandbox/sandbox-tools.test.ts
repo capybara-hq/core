@@ -206,15 +206,19 @@ describe("sandbox tools", () => {
     const conv = await sandboxConversation();
     const r = await call(conv, "Bash", { description: "Test step", command: "pwd && echo hi" }, 1);
     expect(r.isError).toBe(false);
-    expect(r.content).toMatch(/^Device started/);
-    expect(r.content).toContain("/workspace\nhi");
-    expect(r.content).toContain("[exit code: 0]");
+    const prefix = `${SANDBOX_STARTED_NOTICE}\n\n`;
+    const body = "/workspace\nhi";
+    expect(r.content).toBe(`${prefix}${body}\n[exit code: 0]`);
+    expect(r.view).toMatchObject({
+      kind: "command",
+      preview: { start: prefix.length, end: prefix.length + body.length },
+    });
     expect(r.display?.summary.en).toBeTruthy();
     expect(r.display?.summary.zh).toBeTruthy();
     // 第二次不再提示
     const r2 = await call(conv, "Bash", { description: "Test step", command: "echo again" }, 2);
-    expect(r2.content).not.toMatch(/Device started/);
-    expect(r2.content).toContain("again");
+    expect(r2.content).toBe("again\n[exit code: 0]");
+    expect(r2.view).toMatchObject({ kind: "command", preview: { start: 0, end: 5 } });
   });
 
   it("bash: a timed-out command is stopped and the sandbox stays usable", async () => {
@@ -263,6 +267,7 @@ describe("sandbox tools", () => {
     expect(r.content).toContain("done");
     expect(r.content).toContain("timeout 7201000 ms is over the deployment maximum");
     expect(r.content).toContain("lowered to 7200000 ms");
+    expect(r.view).not.toHaveProperty("preview");
     const old = await call(
       conv,
       "Bash",
@@ -284,6 +289,7 @@ describe("sandbox tools", () => {
     expect(r.outputId).toBeTruthy();
     expect(r.content).toContain("ReadToolOutput");
     expect(r.content.length).toBeLessThan(10_000);
+    expect(r.view).not.toHaveProperty("preview");
   });
 
   it("bash: a call without description is a validation error the model can fix", async () => {
@@ -315,6 +321,7 @@ describe("sandbox tools", () => {
     );
     expect(t.isError).toBe(true);
     expect(t.view).toMatchObject({ kind: "command", timedOut: true });
+    expect(t.view).not.toHaveProperty("preview");
   });
 
   it("edit / write / read views: diffs, created, line ranges", async () => {

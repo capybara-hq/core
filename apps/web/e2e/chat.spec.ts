@@ -2,10 +2,13 @@ import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 import type { ConversationGroupsPage } from "../src/lib/conversations";
 import {
+  animationsDone,
   composer,
   createAgent,
   currentOrg,
   designZh,
+  eventsOf,
+  expectToolStatus,
   interject,
   openAgentSection,
   openConversation,
@@ -13,6 +16,7 @@ import {
   saveSection,
   send,
   startChat,
+  toolStep,
   zh,
 } from "./support/chat";
 import { hydrated } from "./support/nav";
@@ -209,6 +213,101 @@ test("登录 → 新建 agent → 流式回复、停止、插话、刷新后历�
   expect(gone?.status()).toBe(200);
   await expect(page.locator('[data-template="StatusPage"][data-kind="404"]')).toBeVisible();
   await expect(page.getByRole("navigation", { name: "主导航" })).toBeVisible();
+});
+
+async function runBash(page: Page, command: string, description: string, turn: number) {
+  await send(page, `tool:Bash:${JSON.stringify({ command, description })}`);
+  // The previous turn's completed call can still be the latest while this one starts.
+  await expect(assistants(page)).toHaveCount(turn);
+  await expectToolStatus(page, "Bash", "done");
+  const group = await toolStep(page, "Bash");
+  const line = group.getByRole("button", { name: new RegExp(description) });
+  if ((await line.getAttribute("aria-expanded")) === "false") await line.press("Enter");
+  await animationsDone(group);
+  return group;
+}
+
+// A new conversation can reuse an existing device. These seq fixtures always start at 1,
+// so the event (including an archive preview) must start with the numbers or a startup notice.
+function sequencePrefix(raw: string): string {
+  if (raw.startsWith("1\n2\n3\n")) return "";
+  const match = /^(Device started [^\n]+working directory is [^\n]+\n\n)1\n2\n3\n/.exec(raw);
+  if (!match?.[1]) throw new Error("Unexpected sequence prefix");
+  return match[1];
+}
+
+test("Bash folds only the body and copies the original result", async ({ page }) => {
+  await signIn(page);
+  const org = await currentOrg(page);
+  const agent = await createAgent(page, org, "Bash previews");
+  const id = await openConversation(page, org, agent);
+  let copied = "";
+  await page.exposeFunction("captureOutput", (text: string) => {
+    copied = text;
+  });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: Reflect.get(window, "captureOutput") },
+    });
+  });
+  const body = Array.from({ length: 100 }, (_, i) => i + 1).join("\n");
+  for (const turn of [1, 2]) {
+    const group = await runBash(page, "seq 1 100", `Count on turn ${turn}`, turn);
+    const output = group.locator('[data-part="tool-output"]');
+    const fold = output.getByRole("button");
+    await expect(fold).toHaveAccessibleName(designZh("tool.showLines").replace("{n}", "94"));
+    expect(await fold.evaluate((el) => el.previousSibling?.textContent)).toBe("1\n2\n3");
+    expect(await fold.evaluate((el) => el.nextSibling?.textContent)).toBe("98\n99\n100");
+    await expect(group.locator('[data-part="tool-exit"]')).toHaveText(
+      designZh("tool.exitCode").replace("{code}", "0"),
+    );
+    const events = await eventsOf(page, org, id);
+    const raw = events.filter((e) => e.type === "tool_result").at(-1)?.payload.content;
+    if (typeof raw !== "string") throw new Error("Missing Bash result");
+    const prefix = sequencePrefix(raw);
+    expect(raw).toBe(`${prefix}${body}\n[exit code: 0]`);
+    if (prefix) {
+      await expect(group.getByText(prefix.slice(0, -2), { exact: true })).toBeVisible();
+    } else {
+      await expect(group).not.toContainText("Device started");
+    }
+    copied = "";
+    await group.getByRole("button", { name: designZh("tool.copyOutput") }).click();
+    await expect.poll(() => copied).toBe(raw);
+    await fold.press("Enter");
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    expect(await output.evaluate((el) => el.firstChild?.textContent)).toBe(body);
+    await fold.press("Enter");
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+  }
+  const group = await runBash(page, "echo '[exit code: 0]'", "Print a literal marker", 3);
+  await expect(group.locator('[data-part="tool-output"]')).toHaveText("[exit code: 0]");
+});
+
+test("Bash retains the partial copy warning and retries the full archive", async ({ page }) => {
+  await signIn(page);
+  const org = await currentOrg(page);
+  const agent = await createAgent(page, org, "Bash archive");
+  const id = await openConversation(page, org, agent);
+  const group = await runBash(page, "seq 1 60000", "Count to 60000", 1);
+  await expect(group.getByRole("button", { name: designZh("tool.copyPartial") })).toBeVisible();
+  // A 404 avoids automatic retries. Leave the separate size request (?limit=1) alone.
+  await page.route(
+    /\/outputs\/[^/?]+$/,
+    (route) => route.fulfill({ status: 404, json: { code: "conversation.output_not_found" } }),
+    { times: 1 },
+  );
+  await group.getByRole("button", { name: designZh("tool.viewAll") }).click();
+  const panel = page.getByRole("complementary", { name: zh.chat.fullOutput });
+  await panel.getByRole("button", { name: designZh("conv.retry") }).click();
+  const text = panel.locator('[data-part="preview-text"]');
+  await expect(text).toBeVisible();
+  const body = Array.from({ length: 60000 }, (_, i) => i + 1).join("\n");
+  const events = await eventsOf(page, org, id);
+  const raw = events.find((e) => e.type === "tool_result")?.payload.content;
+  if (typeof raw !== "string") throw new Error("Missing archive preview");
+  expect(await text.textContent()).toBe(`${sequencePrefix(raw)}${body}\n[exit code: 0]`);
+  await expect(panel.locator('[data-part="preview-note"]')).toHaveCount(0);
 });
 
 test("image viewer: a thumbnail click opens it in the page and Escape returns the focus", async ({

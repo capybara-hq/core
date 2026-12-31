@@ -279,6 +279,23 @@ describe("ToolRow exit code (§6.16.9)", () => {
     );
   });
 
+  it.each([false, true])("keeps literal output and copy (partial %s)", (partial) => {
+    const body = "printed\n[exit code: 2]";
+    const output = `${body}\n[exit code: 2]`;
+    const row = cmd(2);
+    row.detail = { ...row.detail, output, partial, commandOutput: { body } };
+    const copy = vi.fn(() => row.detail?.output);
+    const { container } = wrap(<ToolRow row={row} open onCopy={copy} />, "en");
+    expect(container.querySelector('[data-part="tool-output"]')?.textContent).toBe(
+      partial ? output : body,
+    );
+    expect(container.querySelector('[data-part="tool-exit"]')?.textContent).toContain("2");
+    if (partial) expect(screen.getByText("Partial output")).toBeTruthy();
+    const name = partial ? "Copy partial output" : "Copy output";
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect(copy).toHaveReturnedWith(output);
+  });
+
   it("a non-zero exit is named on the row in fail", () => {
     const { container } = wrap(<ToolRow row={cmd(2)} />);
     const exit = container.querySelector('[data-part="exit-code"]') as HTMLElement;

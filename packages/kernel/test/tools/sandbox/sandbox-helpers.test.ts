@@ -1,8 +1,9 @@
-import type { SandboxRoots } from "@capybara-hq/plugin-sdk";
+import type { ExecResult, SandboxRoots } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { KernelConfigSchema } from "../../../src/config/schema.js";
 import type { ExtensionHost } from "../../../src/extensions/host.js";
 import type { KernelDb } from "../../../src/infra/database/kernel-db.js";
+import type { ExecPresentation } from "../../../src/sandbox/held-operations.js";
 import { DELIVER_ONE_SOURCE_TEXT } from "../../../src/tools/builtins/sandbox/deliver.js";
 import { parseGrepNull } from "../../../src/tools/builtins/sandbox/grep.js";
 import {
@@ -20,6 +21,8 @@ import {
 } from "../../../src/tools/builtins/sandbox/index.js";
 import { listFilesCommand } from "../../../src/tools/builtins/sandbox/search-command.js";
 import { skillLoadTool } from "../../../src/tools/builtins/skill-load.js";
+import { keptExtras, viewForContent, viewOf } from "../../../src/tools/pipeline/presentation.js";
+import { recoverBash } from "../../../src/tools/pipeline/recovery.js";
 import { BUILTIN_TOOL_NAMES, type BuiltinTool, ToolRegistry } from "../../../src/tools/registry.js";
 import { noRowsDb, onlyBuiltins } from "../../helpers/disabled-tools.js";
 import { managedCall, managedRoute, managedSandbox } from "../../helpers/managed-tool-stubs.js";
@@ -259,6 +262,153 @@ describe("assignAttachmentNames", () => {
     expect(b.endsWith("-2.xlsx")).toBe(true);
     expect(a).not.toBe(b);
     expect(a).not.toContain("\uFFFD");
+  });
+});
+
+describe("command preview at the event boundary", () => {
+  const base = { kind: "command" as const, timedOut: false, exitCode: 0 };
+  const view = { ...base, preview: { start: 0, end: 2 } };
+  const text = "ok\n[exit code: 0]";
+
+  it("drops offsets even for an equal-length replacement and for held results", () => {
+    expect(viewForContent(view, text, "no\n[exit code: 0]", undefined)).toStrictEqual(base);
+    expect(viewForContent(view, text, text, "archive")).toStrictEqual(base);
+    expect(keptExtras({ content: text, isError: false, view })).toStrictEqual({ view: base });
+  });
+
+  it("rejects offsets on other builtins or after rendering changed the result", () => {
+    const deps = { log: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } };
+    const raw = { view, content: [{ type: "text", text }] };
+    expect(viewOf(deps, raw, "Read", text)).toStrictEqual(base);
+    expect(viewOf(deps, raw, "Bash", `${text}\nextra`)).toStrictEqual(base);
+    expect(viewOf(deps, raw, "Bash", text)).toStrictEqual(view);
+  });
+});
+
+describe("recovered foreground Bash output", () => {
+  const cfg = KernelConfigSchema.parse({
+    db: { url: "postgres://x/y" },
+    redis: { url: "redis://x" },
+    masterKey: Buffer.alloc(32, 7).toString("base64"),
+  });
+  const ctx = { orgId: "o", accountId: "a", conversationId: "c", runId: "r" };
+  const call = { id: "b", input: { command: "check", description: "Check output" } };
+
+  async function recover(
+    changes: Partial<ExecResult>,
+    saved: Partial<ExecPresentation> = {},
+    archived = false,
+  ) {
+    const archive = { id: "archive", content: "prior", lineCount: 1, sizeChars: 5 };
+    const runtime = {
+      config: { get: () => cfg },
+      deps: { outputs: { save: async () => archive } },
+      sandboxes: {
+        recoverCommand: async () => ({
+          kind: "completed",
+          workspace: "/workspace",
+          timeoutMs: 120000,
+          archive: archived ? archive : undefined,
+          result: {
+            stdout: "ok",
+            stderr: "",
+            exitCode: 0,
+            truncated: false,
+            timedOut: false,
+            ...changes,
+          },
+          presentation: {
+            notices: [],
+            lowered: "",
+            clamped: false,
+            hint: "",
+            deferHint: false,
+            ...saved,
+          },
+        }),
+      },
+    } as unknown as Parameters<typeof recoverBash>[0];
+    const result = await recoverBash(runtime, ctx, call);
+    if (!result || !("view" in result)) throw new Error("Missing recovered command");
+    return result;
+  }
+
+  it.each([
+    { notices: [], stdout: "ok\n", stderr: "", exitCode: 0, body: "ok" },
+    {
+      notices: ["Device started"],
+      stdout: "",
+      stderr: "error\n",
+      exitCode: 2,
+      body: "[stderr]\nerror",
+    },
+    {
+      notices: ["Device started 🐾", "Files reset"],
+      stdout: "Device started 🐾\n\n[exit code: 3]\r\n",
+      stderr: "💥\r\n",
+      exitCode: 3,
+      body: "Device started 🐾\n\n[exit code: 3]\r\n[stderr]\n💥\r",
+    },
+  ])(
+    "keeps the exact body for exit $exitCode",
+    async ({ notices, stdout, stderr, exitCode, body }) => {
+      const result = await recover({ stdout, stderr, exitCode }, { notices });
+      const prefix = notices.map((notice) => `${notice}\n\n`).join("");
+      expect(result.content).toBe(`${prefix}${body}\n[exit code: ${exitCode}]`);
+      const preview = { start: prefix.length, end: prefix.length + body.length };
+      expect(result.view).toMatchObject({ kind: "command", exitCode, preview });
+      expect(result.content.slice(preview.start, preview.end)).toBe(body);
+    },
+  );
+
+  it.each([
+    { stdout: "", expected: "[exit code: 0]" },
+    { stdout: "\n", expected: "\n[exit code: 0]" },
+  ])("preserves blank stdout exactly %j", async ({ stdout, expected }) => {
+    const result = await recover({ stdout });
+    expect(result.content).toBe(expected);
+    expect(result.view).not.toHaveProperty("preview");
+  });
+
+  it.each([
+    { stdout: " \r\n" },
+    { stdout: "a\0b" },
+    { stdout: "", stderr: "\n" },
+    { writeRefused: { path: "/blocked" } },
+    { timedOut: true },
+    { exitCode: null },
+    { truncated: true },
+    { mergeError: "failed" },
+    { conflicts: ["/changed"] },
+    { dropped: ["/protected"] },
+  ])("omits offsets for blank, partial or annotated output %j", async (changes) => {
+    expect((await recover(changes)).view).not.toHaveProperty("preview");
+  });
+
+  it.each([
+    { clamped: true },
+    { lowered: "\n[lowered]" },
+    { hint: "\n[denied]" },
+    { deferHint: true },
+    { projectRefusal: "blocked" },
+  ])("omits offsets for a recorded restriction %j", async (saved) => {
+    expect((await recover({}, saved)).view).not.toHaveProperty("preview");
+  });
+
+  it("keeps a deferred denial after the result and drops the offsets", async () => {
+    const result = await recover({}, { deferHint: true, hint: "\n[denied]" });
+    expect(result.content).toBe("ok\n[exit code: 0]\n[denied]");
+    expect(result.view).not.toHaveProperty("preview");
+  });
+
+  it("drops offsets for both a prior archive and a new spill", async () => {
+    for (const result of [
+      await recover({}, {}, true),
+      await recover({ stdout: "a".repeat(30001) }),
+    ]) {
+      expect(result).toMatchObject({ outputId: "archive" });
+      expect(result.view).not.toHaveProperty("preview");
+    }
   });
 });
 

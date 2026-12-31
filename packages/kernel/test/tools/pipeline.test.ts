@@ -727,6 +727,20 @@ describe("validateInput", () => {
 });
 
 describe("ToolPipeline.runStep", () => {
+  it("ignores command preview metadata supplied by an extension", async () => {
+    const text = "ok\n[exit code: 0]";
+    handlers.plugin__probe__echo = async () => ({
+      content: [{ type: "text", text }],
+      view: { kind: "command", timedOut: false, exitCode: 0, preview: { start: 0, end: 2 } },
+    });
+    const events = await runCalls([
+      { id: "c1", name: "plugin__probe__echo", input: { text: "test" } },
+    ]);
+    const [result] = resultsOf(events);
+    expect(result?.content).toBe(text);
+    expect(result?.view).toBeUndefined();
+  });
+
   it("合法调用：先写 tool_call_started 再执行，写 tool_result 与审计（不含参数值）", async () => {
     const evs = await runCalls([
       { id: "c1", name: "plugin__probe__echo", input: { text: "secret-arg" } },

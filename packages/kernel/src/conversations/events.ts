@@ -165,6 +165,11 @@ export const ToolViewSchema = z.discriminatedUnion("kind", [
     description: z.string().max(120).optional(),
     exitCode: z.number().int().nullable(),
     timedOut: z.boolean(),
+    /** Half-open UTF-16 range of formatted output in the original tool_result.content. */
+    preview: z
+      .object({ start: count, end: count })
+      .refine(({ start, end }) => end > start, "Command preview must be nonempty")
+      .optional(),
   }),
   z.object({
     kind: z.literal("edit"),
