@@ -42,7 +42,6 @@ export function moveSelectFocus(
   if (!list || !(e.target instanceof HTMLElement) || !e.target.matches('[role="option"]')) return;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
   e.stopPropagation();
-  if (e.nativeEvent.isComposing) return;
   e.preventDefault();
   const options = [...list.querySelectorAll<HTMLElement>(ENABLED_ITEM_SELECTOR)];
   const index = options.indexOf(e.target);

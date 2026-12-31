@@ -152,11 +152,6 @@ function AnchoredContent({
     listRef.current?.querySelector<HTMLElement>(ENABLED_ITEM_SELECTOR) ?? null;
 
   const onFilterKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    // an IME composition owns its keys (Enter confirms the text, it never picks)
-    if (e.nativeEvent.isComposing) {
-      e.stopPropagation();
-      return;
-    }
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
@@ -178,9 +173,15 @@ function AnchoredContent({
   // Radix moves the focus to an item on hover and to the menu when the pointer leaves: typing
   // and Backspace from there go back to the filter, and ↑ on the first item returns to it.
   const onContentKeyCapture = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Safari can clear isComposing before the confirmation key. Leave IME keys to the
+    // browser before either the menu or Radix can move focus or pick an item.
+    if (e.nativeEvent.isComposing || e.keyCode === 229) {
+      e.stopPropagation();
+      return;
+    }
     // A Select's list does not trap Tab (Radix menus do): it closes, the value unchanged, and the
     // focus moves on to the next field (Shift+Tab: the previous one), as a native select.
-    if (listbox && e.key === "Tab" && !e.nativeEvent.isComposing) {
+    if (listbox && e.key === "Tab") {
       e.preventDefault();
       e.stopPropagation();
       onTabOut(e.shiftKey ? -1 : 1);
@@ -190,7 +191,7 @@ function AnchoredContent({
       moveSelectFocus(e, listRef.current, focusFilter, cancelOpenFocus);
       return;
     }
-    if (!filterable || e.target === filterRef.current || e.nativeEvent.isComposing) return;
+    if (!filterable || e.target === filterRef.current) return;
     if (typesIntoFilter(e)) {
       e.stopPropagation();
       // a character lands in the field once it has the focus; Backspace has no such second
