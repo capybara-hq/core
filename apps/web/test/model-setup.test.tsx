@@ -253,10 +253,24 @@ describe("the opt-in provider case, end to end in the web app", () => {
 
 describe("setup steps for the model by role", () => {
   beforeEach(() => resetNavigation("/"));
-  const modelStep = () =>
-    within(screen.getByRole("main"))
-      .getByText(zh.setupLayout.steps.model)
-      .closest("li") as HTMLElement;
+  const modelStep = (label = zh.setupLayout.steps.model) =>
+    within(screen.getByRole("main")).getByText(label).closest("li") as HTMLElement;
+
+  it.each([
+    ["zh", ME, zh, "组织已有可用模型。"],
+    ["en", member, en, "Your organization has a model ready to use."],
+  ] as const)(
+    "describes the completed model step while an agent is still needed (%s)",
+    (locale, me, messages, copy) => {
+      renderFrame(shellOf(me, { readiness: MODEL_READY }), undefined, { locale });
+      const step = modelStep(messages.setupLayout.steps.model);
+      expect(step.getAttribute("data-state")).toBe("done");
+      expect(within(step).getByText(copy)).toBeTruthy();
+      expect(within(step).queryByText(messages.chat.setup.model.description)).toBeNull();
+      expect(within(step).queryByText(messages.chat.setup.model.askAdmin)).toBeNull();
+      expect(within(step).queryByRole("link")).toBeNull();
+    },
+  );
 
   it("org_fixable: a member waits for an org admin, with no link", () => {
     renderFrame(shellOf(member, { readiness: NOT_ENABLED }));
