@@ -522,6 +522,7 @@ export function useConversationPage(
         isExternal={isExternal}
         isRoot={tl.isRoot}
         active={tl.active}
+        delivering={tl.delivery !== null}
         waitHint={reviewing ? "hold" : tl.waitHint}
         error={conv.error}
         permissionNotice={permission.notice}

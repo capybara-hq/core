@@ -26,6 +26,7 @@ export function ConversationComposer({
   isExternal,
   isRoot,
   active,
+  delivering,
   waitHint,
   error,
   permissionNotice,
@@ -57,6 +58,7 @@ export function ConversationComposer({
   isExternal: boolean;
   isRoot: boolean;
   active: boolean;
+  delivering: boolean;
   waitHint: ReturnType<typeof composerWait>;
   error: string | undefined;
   permissionNotice: ReactNode;
@@ -113,7 +115,8 @@ export function ConversationComposer({
         {...(conversation?.project && ownerDevice
           ? { project: { deviceId: ownerDevice, ...conversation.project } }
           : {})}
-        running={active}
+        running={active && !delivering}
+        delivering={delivering}
         textOnly={isExternal}
         waiting={waitHint}
         stop={{ onStop: stop, stopping }}

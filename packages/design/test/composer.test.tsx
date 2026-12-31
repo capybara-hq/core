@@ -113,6 +113,28 @@ describe("ComposerBox skill token", () => {
 });
 
 describe("ComposerBox keys and handle", () => {
+  it("shows a disabled spinner on a busy send without blocking Enter for a new draft", async () => {
+    const onClick = vi.fn();
+    const onSubmit = vi.fn();
+    wrap(
+      <Harness
+        initial={["next"]}
+        over={{ onSubmit, send: { mode: "send", busy: true, onClick } }}
+      />,
+    );
+    const send = screen.getByRole("button", { name: "Send" });
+    expect(send).toHaveProperty("disabled", true);
+    expect(send.getAttribute("aria-busy")).toBe("true");
+    expect(send.querySelector('[data-part="spinner"]')).not.toBeNull();
+    send.click();
+    expect(onClick).not.toHaveBeenCalled();
+    focusEnd();
+    await act(async () => {
+      fireEvent.keyDown(composerText(), { key: "Enter" });
+    });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it("Enter sends through onSubmit; Shift+Enter does not", async () => {
     const onSubmit = vi.fn();
     wrap(<Harness initial={["hello"]} over={{ onSubmit }} />);

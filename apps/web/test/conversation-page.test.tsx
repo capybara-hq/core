@@ -77,7 +77,13 @@ function sidebarRefreshes() {
   return () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === groups).length;
 }
 
-function expectDelivery(label: string) {
+function expectDelivery(label: string, messages = en) {
+  expect(input(messages).getAttribute("aria-placeholder")).toBe(messages.chat.placeholder);
+  expect(screen.queryByRole("button", { name: messages.chat.stop })).toBeNull();
+  const send = screen.getByRole("button", { name: messages.chat.send });
+  expect(send).toHaveProperty("disabled", true);
+  expect(send.getAttribute("aria-busy")).toBe("true");
+  expect(send.querySelector('[data-part="spinner"]')).not.toBeNull();
   expect(document.querySelector('[role="status"][data-part="run-announce"]')?.textContent).toBe(
     label,
   );
@@ -828,11 +834,11 @@ describe("the conversation page (ConversationPage)", () => {
       await renderChat("zh");
       await screen.findByText("hi");
       sendComposer("next", input(zh));
-      expectDelivery("正在发送");
+      expectDelivery("正在发送", zh);
       await vi.waitFor(() => expect(d.cmid()).not.toBe(""));
       const event = userMsg(2, "next", { clientMessageId: d.cmid() });
       await act(async () => d.answer(json(202, { event })));
-      expectDelivery(zh.chat.interjectionPending);
+      expectDelivery(zh.chat.interjectionPending, zh);
     });
 
     it("keeps an existing run visible during a send", async () => {
@@ -841,6 +847,8 @@ describe("the conversation page (ConversationPage)", () => {
       await screen.findByText("hi");
       act(() => FakeEventSource.instances[0]?.emit("event", runStarted(2)));
       sendComposer("next");
+      expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
+      expect(input().getAttribute("aria-placeholder")).toBe(en.chat.runningHint);
       expect(document.querySelector("[data-pending]")).not.toBeNull();
       expect(document.querySelector('[data-part="run-announce"]')?.textContent).toBe(
         en.chat.status.running,
@@ -1008,17 +1016,22 @@ describe("the conversation page (ConversationPage)", () => {
           .textContent ?? "";
       expect(status()).toContain(en.chat.status.idle);
       sendComposer("next");
-      expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
-      expect(input().getAttribute("aria-placeholder")).toBe(en.chat.runningHint);
       expectDelivery(en.chat.status.sending);
+      typeComposer("next draft");
+      expectDelivery(en.chat.status.sending);
+      screen.getByRole("button", { name: en.chat.send }).click();
+      expect(draftText()).toBe("next draft");
       await vi.waitFor(() => expect(posts(d.calls, `${BASE}/messages`)).toHaveLength(1));
       const event = userMsg(2, "next", { clientMessageId: d.cmid() });
       await act(async () => d.answer(json(202, { event })));
-      expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
       expectDelivery(en.chat.interjectionPending);
       expect(screen.queryByText(en.chat.status.sending)).toBeNull();
       act(() => FakeEventSource.instances[0]?.emit("event", runStarted(3)));
       expect(status()).toBe(en.chat.status.running);
+      expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
+      expect(input().getAttribute("aria-placeholder")).toBe(en.chat.runningHint);
+      expect(draftText()).toBe("next draft");
+      expect(posts(d.calls, `${BASE}/messages`)).toHaveLength(1);
       expect(screen.queryByText(en.chat.interjectionPending)).toBeNull();
       expect(container.querySelector('[data-part="rail-planning"]')).not.toBeNull();
     });
@@ -1039,7 +1052,6 @@ describe("the conversation page (ConversationPage)", () => {
       sendComposer("next");
       await vi.waitFor(() => expect(container.querySelector("[data-pending]")).toBeNull());
       expectDelivery(en.chat.interjectionPending);
-      expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
     });
 
     it("a run that never starts: the line goes 60 s after this tab's send (the backstop)", async () => {
@@ -1063,7 +1075,10 @@ describe("the conversation page (ConversationPage)", () => {
         // no run_started 60 s after the send: the timer re-renders and the line goes
         act(() => vi.advanceTimersByTime(1_100));
         expect(screen.queryByText(en.chat.interjectionPending)).toBeNull();
-        expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+        expect(input().getAttribute("aria-placeholder")).toBe(en.chat.placeholder);
+        expect(screen.getByRole("button", { name: en.chat.send }).hasAttribute("aria-busy")).toBe(
+          false,
+        );
       } finally {
         vi.useRealTimers();
       }
@@ -1085,7 +1100,6 @@ describe("the conversation page (ConversationPage)", () => {
       sendComposer("next");
       await vi.waitFor(() => expect(container.querySelector("[data-pending]")).toBeNull());
       expectDelivery(en.chat.interjectionPending);
-      expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
     });
 
     it("a late receipt after a gateway 503 leaves no retry or stuck planning line", async () => {
@@ -1316,6 +1330,7 @@ describe("the conversation page (ConversationPage)", () => {
       await user.keyboard("{Enter}");
       expect(document.activeElement).toBe(document.querySelector("[data-pending]"));
       expectDelivery(en.chat.status.sending);
+      expect(draftText()).toBe("draft");
       reply(json(202, { event }));
       await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
       expectDelivery(en.chat.interjectionPending);

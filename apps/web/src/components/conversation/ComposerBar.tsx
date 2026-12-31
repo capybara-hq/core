@@ -114,6 +114,7 @@ export function ComposerBar({
   skillsHref,
   conversationId,
   running,
+  delivering = false,
   waiting,
   stop,
   onSend,
@@ -148,6 +149,8 @@ export function ComposerBar({
   conversationId?: string | undefined;
   /** A run is going (or waiting for a person): ↵ interjects, the hint says so, send becomes stop. */
   running: boolean;
+  /** An idle cloud conversation is submitting or waiting for its run. Enter still sends a new draft. */
+  delivering?: boolean;
   /**
    * The run waits for a person (`composerWait`): `"skip"`, a question the viewer can skip by
    * sending a message; `"hold"`, anything else (a message is taken in once the wait ends). The
@@ -305,7 +308,7 @@ export function ComposerBar({
     agentId,
     conversationId,
     project,
-    running,
+    running: running || delivering,
     sendDisabled,
     textOnly,
     compactBusy,
@@ -450,8 +453,8 @@ export function ComposerBar({
     running && stop
       ? { mode: "stop" as const, busy: stop.stopping, onClick: stop.onStop }
       : {
-          // Never busy: the message is pending in the thread, not in the composer.
           mode: "send" as const,
+          busy: delivering,
           disabled: sendDisabled === true || drafts.blocking || empty,
           onClick: () => void submit(),
         };
