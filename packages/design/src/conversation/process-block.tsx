@@ -1,4 +1,4 @@
-import { type JSX, type ReactNode, useId } from "react";
+import { type JSX, type ReactNode, useId, useState } from "react";
 import { formatDuration } from "../display/duration";
 import { Markdown } from "../display/markdown";
 import { Icon } from "../icons/icon";
@@ -19,6 +19,9 @@ export type ProcessIcon = { name: IconName } | { src: string };
 
 export type ProcessBlockProps = {
   state: "running" | "waiting" | "finished" | "stopped" | "failed";
+  /** A split run can close blocks before its end. Keep their statuses empty until
+   * the final block can announce and the others fall silent. Defaults to announce. */
+  completion?: "pending" | "silent" | "announce";
   /** Running / waiting: the current step's label. */
   current?: ReactNode;
   /**
@@ -193,8 +196,8 @@ function ProcessIdleLine({
   open,
   railId,
   onToggle,
-  completed,
-  summaryTools,
+  completedLabel,
+  stateWord,
   parts,
   errors,
 }: {
@@ -203,18 +206,18 @@ function ProcessIdleLine({
   open: boolean;
   railId: string;
   onToggle(): void;
-  completed: boolean;
-  summaryTools: number;
+  completedLabel: string;
+  stateWord: string;
   parts: string[];
   errors: JSX.Element | null;
 }): JSX.Element {
-  const t = useDesignT();
   const chips = kinds.slice(0, MAX_PROCESS_CHIPS);
   return (
     <button
       type="button"
       className="cb-tool-line"
       data-part="tool-line"
+      aria-live="off"
       aria-expanded={open}
       aria-controls={open ? railId : undefined}
       onClick={onToggle}
@@ -237,25 +240,19 @@ function ProcessIdleLine({
         </span>
       ) : null}
       <span className="cb-tool-label" data-part="process-summary">
-        {completed && (
-          <span className="cb-process-completed">
-            {summaryTools === 1
-              ? t("process.completed1")
-              : fillCopy(t("process.completed"), { n: summaryTools })}
-          </span>
-        )}
-        {completed && parts.length > 0 ? " · " : null}
+        {completedLabel && <span className="cb-process-completed">{completedLabel}</span>}
+        {completedLabel && parts.length > 0 ? " · " : null}
         {parts.join(" · ")}
       </span>
       {errors}
       {state === "stopped" ? (
         <span className="cb-process-word cb-muted" data-part="process-state-word">
-          {t("process.stopped")}
+          {stateWord}
         </span>
       ) : null}
       {state === "failed" ? (
         <span className="cb-process-word cb-fail-word" data-part="process-state-word">
-          {t("run.failed")}
+          {stateWord}
         </span>
       ) : null}
       <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
@@ -347,8 +344,52 @@ function ProcessRailSection({
   );
 }
 
+function terminalLabels(
+  state: ProcessBlockProps["state"],
+  completed: boolean,
+  tools: number,
+  t: ReturnType<typeof useDesignT>,
+) {
+  let completedLabel = "";
+  if (completed) {
+    completedLabel =
+      tools === 1 ? t("process.completed1") : fillCopy(t("process.completed"), { n: tools });
+  }
+  let stateWord = "";
+  if (state === "stopped") stateWord = t("process.stopped");
+  if (state === "failed") stateWord = t("run.failed");
+  return { completedLabel, stateWord };
+}
+
+// Firefox and Orca can skip the live line when a disclosure button replaces it.
+// Orca can coalesce simultaneous status changes across blocks, so use a
+// polite, atomic live region without role="status". Announce only the first terminal
+// summary. If it changes, retire the stale copy until the next run.
+function useCompletionAnnouncement(
+  live: boolean,
+  completion: ProcessBlockProps["completion"],
+  words: string[],
+) {
+  const [phase, setPhase] = useState<"history" | "live" | { message: string | null }>(
+    live ? "live" : "history",
+  );
+  if (live) {
+    if (phase !== "live") setPhase("live");
+  } else if (phase !== "history") {
+    if (phase === "live" && completion === "pending")
+      return { headLive: "off", message: "" } as const;
+    const message = completion === "announce" ? words.filter(Boolean).join(" · ") : null;
+    if (phase === "live") setPhase({ message });
+    else if (phase.message !== null && phase.message !== message) setPhase({ message: null });
+  }
+  if (phase === "live") return { headLive: "polite", message: "" } as const;
+  if (phase === "history") return { headLive: "polite", message: null } as const;
+  return { headLive: "off", message: phase.message } as const;
+}
+
 export function ProcessBlock({
   state,
+  completion = "announce",
   current,
   announce,
   waiting,
@@ -395,6 +436,14 @@ export function ProcessBlock({
       </span>
     ) : null;
 
+  const { completedLabel, stateWord } = terminalLabels(state, completed, summary.tools, t);
+  const announcement = useCompletionAnnouncement(live, completion, [
+    completedLabel,
+    ...parts,
+    summary.errors > 0 ? errorLabel : "",
+    stateWord,
+  ]);
+
   const line = live ? (
     <ProcessLiveLine
       state={state}
@@ -411,8 +460,8 @@ export function ProcessBlock({
       open={open}
       railId={railId}
       onToggle={onToggle}
-      completed={completed}
-      summaryTools={summary.tools}
+      completedLabel={completedLabel}
+      stateWord={stateWord}
       parts={parts}
       errors={errors}
     />
@@ -420,9 +469,19 @@ export function ProcessBlock({
 
   return (
     <div className="cb-process" data-part="process-block" data-state={state}>
-      <div className="cb-process-head" data-part="process-head" aria-live="polite">
+      <div className="cb-process-head" data-part="process-head" aria-live={announcement.headLive}>
         {line}
       </div>
+      {announcement.message !== null && (
+        <span
+          className="cb-sr-only"
+          data-part="process-completion"
+          aria-live="polite"
+          aria-atomic="true"
+        >
+          {announcement.message}
+        </span>
+      )}
       {backgroundRunning !== undefined && backgroundRunning > 0 ? (
         <div className="cb-process-bg cb-faint" data-part="process-background">
           {backgroundRunning === 1

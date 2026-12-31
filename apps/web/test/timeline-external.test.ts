@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConversationEvent } from "../src/lib/conversations";
+import type { ConversationEvent, ExternalConversationState } from "../src/lib/conversations";
 import { groupProcess, type ProcessEntry } from "../src/lib/process";
 import {
   buildExternalTimeline,
@@ -231,6 +231,62 @@ describe("process blocks of an external thread", () => {
     expect(blocks.map((b) => b.steps.length)).toEqual([2, 1]);
   });
 
+  function completions(events: ConversationEvent[], state: ExternalConversationState) {
+    return settleExternalBlocks(groupProcess(buildExternalTimeline(events)), state)
+      .filter((e) => e.kind === "process")
+      .map((block) => block.completion);
+  }
+
+  it("defers the last activity announcement until the target settles the turn", () => {
+    expect(completions(log.slice(0, 4), "running")).toEqual([undefined]);
+    expect(completions(log.slice(0, 5), "running")).toEqual([undefined]);
+    expect(completions(log, "running")).toEqual(["silent", undefined]);
+    const done = [...log, act(7, "a3", "Test", "done")];
+    expect(completions(done, "running")).toEqual(["silent", undefined]);
+    expect(completions(done, "waiting")).toEqual(["silent", undefined]);
+    expect(completions(done, "idle")).toEqual(["silent", "announce"]);
+    expect(completions(done, "ended")).toEqual(["silent", "announce"]);
+  });
+
+  it("preserves explicit turn completion while the target reports running", () => {
+    const ended = [...log, ev(7, "external_turn", { state: "ended" })];
+    expect(completions(ended, "running")).toEqual(["silent", "announce"]);
+    const next = [...ended, user(8, "u2", "again"), act(9, "a4", "Read", "done")];
+    expect(completions(next, "running")).toEqual(["silent", "announce", undefined]);
+  });
+
+  it("keeps the previous turn closed while the next turn has no activity", () => {
+    const entries = groupProcess(
+      buildExternalTimeline([
+        ...log.slice(0, 4),
+        ev(5, "external_turn", { state: "ended" }),
+        user(6, "u2", "again"),
+      ]),
+    );
+    for (const state of ["waiting", "running", "idle"] as const) {
+      expect(
+        settleExternalBlocks(entries, state).filter((e) => e.kind === "process"),
+      ).toMatchObject([
+        { state: "finished", completion: "announce", clock: null, durationMs: 2000 },
+      ]);
+    }
+  });
+
+  it.each([
+    ["process_exited", "failed"],
+    ["stopped", "stopped"],
+  ])("preserves the explicit %s outcome and activity durations across blocks", (code, state) => {
+    const entries = groupProcess(
+      buildExternalTimeline([...log, ev(7, "external_turn", { state: "failed", code })]),
+    );
+    expect(settleExternalBlocks(entries, "idle").filter((e) => e.kind === "process")).toMatchObject(
+      [
+        { state, completion: "silent", clock: null, durationMs: 2000 },
+        { state, completion: "announce", clock: null, durationMs: null },
+      ],
+    );
+  });
+
   it("settles the blocks from the reported state, with the time the activities took", () => {
     const running = settleExternalBlocks(grouped(), "running");
     const [a, b] = running.filter((e): e is ProcessEntry => e.kind === "process");
@@ -244,6 +300,10 @@ describe("process blocks of an external thread", () => {
       clock: null,
     });
     const idle = settleExternalBlocks(grouped(), "idle");
+    expect(idle.filter((e) => e.kind === "process").map((x) => x.completion)).toEqual([
+      "silent",
+      "announce",
+    ]);
     expect(idle.filter((e): e is ProcessEntry => e.kind === "process").map((x) => x.state)).toEqual(
       ["finished", "finished"],
     );

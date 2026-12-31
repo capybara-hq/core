@@ -49,6 +49,8 @@ const base = (over: Partial<ProcessBlockProps> = {}): ProcessBlockProps => ({
 
 const head = (c: HTMLElement) => c.querySelector('[data-part="process-head"]') as HTMLElement;
 
+const completionRegion = (c: HTMLElement) => c.querySelector('[data-part="process-completion"]');
+
 describe("ProcessBlock head", () => {
   it("finished head", async () => {
     const onToggle = vi.fn();
@@ -77,6 +79,85 @@ describe("ProcessBlock head", () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
     // the head is the polite live region
     expect(h.getAttribute("aria-live")).toBe("polite");
+  });
+
+  it.each([
+    ["finished", "en", 0, "Completed 2 tool calls"],
+    ["failed", "en", 2, "Worked · 2 tools · 2 calls returned an error · Failed"],
+    ["stopped", "zh", 1, "已处理 · 2 个工具 · 1 个调用返回了错误 · 已停止"],
+  ] as const)(
+    "announces %s once through an already mounted live region",
+    (state, locale, errors, expected) => {
+      const view = (phase: ProcessBlockProps["state"], open = false, tools = 2) => (
+        <DesignProvider locale={locale}>
+          <ProcessBlock
+            {...base({
+              state: phase,
+              open,
+              elapsedMs: phase === "running" ? 5000 : null,
+              summary: { thoughts: 0, tools, errors },
+            })}
+          />
+        </DesignProvider>
+      );
+      const { container, rerender } = render(view(state));
+      expect(completionRegion(container)).toBeNull();
+      expect(screen.getByRole("button").getAttribute("aria-live")).toBe("off");
+      rerender(view("running"));
+      const status = completionRegion(container);
+      expect(status?.getAttribute("aria-live")).toBe("polite");
+      expect(status?.getAttribute("aria-atomic")).toBe("true");
+      expect(status?.getAttribute("role")).toBeNull();
+      expect(status?.classList.contains("cb-sr-only")).toBe(true);
+      expect(status?.textContent).toBe("");
+      expect(
+        head(container).querySelector('[data-part="process-time"]')?.getAttribute("aria-hidden"),
+      ).toBe("true");
+      rerender(view("waiting"));
+      expect(head(container).getAttribute("aria-live")).toBe("polite");
+      expect(status?.textContent).toBe("");
+      rerender(view(state));
+      expect(completionRegion(container)).toBe(status);
+      expect(head(container).getAttribute("aria-live")).not.toBe("polite");
+      expect(status?.textContent).toBe(expected);
+      rerender(view(state, true));
+      expect(completionRegion(container)).toBe(status);
+      expect(status?.textContent).toBe(expected);
+      rerender(view(state, true, 3));
+      expect(completionRegion(container)).toBeNull();
+      expect(head(container).getAttribute("aria-live")).toBe("off");
+      rerender(view(state));
+      expect(completionRegion(container)).toBeNull();
+      rerender(view("running"));
+      const nextStatus = completionRegion(container);
+      expect(nextStatus?.textContent).toBe("");
+      rerender(view(state));
+      expect(nextStatus?.textContent).toBe(expected);
+    },
+  );
+
+  it("keeps a closed block quiet until the run identifies its final block", () => {
+    const view = (
+      state: ProcessBlockProps["state"],
+      completion: "pending" | "silent" | "announce",
+    ) => (
+      <DesignProvider locale="en">
+        <ProcessBlock {...base({ state, completion })} />
+      </DesignProvider>
+    );
+    const { container, rerender } = render(view("running", "pending"));
+    const status = completionRegion(container);
+    rerender(view("finished", "pending"));
+    expect(status?.textContent).toBe("");
+    expect(head(container).getAttribute("aria-live")).toBe("off");
+    rerender(view("finished", "announce"));
+    expect(status?.textContent).toContain("Worked");
+    rerender(view("waiting", "pending"));
+    expect(head(container).getAttribute("aria-live")).toBe("polite");
+    rerender(view("failed", "silent"));
+    expect(completionRegion(container)).toBeNull();
+    expect(head(container).getAttribute("aria-live")).toBe("off");
+    expect(screen.getByRole("button", { name: /Failed/ })).toBeTruthy();
   });
 
   it("finished head in English and without pinned title, thoughts or errors", () => {

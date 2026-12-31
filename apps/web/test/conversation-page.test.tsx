@@ -3213,7 +3213,10 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       }),
     ]);
     const { container } = await renderChat("zh");
-    await screen.findByText(zh.chat.external.stopped);
+    await screen.findByText(zh.chat.external.stopped, { selector: '[data-entry="run"] span' });
+    expect(container.querySelector('[data-part="process-state-word"]')?.textContent).toBe(
+      zh.chat.external.stopped,
+    );
     expect(container.textContent).not.toContain(zh.chat.external.turnFailed);
     expect(container.textContent).not.toContain("The agent process stopped");
     const blocks = container.querySelectorAll('[data-entry="process"]');

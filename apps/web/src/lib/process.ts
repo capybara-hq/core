@@ -57,6 +57,8 @@ export type ProcessEntry = {
   /** The run the block belongs to, when its entries name it (steps, tool rows, the run row). */
   runId: string | null;
   state: "running" | "waiting" | "finished" | "stopped" | "failed";
+  /** Only the final block announces the run's end. Unset until the run settles. */
+  completion?: "silent" | "announce";
   steps: ProcessStep[];
   /** The run's pinned cards: the latest per (plugin, view), in first-seen order; empty if none. */
   pinned: Entry<"card">[];
@@ -396,11 +398,12 @@ function foldRunEntry(ctx: GroupContext, e: Entry<"run">): void {
   // every block of the run takes its end; the last one also its working time
   const mine = ctx.unsettled.filter((b) => b.runId === null || b.runId === e.runId);
   ctx.unsettled = [];
+  const last = mine.at(-1);
   for (const b of mine) {
+    b.completion = b === last ? "announce" : "silent";
     b.runId ??= e.runId;
     b.state = e.status === "ok" ? "finished" : e.status;
   }
-  const last = mine.at(-1);
   if (last !== undefined) last.durationMs = e.durationMs;
   // a finished run with no answer after its last narration: that narration is its answer
   const promoted = ctx.unanswered;
