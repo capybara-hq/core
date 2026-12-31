@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { NATIVE_MENU_ID, useNative, useNativeMenuTrigger } from "../native";
+import { preventDismissDuringComposition } from "../overlays/ime-escape";
 import { useDesignT } from "../provider";
 import { useSizeClass } from "../shell/size-class";
 import {
@@ -244,6 +245,7 @@ function AnchoredContent({
       side={side}
       avoidCollisions={!inline}
       collisionPadding={collisionPadding}
+      onEscapeKeyDown={preventDismissDuringComposition}
       onKeyDownCapture={onContentKeyCapture}
       {...(listbox ? { role: "listbox" } : {})}
       {...shared}
