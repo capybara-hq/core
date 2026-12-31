@@ -131,7 +131,8 @@ describe("RunRow (spec §6.16.23)", () => {
     expect(getComputedStyle(mark).flexShrink).toBe("0");
     expect(getComputedStyle(line).height).toBe("auto");
     const label = getComputedStyle(screen.getByText("Run · flash · 4.2s"));
-    expect(label.maxWidth).toMatch(/^(none)?$/);
+    // jsdom resolves the 12em status allowance against its default 16px font.
+    expect(label.maxWidth).toBe("max(45%, 100% - 192px)");
     expect(label.flexShrink).toBe("1");
     expect(Number.parseFloat(label.minWidth)).toBeGreaterThan(0);
     expect(label.textOverflow).toBe("ellipsis");

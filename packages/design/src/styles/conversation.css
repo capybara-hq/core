@@ -959,6 +959,8 @@ span.cb-bubble-conv {
 }
 .cb-run-row[data-status="stopped"] .cb-tool-label {
   min-width: 2em;
+  /* Reserve room for the status without capping wide rows at 45%. */
+  max-width: max(45%, 100% - 12em);
 }
 .cb-run-row[data-status="stopped"] .cb-run-status {
   flex: 0 1 auto;
