@@ -1,4 +1,5 @@
 import { parseLocalSessionReadRequest } from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
 import { type ReadPermit, readBudget } from "../../../dial-in/gateway/session-read-exchange.js";
 import type { ConnectionContext } from "../../../dial-in/gateway/types.js";
 import { currentScope } from "../../../infra/database/org-scope.js";
@@ -16,20 +17,46 @@ function independent(orgId: string) {
   return !currentStore() && scope?.kind === "org" && scope.orgId === orgId;
 }
 
+// The caller can stop waiting before a pooled connection or row lock is
+// available. Recheck after admission and before commit. Preserve shorter
+// database limits. PG 17+ also provides a whole-transaction timer.
+function boundedTransaction<T>(
+  host: Host,
+  signal: AbortSignal,
+  remaining: () => number,
+  action: () => Promise<T>,
+) {
+  function budget() {
+    const ms = remaining();
+    if (signal.aborted || !(ms > 0)) throw new Error("Local read cancelled");
+    return ms;
+  }
+  return host.transactions.run(async () => {
+    const ms = budget();
+    const limits = await sql`
+      select set_config(name, least(${ms}::int, nullif(setting::int, 0))::text, true)
+      from pg_settings where name in ('lock_timeout', 'statement_timeout', 'transaction_timeout')
+    `.execute(host.db.db);
+    if (limits.rows.length < 2) throw new Error("Local read limits unavailable");
+    budget();
+    const value = await action();
+    budget();
+    return value;
+  });
+}
+
 async function stillCurrent(host: Host, slot: LocalReadSlot, binding: LocalReadBinding) {
   const { db, actor, authority } = host;
-  return host.transactions.run(async () => {
-    const pending = await lockPendingLocalRead(db, slot, authority, actor);
-    if (!pending || !(await revalidateLocalReadBinding(db, slot, binding))) return false;
-    const row = await db
-      .selectFrom("conversation_local_read_slots")
-      .select("request_id")
-      .where("org_id", "=", slot.orgId)
-      .where(pending)
-      .where("permit_digest", "=", "spent")
-      .executeTakeFirst();
-    return !!row;
-  });
+  const pending = await lockPendingLocalRead(db, slot, authority, actor);
+  if (!pending || !(await revalidateLocalReadBinding(db, slot, binding))) return false;
+  const row = await db
+    .selectFrom("conversation_local_read_slots")
+    .select("request_id")
+    .where("org_id", "=", slot.orgId)
+    .where(pending)
+    .where("permit_digest", "=", "spent")
+    .executeTakeFirst();
+  return !!row;
 }
 
 function project(
@@ -132,7 +159,9 @@ export function captureLocalReadGateway(
       try {
         if (!live() || !(await untilAborted(source.current(), life.signal)) || !live()) return;
         const binding = await untilAborted(
-          host.transactions.run(() => claimLocalReadPermit(host, slot, route, key)),
+          boundedTransaction(host, life.signal, remaining, () =>
+            claimLocalReadPermit(host, slot, route, key),
+          ),
           life.signal,
         );
         if (!binding || !live()) return;
@@ -148,7 +177,9 @@ export function captureLocalReadGateway(
               (await policy.confirm(abort)) === true &&
               !abort.aborted &&
               live() &&
-              (await stillCurrent(host, slot, binding)) &&
+              (await boundedTransaction(host, abort, remaining, () =>
+                stillCurrent(host, slot, binding),
+              )) &&
               live()
             );
           },

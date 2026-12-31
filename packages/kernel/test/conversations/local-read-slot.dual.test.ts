@@ -34,7 +34,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
-import { readSocket } from "./gateway-read-fixture.js";
+import { gatewayBinding, readSocket, withBlockedSlot } from "./gateway-read-fixture.js";
 
 type User = Extract<Principal, { via: "session" }>;
 let user: User;
@@ -490,53 +490,7 @@ it("preserves the current reservation if the incoming session expires during loc
 async function permitFixture() {
   const who = await seed();
   const slot = await reserve(a, who, goal);
-  const binding = {
-    ...who,
-    machineId: randomUUID(),
-    epoch: "original",
-    instanceId: "instance",
-    placementId: randomUUID(),
-    digest: `sha256:${"b".repeat(64)}`,
-    treeId: randomUUID(),
-    bindingId: randomUUID(),
-    bindingRevision: 2,
-    modeId: randomUUID(),
-    modeRevision: 7,
-    hostConsentId: randomUUID(),
-    hostConsentRevision: 1,
-    serviceConsentId: randomUUID(),
-    serviceConsentRevision: 1,
-    agent: "codex",
-    mode: "read-only",
-    root: "~/demo",
-    cwd: "~/demo",
-    modeDigest: "c".repeat(64),
-    model: null,
-    effort: null,
-    turnId: null,
-    deliveredSeq: "9007199254740993",
-    ceilingRevision: 4,
-    grant: {
-      generation: 1,
-      realm: "isolated",
-      sha256: null,
-      sha512: "a".repeat(128),
-      version: "1",
-    },
-  } as const satisfies bindings.LocalReadBinding;
-  const route = {
-    machineId: binding.machineId,
-    epoch: binding.epoch,
-    consentRevision: binding.ceilingRevision,
-    connectionId: randomUUID(),
-    ready: {
-      kind: "ready",
-      placementId: binding.placementId,
-      digest: binding.digest,
-      launchId: randomUUID(),
-      readConnectionId: randomUUID(),
-    },
-  } as const;
+  const { binding, route } = gatewayBinding(who);
   // The admission join has its own two-replica tests. Keep session locks, expiry,
   // conversation, slot and transaction boundaries real here.
   const live = vi.spyOn(bindings, "currentLocalReadBinding").mockResolvedValue(binding);
@@ -790,3 +744,53 @@ it.each(["abort", "binding", "registration", "clock"])(
     }
   },
 );
+
+it.each([2, 3])("blocks supersession during lease probe %i", async (probe) => {
+  const f = await preparedGateway();
+  try {
+    let calls = 0;
+    f.socket.ownsLease = async () => {
+      if (++calls === probe) await reserve(a, f.who, goal);
+      return true;
+    };
+    expect(await f.dispatch()).toBeUndefined();
+    expect(f.frames).toHaveLength(probe - 2);
+  } finally {
+    f.live.mockRestore();
+    f.recheck.mockRestore();
+  }
+});
+
+it("rolls back a cancelled claim even after locking the slot", async () => {
+  const f = await preparedGateway();
+  try {
+    f.live.mockImplementationOnce(async () => {
+      f.guard.control.abort();
+      return f.binding;
+    });
+    expect(await f.dispatch()).toBeUndefined();
+    expect(await f.claim(a, f.key)).toEqual(f.binding);
+    expect(f.frames).toHaveLength(0);
+  } finally {
+    f.live.mockRestore();
+    f.recheck.mockRestore();
+  }
+});
+
+it("bounds a blocked claim and leaves the unspent row intact", async () => {
+  const f = await preparedGateway();
+  try {
+    await withBlockedSlot(
+      f.slot,
+      (fn) => run(a, fn),
+      async () => {
+        expect(await f.dispatch(300)).toBeUndefined();
+      },
+    );
+    expect(await f.claim(a, f.key)).toEqual(f.binding);
+    expect(f.frames).toHaveLength(0);
+  } finally {
+    f.live.mockRestore();
+    f.recheck.mockRestore();
+  }
+});

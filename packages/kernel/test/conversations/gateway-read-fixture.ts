@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { LocalSessionReadRequest } from "@capybara-hq/plugin-sdk";
+import type { LocalReadBinding } from "../../src/conversations/external/service/local-read-binding.js";
 import type { LocalReadRoute } from "../../src/conversations/external/service/local-read-permit.js";
 import type { LocalReadSlot } from "../../src/conversations/external/service/local-read-slot.js";
+import type { LocalOwner } from "../../src/device-access/host-decisions.js";
 import { captureSessionReadOffer } from "../../src/dial-in/gateway/session-read-binding.js";
+import type { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { currentStore } from "../../src/infra/database/transaction-host.js";
 import { restartSocket } from "../dial-in/restart-binding-fixture.js";
 import { sessionEcho } from "../dial-in/session-read-request.js";
@@ -34,5 +37,88 @@ export function readSocket(route: LocalReadRoute, slot: LocalReadSlot) {
       lane.receive({ ...echo, kind: "result", observation: { state: "absent" } });
     else lane.receive({ ...echo, kind: "checked", current: true });
   };
-  return { conn: { identity: s.conn.identity, sessionReads: lane }, frames, nested };
+  return {
+    socket: s.conn,
+    conn: { identity: s.conn.identity, sessionReads: lane },
+    frames,
+    nested,
+  };
+}
+
+export function gatewayBinding(who: LocalOwner) {
+  const binding = {
+    ...who,
+    machineId: randomUUID(),
+    epoch: "original",
+    instanceId: "instance",
+    placementId: randomUUID(),
+    digest: `sha256:${"b".repeat(64)}`,
+    treeId: randomUUID(),
+    bindingId: randomUUID(),
+    bindingRevision: 2,
+    modeId: randomUUID(),
+    modeRevision: 7,
+    hostConsentId: randomUUID(),
+    hostConsentRevision: 1,
+    serviceConsentId: randomUUID(),
+    serviceConsentRevision: 1,
+    agent: "codex",
+    mode: "read-only",
+    root: "~/demo",
+    cwd: "~/demo",
+    modeDigest: "c".repeat(64),
+    model: null,
+    effort: null,
+    turnId: null,
+    deliveredSeq: "9007199254740993",
+    ceilingRevision: 4,
+    grant: {
+      generation: 1,
+      realm: "isolated",
+      sha256: null,
+      sha512: "a".repeat(128),
+      version: "1",
+    },
+  } as const satisfies LocalReadBinding;
+  const route = {
+    machineId: binding.machineId,
+    epoch: binding.epoch,
+    consentRevision: binding.ceilingRevision,
+    connectionId: randomUUID(),
+    ready: {
+      kind: "ready",
+      placementId: binding.placementId,
+      digest: binding.digest,
+      launchId: randomUUID(),
+      readConnectionId: randomUUID(),
+    },
+  } as const;
+  return { binding, route };
+}
+
+export async function withBlockedSlot(
+  slot: LocalReadSlot,
+  run: (fn: (db: KernelDb) => Promise<void>) => Promise<void>,
+  check: () => Promise<void>,
+) {
+  const release = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const blocker = run(async (db) => {
+    await db
+      .selectFrom("conversation_local_read_slots")
+      .where("org_id", "=", slot.orgId)
+      .where("request_id", "=", slot.requestId)
+      .select("request_id")
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    held.resolve();
+    await release.promise;
+  });
+  try {
+    await Promise.race([held.promise, blocker]);
+    await check();
+  } finally {
+    release.resolve();
+    await blocker;
+  }
 }

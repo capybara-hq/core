@@ -144,9 +144,9 @@ export class SessionReadExchange {
     const live = () => active() && permit.check() === true && active();
     const validate = async () =>
       live() &&
-      (await untilAborted(permit.confirm(life.signal), life.signal)) === true &&
-      live() &&
       (await untilAborted(source.current(), life.signal)) &&
+      live() &&
+      (await untilAborted(permit.confirm(life.signal), life.signal)) === true &&
       live();
     const exchange = async (frame: LocalSessionReadRequest) => {
       try {
