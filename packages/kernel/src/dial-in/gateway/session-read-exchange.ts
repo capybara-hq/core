@@ -29,6 +29,7 @@ type Source = {
 export interface ReadPermit {
   signal: AbortSignal;
   transitMs: number;
+  remaining(): number;
   confirm(signal: AbortSignal): Promise<boolean>;
   check(): boolean;
 }
@@ -52,7 +53,11 @@ function admitted(r: LocalSessionReadRequest, wire: Wire, ready: LocalSessionRea
   );
 }
 
-function budget(request: LocalSessionReadRequest, start: number, wall: number) {
+export function readBudget(
+  request: Pick<LocalSessionReadRequest, "expiresAt" | "remainingMs">,
+  start: number,
+  wall: number,
+) {
   return () => {
     const now = Date.now();
     const elapsed = performance.now() - start;
@@ -117,7 +122,12 @@ export class SessionReadExchange {
       transitMs <= 0
     )
       return;
-    const remaining = budget(request, start, wall);
+    const local = readBudget(request, start, wall);
+    // Request projection and parsing may have paused after the gateway sampled its clock.
+    const remaining = () => {
+      const parent = permit.remaining();
+      return Number.isSafeInteger(parent) ? Math.min(local(), parent) : 0;
+    };
     if (remaining() <= transitMs) return;
     const life = linkSignals([signal, this.wire.ended, this.wire.lost]);
     const slot: Slot = { treeId: request.treeId, cancel: () => life.abort() };
@@ -140,9 +150,9 @@ export class SessionReadExchange {
     const live = () => active() && permit.check() === true && active();
     const validate = async () =>
       live() &&
-      (await untilAborted(permit.confirm(life.signal), life.signal)) === true &&
-      live() &&
       (await untilAborted(source.current(), life.signal)) &&
+      live() &&
+      (await untilAborted(permit.confirm(life.signal), life.signal)) === true &&
       live();
     const exchange = async (frame: LocalSessionReadRequest) => {
       try {

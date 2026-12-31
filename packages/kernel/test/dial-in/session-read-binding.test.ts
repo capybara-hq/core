@@ -428,3 +428,16 @@ it("keeps the original deadline while the provider processes a read", async () =
     vi.useRealTimers();
   }
 });
+
+it("charges a projection pause to the read and the last check", async () => {
+  const s = connected();
+  let parent = 300;
+  const read = s.snapshot.read(s.req, { ...s.access, remaining: () => parent });
+  const first = await s.first.promise;
+  s.lane.receive(s.result);
+  const reply = await read;
+  expect(first.remainingMs).toBeLessThanOrEqual(250);
+  parent = s.access.transitMs;
+  expect(await reply?.check()).toBe(false);
+  expect(s.sent).toHaveBeenCalledTimes(1);
+});
