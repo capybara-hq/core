@@ -11,6 +11,7 @@ import { checkComposeHaproxyRepo } from "../compose-haproxy.js";
 import { checkComposeSandbox } from "../compose-sandbox.js";
 import { checkConfigDocs } from "../config-docs.js";
 import { checkConflictMarkers } from "../conflict-markers.js";
+import { checkCycles } from "../cycles.js";
 import { checkSdkComments } from "../english-comments.js";
 import { checkDesignI18n, checkI18n, checkWebI18nKeys } from "../i18n.js";
 import { checkKernelConventions } from "../kernel-conventions.js";
@@ -112,4 +113,5 @@ export const RUNNERS: Record<string, NamedCheck> = {
     run: () => checkModelProviderCalls(root),
   },
   suppressions: { name: "Suppressions", run: () => checkSuppressions(root) },
+  cycles: { name: "Circular imports", run: () => checkCycles(root) },
 };
