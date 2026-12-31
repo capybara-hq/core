@@ -33,7 +33,10 @@ import { ExternalConversationsService } from "../../src/conversations/external/e
 import { localStartReviews } from "../../src/conversations/external/local-start-reviews.js";
 import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
 import { stoppedTurnFinished } from "../../src/conversations/external/service/delivery-local.js";
-import { currentLocalReadBinding } from "../../src/conversations/external/service/local-read-binding.js";
+import {
+  currentLocalReadBinding,
+  revalidateLocalReadBinding,
+} from "../../src/conversations/external/service/local-read-binding.js";
 import { currentLocalReadTurn } from "../../src/conversations/external/service/local-read-turn.js";
 import {
   callLocalReadProvider,
@@ -1996,6 +1999,8 @@ it("pins the admitted authority and refuses stale or interrupted local reads", a
       root,
       cwd,
       turnId: terminal.payload.turnId,
+      deliveredSeq: "1",
+      ceilingRevision: hostCeiling.revision,
       bindingId: evidence.binding_id,
       bindingRevision: expect.any(Number),
       modeId: evidence.mode_id,
@@ -2327,6 +2332,63 @@ it("keeps Stop on the preceding turn across definitively dropped interrupts and 
       true,
     );
     expect(await read()).toBeNull();
+  });
+});
+
+it("invalidates idle evidence after a ceiling change or a full turn on the same tree", async () => {
+  const { launch, conversationId, terminal, append, first, url, received, delivered } =
+    await firstExchange();
+  await append([terminal], b);
+  let idle: Awaited<ReturnType<typeof currentLocalReadBinding>> = null;
+  await checkLocalRead(a, launch, async (reader, read) => {
+    idle = await read();
+    expect(idle).toMatchObject({
+      turnId: null,
+      deliveredSeq: "1",
+      ceilingRevision: hostCeiling.revision,
+    });
+    if (!idle) throw Error("Missing idle binding");
+    expect(Object.isFrozen(idle)).toBe(true);
+    expect(Object.isFrozen(idle.grant)).toBe(true);
+    expect(await revalidateLocalReadBinding(reader, launch, idle)).toBe(true);
+    expect(
+      await revalidateLocalReadBinding(reader, launch, {
+        ...idle,
+        grant: { ...idle.grant, generation: idle.grant.generation + 1 },
+      }),
+    ).toBe(false);
+    const revision = hostCeiling.revision + 1;
+    await reader
+      .updateTable("device_machines")
+      .set({ consent: JSON.stringify({ ...hostCeiling, revision }), consent_revision: revision })
+      .where("org_id", "=", orgId)
+      .where("id", "=", idle.machineId)
+      .execute();
+    expect(await read()).toEqual({ ...idle, ceilingRevision: revision });
+    expect(await revalidateLocalReadBinding(reader, launch, idle)).toBe(false);
+  });
+  const sent = await first({
+    method: "POST",
+    url: `${url}/${conversationId}/messages`,
+    payload: { text: "next", clientMessageId: randomUUID() },
+  });
+  expect(sent.statusCode, sent.body).toBe(202);
+  await waitFor(() => delivered(2), 30000, "next admitted turn");
+  const next = received[1];
+  if (next?.action.kind !== "turn") throw Error("Missing second turn");
+  await append(
+    [
+      {
+        type: "external_turn",
+        payload: { state: "ended", treeId: launch.treeId, turnId: next.action.messageId },
+      },
+    ],
+    a,
+  );
+  await checkLocalRead(b, launch, async (reader, read) => {
+    if (!idle) throw Error("Missing prior binding");
+    expect(await read()).toEqual({ ...idle, deliveredSeq: "2" });
+    expect(await revalidateLocalReadBinding(reader, launch, idle)).toBe(false);
   });
 });
 
@@ -3191,6 +3253,7 @@ it("allows one settled tree_gone relaunch and closes the second refusal", async 
     expect(await read()).toBeNull();
     expect(await currentLocalReadTurn(reader, next, next.treeId, next.placementId)).toEqual({
       turnId,
+      deliveredSeq: "3",
     });
   });
 });

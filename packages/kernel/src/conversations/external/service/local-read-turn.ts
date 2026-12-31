@@ -9,8 +9,8 @@ import { requestResolvedKey } from "./shared.js";
 // A send enters the log before it has a host decision. Check the whole delivery
 // boundary, including inputs still waiting for a worker to claim them.
 async function settledInput(db: KernelDb, who: LocalOwner, treeId: string) {
-  const { rows } = await sql<{ state: string; message_id: string | null }>`
-    SELECT c.external_state AS state, input.payload->>'messageId' AS message_id
+  const { rows } = await sql<{ state: string; message_id: string | null; deliveredSeq: string }>`
+    SELECT c.external_state AS state, c.external_delivered_seq::text AS "deliveredSeq", input.payload->>'messageId' AS message_id
     FROM capybara.conversations c
     JOIN capybara.conversation_events input ON input.org_id=c.org_id AND input.conversation_id=c.id
       AND input.type='external_user_message'
@@ -58,9 +58,11 @@ export async function currentLocalReadTurn(
   who: LocalOwner,
   treeId: string,
   placementId: string,
-): Promise<{ turnId: string | null } | null> {
+): Promise<{ turnId: string | null; deliveredSeq: string } | null> {
   const input = await settledInput(db, who, treeId);
   if (!input?.message_id) return null;
+  // Two snapshots can both be idle on the same tree with a complete turn in between.
+  const { deliveredSeq } = input;
   // An answered request stays open during delivery, including held retries.
   // Only host closure or the terminal turn settles that decision.
   const open = await db
@@ -85,7 +87,7 @@ export async function currentLocalReadTurn(
     .limit(2)
     .forShare()
     .execute();
-  if (input.state === "idle") return open.length === 0 ? { turnId: null } : null;
+  if (input.state === "idle") return open.length === 0 ? { turnId: null, deliveredSeq } : null;
   const [message] = open;
   if (
     open.length !== 1 ||
@@ -102,7 +104,7 @@ export async function currentLocalReadTurn(
     return null;
   try {
     const current = await currentTurn(db.db, who, treeId, message.turn_id);
-    return current === placementId ? { turnId: message.turn_id } : null;
+    return current === placementId ? { turnId: message.turn_id, deliveredSeq } : null;
   } catch (error) {
     if (error instanceof ApiError && error.code === "conversation.request_closed") return null;
     throw error;
