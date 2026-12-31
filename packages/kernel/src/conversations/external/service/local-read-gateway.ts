@@ -1,0 +1,166 @@
+import { parseLocalSessionReadRequest } from "@capybara-hq/plugin-sdk";
+import { type ReadPermit, readBudget } from "../../../dial-in/gateway/session-read-exchange.js";
+import type { ConnectionContext } from "../../../dial-in/gateway/types.js";
+import { currentScope } from "../../../infra/database/org-scope.js";
+import { currentStore, type TransactionHost } from "../../../infra/database/transaction-host.js";
+import { type LinkedSignal, linkSignals } from "../../../linked-signal.js";
+import { untilAborted } from "../../../until-aborted.js";
+import { type LocalReadBinding, revalidateLocalReadBinding } from "./local-read-binding.js";
+import { claimLocalReadPermit, type LocalReadRoute } from "./local-read-permit.js";
+import { type LocalReadSlot, lockPendingLocalRead } from "./local-read-slot.js";
+
+type Host = Parameters<typeof claimLocalReadPermit>[0] & { transactions: TransactionHost };
+
+function independent(orgId: string) {
+  const scope = currentScope();
+  return !currentStore() && scope?.kind === "org" && scope.orgId === orgId;
+}
+
+async function stillCurrent(host: Host, slot: LocalReadSlot, binding: LocalReadBinding) {
+  const { db, actor, authority } = host;
+  return host.transactions.run(async () => {
+    const pending = await lockPendingLocalRead(db, slot, authority, actor);
+    if (!pending || !(await revalidateLocalReadBinding(db, slot, binding))) return false;
+    const row = await db
+      .selectFrom("conversation_local_read_slots")
+      .select("request_id")
+      .where("org_id", "=", slot.orgId)
+      .where(pending)
+      .where("permit_digest", "=", "spent")
+      .executeTakeFirst();
+    return !!row;
+  });
+}
+
+function project(
+  slot: LocalReadSlot,
+  route: LocalReadRoute,
+  binding: LocalReadBinding,
+  remainingMs: number,
+) {
+  const { orgId, accountId, deviceId, conversationId, method, requestId, expiresAt } = slot;
+  const { treeId, turnId, agent, mode, modeDigest, root, cwd, model, effort } = binding;
+  const { placementId, digest, launchId, readConnectionId } = route.ready;
+  return parseLocalSessionReadRequest({
+    kind: "read",
+    orgId,
+    accountId,
+    deviceId,
+    conversationId,
+    method,
+    requestId,
+    expiresAt,
+    treeId,
+    turnId,
+    agent,
+    mode,
+    modeDigest,
+    root,
+    cwd,
+    model,
+    effort,
+    placementId,
+    digest,
+    launchId,
+    readConnectionId,
+    remainingMs,
+  });
+}
+
+function once(life: LinkedSignal, live: () => boolean, verify: () => Promise<boolean>) {
+  let used = false;
+  return async () => {
+    if (used) return false;
+    used = true;
+    try {
+      return live() && (await verify()) && live();
+    } catch {
+      return false;
+    } finally {
+      life.abort();
+    }
+  };
+}
+
+// The authenticated gateway supplies the org scope and a mandatory serving
+// policy. Never follow a replacement registration or retry an uncertain claim.
+export function captureLocalReadGateway(
+  conn: Pick<ConnectionContext, "identity" | "sessionReads">,
+) {
+  const lane = conn.sessionReads;
+  const source = lane?.snapshot();
+  if (!source) return;
+  const { machineId, orgId, accountId, deviceId } = conn.identity;
+  const { connectionId, epoch, consentRevision, ready } = source;
+  const route = Object.freeze({ machineId, connectionId, epoch, consentRevision, ready });
+  return Object.freeze({
+    route,
+    async dispatch(
+      context: Host,
+      reservation: LocalReadSlot,
+      key: string,
+      remainingMs: number,
+      policy: ReadPermit,
+    ) {
+      const start = performance.now();
+      const wall = Date.now();
+      const slot = Object.freeze({ ...reservation });
+      const host = { ...context };
+      const { transitMs, signal } = policy;
+      if (
+        slot.orgId !== orgId ||
+        slot.accountId !== accountId ||
+        slot.deviceId !== deviceId ||
+        !Number.isSafeInteger(remainingMs) ||
+        remainingMs > 5000 ||
+        !Number.isSafeInteger(transitMs) ||
+        transitMs <= 0 ||
+        remainingMs <= transitMs
+      )
+        return;
+      const remaining = readBudget({ remainingMs, expiresAt: slot.expiresAt }, start, wall);
+      const life = linkSignals([signal]);
+      life.deadline(remainingMs);
+      const active = () =>
+        !life.signal.aborted &&
+        independent(orgId) &&
+        conn.sessionReads === lane &&
+        lane?.snapshot()?.ready === ready &&
+        remaining() > 0;
+      const live = () => active() && policy.check() === true && active();
+      let retained = false;
+      try {
+        if (!live() || !(await untilAborted(source.current(), life.signal)) || !live()) return;
+        const binding = await untilAborted(
+          host.transactions.run(() => claimLocalReadPermit(host, slot, route, key)),
+          life.signal,
+        );
+        if (!binding || !live()) return;
+        const request = project(slot, route, binding, remaining());
+        if (!request) return;
+        const reply = await source.read(request, {
+          signal: life.signal,
+          transitMs,
+          check: live,
+          async confirm(abort) {
+            return (
+              live() &&
+              (await policy.confirm(abort)) === true &&
+              !abort.aborted &&
+              live() &&
+              (await stillCurrent(host, slot, binding)) &&
+              live()
+            );
+          },
+        });
+        if (!reply || !live()) return;
+        retained = reply.result.revision !== null;
+        return { result: reply.result, check: once(life, live, reply.check) };
+      } catch {
+        // A failed check cannot authorize fallback or another attempt.
+      } finally {
+        if (!retained) life.abort();
+      }
+    },
+  });
+}

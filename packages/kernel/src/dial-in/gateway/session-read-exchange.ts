@@ -52,7 +52,11 @@ function admitted(r: LocalSessionReadRequest, wire: Wire, ready: LocalSessionRea
   );
 }
 
-function budget(request: LocalSessionReadRequest, start: number, wall: number) {
+export function readBudget(
+  request: Pick<LocalSessionReadRequest, "expiresAt" | "remainingMs">,
+  start: number,
+  wall: number,
+) {
   return () => {
     const now = Date.now();
     const elapsed = performance.now() - start;
@@ -117,7 +121,7 @@ export class SessionReadExchange {
       transitMs <= 0
     )
       return;
-    const remaining = budget(request, start, wall);
+    const remaining = readBudget(request, start, wall);
     if (remaining() <= transitMs) return;
     const life = linkSignals([signal, this.wire.ended, this.wire.lost]);
     const slot: Slot = { treeId: request.treeId, cancel: () => life.abort() };

@@ -3,6 +3,7 @@ import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import * as bindings from "../../src/conversations/external/service/local-read-binding.js";
+import { captureLocalReadGateway } from "../../src/conversations/external/service/local-read-gateway.js";
 import * as ownerLocks from "../../src/conversations/external/service/local-read-owner.js";
 import {
   claimLocalReadPermit,
@@ -24,6 +25,7 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
+import { permit } from "../dial-in/session-read-request.js";
 import {
   createOrg,
   PW,
@@ -32,6 +34,7 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import { readSocket } from "./gateway-read-fixture.js";
 
 type User = Extract<Principal, { via: "session" }>;
 let user: User;
@@ -689,3 +692,101 @@ it("refuses an expired session clock at claim without changing the slot or spend
     live.mockRestore();
   }
 });
+
+async function preparedGateway() {
+  const f = await permitFixture();
+  const socket = readSocket(f.route, f.slot);
+  const gateway = captureLocalReadGateway(socket.conn);
+  if (!gateway) throw new Error("missing gateway");
+  const host = {
+    actor: user,
+    db: b.app.get(KernelDb),
+    authority: b.app.get(PermissionAuthorityLock),
+    transactions: b.app.get(TransactionHost),
+  };
+  const guard = permit();
+  const key = await f.issue(a);
+  if (!key) throw new Error("missing key");
+  const dispatch = (remaining = 5000) =>
+    withOrgScope(orgId, () => gateway.dispatch(host, f.slot, key, remaining, guard));
+  const recheck = vi.spyOn(bindings, "revalidateLocalReadBinding").mockResolvedValue(true);
+  return { ...f, ...socket, dispatch, guard, key, recheck };
+}
+
+it("spends the handoff before sending a projected read and permits one correlated check", async () => {
+  const f = await preparedGateway();
+  try {
+    const reply = await f.dispatch();
+    expect(reply?.result.observation).toEqual({ state: "absent" });
+    expect(await f.claim(a, f.key)).toBeNull();
+    expect(await withOrgScope(orgId, () => reply?.check())).toBe(true);
+    expect(await withOrgScope(orgId, () => reply?.check())).toBe(false);
+    expect(f.frames.map((x) => x.kind)).toEqual(["read", "check"]);
+    expect(f.nested).toEqual([false, false]);
+    expect(f.frames[0]?.remainingMs).toBeLessThanOrEqual(4950);
+    expect(JSON.stringify(f.frames)).not.toContain(f.key);
+    expect(JSON.stringify(f.frames)).not.toContain(f.slot.ownerStamp);
+  } finally {
+    f.live.mockRestore();
+    f.recheck.mockRestore();
+  }
+});
+
+it("denies nested claims, invalid budgets and a superseded final check", async () => {
+  const f = await preparedGateway();
+  try {
+    expect(await run(b, () => f.dispatch())).toBeUndefined();
+    for (const n of [0, 5001, NaN, 0.5]) expect(await f.dispatch(n)).toBeUndefined();
+    expect(f.frames).toHaveLength(0);
+    const reply = await f.dispatch();
+    await reserve(a, f.who, goal);
+    expect(await withOrgScope(orgId, () => reply?.check())).toBe(false);
+    expect(f.frames).toHaveLength(1);
+  } finally {
+    f.live.mockRestore();
+    f.recheck.mockRestore();
+  }
+});
+
+it("drops a reply when the serving policy changes during receipt", async () => {
+  const f = await preparedGateway();
+  try {
+    f.guard.confirm = async () => f.frames.length === 0;
+    expect(await f.dispatch()).toBeUndefined();
+    expect(f.frames).toHaveLength(1);
+  } finally {
+    f.live.mockRestore();
+    f.recheck.mockRestore();
+  }
+});
+
+it.each(["abort", "binding", "registration", "clock"])(
+  "sends nothing on %s loss during confirmation",
+  async (reason) => {
+    const f = await preparedGateway();
+    const now = Date.now;
+    let confirmed = false;
+    try {
+      f.guard.confirm = async () => {
+        confirmed = true;
+        if (reason === "abort") f.guard.control.abort();
+        if (reason === "binding") f.recheck.mockResolvedValue(false);
+        if (reason === "registration")
+          f.conn.sessionReads.register({
+            ...f.route.ready,
+            launchId: randomUUID(),
+            readConnectionId: randomUUID(),
+          });
+        if (reason === "clock") vi.spyOn(Date, "now").mockImplementation(() => now() + 6000);
+        return true;
+      };
+      expect(await f.dispatch()).toBeUndefined();
+      expect(f.frames).toHaveLength(0);
+      expect(confirmed).toBe(true);
+    } finally {
+      if (vi.isMockFunction(Date.now)) Date.now.mockRestore();
+      f.live.mockRestore();
+      f.recheck.mockRestore();
+    }
+  },
+);
