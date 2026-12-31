@@ -66,3 +66,4 @@ scrolling, selection, retry and the partial-copy warning.
   Localize any new UI labels in English and Chinese. Never render result HTML.
 - Independently review the wire shape before consumer work and verify replay and
   visual behavior before delivery.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
