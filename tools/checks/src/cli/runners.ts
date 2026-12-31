@@ -23,6 +23,7 @@ import { checkPluginClientApi, checkPluginClientApiReport } from "../plugin-clie
 import { checkReleaseMetadata } from "../release-metadata.js";
 import { checkSdkApi } from "../sdk-api.js";
 import { checkSkillsFrontmatter } from "../skills-frontmatter.js";
+import { checkSuppressions } from "../suppressions.js";
 import { checkSyncedSkills } from "../synced-skills.js";
 import { checkTerms } from "../terms.js";
 import { checkTestingImports, checkTestPlugins } from "../test-plugins.js";
@@ -110,4 +111,5 @@ export const RUNNERS: Record<string, NamedCheck> = {
     name: "Model provider calls",
     run: () => checkModelProviderCalls(root),
   },
+  suppressions: { name: "Suppressions", run: () => checkSuppressions(root) },
 };
