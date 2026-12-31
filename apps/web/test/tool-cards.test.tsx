@@ -931,7 +931,7 @@ describe("ConnectCard (design ConnectBlock)", () => {
     },
   );
 
-  it("a confirmed personal connection replaces the action with a retry hint", async () => {
+  it("stored credentials keep the reconnect option available", async () => {
     stubApi({
       "GET /api/v1/orgs/o1/connectors/app2": () =>
         json(200, {
@@ -951,9 +951,9 @@ describe("ConnectCard (design ConnectBlock)", () => {
       { locale: "en" },
     );
     expect(
-      await screen.findByText("GitHub is connected. Ask the agent to try again."),
+      await screen.findByText("Credentials saved for GitHub. If access fails, reconnect."),
     ).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
   });
 });
 

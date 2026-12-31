@@ -3127,7 +3127,7 @@
     "followUp": "Please retry my previous request using {connector}.",
     "keepDraft": "Finish your current draft before preparing a retry.",
     "dismiss": "Dismiss",
-    "connected": "{connector} is connected. Ask the agent to try again.",
+    "connected": "Credentials saved for {connector}. If access fails, reconnect.",
     "unavailable": "{connector} is unavailable.",
     "result": {
       "connected": "Connector connected. Ask the agent to try again.",

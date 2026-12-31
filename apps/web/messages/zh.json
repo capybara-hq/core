@@ -3115,7 +3115,7 @@
     "followUp": "请用 {connector} 重试我上一个请求。",
     "keepDraft": "请先处理当前草稿，再填写重试消息。",
     "dismiss": "忽略",
-    "connected": "{connector} 已连接，请让智能体重试。",
+    "connected": "已保存 {connector} 的授权信息。若仍无法访问，请重新连接。",
     "unavailable": "{connector} 暂不可用。",
     "result": {
       "connected": "连接器已连接，请让智能体重试。",

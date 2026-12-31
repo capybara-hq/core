@@ -358,29 +358,24 @@ export function ComposerBar({
     if (!isTouchPointer()) focusText();
   };
 
-  useImperativeHandle(
-    control,
-    () => ({
-      fill(next: string) {
-        // a fill (a quick action) is an edit: the suggestion goes for this run; the draft it
-        // replaced is one undo step in the editor
-        dismissSuggestion();
-        editor.current?.replace([next]);
-        // on a touch device the text is only placed, never focused (focus would pop the keyboard
-        // for a tap on a quick action)
-        if (!isTouchPointer()) focusText();
-      },
+  useImperativeHandle(control, () => {
+    const hasDraft = () => files.length > 0 || segmentsNow.current.some((s) => s !== "");
+    // Quick actions and follow-ups are undoable edits. Avoid opening the touch keyboard.
+    function fill(next: string) {
+      dismissSuggestion();
+      editor.current?.replace([next]);
+      if (!isTouchPointer()) focusText();
+    }
+    return {
+      fill,
       confirmIfDraft(id: string, name: string) {
-        if (files.length === 0 && segmentsNow.current.every((s) => s === "")) return false;
+        if (!hasDraft()) return false;
         setConfirmConnection({ id, name });
         return true;
       },
       prepareFollowUp(text: string) {
-        if (!editor.current || files.length || segmentsNow.current.some((s) => s !== ""))
-          return false;
-        dismissSuggestion();
-        editor.current.replace([text]);
-        if (!isTouchPointer()) focusText();
+        if (!editor.current || hasDraft()) return false;
+        fill(text);
         return true;
       },
       focus() {
@@ -395,9 +390,8 @@ export function ComposerBar({
           inline.size,
         );
       },
-    }),
-    [focusText, dismissSuggestion, addLibrary, files.length],
-  );
+    };
+  }, [focusText, dismissSuggestion, addLibrary, files.length]);
 
   const {
     addPanel,

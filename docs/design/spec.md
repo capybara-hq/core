@@ -2578,7 +2578,9 @@ Use the same action lifetime at every width. A connection request stays outside 
 process block when the run ends. Retain one current request per connector. A parent can still
 open the requesting child's transcript after the child returns. Only an explicit dismissal or
 evidence about the connection itself can settle an outstanding action. Connecting never repeats
-the original operation without user input.
+the original operation without user input. For the latest request in an idle conversation,
+the retry control fills an empty composer for review. Keep a reconnect option when a saved
+credential may no longer work. Warn before navigation can discard a draft.
 
 - **Pending**: a floating card laid out in a row, gap `space.3`: the service's initial (`control.default` round, `selected` ground), then which service and why (`body`) over "只影响你" / "Only affects you" (`small` `muted`), then "连接" / "Connect" (primary).
 - **Closed**: a tool line with `connector` 12, "<who> 已连接 <service>" and the time in `faint`.
