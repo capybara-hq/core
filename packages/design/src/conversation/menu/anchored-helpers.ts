@@ -1,4 +1,11 @@
-import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useState } from "react";
+import {
+  type KeyboardEvent,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { focusOnOpen } from "../../overlays/quiet-focus";
 import type { useDesignT } from "../../provider";
 import { type ConvMenuEntry, itemsOf, MENU_COLLISION_PADDING } from "./types";
@@ -30,6 +37,7 @@ export function moveSelectFocus(
   e: KeyboardEvent,
   list: HTMLElement | null,
   focusFilter: () => void,
+  cancelOpenFocus: () => void,
 ) {
   if (!list || !(e.target instanceof HTMLElement) || !e.target.matches('[role="option"]')) return;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
@@ -39,6 +47,7 @@ export function moveSelectFocus(
   const options = [...list.querySelectorAll<HTMLElement>(ENABLED_ITEM_SELECTOR)];
   const index = options.indexOf(e.target);
   if (index < 0) return;
+  cancelOpenFocus();
   if (index === 0 && e.key === "ArrowUp") focusFilter();
   else options[index + (e.key === "ArrowUp" ? -1 : 1)]?.focus();
 }
@@ -113,12 +122,15 @@ export function useAnchoredOpenFocus({
   touchOpen: RefObject<boolean>;
   filterRef: RefObject<HTMLInputElement | null>;
   listRef: RefObject<HTMLDivElement | null>;
-}): void {
+}): () => void {
+  const navigated = useRef(false);
   // After Radix moves focus, a tap starts on an option so the soft keyboard
   // stays out of the way. Keyboard users can immediately type into the filter.
   useEffect(() => {
     if (inline || (!listbox && !filterable)) return;
     const id = setTimeout(() => {
+      // Radix may already have focused the first option and the user moved on.
+      if (navigated.current) return;
       if (filterable && !(listbox && touchOpen.current)) {
         filterRef.current?.focus();
         return;
@@ -131,6 +143,9 @@ export function useAnchoredOpenFocus({
     }, 0);
     return () => clearTimeout(id);
   }, [listbox, filterable, inline, touchOpen, filterRef, listRef]);
+  return () => {
+    navigated.current = true;
+  };
 }
 
 export function splitAnchoredEntries(entries: ConvMenuEntry[], shown: ConvMenuEntry[]) {

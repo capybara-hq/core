@@ -123,7 +123,14 @@ function AnchoredContent({
       list.scrollTop = item.offsetTop + item.offsetHeight - list.clientHeight;
   }, [inline, prefer, sideOffset, triggerRef]);
 
-  useAnchoredOpenFocus({ inline, listbox, filterable, touchOpen, filterRef, listRef });
+  const cancelOpenFocus = useAnchoredOpenFocus({
+    inline,
+    listbox,
+    filterable,
+    touchOpen,
+    filterRef,
+    listRef,
+  });
 
   // Insets update on rotation, so remember the layout across observer restarts.
   const wasSplit = useRef(false);
@@ -153,6 +160,7 @@ function AnchoredContent({
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
+      if (listbox) cancelOpenFocus();
       firstItem()?.focus();
     } else if (e.key === "Enter") {
       e.preventDefault();
@@ -179,7 +187,7 @@ function AnchoredContent({
       return;
     }
     if (listbox && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-      moveSelectFocus(e, listRef.current, focusFilter);
+      moveSelectFocus(e, listRef.current, focusFilter, cancelOpenFocus);
       return;
     }
     if (!filterable || e.target === filterRef.current || e.nativeEvent.isComposing) return;

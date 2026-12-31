@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -240,6 +240,30 @@ describe("Select: the list", () => {
     await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("alpha"));
     await user.keyboard("c");
     await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("charlie"));
+  });
+
+  it("keeps an early arrow move when the deferred opening focus runs", () => {
+    vi.useFakeTimers();
+    try {
+      const onChange = vi.fn();
+      zh(<Controlled initial="fast" onChange={onChange} />);
+      const trigger = screen.getByRole("combobox");
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      const list = screen.getByRole("listbox");
+      const next = optionOf(list, "balanced");
+      expect(document.activeElement).toBe(optionOf(list, "fast"));
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(next);
+      act(() => vi.advanceTimersByTime(0));
+      expect(document.activeElement).toBe(next);
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
+      expect(onChange).toHaveBeenCalledWith(
+        expect.objectContaining({ target: expect.objectContaining({ value: "balanced" }) }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("moves immediately across groups, skipping disabled options and stopping at each end", async () => {
