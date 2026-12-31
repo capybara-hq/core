@@ -1,4 +1,4 @@
-import { type JSX, type ReactNode, useId } from "react";
+import { type JSX, type ReactNode, useId, useState } from "react";
 import { formatDuration } from "../display/duration";
 import { Markdown } from "../display/markdown";
 import { Icon } from "../icons/icon";
@@ -193,8 +193,8 @@ function ProcessIdleLine({
   open,
   railId,
   onToggle,
-  completed,
-  summaryTools,
+  completedLabel,
+  stateWord,
   parts,
   errors,
 }: {
@@ -203,18 +203,18 @@ function ProcessIdleLine({
   open: boolean;
   railId: string;
   onToggle(): void;
-  completed: boolean;
-  summaryTools: number;
+  completedLabel: string;
+  stateWord: string;
   parts: string[];
   errors: JSX.Element | null;
 }): JSX.Element {
-  const t = useDesignT();
   const chips = kinds.slice(0, MAX_PROCESS_CHIPS);
   return (
     <button
       type="button"
       className="cb-tool-line"
       data-part="tool-line"
+      aria-live="off"
       aria-expanded={open}
       aria-controls={open ? railId : undefined}
       onClick={onToggle}
@@ -237,25 +237,19 @@ function ProcessIdleLine({
         </span>
       ) : null}
       <span className="cb-tool-label" data-part="process-summary">
-        {completed && (
-          <span className="cb-process-completed">
-            {summaryTools === 1
-              ? t("process.completed1")
-              : fillCopy(t("process.completed"), { n: summaryTools })}
-          </span>
-        )}
-        {completed && parts.length > 0 ? " · " : null}
+        {completedLabel && <span className="cb-process-completed">{completedLabel}</span>}
+        {completedLabel && parts.length > 0 ? " · " : null}
         {parts.join(" · ")}
       </span>
       {errors}
       {state === "stopped" ? (
         <span className="cb-process-word cb-muted" data-part="process-state-word">
-          {t("process.stopped")}
+          {stateWord}
         </span>
       ) : null}
       {state === "failed" ? (
         <span className="cb-process-word cb-fail-word" data-part="process-state-word">
-          {t("run.failed")}
+          {stateWord}
         </span>
       ) : null}
       <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
@@ -347,6 +341,33 @@ function ProcessRailSection({
   );
 }
 
+function terminalLabels(
+  state: ProcessBlockProps["state"],
+  completed: boolean,
+  tools: number,
+  t: ReturnType<typeof useDesignT>,
+) {
+  let completedLabel = "";
+  if (completed) {
+    completedLabel =
+      tools === 1 ? t("process.completed1") : fillCopy(t("process.completed"), { n: tools });
+  }
+  let stateWord = "";
+  if (state === "stopped") stateWord = t("process.stopped");
+  if (state === "failed") stateWord = t("run.failed");
+  return { completedLabel, stateWord };
+}
+
+// Firefox and Orca can skip the live line when a disclosure button replaces it.
+// Mount an empty status during the run, then freeze its text at the transition.
+// A block first seen in history never needs an announcement.
+function useCompletionAnnouncement(live: boolean, words: string[]) {
+  const [message, setMessage] = useState<string | null>(live ? "" : null);
+  if (live && message !== "") setMessage("");
+  if (!live && message === "") setMessage(words.filter(Boolean).join(" · "));
+  return message;
+}
+
 export function ProcessBlock({
   state,
   current,
@@ -395,6 +416,14 @@ export function ProcessBlock({
       </span>
     ) : null;
 
+  const { completedLabel, stateWord } = terminalLabels(state, completed, summary.tools, t);
+  const completion = useCompletionAnnouncement(live, [
+    completedLabel,
+    ...parts,
+    summary.errors > 0 ? errorLabel : "",
+    stateWord,
+  ]);
+
   const line = live ? (
     <ProcessLiveLine
       state={state}
@@ -411,8 +440,8 @@ export function ProcessBlock({
       open={open}
       railId={railId}
       onToggle={onToggle}
-      completed={completed}
-      summaryTools={summary.tools}
+      completedLabel={completedLabel}
+      stateWord={stateWord}
       parts={parts}
       errors={errors}
     />
@@ -420,9 +449,18 @@ export function ProcessBlock({
 
   return (
     <div className="cb-process" data-part="process-block" data-state={state}>
-      <div className="cb-process-head" data-part="process-head" aria-live="polite">
+      <div
+        className="cb-process-head"
+        data-part="process-head"
+        aria-live={completion ? "off" : "polite"}
+      >
         {line}
       </div>
+      {completion !== null && (
+        <span className="cb-sr-only" role="status">
+          {completion}
+        </span>
+      )}
       {backgroundRunning !== undefined && backgroundRunning > 0 ? (
         <div className="cb-process-bg cb-faint" data-part="process-background">
           {backgroundRunning === 1

@@ -79,6 +79,52 @@ describe("ProcessBlock head", () => {
     expect(h.getAttribute("aria-live")).toBe("polite");
   });
 
+  it.each([
+    ["finished", "en", 0, "Completed 2 tool calls"],
+    ["failed", "en", 2, "Worked · 2 tools · 2 calls returned an error · Failed"],
+    ["stopped", "zh", 1, "已处理 · 2 个工具 · 1 个调用返回了错误 · 已停止"],
+  ] as const)(
+    "announces %s once through an already mounted status",
+    (state, locale, errors, expected) => {
+      const view = (phase: ProcessBlockProps["state"], open = false, tools = 2) => (
+        <DesignProvider locale={locale}>
+          <ProcessBlock
+            {...base({
+              state: phase,
+              open,
+              elapsedMs: phase === "running" ? 5000 : null,
+              summary: { thoughts: 0, tools, errors },
+            })}
+          />
+        </DesignProvider>
+      );
+      const { container, rerender } = render(view(state));
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.getByRole("button").getAttribute("aria-live")).toBe("off");
+      rerender(view("running"));
+      const status = screen.getByRole("status");
+      expect(status.classList.contains("cb-sr-only")).toBe(true);
+      expect(status.textContent).toBe("");
+      expect(
+        head(container).querySelector('[data-part="process-time"]')?.getAttribute("aria-hidden"),
+      ).toBe("true");
+      rerender(view("waiting"));
+      expect(head(container).getAttribute("aria-live")).toBe("polite");
+      expect(status.textContent).toBe("");
+      rerender(view(state));
+      expect(screen.getByRole("status")).toBe(status);
+      expect(head(container).getAttribute("aria-live")).not.toBe("polite");
+      expect(status.textContent).toBe(expected);
+      rerender(view(state, true, 3));
+      expect(screen.getByRole("status")).toBe(status);
+      expect(status.textContent).toBe(expected);
+      rerender(view("running"));
+      expect(status.textContent).toBe("");
+      rerender(view(state));
+      expect(status.textContent).toBe(expected);
+    },
+  );
+
   it("finished head in English and without pinned title, thoughts or errors", () => {
     const { container } = wrap(
       <ProcessBlock {...base({ summary: { thoughts: 0, tools: 2, errors: 0 } })} />,
