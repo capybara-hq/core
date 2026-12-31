@@ -17,11 +17,10 @@ const entries: { href: string; close(): void; closeBlocked(): boolean; restore()
 /** Entries released by a close and not yet popped: one traversal pops them together. */
 let releasing: { href: string }[] = [];
 /** Only one traversal may be in flight. WebKit can coalesce overlapping back calls. */
-let popping = false;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
 /** What runs once the traversal of {@link popOverlaysThen} has landed. */
 let afterPop: (() => void) | null = null;
-/** Bound the whole sequence so a missing popstate cannot stall a pick or a new overlay. */
-let settleTimer: ReturnType<typeof setTimeout> | null = null;
+/** Bound each traversal separately so the next pop gets its full wait. */
 export const POP_SETTLE_LIMIT_MS = 500;
 let listening = false;
 /**
@@ -41,8 +40,9 @@ function active(): boolean {
 
 /** One popstate listener for the module, so a traversal of ours is counted even with no overlay. */
 function onPopState() {
-  if (popping) {
-    popping = false;
+  if (settleTimer !== null) {
+    clearTimeout(settleTimer);
+    settleTimer = null;
     flushReleased();
     return;
   }
@@ -54,8 +54,6 @@ function onPopState() {
 
 /** Finish a pick and deferred pushes once all pops land or the bound runs out. */
 function settle() {
-  if (settleTimer !== null) clearTimeout(settleTimer);
-  settleTimer = null;
   const run = afterPop;
   afterPop = null;
   run?.();
@@ -72,7 +70,7 @@ function listen() {
 
 /** Pops all releases queued since the last traversal together, once that traversal lands. */
 function flushReleased() {
-  if (popping) return;
+  if (settleTimer !== null) return;
   const items = releasing;
   releasing = [];
   // The page moved on meanwhile (a navigation committed): our entry is behind it, popping now
@@ -83,10 +81,9 @@ function flushReleased() {
     settle();
     return;
   }
-  popping = true;
-  settleTimer ??= setTimeout(() => {
+  settleTimer = setTimeout(() => {
     // Without a popstate we cannot safely continue the queue or claim the next real Back.
-    popping = false;
+    settleTimer = null;
     releasing = [];
     settle();
   }, POP_SETTLE_LIMIT_MS);
@@ -148,7 +145,7 @@ export function useOverlayHistory(
       entries.push(entry);
     };
     // A pop of ours still in flight (an overlay closed just before this one opened) lands first.
-    if (popping || releasing.length > 0) waiting.push(push);
+    if (settleTimer !== null || releasing.length > 0) waiting.push(push);
     else push();
     return () => {
       if (!entry.href) {

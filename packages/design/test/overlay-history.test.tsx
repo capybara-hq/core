@@ -450,6 +450,30 @@ describe("useOverlayHistory: a push waits for an in-flight pop", () => {
     expect(navigate).toHaveBeenCalledTimes(1);
   });
 
+  it("gives the second pop its own bound before navigating and restoring a new overlay", async () => {
+    const { rerender } = render(<Two a b />);
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    const push = vi.spyOn(history, "pushState");
+    const navigate = vi.fn();
+    const closeB = vi.fn();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => rerender(<Two a b={false} />));
+    expect(popOverlaysThen(navigate)).toBe(true);
+    await act(async () => rerender(<Two a={false} b closeB={closeB} />));
+    vi.advanceTimersByTime(POP_SETTLE_LIMIT_MS - 1);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(back).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(2);
+    expect(push).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(closeB).not.toHaveBeenCalled();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(closeB).toHaveBeenCalledTimes(1);
+  });
+
   it("the bound pushes it when the pop's popstate never lands, and the next back still closes", async () => {
     const closeB = vi.fn();
     const { rerender } = render(<Two a b={false} closeB={closeB} />);

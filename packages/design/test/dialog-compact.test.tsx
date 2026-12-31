@@ -10,6 +10,7 @@ import {
   Dialog,
   Input,
   OVERLAY_HISTORY_MARKER,
+  Select,
 } from "../src/index";
 import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
@@ -444,6 +445,34 @@ describe("DangerConfirm on compact (390)", () => {
 });
 
 describe("Dialog across 600 while open", () => {
+  it("closes a nested Select before the Dialog when both become compact together", async () => {
+    function Picker() {
+      const [open, setOpen] = useState(true);
+      return (
+        <DesignProvider locale="en">
+          <Dialog open={open} onOpenChange={setOpen} title="Choose" footer={null}>
+            <Select aria-label="Model" options={[{ value: "fast", label: "Fast" }]} searchable />
+          </Dialog>
+        </DesignProvider>
+      );
+    }
+    win.resize(640);
+    render(<Picker />);
+    await userEvent.click(screen.getByRole("combobox"));
+    expect(await screen.findByRole("listbox")).toBeTruthy();
+    const push = vi.spyOn(history, "pushState");
+    act(() => win.resize(390));
+    expect(push).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    act(() => history.back());
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect(modal()).not.toBeNull();
+    expect(markerOf()).toBe(markerIn(push.mock.calls[0]));
+    act(() => history.back());
+    await waitFor(() => expect(modal()).toBeNull());
+    expect(markerOf()).toBeUndefined();
+  });
+
   it("preserves the same modal with the caller's state, one history entry and focus inside", async () => {
     render(<Delete />);
     await userEvent.click(screen.getByText("open"));
