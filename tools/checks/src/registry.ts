@@ -409,4 +409,13 @@ export const CHECKS: readonly CheckEntry[] = [
     description: "Model provider calls pass through the request hook boundary.",
     inAll: true,
   },
+  {
+    name: "suppressions",
+    cli: "suppressions",
+    ciMode: "full",
+    reason: CHEAP,
+    description:
+      "Forbids @ts-ignore/@ts-nocheck and focused test .only calls, and requires explanations on @ts-expect-error and biome-ignore directives.",
+    inAll: true,
+  },
 ];
