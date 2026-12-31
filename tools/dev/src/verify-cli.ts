@@ -14,9 +14,10 @@
  * (with `--fast` only) reports the steps and their commands without running them: a testing aid
  * for the fast path's own test.
  *
- * Runs in the worktrees of one repository take turns (a lock in the git common directory, up to 10
+ * Runs in the worktrees of one repository take turns (a lock in the git common directory, up to 30
  * minutes; `--no-lock` or `CAPYBARA_VERIFY_NO_LOCK=1` skips it), and `CAPYBARA_TEST_WORKERS` and
- * `GOMAXPROCS`, when unset, are chosen from the machine's load. CI does neither.
+ * `GOMAXPROCS`, when unset, allow half the cores with
+ * the lock and a quarter without it. CI does neither.
  */
 import { runVerifyCli } from "./verify-run.ts";
 

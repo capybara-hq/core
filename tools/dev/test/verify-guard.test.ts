@@ -38,40 +38,25 @@ describe("isTruthyEnv", () => {
 });
 
 describe("resolveVerifyEnv", () => {
-  it("applies load-aware defaults on local machines when unset", () => {
-    const idle = resolveVerifyEnv({}, { cpuCount: 16, load1m: 2 });
-    expect(idle.env.CAPYBARA_TEST_WORKERS).toBe("6");
-    expect(idle.env.GOMAXPROCS).toBe("4");
-    expect(idle.applied).toEqual(["CAPYBARA_TEST_WORKERS=6", "GOMAXPROCS=4"]);
+  it("gives the run that holds the lock half the cores and any other a quarter", () => {
+    const held = resolveVerifyEnv({}, { cpuCount: 18, locked: true });
+    expect(held.applied).toEqual(["CAPYBARA_TEST_WORKERS=9", "GOMAXPROCS=4"]);
+    expect(held.env).toMatchObject({ CAPYBARA_TEST_WORKERS: "9", GOMAXPROCS: "4" });
 
-    const moderate = resolveVerifyEnv({}, { cpuCount: 16, load1m: 8 });
-    expect(moderate.env.CAPYBARA_TEST_WORKERS).toBe("4");
-    expect(moderate.env.GOMAXPROCS).toBe("4");
-
-    const busy = resolveVerifyEnv({}, { cpuCount: 16, load1m: 14 });
-    expect(busy.env.CAPYBARA_TEST_WORKERS).toBe("2");
-    expect(busy.env.GOMAXPROCS).toBe("2");
+    const beside = resolveVerifyEnv({}, { cpuCount: 18, locked: false });
+    expect(beside.applied).toEqual(["CAPYBARA_TEST_WORKERS=4", "GOMAXPROCS=4"]);
   });
 
-  it("keeps worker defaults monotonic across load tiers on small CPU counts", () => {
-    for (const cpuCount of [1, 2, 4, 6, 8, 16]) {
-      const idle = Number(resolveVerifyEnv({}, { cpuCount, load1m: 0 }).env.CAPYBARA_TEST_WORKERS);
-      const mod = Number(
-        resolveVerifyEnv({}, { cpuCount, load1m: cpuCount * 0.5 }).env.CAPYBARA_TEST_WORKERS,
-      );
-      const busy = Number(
-        resolveVerifyEnv({}, { cpuCount, load1m: cpuCount * 0.9 }).env.CAPYBARA_TEST_WORKERS,
-      );
-      expect(busy).toBeGreaterThanOrEqual(1);
-      expect(busy).toBeLessThanOrEqual(mod);
-      expect(mod).toBeLessThanOrEqual(idle);
+  it("keeps at least one worker on small machines", () => {
+    for (const locked of [true, false]) {
+      expect(resolveVerifyEnv({}, { cpuCount: 1, locked }).env.CAPYBARA_TEST_WORKERS).toBe("1");
     }
   });
 
   it("preserves explicit caller overrides", () => {
     const res = resolveVerifyEnv(
       { CAPYBARA_TEST_WORKERS: "8", GOMAXPROCS: "3" },
-      { cpuCount: 16, load1m: 20 },
+      { cpuCount: 16, locked: true },
     );
     expect(res.env.CAPYBARA_TEST_WORKERS).toBe("8");
     expect(res.env.GOMAXPROCS).toBe("3");
@@ -79,7 +64,7 @@ describe("resolveVerifyEnv", () => {
   });
 
   it("only fills missing variable when one of the two is already set", () => {
-    const res = resolveVerifyEnv({ CAPYBARA_TEST_WORKERS: "1" }, { cpuCount: 16, load1m: 2 });
+    const res = resolveVerifyEnv({ CAPYBARA_TEST_WORKERS: "1" }, { cpuCount: 16, locked: true });
     expect(res.env.CAPYBARA_TEST_WORKERS).toBe("1");
     expect(res.env.GOMAXPROCS).toBe("4");
     expect(res.applied).toEqual(["GOMAXPROCS=4"]);
@@ -87,7 +72,7 @@ describe("resolveVerifyEnv", () => {
 
   it("skips throttling in CI", () => {
     const env = { CI: "true" };
-    const res = resolveVerifyEnv(env, { cpuCount: 16, load1m: 30 });
+    const res = resolveVerifyEnv(env, { cpuCount: 16, locked: true });
     expect(res.env).toBe(env);
     expect(res.applied).toEqual([]);
   });

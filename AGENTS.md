@@ -198,8 +198,8 @@ pnpm verify --fast   # the local check before pushing: lint, typecheck, custom c
                      # warning (pnpm check:api-changeset --base origin/main), no kernel integration
                      # or container tests: CI on the PR runs those and is the gate
 pnpm verify      # optional: what CI runs for this branch, locally; full-suite diffs run only the
-                 # touched packages' tests (--full: all); heavy (testcontainers, a worker per core)
-CAPYBARA_TEST_WORKERS=4 pnpm verify   # cap vitest's workers (unset: chosen from the load). Runs in
+                 # touched packages' tests (--full: all); heavy (testcontainers)
+CAPYBARA_TEST_WORKERS=4 pnpm verify   # cap vitest's workers (unset: half the cores). Runs in
                      # several worktrees take turns; `--no-lock` skips the wait
 docker compose -f docker/compose.dev.yaml up -d   # local postgres + valkey
 ```
