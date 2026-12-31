@@ -2,6 +2,7 @@ import type { JSX, ReactNode, Ref } from "react";
 import { formatBytes, isSafeAttachmentHref } from "../../display/attachments";
 import { DetailViewport } from "../../display/detail-viewport";
 import { formatDuration } from "../../display/duration";
+import { Text } from "../../layout/index";
 import { useDesignLocale, useDesignT } from "../../provider";
 import { DiffBlock } from "../diff-block";
 import { fillCopy } from "../tool-copy";
@@ -276,6 +277,7 @@ function QuestionDetail({
 function ToolDetailOutput({
   row,
   out,
+  notice,
   images,
   foot,
   preview,
@@ -287,6 +289,7 @@ function ToolDetailOutput({
 }: {
   row: ToolRowData;
   out: string | undefined;
+  notice: string | undefined;
   images: ToolRowImage[] | undefined;
   foot: ReactNode[];
   preview?: CommandPreview | undefined;
@@ -309,6 +312,11 @@ function ToolDetailOutput({
     : undefined;
   return (
     <IoSection label={t("tool.out")} which="out">
+      {notice ? (
+        <Text variant="prose" tone="muted" pre>
+          {notice}
+        </Text>
+      ) : null}
       {out !== undefined ? (
         // a live call's output (an `Agent` prompt being written, a running command's output)
         // follows its tail; the streaming cursor only while the input is written (§6.16.9)
@@ -375,7 +383,12 @@ function ToolIoDetail({
   const locale = useDesignLocale();
   const out = row.status === "failed" ? (d.errorText ?? d.output) : d.output;
   const large = partialOutput(d);
-  const result = !large && !isLive(row) && out ? folded(out, 3) : undefined;
+  const commandOutput =
+    row.kind === "command" && row.status === "done" && !large && out !== undefined
+      ? d.commandOutput
+      : undefined;
+  const body = commandOutput?.body ?? out;
+  const result = !large && !isLive(row) && body ? folded(body, 3) : undefined;
   const foot = buildDetailFoot({ row, d, large, out, onViewAll, onCopy, t, locale });
   const hasIn = d.command !== undefined || (d.input !== undefined && d.input.length > 0);
   const images = d.images !== undefined && d.images.length > 0 ? d.images : undefined;
@@ -399,7 +412,8 @@ function ToolIoDetail({
       {hasOut ? (
         <ToolDetailOutput
           row={row}
-          out={out}
+          out={body}
+          notice={commandOutput?.notice}
           images={images}
           foot={foot}
           preview={preview}

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesignProvider, IoBlock, ToolGroup, ToolRow, type ToolRowData } from "../src/index";
 
@@ -303,6 +304,36 @@ const commandRow = (command: string, output: string): ToolRowData => ({
 });
 
 describe("recent standalone command previews", () => {
+  it.each([7, 8, 100])("counts only the %i command output lines", async (count) => {
+    const user = userEvent.setup();
+    const notice = "Device <b>ready</b>\nShared directory /📦";
+    const body = Array.from({ length: count }, (_, i) => String(i + 1)).join("\r\n");
+    const row = commandRow("run", `${notice}\n\n${body}\n[exit code: 0]`);
+    row.exitCode = 0;
+    row.detail = { ...row.detail, commandOutput: { notice, body } };
+    const { container } = wrap(<ToolGroup inRail recent rows={[row]} />, "en");
+    const out = container.querySelector('[data-part="tool-output"]');
+    expect(screen.getByText(/Device <b>ready/).textContent).toBe(notice);
+    expect(container.textContent).not.toContain("[exit code: 0]");
+    if (count === 7) {
+      expect(out?.textContent).toBe(body);
+      expect(screen.queryByRole("button", { name: /hidden lines/ })).toBeNull();
+      return;
+    }
+    const gap = screen.getByRole("button", { name: `Show ${count - 6} hidden lines` });
+    expect(gap.previousSibling?.textContent).toBe("1\n2\n3");
+    expect(gap.nextSibling?.textContent).toBe(`${count - 2}\n${count - 1}\n${count}`);
+    gap.focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(gap);
+    expect(gap.getAttribute("aria-expanded")).toBe("true");
+    expect(out?.textContent).toBe(`${body}Collapse output`);
+    expect(screen.getByText(/Device <b>ready/).textContent).toBe(notice);
+    await user.keyboard(" ");
+    expect(document.activeElement).toBe(gap);
+    expect(gap.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it.each(["en", "zh"] as const)(
     "folds only past the thresholds and keeps independent controls in %s",
     (locale) => {
