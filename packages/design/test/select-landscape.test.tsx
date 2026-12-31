@@ -6,27 +6,31 @@ import { matchMediaFor } from "./width";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-async function openLandscapeSelect() {
+async function openSelect(width = 874) {
   const user = userEvent.setup();
-  const media = matchMediaFor(874);
+  const media = matchMediaFor(width);
   vi.stubGlobal("matchMedia", (q: string) =>
     media.matchMedia(q === "(pointer: coarse)" ? "(min-width: 1px)" : q),
   );
   const viewport = Object.assign(new EventTarget(), {
-    width: 874,
-    height: 78,
+    width,
+    height: width === 402 ? 383 : 78,
     offsetLeft: 0,
     offsetTop: 0,
     scale: 1,
   });
   vi.stubGlobal("visualViewport", viewport);
   // Safari reports the keyboard-reduced height for both viewports.
-  vi.stubGlobal("innerHeight", 78);
-  vi.stubGlobal("screen", { width: 402, height: 874 });
+  vi.stubGlobal("innerHeight", width === 402 ? 714 : 78);
+  const orientation = Object.assign(new EventTarget(), {
+    type: width === 402 ? "portrait-primary" : "landscape-primary",
+  });
+  vi.stubGlobal("screen", { width: 402, height: 874, orientation });
   render(
     <DesignProvider locale="en">
       <Select
@@ -52,15 +56,17 @@ async function openLandscapeSelect() {
   expect(menu.parentElement?.dataset.selectSplit).toBeUndefined();
   await user.type(filter, "080");
   const wrapper = menu.parentElement;
-  await waitFor(() => expect(wrapper?.dataset.selectSplit).toBe("true"));
-  expect(wrapper?.style.getPropertyValue("--cb-select-height")).toBe("62px");
+  if (width === 874) {
+    await waitFor(() => expect(wrapper?.dataset.selectSplit).toBe("true"));
+    expect(wrapper?.style.getPropertyValue("--cb-select-height")).toBe("62px");
+  }
   expect(trigger.getAttribute("value")).toBe("1");
 
-  return { user, viewport, wrapper, trigger, rect, filter };
+  return { user, viewport, wrapper, trigger, rect, filter, orientation };
 }
 
 it("allows a direct pick with only 78px visible in landscape", async () => {
-  const { user, trigger } = await openLandscapeSelect();
+  const { user, trigger } = await openSelect();
   await user.pointer([
     { keys: "[TouchA]", target: screen.getByRole("option", { name: "Model 080" }) },
   ]);
@@ -69,7 +75,7 @@ it("allows a direct pick with only 78px visible in landscape", async () => {
 });
 
 it("stacks again when either side fits and keeps the query across rotation", async () => {
-  const { user, viewport, wrapper, trigger, rect, filter } = await openLandscapeSelect();
+  const { user, viewport, wrapper, trigger, rect, filter } = await openSelect();
   // Exactly 94px remain below the trigger after the gap and collision padding.
   viewport.height = 145;
   viewport.dispatchEvent(new Event("resize"));
@@ -104,7 +110,7 @@ it("stacks again when either side fits and keeps the query across rotation", asy
 });
 
 it.each([156, 180])("uses the room on both sides of the trigger at %ipx", async (height) => {
-  const { viewport, wrapper, rect } = await openLandscapeSelect();
+  const { viewport, wrapper, rect } = await openSelect();
   viewport.height = height;
   vi.stubGlobal("innerHeight", height);
   rect.mockReturnValue(new DOMRect(12, 4, 417, 44));
@@ -121,7 +127,7 @@ it.each([156, 180])("uses the room on both sides of the trigger at %ipx", async 
 });
 
 it("centers within the safe rectangle when the strip moves and the viewport pans", async () => {
-  const { viewport, wrapper } = await openLandscapeSelect();
+  const { viewport, wrapper } = await openSelect();
   const probe = document.querySelector<HTMLElement>(".cb-cmenu-insets");
   if (!probe || !wrapper) throw new Error("Expected the live menu and inset probe");
   const value = (key: string) => wrapper.style.getPropertyValue(`--cb-select-${key}`);
@@ -156,7 +162,7 @@ it.each([
       supports: (property: string) => property === "-webkit-backdrop-filter" && origin === 0,
     }),
   );
-  const { viewport, wrapper, trigger, rect } = await openLandscapeSelect();
+  const { viewport, wrapper, trigger, rect } = await openSelect();
   const reveal = vi.fn();
   trigger.scrollIntoView = reveal;
   Object.assign(viewport, { height: 156, offsetTop: 60 });
@@ -181,3 +187,76 @@ it.each([
   await waitFor(() => expect(wrapper?.dataset.selectSplit).toBeUndefined());
   expect(reveal).toHaveBeenCalledTimes(1);
 });
+
+async function portraitFilter() {
+  const { viewport, filter, orientation, trigger } = await openSelect(402);
+  vi.useFakeTimers();
+  const advance = (ms: number) =>
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  const blur = vi.spyOn(filter, "blur");
+  const rotate = () => {
+    orientation.type = "landscape-primary";
+    orientation.dispatchEvent(new Event("change"));
+  };
+  const resize = (height: number) => {
+    Object.assign(viewport, { width: 750, height });
+    vi.stubGlobal("innerHeight", 292);
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    viewport.dispatchEvent(new Event("resize"));
+  };
+  return { viewport, filter, trigger, advance, blur, rotate, resize };
+}
+
+it.each([14, -32])(
+  "dismisses once after rotation settles at %ipx and reveals the match",
+  async (height) => {
+    const { filter, trigger, advance, blur, rotate, resize } = await portraitFilter();
+    if (height === 14) rotate();
+    resize(225);
+    advance(500);
+    resize(height);
+    if (height < 0) window.dispatchEvent(new Event("orientationchange"));
+    advance(400);
+    expect(blur).toHaveBeenCalledTimes(1);
+    expect((filter as HTMLInputElement).value).toBe("080");
+    const row = screen.getByRole("option", { name: "Model 080" });
+    const list = row.closest<HTMLElement>(".cb-cmenu-list");
+    if (!list) throw new Error("Expected a scrollable list");
+    vi.spyOn(list, "getBoundingClientRect").mockReturnValue(new DOMRect(157, 61, 436, 46));
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(157, 89, 436, 36));
+    resize(292);
+    advance(400);
+    expect(list.scrollTop).toBe(18);
+    act(() => filter.focus());
+    resize(14);
+    advance(400);
+    expect(document.activeElement).toBe(filter);
+    expect(blur).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+    await userEvent.setup().click(row);
+    expect(trigger.getAttribute("value")).toBe("80");
+  },
+);
+
+it.each(["resize", "composition", "zoom", "transient", "boundary", "expired"])(
+  "keeps the keyboard during %s",
+  async (reason) => {
+    const { viewport, filter, advance, blur, rotate, resize } = await portraitFilter();
+    if (reason === "composition") filter.dispatchEvent(new Event("compositionstart"));
+    if (reason !== "resize") rotate();
+    if (reason === "expired") advance(3000);
+    if (reason === "zoom") viewport.scale = 2;
+    resize(reason === "boundary" ? 44 : 14);
+    if (reason === "transient") {
+      advance(70);
+      resize(78);
+    }
+    advance(500);
+    expect(blur).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(filter);
+  },
+);

@@ -99,3 +99,99 @@ export function followSelectKeyboard(
     delete wrapper.dataset.selectSplit;
   };
 }
+
+function revealFirstMatch(list: HTMLElement) {
+  const option = list.querySelector('[role="option"]');
+  if (!option) return;
+  const row = option.getBoundingClientRect();
+  const bounds = list.getBoundingClientRect();
+  if (row.top < bounds.top) list.scrollTop += Math.floor(row.top - bounds.top);
+  else if (row.bottom > bounds.bottom) list.scrollTop += Math.ceil(row.bottom - bounds.bottom);
+}
+
+/** Safari may report even a negative visual height after rotating with the keyboard open. */
+export function guardSelectRotation(filter: HTMLInputElement, list: HTMLElement) {
+  const vv = window.visualViewport;
+  if (!vv || !readTouch()) return;
+
+  // The keyboard can make portrait wider than it is tall. Compare with the
+  // screen's short edge instead, including Safari's fixed portrait screen size.
+  const portrait = () => vv.scale === 1 && vv.width <= Math.min(screen.width, screen.height);
+  let portraitFocus = filter === document.activeElement && portrait();
+  let composing = false;
+  let restoring = false;
+  let expiry = 0;
+  let settled = 0;
+  const cancel = () => {
+    window.clearTimeout(expiry);
+    window.clearTimeout(settled);
+    expiry = 0;
+    portraitFocus = false;
+  };
+  const onFocus = () => {
+    restoring = false;
+    portraitFocus = portrait();
+  };
+  const startComposition = () => {
+    composing = true;
+    cancel();
+  };
+  const endComposition = () => {
+    composing = false;
+    onFocus();
+  };
+  const check = () => {
+    if (restoring && vv.height >= 100) {
+      restoring = false;
+      revealFirstMatch(list);
+    }
+    if (
+      expiry &&
+      filter === document.activeElement &&
+      !composing &&
+      vv.scale === 1 &&
+      vv.width > 600 &&
+      !portrait() &&
+      vv.height < 44
+    ) {
+      cancel();
+      restoring = true;
+      filter.blur();
+    }
+  };
+  const resize = () => {
+    if (!expiry && !restoring) {
+      if (filter === document.activeElement && portrait()) portraitFocus = true;
+      return;
+    }
+    window.clearTimeout(settled);
+    // Let transient undershoots recover to the usable split layout.
+    settled = window.setTimeout(check, 180);
+  };
+  const rotate = () => {
+    if (!portraitFocus || composing || filter !== document.activeElement) return;
+    portraitFocus = false;
+    // The final keyboard resize can trail the orientation event by half a second.
+    expiry = window.setTimeout(cancel, 1500);
+    resize();
+  };
+  filter.addEventListener("focus", onFocus);
+  filter.addEventListener("blur", cancel);
+  filter.addEventListener("compositionstart", startComposition);
+  filter.addEventListener("compositionend", endComposition);
+  screen.orientation?.addEventListener("change", rotate);
+  window.addEventListener("orientationchange", rotate);
+  window.addEventListener("resize", resize);
+  vv.addEventListener("resize", resize);
+  return () => {
+    cancel();
+    filter.removeEventListener("focus", onFocus);
+    filter.removeEventListener("blur", cancel);
+    filter.removeEventListener("compositionstart", startComposition);
+    filter.removeEventListener("compositionend", endComposition);
+    screen.orientation?.removeEventListener("change", rotate);
+    window.removeEventListener("orientationchange", rotate);
+    window.removeEventListener("resize", resize);
+    vv.removeEventListener("resize", resize);
+  };
+}
