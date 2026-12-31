@@ -1,7 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { openLocalReadHolder } from "../../src/conversations/external/service/local-read-holder.js";
+import { createKeyring } from "../../src/ctx/secrets.js";
+import { acceptReadHop, prepareReadHop, serveReadHop } from "../../src/dial-in/session-read-hop.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { pair } from "../dial-in/read-hop-pair.js";
 import { permit } from "../dial-in/session-read-request.js";
 import { readSocket } from "./gateway-read-fixture.js";
 
@@ -35,6 +38,54 @@ export function holderCases(
       scoped(() => openLocalReadHolder(lookup, f.host, slot, ms, policy));
     return { ...f, ...s, policy, lookup, open, scoped };
   }
+  it.each(["original", "supersede", "other session"])(
+    "uses the sealed hop to the other replica with %s",
+    async (mode) => {
+      const f = await fixture();
+      const { actor } = f.host;
+      if (actor.kind !== "user" || actor.via !== "session") throw Error("missing session");
+      const address = "http://holder";
+      const ring = createKeyring(randomBytes(32), []);
+      const offer = prepareReadHop(
+        ring,
+        address,
+        f.slot,
+        mode === "other session" ? randomUUID() : actor.sessionId,
+        f.policy,
+      );
+      const admission = acceptReadHop(ring, address, offer?.header);
+      if (!offer || !admission) throw Error("missing admission");
+      await pair({ guard: f.policy }, async (client, server) => {
+        const done = serveReadHop(server, admission, (slot, sessionId, permit) =>
+          openLocalReadHolder(
+            f.lookup,
+            { ...f.host, actor: { ...actor, sessionId } },
+            slot,
+            permit.remaining(),
+            permit,
+          ),
+        );
+        const handle = await offer.connect(client);
+        if (mode === "other session") {
+          expect(handle).toBeUndefined();
+          expect(f.lookup).not.toHaveBeenCalled();
+          await done;
+          return;
+        }
+        expect(handle?.route).toEqual(f.route);
+        const key = await f.issue();
+        if (!handle || !key) throw Error("missing permit");
+        const reply = await handle.dispatch(key);
+        expect(reply?.result.observation).toEqual({ state: "absent" });
+        if (mode === "supersede") await f.supersede();
+        expect(await reply?.check()).toBe(mode === "original");
+        expect(f.frames.map((x) => x.kind)).toEqual(
+          mode === "original" ? ["read", "check"] : ["read"],
+        );
+        await done;
+      });
+    },
+  );
   it("offers only a route and one handoff for the original owner across replicas", async () => {
     const f = await fixture();
     const holder = await f.open();
