@@ -154,12 +154,14 @@ export function runVerifyCli(argv: string[], opts: VerifyCliOptions = {}): numbe
     : acquireVerifyLock({ lockPath: resolveVerifyLockPath(root, env), cwd: root, say });
 
   try {
-    // Measured once the lock is held: before that, the load is the other run's.
-    const guarded = planOnly ? { env, applied: [], cpuCount: 0, load1m: 0 } : resolveVerifyEnv(env);
+    const locked = lock?.acquired ?? false;
+    const guarded = planOnly
+      ? { env, applied: [], cpuCount: 0 }
+      : resolveVerifyEnv(env, { locked });
     if (guarded.applied.length > 0) {
       say(
         `[verify] resource guard: ${guarded.applied.join(" ")} ` +
-          `(load ${guarded.load1m.toFixed(1)}/${guarded.cpuCount})`,
+          `(${guarded.cpuCount} cores, ${locked ? "lock held" : "no lock"})`,
       );
     }
     const runEnv = guarded.env;

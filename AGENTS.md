@@ -193,13 +193,13 @@ pnpm doctor:env  # check your environment
 pnpm verify --fast   # the local check before pushing: lint, typecheck, custom checks, CI's PR-only
                      # checks against the local origin/main (English comments, commitlint, applied
                      # migrations and numbers; never fetched, skipped with a warning if missing),
-                     # kernel-unit, tools, design, plugin-client and web tests, ~70 s; then the
+                     # kernel-unit, tools, design, plugin-client and web tests, minutes; then the
                      # tests of the files you changed (pnpm exec vitest run <path>). No changeset
                      # warning (pnpm check:api-changeset --base origin/main), no kernel integration
                      # or container tests: CI on the PR runs those and is the gate
 pnpm verify      # optional: what CI runs for this branch, locally; full-suite diffs run only the
-                 # touched packages' tests (--full: all); heavy (testcontainers, a worker per core)
-CAPYBARA_TEST_WORKERS=4 pnpm verify   # cap vitest's workers (unset: chosen from the load). Runs in
+                 # touched packages' tests (--full: all); heavy (testcontainers)
+CAPYBARA_TEST_WORKERS=4 pnpm verify   # cap vitest's workers (unset: half the cores). Runs in
                      # several worktrees take turns; `--no-lock` skips the wait
 docker compose -f docker/compose.dev.yaml up -d   # local postgres + valkey
 ```

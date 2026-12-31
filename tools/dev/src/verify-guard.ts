@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { availableParallelism, loadavg } from "node:os";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 
 export interface LockHolder {
@@ -11,14 +11,14 @@ export interface LockHolder {
 
 export interface VerifyEnvOptions {
   cpuCount?: number;
-  load1m?: number;
+  /** Whether this run holds the verify lock, so no other run competes with it. */
+  locked: boolean;
 }
 
 export interface VerifyEnvResult {
   env: NodeJS.ProcessEnv;
   applied: string[];
   cpuCount: number;
-  load1m: number;
 }
 
 export interface VerifyLockOptions {
@@ -46,37 +46,19 @@ export function isTruthyEnv(value: string | undefined): boolean {
   return normalized === "1" || normalized === "true" || normalized === "yes";
 }
 
-function defaultWorkersForLoad(cpuCount: number, load1m: number): number {
-  const idle = Math.max(1, Math.min(6, Math.floor(cpuCount / 2) || 1));
-  const moderate = Math.max(1, Math.min(idle, Math.floor(cpuCount / 4) || 1));
-  const busy = Math.min(moderate, 2);
-  const ratio = load1m / cpuCount;
-  if (ratio >= 0.75) return busy;
-  if (ratio >= 0.35) return moderate;
-  return idle;
-}
-
 /**
- * Applies gentle local defaults for `CAPYBARA_TEST_WORKERS` and `GOMAXPROCS` when neither CI nor
- * the caller set them, so concurrent agent sessions on one machine do not starve each other.
+ * Applies local defaults for `CAPYBARA_TEST_WORKERS` and `GOMAXPROCS` when neither CI nor the
+ * caller set them: half the cores for the run that holds the lock, a quarter for one that may run
+ * beside it. The load average is no guide here: macOS counts every runnable thread, so an iOS
+ * simulator boot alone takes it past 100, and a slow run holds the lock for everyone behind it.
  */
-export function resolveVerifyEnv(
-  env: NodeJS.ProcessEnv,
-  opts: VerifyEnvOptions = {},
-): VerifyEnvResult {
+export function resolveVerifyEnv(env: NodeJS.ProcessEnv, opts: VerifyEnvOptions): VerifyEnvResult {
   const cpuCount = Math.max(1, Math.floor(opts.cpuCount ?? availableParallelism()));
-  const load1m = Math.max(0, opts.load1m ?? loadavg()[0] ?? 0);
-  if (isTruthyEnv(env.CI)) {
-    return { env, applied: [], cpuCount, load1m };
-  }
-
   const hasWorkers = Boolean(env.CAPYBARA_TEST_WORKERS?.trim());
   const hasGomaxprocs = Boolean(env.GOMAXPROCS?.trim());
-  if (hasWorkers && hasGomaxprocs) {
-    return { env, applied: [], cpuCount, load1m };
-  }
+  if (isTruthyEnv(env.CI) || (hasWorkers && hasGomaxprocs)) return { env, applied: [], cpuCount };
 
-  const workers = defaultWorkersForLoad(cpuCount, load1m);
+  const workers = Math.max(1, Math.floor(cpuCount / (opts.locked ? 2 : 4)));
   const next: NodeJS.ProcessEnv = { ...env };
   const applied: string[] = [];
 
@@ -90,7 +72,7 @@ export function resolveVerifyEnv(
     applied.push(`GOMAXPROCS=${goProcs}`);
   }
 
-  return { env: next, applied, cpuCount, load1m };
+  return { env: next, applied, cpuCount };
 }
 
 /** Resolves a lock file shared across every git worktree of the same repository. */
@@ -214,7 +196,7 @@ function formatHolderDetail(holder: LockHolder | null): string {
 export function acquireVerifyLock(opts: VerifyLockOptions): VerifyLockHandle {
   const pid = opts.pid ?? process.pid;
   const pollMs = opts.pollMs ?? 500;
-  const waitTimeoutMs = opts.waitTimeoutMs ?? 10 * 60 * 1000;
+  const waitTimeoutMs = opts.waitTimeoutMs ?? 30 * 60 * 1000;
   const staleGraceMs = opts.staleGraceMs ?? 2000;
   const isPidAlive = opts.isPidAlive ?? defaultIsPidAlive;
   const sleep = opts.sleep ?? defaultSleep;
