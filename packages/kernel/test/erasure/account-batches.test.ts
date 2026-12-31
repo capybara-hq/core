@@ -270,10 +270,10 @@ it("erases a previous owner's local read attempts without deleting a successor's
     INSERT INTO capybara.conversations(id,org_id,account_id,kind,external)
       VALUES ('slot-one','slot-org','slot-other','external','{}');
     INSERT INTO capybara.conversation_local_read_slots
-      (org_id,conversation_id,account_id,device_id,method,sequence,request_id,started_at,expires_at)
+      (org_id,conversation_id,account_id,device_id,method,sequence,request_id,started_at,expires_at,permit_digest)
     VALUES
-      ('slot-org','slot-one','slot-subject','old','readLocalGoal',1,gen_random_uuid(),now(),now()+interval '30 seconds'),
-      ('slot-org','slot-one','slot-other','new','readLocalCommands',2,gen_random_uuid(),now(),now()+interval '30 seconds');
+      ('slot-org','slot-one','slot-subject','old','readLocalGoal',1,gen_random_uuid(),now(),now()+interval '30 seconds',repeat('a',64)),
+      ('slot-org','slot-one','slot-other','new','readLocalCommands',2,gen_random_uuid(),now(),now()+interval '30 seconds','spent');
   `.execute(db);
   const residual = () =>
     asPlatform("verify local read cleanup", () => accountResidual(db, subject));
