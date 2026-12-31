@@ -15,6 +15,7 @@ import {
   CHECKED_SELECTOR,
   ENABLED_ITEM_SELECTOR,
   formatMatchCount,
+  moveSelectFocus,
   splitAnchoredEntries,
   tabbableFrom,
   typesIntoFilter,
@@ -175,6 +176,10 @@ function AnchoredContent({
       e.preventDefault();
       e.stopPropagation();
       onTabOut(e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (listbox && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      moveSelectFocus(e, listRef.current, focusFilter);
       return;
     }
     if (!filterable || e.target === filterRef.current || e.nativeEvent.isComposing) return;

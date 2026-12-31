@@ -199,7 +199,9 @@ describe("Select: the list", () => {
     await user.keyboard("{ArrowDown}");
     const list = await screen.findByRole("listbox");
     await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("均衡"));
-    await user.keyboard("{ArrowDown}{Enter}");
+    // No timer between keys: Enter must activate the newly focused option.
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowDown" });
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Enter" });
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ target: expect.objectContaining({ value: "deep" }) }),
     );
@@ -238,6 +240,37 @@ describe("Select: the list", () => {
     await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("alpha"));
     await user.keyboard("c");
     await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("charlie"));
+  });
+
+  it("moves immediately across groups, skipping disabled options and stopping at each end", async () => {
+    zh(
+      <Select
+        aria-label="Model"
+        defaultValue="a"
+        options={[
+          { value: "a", label: "Alpha" },
+          {
+            group: "More",
+            options: [
+              { value: "b", label: "Beta", disabled: true },
+              { value: "c", label: "Gamma" },
+            ],
+          },
+        ]}
+      />,
+    );
+    const list = await openSelect(screen.getByRole("combobox"));
+    const first = optionOf(list, "a");
+    const last = optionOf(list, "c");
+    await vi.waitFor(() => expect(document.activeElement).toBe(first));
+    fireEvent.keyDown(first, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(first);
   });
 
   it("a disabled option cannot be picked", async () => {
@@ -381,7 +414,16 @@ describe(`Select: a long list (more than ${MENU_FILTER_THRESHOLD} options)`, () 
     await vi.waitFor(() => expect(document.activeElement).toBe(filter));
     fireEvent.keyDown(filter, { key: "Enter", isComposing: true });
     expect(onChange).not.toHaveBeenCalled();
-    await user.keyboard("model-3{ArrowDown}{ArrowDown}");
+    await user.keyboard("model-3{ArrowDown}");
+    const first = optionOf(list, "m3");
+    expect(document.activeElement).toBe(first);
+    expect(fireEvent.keyDown(first, { key: "ArrowDown", isComposing: true })).toBe(true);
+    expect(document.activeElement).toBe(first);
+    expect(fireEvent.keyDown(first, { key: "ArrowUp", shiftKey: true })).toBe(true);
+    expect(document.activeElement).toBe(first);
+    fireEvent.keyDown(first, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(filter);
+    await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(document.activeElement?.textContent).toBe("model-30");
     await user.keyboard(" ");
     // m30 is the current value: picking it again changes nothing, but the list closes

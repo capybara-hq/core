@@ -25,6 +25,24 @@ export const ENABLED_ITEM_SELECTOR =
 /** The chosen item: a checked menu item or a selected option. */
 export const CHECKED_SELECTOR = '[aria-checked="true"], [aria-selected="true"]';
 
+/** Radix defers arrow navigation to a timer. Move now so a quick Enter picks the new option. */
+export function moveSelectFocus(
+  e: KeyboardEvent,
+  list: HTMLElement | null,
+  focusFilter: () => void,
+) {
+  if (!list || !(e.target instanceof HTMLElement) || !e.target.matches('[role="option"]')) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  e.stopPropagation();
+  if (e.nativeEvent.isComposing) return;
+  e.preventDefault();
+  const options = [...list.querySelectorAll<HTMLElement>(ENABLED_ITEM_SELECTOR)];
+  const index = options.indexOf(e.target);
+  if (index < 0) return;
+  if (index === 0 && e.key === "ArrowUp") focusFilter();
+  else options[index + (e.key === "ArrowUp" ? -1 : 1)]?.focus();
+}
+
 /**
  * Printable keys and Backspace: typing that belongs in the filter field. Space on a focused item
  * is not typing: it activates the item, as Enter does.
