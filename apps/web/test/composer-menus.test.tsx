@@ -261,6 +261,66 @@ afterEach(() => {
 });
 
 describe("connector discovery", () => {
+  it.each(["+", "@"])("reserves non-interactive connector rows on a cold %s open", async (kind) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    api({
+      [`GET ${MENTIONABLE_URL}`]: async () => {
+        await held;
+        return json(200, MENTIONABLE);
+      },
+    });
+    await renderChatRoute();
+    await screen.findByText("hi");
+    const user = userEvent.setup();
+    if (kind === "+") await user.click(screen.getByRole("button", { name: "Attach files" }));
+    else typeComposer("@");
+    const el = await menu();
+    const placeholders = () => el.querySelectorAll('[data-part="composer-menu-skeleton"]');
+    try {
+      expect(placeholders()).toHaveLength(3);
+      expect(within(el).queryAllByRole("option")).toHaveLength(kind === "+" ? 3 : 0);
+      expect(el.querySelector('[data-part="composer-menu-empty"]')).toBeNull();
+    } finally {
+      release();
+    }
+    await within(el).findByRole("option", { name: /^Docs/ });
+    expect(placeholders()).toHaveLength(0);
+  });
+
+  it("keeps cached connectors during refresh and drops an empty group when it settles", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let refreshing = false;
+    api({
+      [`GET ${MENTIONABLE_URL}`]: async () => {
+        if (!refreshing) return json(200, MENTIONABLE);
+        await held;
+        return json(200, { connectors: [] });
+      },
+    });
+    const { client } = await renderChatRoute();
+    await screen.findByText("hi");
+    await userEvent.click(screen.getByRole("button", { name: "Attach files" }));
+    const el = await menu();
+    await within(el).findByRole("option", { name: /^Docs/ });
+    refreshing = true;
+    const refresh = client.invalidateQueries({ queryKey: keys.org("o1").connectors() });
+    try {
+      expect(within(el).getByRole("option", { name: /^Docs/ })).toBeTruthy();
+      expect(el.querySelector('[data-part="composer-menu-skeleton"]')).toBeNull();
+    } finally {
+      release();
+    }
+    await refresh;
+    await vi.waitFor(() => expect(headingsOf(el)).not.toContain(en.chat.composerMenu.connectors));
+    expect(el.querySelector('[data-part="composer-menu-skeleton"]')).toBeNull();
+  });
+
   it("refreshes the menu after a connector change and allows a mention once tools become available", async () => {
     let toolCount = 0;
     api({

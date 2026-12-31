@@ -62,6 +62,10 @@
   color: var(--cb-ink);
   cursor: pointer;
 }
+.cb-cmm-item[data-part="composer-menu-skeleton"] {
+  cursor: default;
+  pointer-events: none;
+}
 .cb-cmm-item[data-described="true"] {
   padding-top: var(--cb-space-2);
   padding-bottom: var(--cb-space-2);
