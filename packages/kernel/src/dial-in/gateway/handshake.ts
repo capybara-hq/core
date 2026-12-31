@@ -19,6 +19,7 @@ import { leaseDigest } from "../relay.js";
 import { publishRestartTransport } from "../restart-transport.js";
 import { CLAIM_RETRY_MS, CLAIM_TIMEOUT_MS, closeReason, DEVICE_CLOSE, errMsg } from "./protocol.js";
 import { captureRestartOffer } from "./restart-binding.js";
+import { captureSessionReadOffer } from "./session-read-binding.js";
 import { reconcileEnrollmentDebt, runLegacySettlement } from "./settlement.js";
 import type { ConnectionContext, HelloFrame } from "./types.js";
 
@@ -249,6 +250,7 @@ async function sendReadyFrame(
   conn: ConnectionContext,
   observe: boolean,
   restart: ReturnType<typeof captureRestartOffer>,
+  reads: ReturnType<typeof captureSessionReadOffer>,
 ): Promise<void> {
   // the effective capacity: the smaller of the machine's announced limit and the kernel's
   const ready: DialInKernelFrame = {
@@ -259,6 +261,7 @@ async function sendReadyFrame(
     ...(conn.binaryStreamData && { binaryStreamData: true as const }),
     ...(observe && { localObservationV1: true as const }),
     ...(restart && { localRestartV1: true as const }),
+    ...(reads && { localSessionReadV1: true as const }),
   };
   const raw = JSON.stringify(ready);
   if (conn.effectiveCap === undefined || Buffer.byteLength(raw) > conn.effectiveCap)
@@ -268,7 +271,8 @@ async function sendReadyFrame(
   if (conn.isolated && !(await conn.isolated.confirm()))
     throw new Error("Connection changed before ready");
   await conn.publishCapacity();
-  if (restart && !(await conn.ownsLease())) throw new Error("Connection changed before ready");
+  if ((restart || reads) && !(await conn.ownsLease()))
+    throw new Error("Connection changed before ready");
   if (conn.state !== "holding") return;
   conn.gw.log.info("device connected", {
     deviceId: conn.deviceId,
@@ -277,6 +281,7 @@ async function sendReadyFrame(
   conn.socket.send(raw);
   conn.ready = true;
   // Only a capability explicitly sent in this ready can create a channel.
+  conn.sessionReads = reads?.(ready);
   conn.restart = restart?.(ready);
   if (conn.restart) {
     // A failed hint does not disable ordinary service. The next ping refreshes it.
@@ -347,13 +352,14 @@ async function finishWelcome(
   canSettleDebt: boolean,
   observe: boolean,
   restart: ReturnType<typeof captureRestartOffer>,
+  reads: ReturnType<typeof captureSessionReadOffer>,
 ): Promise<void> {
   try {
     if (canSettleDebt) await reconcileEnrollmentDebt(conn, hello.program);
     if (conn.state !== "holding") return;
     // A clean connection should never enter device-wide drain for a later single stop.
     await conn.current(false);
-    await sendReadyFrame(conn, observe, restart);
+    await sendReadyFrame(conn, observe, restart, reads);
     const callbacks = conn.isolated;
     if (conn.serving && callbacks && conn.deferredReports > 0) {
       conn.callbackQueue?.queueHelloReport(() =>
@@ -403,6 +409,7 @@ export async function runWelcome(
 ): Promise<void> {
   if (!(await claimDeviceLease(conn))) return;
   const offer = captureRestartOffer(conn, hello);
+  const reads = captureSessionReadOffer(conn, hello);
   const pin = hello.program.debtCommitment;
   const returning =
     offer &&
@@ -439,5 +446,13 @@ export async function runWelcome(
     return;
   }
   conn.accepted = serving;
-  await finishWelcome(conn, hello, consent, recorded.canSettleDebt, observe, restart);
+  await finishWelcome(
+    conn,
+    hello,
+    consent,
+    recorded.canSettleDebt,
+    observe,
+    restart,
+    serving.plugin === conn.provider && serving.protocol === conn.protocol ? reads : undefined,
+  );
 }
