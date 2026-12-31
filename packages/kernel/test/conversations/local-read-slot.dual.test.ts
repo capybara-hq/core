@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import * as bindings from "../../src/conversations/external/service/local-read-binding.js";
 import { captureLocalReadGateway } from "../../src/conversations/external/service/local-read-gateway.js";
 import * as ownerLocks from "../../src/conversations/external/service/local-read-owner.js";
@@ -34,7 +34,13 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
-import { gatewayBinding, readSocket, withBlockedSlot } from "./gateway-read-fixture.js";
+import {
+  changeOverrideDuring,
+  gatewayBinding,
+  gatewayTarget,
+  readSocket,
+  withBlockedSlot,
+} from "./gateway-read-fixture.js";
 
 type User = Extract<Principal, { via: "session" }>;
 let user: User;
@@ -649,10 +655,15 @@ it("refuses an expired session clock at claim without changing the slot or spend
 
 async function preparedGateway() {
   const f = await permitFixture();
+  onTestFinished(() => {
+    f.live.mockRestore();
+  });
+  const target = gatewayTarget();
   const socket = readSocket(f.route, f.slot);
   const gateway = captureLocalReadGateway(socket.conn);
   if (!gateway) throw new Error("missing gateway");
   const host = {
+    points: target.points,
     actor: user,
     db: b.app.get(KernelDb),
     authority: b.app.get(PermissionAuthorityLock),
@@ -664,54 +675,50 @@ async function preparedGateway() {
   const dispatch = (remaining = 5000) =>
     withOrgScope(orgId, () => gateway.dispatch(host, f.slot, key, remaining, guard));
   const recheck = vi.spyOn(bindings, "revalidateLocalReadBinding").mockResolvedValue(true);
-  return { ...f, ...socket, dispatch, guard, key, recheck };
+  onTestFinished(() => {
+    recheck.mockRestore();
+  });
+  return { ...f, ...target, ...socket, dispatch, guard, key, recheck };
 }
 
 it("spends the handoff before sending a projected read and permits one correlated check", async () => {
   const f = await preparedGateway();
-  try {
-    const reply = await f.dispatch();
-    expect(reply?.result.observation).toEqual({ state: "absent" });
-    expect(await f.claim(a, f.key)).toBeNull();
-    expect(await withOrgScope(orgId, () => reply?.check())).toBe(true);
-    expect(await withOrgScope(orgId, () => reply?.check())).toBe(false);
-    expect(f.frames.map((x) => x.kind)).toEqual(["read", "check"]);
-    expect(f.nested).toEqual([false, false]);
-    expect(f.frames[0]?.remainingMs).toBeLessThanOrEqual(4950);
-    expect(JSON.stringify(f.frames)).not.toContain(f.key);
-    expect(JSON.stringify(f.frames)).not.toContain(f.slot.ownerStamp);
-  } finally {
-    f.live.mockRestore();
-    f.recheck.mockRestore();
-  }
+  const reply = await f.dispatch();
+  expect(reply?.result.observation).toEqual({ state: "absent" });
+  expect(await f.claim(a, f.key)).toBeNull();
+  expect(await withOrgScope(orgId, () => reply?.check())).toBe(true);
+  expect(await withOrgScope(orgId, () => reply?.check())).toBe(false);
+  expect(f.frames.map((x) => x.kind)).toEqual(["read", "check"]);
+  expect(f.points.pinLocalRead).toHaveBeenCalledWith(
+    orgId,
+    f.binding.grant,
+    expect.any(AbortSignal),
+  );
+  expect(f.readLocalGoal).not.toHaveBeenCalled();
+  expect(f.refresh).toHaveBeenCalledTimes(5);
+  expect(JSON.stringify(f.frames)).not.toContain("hidden-config");
+  expect(f.nested).toEqual([false, false]);
+  expect(f.frames[0]?.remainingMs).toBeLessThanOrEqual(4950);
+  expect(JSON.stringify(f.frames)).not.toContain(f.key);
+  expect(JSON.stringify(f.frames)).not.toContain(f.slot.ownerStamp);
 });
 
 it("denies nested claims, invalid budgets and a superseded final check", async () => {
   const f = await preparedGateway();
-  try {
-    expect(await run(b, () => f.dispatch())).toBeUndefined();
-    for (const n of [0, 5001, NaN, 0.5]) expect(await f.dispatch(n)).toBeUndefined();
-    expect(f.frames).toHaveLength(0);
-    const reply = await f.dispatch();
-    await reserve(a, f.who, goal);
-    expect(await withOrgScope(orgId, () => reply?.check())).toBe(false);
-    expect(f.frames).toHaveLength(1);
-  } finally {
-    f.live.mockRestore();
-    f.recheck.mockRestore();
-  }
+  expect(await run(b, () => f.dispatch())).toBeUndefined();
+  for (const n of [0, 5001, NaN, 0.5]) expect(await f.dispatch(n)).toBeUndefined();
+  expect(f.frames).toHaveLength(0);
+  const reply = await f.dispatch();
+  await reserve(a, f.who, goal);
+  expect(await withOrgScope(orgId, () => reply?.check())).toBe(false);
+  expect(f.frames).toHaveLength(1);
 });
 
 it("drops a reply when the serving policy changes during receipt", async () => {
   const f = await preparedGateway();
-  try {
-    f.guard.confirm = async () => f.frames.length === 0;
-    expect(await f.dispatch()).toBeUndefined();
-    expect(f.frames).toHaveLength(1);
-  } finally {
-    f.live.mockRestore();
-    f.recheck.mockRestore();
-  }
+  f.guard.confirm = async () => f.frames.length === 0;
+  expect(await f.dispatch()).toBeUndefined();
+  expect(f.frames).toHaveLength(1);
 });
 
 it.each(["abort", "binding", "registration", "clock"])(
@@ -740,58 +747,105 @@ it.each(["abort", "binding", "registration", "clock"])(
       expect(confirmed).toBe(true);
     } finally {
       clock.mockRestore();
-      f.live.mockRestore();
-      f.recheck.mockRestore();
     }
   },
 );
 
 it.each([2, 3])("blocks supersession during lease probe %i", async (probe) => {
   const f = await preparedGateway();
-  try {
-    let calls = 0;
-    f.socket.ownsLease = async () => {
-      if (++calls === probe) await reserve(a, f.who, goal);
-      return true;
-    };
-    expect(await f.dispatch()).toBeUndefined();
-    expect(f.frames).toHaveLength(probe - 2);
-  } finally {
-    f.live.mockRestore();
-    f.recheck.mockRestore();
-  }
+  let calls = 0;
+  f.socket.ownsLease = async () => {
+    if (++calls === probe) await reserve(a, f.who, goal);
+    return true;
+  };
+  expect(await f.dispatch()).toBeUndefined();
+  expect(f.frames).toHaveLength(probe - 2);
 });
 
 it("rolls back a cancelled claim even after locking the slot", async () => {
   const f = await preparedGateway();
-  try {
-    f.live.mockImplementationOnce(async () => {
-      f.guard.control.abort();
-      return f.binding;
-    });
-    expect(await f.dispatch()).toBeUndefined();
-    expect(await f.claim(a, f.key)).toEqual(f.binding);
-    expect(f.frames).toHaveLength(0);
-  } finally {
-    f.live.mockRestore();
-    f.recheck.mockRestore();
-  }
+  f.live.mockImplementationOnce(async () => {
+    f.guard.control.abort();
+    return f.binding;
+  });
+  expect(await f.dispatch()).toBeUndefined();
+  expect(await f.claim(a, f.key)).toEqual(f.binding);
+  expect(f.frames).toHaveLength(0);
 });
 
 it("bounds a blocked claim and leaves the unspent row intact", async () => {
   const f = await preparedGateway();
-  try {
-    await withBlockedSlot(
-      f.slot,
-      (fn) => run(a, fn),
-      async () => {
-        expect(await f.dispatch(300)).toBeUndefined();
-      },
-    );
-    expect(await f.claim(a, f.key)).toEqual(f.binding);
-    expect(f.frames).toHaveLength(0);
-  } finally {
-    f.live.mockRestore();
-    f.recheck.mockRestore();
-  }
+  await withBlockedSlot(
+    f.slot,
+    (fn) => run(a, fn),
+    async () => {
+      expect(await f.dispatch(300)).toBeUndefined();
+    },
+  );
+  expect(await f.claim(a, f.key)).toEqual(f.binding);
+  expect(f.frames).toHaveLength(0);
 });
+
+it.each(["unsupported", "grant", "disabled", "config", "source", "method"])(
+  "denies %s before sending a device read",
+  async (reason) => {
+    const f = await preparedGateway();
+    if (reason === "unsupported") f.impl.localReadInputV1.readLocalGoal = false;
+    if (reason === "grant") f.points.pinLocalRead.mockReturnValue(undefined);
+    if (reason === "disabled") f.refresh.mockResolvedValue(undefined);
+    if (reason === "config")
+      f.refresh
+        .mockResolvedValueOnce(f.effective)
+        .mockResolvedValue({ ...f.effective, config: {} });
+    if (reason === "source")
+      f.refresh
+        .mockResolvedValueOnce(f.effective)
+        .mockResolvedValue({ ...f.effective, source: "platform" });
+    if (reason === "method")
+      f.guard.confirm = async () => {
+        f.impl.readLocalGoal = vi.fn();
+        return true;
+      };
+    expect(await f.dispatch()).toBeUndefined();
+    expect(f.frames).toHaveLength(0);
+    expect(f.readLocalGoal).not.toHaveBeenCalled();
+  },
+);
+
+it("drops the reply if the provider is withdrawn during device I/O", async () => {
+  const f = await preparedGateway();
+  f.check.mockImplementation(() => f.frames.length === 0);
+  expect(await f.dispatch()).toBeUndefined();
+  expect(f.frames).toHaveLength(1);
+});
+
+it("does not send the correlated check after the config changes", async () => {
+  const f = await preparedGateway();
+  const reply = await f.dispatch();
+  f.refresh.mockResolvedValue({ ...f.effective, config: {} });
+  expect(await withOrgScope(orgId, () => reply?.check())).toBe(false);
+  expect(f.frames).toHaveLength(1);
+});
+
+it.each([0, 1])(
+  "rejects an override change during locked validation after %i frames",
+  async (count) => {
+    const f = await preparedGateway();
+    const change = changeOverrideDuring((fn) => run(a, fn), orgId, count === 0);
+    let triggered = false;
+    f.recheck.mockImplementation(async () => {
+      if (f.frames.length === count) {
+        triggered = true;
+        await change();
+      }
+      return true;
+    });
+    try {
+      expect(await f.dispatch()).toBeUndefined();
+      expect(triggered).toBe(true);
+      expect(f.frames).toHaveLength(count);
+    } finally {
+      await change();
+    }
+  },
+);

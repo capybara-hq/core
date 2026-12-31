@@ -40,6 +40,7 @@ import {
 import { currentLocalReadTurn } from "../../src/conversations/external/service/local-read-turn.js";
 import {
   callLocalReadProvider,
+  prepareGatewayReadGuard,
   prepareServingLocalRead,
 } from "../../src/conversations/external/service/local-reads.js";
 import { sendInTx, stopInTx } from "../../src/conversations/external/service/writes.js";
@@ -977,6 +978,22 @@ it("pins the configured local target to the approved placement on both replicas"
         expect(
           await prepareServingLocalRead(points, orgId, stale, input.method, signal),
         ).toBeUndefined();
+        expect(
+          await prepareGatewayReadGuard(points, orgId, stale, input.method, signal),
+        ).toBeUndefined();
+        const owner = new AbortController();
+        const gate = await prepareGatewayReadGuard(
+          points,
+          orgId,
+          grant,
+          input.method,
+          owner.signal,
+        );
+        expect(gate?.check()).toBe(true);
+        expect(await gate?.confirm(signal)).toBe(true);
+        owner.abort();
+        expect(gate?.check()).toBe(false);
+        expect(await gate?.confirm(signal)).toBe(false);
         const ticket = await prepareServingLocalRead(points, orgId, grant, input.method, signal);
         if (!ticket) throw Error(`Missing serving ticket for ${input.method}`);
         const check = vi.fn(() => !signal.aborted);

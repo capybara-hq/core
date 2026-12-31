@@ -21,6 +21,7 @@ import { ExternalConversationsService } from "../../src/conversations/external/e
 import { draftQueueKey } from "../../src/conversations/external/ordered-drafts.js";
 import {
   callLocalReadProvider,
+  prepareGatewayReadGuard,
   prepareLocalRead,
   prepareServingLocalRead,
 } from "../../src/conversations/external/service/local-reads.js";
@@ -389,6 +390,22 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
           expect(
             await prepareServingLocalRead(points, orgId, stale, input.method, signal),
           ).toBeUndefined();
+          expect(
+            await prepareGatewayReadGuard(points, orgId, stale, input.method, signal),
+          ).toBeUndefined();
+          const owner = new AbortController();
+          const gate = await prepareGatewayReadGuard(
+            points,
+            orgId,
+            identity,
+            input.method,
+            owner.signal,
+          );
+          expect(gate?.check()).toBe(true);
+          expect(await gate?.confirm(signal)).toBe(true);
+          owner.abort();
+          expect(gate?.check()).toBe(false);
+          expect(await gate?.confirm(signal)).toBe(false);
           const ticket = await prepareServingLocalRead(
             points,
             orgId,
