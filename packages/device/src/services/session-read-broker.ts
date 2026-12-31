@@ -65,16 +65,16 @@ class Child {
     const b = this.binding;
     if (reply.launchId !== this.service.launchId || reply.placementId !== this.service.placementId)
       return false;
-    const old = this.retired.get(reply.readConnectionId);
-    if (old) {
-      const id = reply.kind === "ready" ? null : reply.requestId;
-      if (size > old.limit || !old.pending.delete(id)) return false;
-      if (!old.pending.size) this.retired.delete(reply.readConnectionId);
-      return "stale" as const;
-    }
-    if (!b || size > b.transport.maxBytes || !b.exchange.accept(reply)) return false;
-    if (reply.kind !== "ready") return true;
-    if (!b.exchange.ready) return false;
+    if (this.retired.has(reply.readConnectionId)) return this.consumeRetired(reply, size);
+    if (!b || size > b.transport.maxBytes) return false;
+    // A live authority check may synchronously abort just this transport.
+    // Consume only a reply actually owed by the detached binding.
+    if (!b.exchange.accept(reply)) return this.binding !== b && this.consumeRetired(reply, size);
+    return reply.kind !== "ready" || this.register(b);
+  }
+
+  private register(b: Binding) {
+    if (!b.exchange.ready) return this.binding !== b;
     let sent = false;
     try {
       sent = b.transport.register({ ...b.ready });
@@ -82,9 +82,18 @@ class Child {
       sent = false;
     }
     if (this.binding !== b) return true;
-    if (!sent || !b.exchange.ready) return false;
+    if (!sent) return false;
+    if (!b.exchange.ready) return this.binding !== b;
     b.registered = true;
     return true;
+  }
+
+  private consumeRetired(reply: LocalSessionReadReply, size: number) {
+    const old = this.retired.get(reply.readConnectionId);
+    const id = reply.kind === "ready" ? null : reply.requestId;
+    if (!old || size > old.limit || !old.pending.delete(id)) return false;
+    if (!old.pending.size) this.retired.delete(reply.readConnectionId);
+    return "stale" as const;
   }
 
   bind(transport: Transport) {

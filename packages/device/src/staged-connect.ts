@@ -391,6 +391,8 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
             });
             if (sock.readyState !== WebSocket.OPEN) return;
             sent = consentKey(report.body.consent);
+            const sameEndpoint =
+              cred.connectUrl === started.connectUrl && cred.protocol === started.protocol;
             served = serveStagedSession(
               sock,
               report,
@@ -402,12 +404,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
               device.services,
               proofs,
               device.debtKeys,
-              cred.connectUrl === started.connectUrl && cred.protocol === started.protocol
-                ? device.localObservation
-                : undefined,
-              cred.connectUrl === started.connectUrl && cred.protocol === started.protocol
-                ? process.platform
-                : undefined,
+              sameEndpoint ? device.localObservation : undefined,
+              sameEndpoint ? process.platform : undefined,
+              sameEndpoint ? device.sessionReads : undefined,
             );
           } catch (error) {
             err(`Cannot report this device: ${(error as Error).message}`);

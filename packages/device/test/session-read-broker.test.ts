@@ -77,7 +77,7 @@ it("joins in either order and waits for the exact echo before exposing a service
   expect(a.register).toHaveBeenCalledExactlyOnceWith(r);
   const p = a.link.request(req, signal);
   s.data(frame({ ...result(), readConnectionId: r.readConnectionId }));
-  expect(await p).toMatchObject({ revision });
+  expect((await p)?.reply).toMatchObject({ revision });
   const t = h.attach(id(9));
   s.detach();
   expect(s.socket.destroyed).toBe(true);
@@ -114,7 +114,7 @@ it.each([1, 9])(
     expect(await a.link.request(req, signal)).toBeUndefined();
     const p = b.link.request(req, signal);
     s.data(frame({ ...result(), readConnectionId: next.readConnectionId }));
-    expect(await p).toMatchObject({ revision });
+    expect((await p)?.reply).toMatchObject({ revision });
   },
 );
 
@@ -315,7 +315,7 @@ it("drops the original owner's final check when that read is cancelled during de
   const req = { ...read(), readConnectionId: r.readConnectionId };
   const p = a.link.request(req, owner.signal);
   s.data(frame({ ...result(), readConnectionId: r.readConnectionId }));
-  expect(await p).toMatchObject({ revision });
+  expect((await p)?.reply).toMatchObject({ revision });
   const q = a.link.request({ ...req, kind: "check", revision }, a.controller.signal);
   s.data(frame({ ...checked, readConnectionId: r.readConnectionId }));
   owner.abort();
@@ -383,5 +383,5 @@ it("discards a cancelled read and all four following replies across a reconnect"
     b.controller.signal,
   );
   s.data(frame({ ...result(), readConnectionId: next.readConnectionId }));
-  expect(await p).toMatchObject({ revision });
+  expect((await p)?.reply).toMatchObject({ revision });
 });

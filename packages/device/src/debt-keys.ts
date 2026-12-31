@@ -178,6 +178,7 @@ export class DebtKeys {
     }
     return {
       restartMachine: undefined,
+      readEnrollment: undefined,
       program: {} as { debtCommitment?: string; debtOrigins?: string[] },
       ready: (machineId: string | undefined, _link?: RestartLink) => {
         this.bind(machineId);
@@ -275,15 +276,25 @@ export class DebtKeys {
         return current;
       };
       let admitted = false;
+      let readUnchanged = true;
       const restartMachine =
         prior === fingerprint && own.bootId && !own.pending && !("refused" in login)
           ? own.machineId
           : undefined;
-      const restart = (machineId: string, link: RestartLink) => {
-        if (!link.negotiated || restartMachine !== machineId || "refused" in login) return;
+      // Each optional lane gets a separate irreversible loss latch. Never hand
+      // the read transport a key or the settlement responder.
+      const liveBinding = (machineId: string, reading = false) => {
         let lost = false;
-        const valid = () => {
-          if (lost || generation !== this.latest || this.bound !== machineId) return false;
+        return () => {
+          if (
+            lost ||
+            !admitted ||
+            (reading && !readUnchanged) ||
+            generation !== this.latest ||
+            this.bound !== machineId ||
+            "refused" in login
+          )
+            return false;
           try {
             const record = validate();
             const selected = pinCredential(this.stateDir);
@@ -302,6 +313,10 @@ export class DebtKeys {
           lost = true;
           return false;
         };
+      };
+      const restart = (machineId: string, link: RestartLink) => {
+        if (!link.negotiated || restartMachine !== machineId || "refused" in login) return;
+        const valid = liveBinding(machineId);
         if (!valid()) return;
         return createRestartResponder(
           {
@@ -318,6 +333,14 @@ export class DebtKeys {
       };
       return {
         restartMachine,
+        readEnrollment: restartMachine
+          ? {
+              machineId: restartMachine,
+              orgId: this.cred.orgId,
+              deviceId: this.cred.deviceId,
+              current: liveBinding(restartMachine, true),
+            }
+          : undefined,
         program: { debtCommitment, ...(debtOrigins.length ? { debtOrigins } : {}) },
         ready: (machineId: string | undefined, link?: RestartLink) => {
           if (machineId && target && target !== machineId) throw Error("Mismatched enrollment");
@@ -332,13 +355,14 @@ export class DebtKeys {
           try {
             withStateLock(this.stateDir, () => {
               const current = validate();
-              if (
-                link &&
-                (current.machineId !== own.machineId ||
-                  current.bootId !== own.bootId ||
-                  current.pending ||
-                  readPrivate(marker) !== fingerprint)
-              )
+              // Ordinary ready persists the new boot even without restart support.
+              // Latch any intervening record change before that write hides it.
+              const unchanged =
+                current.machineId === own.machineId &&
+                current.bootId === own.bootId &&
+                !current.pending;
+              readUnchanged &&= unchanged;
+              if (link && (!unchanged || readPrivate(marker) !== fingerprint))
                 throw Error("Enrollment changed");
               writePrivate(file, JSON.stringify({ ...own, machineId, bootId }));
             });

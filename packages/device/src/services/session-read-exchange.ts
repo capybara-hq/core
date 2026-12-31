@@ -234,7 +234,7 @@ export class SessionReadExchange {
     return slot;
   }
 
-  async request(raw: unknown, signal: AbortSignal): Promise<Answer> {
+  async request(raw: unknown, signal: AbortSignal) {
     const now = performance.now();
     const wall = Date.now();
     const r = parseLocalSessionReadRequest(raw);
@@ -255,8 +255,11 @@ export class SessionReadExchange {
       slot.listeners.push(() => signal.removeEventListener("abort", cancel));
       this.dispatch(slot, signal);
     });
-    if (reply && this.ready && !signal.aborted && !slot.owner.aborted && remaining(slot) > 0)
-      return reply;
+    // Publication happens in another microtask. Keep the original slot deadline
+    // (including for checks) and launch authority live through that final send.
+    const current = () =>
+      this.ready && !signal.aborted && !slot.owner.aborted && remaining(slot) > 0;
+    if (reply && current()) return { reply, current };
     this.release(slot);
     return;
   }
