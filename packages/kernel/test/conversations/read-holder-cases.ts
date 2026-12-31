@@ -8,6 +8,14 @@ import { readSocket } from "./gateway-read-fixture.js";
 type Host = Parameters<typeof openLocalReadHolder>[1];
 type Slot = Parameters<typeof openLocalReadHolder>[2];
 
+function deferredCheck() {
+  let resolve!: (value: boolean) => void;
+  const promise = new Promise<boolean>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 export function holderCases(
   setup: () => Promise<{
     slot: Slot;
@@ -123,7 +131,7 @@ export function holderCases(
   });
   it("interrupts a stalled confirmation at the shorter caller deadline", async () => {
     const f = await fixture();
-    const waiting = Promise.withResolvers<boolean>();
+    const waiting = deferredCheck();
     const confirm = vi.fn(() => waiting.promise);
     f.policy.confirm = confirm;
     f.policy.remaining = () => 200;
@@ -143,7 +151,7 @@ export function holderCases(
   });
   it("interrupts a stalled lease check on cancellation", async () => {
     const f = await fixture();
-    const waiting = Promise.withResolvers<boolean>();
+    const waiting = deferredCheck();
     f.socket.ownsLease = () => {
       f.policy.control.abort();
       return waiting.promise;
