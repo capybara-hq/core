@@ -671,6 +671,7 @@ export interface ConversationLocalReadSlotsTable {
   started_at: Ts;
   expires_at: Ts;
   finished: Generated<boolean>;
+  permit_digest: NullableText;
 }
 
 /** 0312: sparse positions in the owner's committed conversation output. */
