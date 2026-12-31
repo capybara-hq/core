@@ -38,6 +38,7 @@ export function OwnerRestart(props: Props) {
   if (!me.isSuccess || me.data.via !== "session" || me.data.currentOrgId !== props.orgId)
     return null;
   const accountId = me.data.account.id;
+  if (props.diagnosticOnly) return <Diagnostic {...props} accountId={accountId} />;
   const online = device.isSuccess && device.data.device.online === true;
   return (
     <Flow
@@ -51,7 +52,6 @@ export function OwnerRestart(props: Props) {
 }
 
 function Flow({
-  diagnosticOnly,
   binding,
   orgId,
   deviceId,
@@ -86,30 +86,8 @@ function Flow({
   const [visit, setVisit] = useState(0);
   const generation = useRef(0);
   const submitting = useRef(false);
-  const status = useQuery({
-    ...query,
-    retryOnMount: retryOnMountOf(query.queryKey),
-    gcTime: 0,
-    retry: false,
-    refetchInterval: ({ state: { data } }) => {
-      if (
-        diagnosticOnly ||
-        !data ||
-        data.state === "none" ||
-        data.state === "commandBlocked" ||
-        data.state === "unresolved" ||
-        data.state === "eligible"
-      )
-        return false;
-      return 10000;
-    },
-  });
-  // With older work outstanding, even a cached eligible snapshot must
-  // never expose a preparation, review or automatic readiness request.
-  const progress =
-    status.isSuccess && (!diagnosticOnly || status.data.state === "commandBlocked")
-      ? status.data
-      : undefined;
+  const status = useRecoveryStatus(query);
+  const progress = status.isSuccess ? status.data : undefined;
   const snapshotId = progress && "snapshotId" in progress ? progress.snapshotId : undefined;
   // Observe the existing platform read only during an active recovery.
   // A reconnect never creates readiness or restores a previous review.
@@ -233,7 +211,6 @@ function Flow({
   }
   const serviceLabel = serviceName(service);
 
-  if (diagnosticOnly && !progress) return null;
   if (status.isError) {
     if (status.error.status === 403 || status.error.status === 404) return null;
     return (
@@ -247,16 +224,7 @@ function Flow({
   }
   if (!progress || progress.state === "none") return null;
   if (progress.state === "commandBlocked")
-    return (
-      <FormSection title={serviceLabel}>
-        <Stack gap={12}>
-          <Text variant="prose">{t("commandBlocked")}</Text>
-          <Button disabled={status.isFetching} onClick={() => void status.refetch()}>
-            {t("refresh")}
-          </Button>
-        </Stack>
-      </FormSection>
-    );
+    return <CommandNotice status={status} serviceLabel={serviceLabel} />;
   const busy = write.isPending;
   const checking =
     progress.state === "observationRecorded" && !!snapshotId && confirming === snapshotId;
@@ -370,5 +338,60 @@ function ObservationRetry({
       busy={busy}
       onRetry={() => void send({ kind: "recheck", id: snapshotId, phase: "observe" })}
     />
+  );
+}
+
+function useRecoveryStatus(query: ReturnType<typeof restartStatusQuery>, diagnosticOnly = false) {
+  return useQuery({
+    ...query,
+    retryOnMount: retryOnMountOf(query.queryKey),
+    gcTime: 0,
+    retry: false,
+    refetchInterval: ({ state: { data } }) => {
+      if (
+        diagnosticOnly ||
+        !data ||
+        data.state === "none" ||
+        data.state === "commandBlocked" ||
+        data.state === "unresolved" ||
+        data.state === "eligible"
+      )
+        return false;
+      return 10000;
+    },
+  });
+}
+
+// Older work allows a status explanation only. Never mount the action
+// components, even if the server has a saved attempt or returns eligible.
+function Diagnostic({
+  orgId,
+  deviceId,
+  accountId,
+  binding,
+  serviceName,
+}: Props & { accountId: string }) {
+  const status = useRecoveryStatus(restartStatusQuery(orgId, deviceId, accountId, binding), true);
+  if (!status.isSuccess || status.data.state !== "commandBlocked") return null;
+  return <CommandNotice status={status} serviceLabel={serviceName(service)} />;
+}
+
+function CommandNotice({
+  serviceLabel,
+  status,
+}: {
+  serviceLabel: string;
+  status: ReturnType<typeof useRecoveryStatus>;
+}) {
+  const t = useTranslations("devices.restartFlow");
+  return (
+    <FormSection title={serviceLabel} id="restart-command-blocked">
+      <Stack gap={12}>
+        <Text variant="prose">{t("commandBlocked")}</Text>
+        <Button disabled={status.isFetching} onClick={() => void status.refetch()}>
+          {t("refresh")}
+        </Button>
+      </Stack>
+    </FormSection>
   );
 }

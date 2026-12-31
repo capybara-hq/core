@@ -48,6 +48,8 @@ from the explanation. Prepare still resolves every source again.
 
 ## AGENTS.md rules touched
 
+A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+
 - Kernel org scope, ordered locks, transactions and exact per-owner decisions.
 - Device access and sandbox stop verification, including separate enrollments.
 - Existing Web queries, design primitives and bilingual owner text.
