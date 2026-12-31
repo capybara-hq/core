@@ -120,7 +120,7 @@ export function handleLegacySettle(
     .catch(fail);
 }
 
-function activeReductions(state: StagedSessionState) {
+export function activeReductions(state: StagedSessionState) {
   return [...state.running.values()].filter(({ op }) => REDUCTIONS.has(op));
 }
 

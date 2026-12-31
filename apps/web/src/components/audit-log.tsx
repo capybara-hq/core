@@ -550,6 +550,7 @@ export function AuditTable<F extends AuditFilters>({
           : {})}
         label={label}
         columns={columns}
+        compactSummary="event"
         rows={p.rows}
         rowKey={(e) => e.id}
         state="ready"

@@ -13,6 +13,7 @@ import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -66,6 +67,40 @@ afterEach(() => {
 });
 
 describe("/settings/audit (org admins)", () => {
+  it("keeps all four compact event cells and opens long actions by keyboard", async () => {
+    stubWindowWidth(320);
+    const action = `extension.${"untranslated".repeat(6)}`;
+    const item = { ...event("9", action, "Grant", true), viaToken: true };
+    const via = `${en.admin.audit.viaAgent} · ${en.admin.audit.viaToken}`;
+    const routes = {
+      [`GET ${O}/audit`]: () => json(200, answer([item])),
+      [`GET ${O}/audit/actors`]: () => json(200, ACTORS),
+    };
+    await renderRouteWithCache("/settings/audit", routes, { locale: "en", me: as("admin") });
+    const table = screen.getByRole("table", { name: en.orgAudit.title });
+    expect(table.getAttribute("data-summary")).toBe("event");
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(4);
+    const row = within(table).getByRole("row", { name: /untranslated/ });
+    const cells = within(row).getAllByRole("cell");
+    expect(cells.map((cell) => cell.dataset.part)).toEqual([
+      "compact-title",
+      "compact-subtitle",
+      "compact-meta",
+      "compact-trailing",
+    ]);
+    expect(cells[0]?.textContent).toBe(action);
+    expect(cells[1]?.textContent).toContain("Grant");
+    expect(cells[1]?.textContent).toContain(via);
+    expect(cells[2]?.textContent).toBe("target-9");
+    expect(cells[3]?.querySelector("time")?.dateTime).toBe(T);
+    row.focus();
+    await userEvent.setup().keyboard("{Enter}");
+    const detail = within(await screen.findByRole("dialog"));
+    expect(detail.getByText(action)).toBeTruthy();
+    expect(detail.getByText("Grant")).toBeTruthy();
+    expect(detail.getByText(via)).toBeTruthy();
+  });
+
   it("lists the org's events from the hydrated cache with no browser read; 下一页 reads page 2", async () => {
     const A = zh.admin.audit;
     const routes = {

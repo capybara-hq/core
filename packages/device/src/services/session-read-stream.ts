@@ -8,23 +8,26 @@ const HEADER = 4;
 // One launch may have four outstanding reads. Never queue extra frames for later.
 const MAX_REPLIES_PER_PUSH = 4;
 
-type Receive = (reply: LocalSessionReadReply) => boolean;
+// One stale burst may precede the current connection after a handover.
+const MAX_STALE_PER_PUSH = 8;
+type Receive = (reply: LocalSessionReadReply, size: number) => boolean | "stale";
 
 /**
  * One reader per private reply lane. The caller owns deadlines, launch and
  * connection identity, ready negotiation and matching each reply to its request.
  * Enforce admission and rate limits across pushes. Each push is bounded to
- * four frames. Accept each frame synchronously. On false, retire only this lane. Call end()
+ * four live frames and a bounded stale burst. Accept each frame synchronously. On false, retire only this lane. Call end()
  * on EOF, cancellation or replacement to release partial input and the receiver.
  */
 export class SessionReadStream {
   private frame: Uint8Array = new Uint8Array(HEADER);
   private used = 0;
+  private frameLimit = 0;
   private busy = false;
   private receive: Receive | undefined;
 
   constructor(
-    private readonly maxBytes: number,
+    private readonly maxBytes: number | (() => number),
     receive: Receive,
   ) {
     this.receive = receive;
@@ -36,23 +39,7 @@ export class SessionReadStream {
     try {
       if (!(chunk instanceof Uint8Array)) return this.fail();
       const bytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
-      let replies = 0;
-      let offset = 0;
-      while (offset < bytes.byteLength) {
-        if (replies >= MAX_REPLIES_PER_PUSH) return this.fail();
-        const count = Math.min(this.frame.byteLength - this.used, bytes.byteLength - offset);
-        this.frame.set(bytes.subarray(offset, offset + count), this.used);
-        this.used += count;
-        offset += count;
-        if (this.used < this.frame.byteLength) break;
-        if (this.used === HEADER) {
-          if (!this.beginBody()) return this.fail();
-        } else {
-          if (!this.deliver()) return this.fail();
-          replies++;
-        }
-      }
-      return true;
+      return this.consume(bytes);
     } catch {
       return this.fail();
     } finally {
@@ -60,8 +47,38 @@ export class SessionReadStream {
     }
   }
 
+  private consume(bytes: Uint8Array): boolean {
+    let replies = 0;
+    let stale = 0;
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      if (replies >= MAX_REPLIES_PER_PUSH) return this.fail();
+      // A replacement connection may have a smaller cap than an old partial frame.
+      if (this.used === 0) this.frameLimit = this.limit();
+      const count = Math.min(this.frame.byteLength - this.used, bytes.byteLength - offset);
+      this.frame.set(bytes.subarray(offset, offset + count), this.used);
+      this.used += count;
+      offset += count;
+      if (this.used < this.frame.byteLength) break;
+      if (this.used === HEADER) {
+        if (!this.beginBody()) return this.fail();
+      } else {
+        const accepted = this.deliver();
+        if (!accepted) return this.fail();
+        if (accepted === "stale") {
+          if (++stale > MAX_STALE_PER_PUSH) return this.fail();
+        } else replies++;
+      }
+    }
+    return true;
+  }
+
+  private limit() {
+    return typeof this.maxBytes === "function" ? this.maxBytes() : this.maxBytes;
+  }
+
   private beginBody(): boolean {
-    const length = readLocalSessionReadBodyLength(this.frame, this.maxBytes);
+    const length = readLocalSessionReadBodyLength(this.frame, this.frameLimit);
     if (length === undefined) return false;
     const frame = new Uint8Array(HEADER + length);
     frame.set(this.frame);
@@ -69,12 +86,14 @@ export class SessionReadStream {
     return true;
   }
 
-  private deliver(): boolean {
-    const reply = decodeLocalSessionReadReplyFrame(this.frame, this.maxBytes);
+  private deliver(): boolean | "stale" {
+    const reply = decodeLocalSessionReadReplyFrame(this.frame, this.frameLimit);
     if (!reply) return false;
+    const size = this.frame.byteLength;
     this.frame = new Uint8Array(HEADER);
     this.used = 0;
-    return this.receive?.(reply) === true && this.receive !== undefined;
+    const accepted = this.receive?.(reply, size);
+    return this.receive !== undefined && (accepted === true || accepted === "stale") && accepted;
   }
 
   end(): boolean {

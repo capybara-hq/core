@@ -332,6 +332,7 @@ describe("/admin/audit（ListPage）", () => {
     await renderRouteWithCache("/admin/audit", r, { locale: "en" });
     const table = screen.getByRole("table", { name: en.admin.audit.listLabel });
     expect(await within(table).findByText("Alice")).toBeTruthy();
+    expect(table.getAttribute("data-summary")).toBe("event");
     // appended: the first page stays, the address is unchanged
     expect(screen.getAllByText("Grant").length).toBeGreaterThan(0);
     expect(window.location.search).toBe("");

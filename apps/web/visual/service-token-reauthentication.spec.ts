@@ -29,6 +29,8 @@ for (const [locale, messages] of [
             })
           : route.continue(),
       );
+      // The token list behind the dialog shows the same expiry states as the responsive shots.
+      await page.clock.setFixedTime(new Date("2026-12-15T00:00:00Z"));
       await openInteractive(page, "/dev/ui/pages/org-tokens");
       await page.getByRole("button", { name: messages.tokens.create, exact: true }).click();
       const create = page.getByRole("dialog", { name: messages.tokens.createTitle });

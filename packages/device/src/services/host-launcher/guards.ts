@@ -34,7 +34,7 @@ export const REAPER_SOURCE =
  * launch's token ends the guard as a comment, so the service's command line carries it
  * ({@link sweepHostLeftovers}). The guard never holds the event loop open by itself.
  */
-function lifelineGuard(graceMs: number, token: string, observe: boolean): string {
+function lifelineGuard(graceMs: number, token: string, observe: boolean, read: boolean): string {
   const ms = Math.max(0, Math.floor(graceMs));
   return (
     'import{Socket}from"node:net";import{spawn,execFileSync}from"node:child_process";' +
@@ -51,6 +51,7 @@ function lifelineGuard(graceMs: number, token: string, observe: boolean): string
     `setTimeout(()=>{try{process.kill(-g,"SIGKILL")}catch{}process.exit(1)},${ms}).unref()};` +
     'l.once("end",end);l.once("close",end);l.resume();l.unref();' +
     (observe ? observation.MARKER : "") +
+    (read ? observation.READ_MARKER : "") +
     `//${token}`
   );
 }
@@ -60,8 +61,9 @@ export function lifelineImport(
   graceMs: number = HOST_GROUP_GRACE_MS,
   token = "",
   observe = false,
+  read = false,
 ): string {
-  return `--import=data:text/javascript,${encodeURIComponent(lifelineGuard(graceMs, token, observe))}`;
+  return `--import=data:text/javascript,${encodeURIComponent(lifelineGuard(graceMs, token, observe, read))}`;
 }
 
 // A suspended service cannot handle EOF on its own lifeline. Arm an

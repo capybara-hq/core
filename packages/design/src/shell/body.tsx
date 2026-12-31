@@ -5,6 +5,7 @@ import { BottomSheet, Sheet } from "../overlays/index";
 import { useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "./class-forms";
 import { CompactFilters, FilterButton } from "./field-filters";
+import { RailSheetReturn, useRailFocus } from "./rail-focus";
 import { INLINE_RIGHT_AREA_BELOW } from "./size-class";
 import { useHydrated, useMediaQuery } from "./use-media-query";
 
@@ -70,6 +71,7 @@ export function Body({
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(false);
   const hasRail = (layout === "rail" || layout === "rail-inspector") && rail != null;
+  const { onDismiss, sheetFocus, ...railFocus } = useRailFocus(hasRail, railOpen);
   const hasInspector = (layout === "inspector" || layout === "rail-inspector") && inspector != null;
   const inspectorInSheet = hasInspector && narrowInspector;
   // Before hydration both forms are drawn and CSS media queries show one (`data-responsive`), so
@@ -124,7 +126,7 @@ export function Body({
   );
 
   return (
-    <div className="cb-body" data-layout={layout}>
+    <div className="cb-body" data-layout={layout} {...(hasRail ? railFocus : {})}>
       <BodyTools
         railButton={railButton}
         inspectorButton={inspectorButton}
@@ -167,6 +169,8 @@ export function Body({
         pureFilters={pureFilters}
         railOpen={railOpen}
         setRailOpen={setRailOpen}
+        onDismiss={onDismiss}
+        sheetFocus={sheetFocus}
         filters={filters}
         rail={rail}
       />
@@ -325,6 +329,8 @@ function BodyFilterSheet({
   pureFilters,
   railOpen,
   setRailOpen,
+  onDismiss,
+  sheetFocus,
   filters,
   rail,
 }: {
@@ -334,6 +340,8 @@ function BodyFilterSheet({
   pureFilters: boolean;
   railOpen: boolean;
   setRailOpen: (open: boolean) => void;
+  onDismiss: () => void;
+  sheetFocus: ReturnType<typeof useRailFocus>["sheetFocus"];
   filters: ReactNode;
   rail: ReactNode;
 }) {
@@ -346,8 +354,10 @@ function BodyFilterSheet({
         onOpenChange={setRailOpen}
         title={t("shell.filter")}
         part="filter-sheet"
+        {...(hasRail ? sheetFocus : {})}
       >
         {hasFilters ? <div className="cb-body-filter-fields">{filters}</div> : null}
+        {hasRail ? <RailSheetReturn onDismiss={onDismiss} /> : null}
         {hasRail ? rail : null}
       </BottomSheet>
     );
@@ -355,6 +365,7 @@ function BodyFilterSheet({
   if (hasRail) {
     return (
       <Sheet open={railOpen} onOpenChange={setRailOpen} title={t("shell.filter")}>
+        <RailSheetReturn onDismiss={onDismiss} />
         {rail}
       </Sheet>
     );

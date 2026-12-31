@@ -93,8 +93,9 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
       // proves at the next start that a process left running belongs to this launch
       const token = randomBytes(16).toString("hex");
       // the guard runs first: a node option, set here, never from the request
-      const observe = observation.enabled(req);
-      const guard = lifelineImport(o.lifelineGraceMs ?? groupGraceMs, token, observe);
+      const observe = observation.enabled(req, req.localObservationPlacementId);
+      const read = observation.enabled(req, req.localReadPlacementId);
+      const guard = lifelineImport(o.lifelineGraceMs ?? groupGraceMs, token, observe, read);
       req.verifyBeforeSpawn?.();
       if (req.hostLifecycle && !o.recordDir)
         throw Error("Missing durable host registration directory");
@@ -106,10 +107,11 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
           return spawn(command, [guard, ...args], {
             cwd: req.cwd,
             // A login preload must never run before the registration gate.
-            env: { ...observation.nodeEnv(login, req, observe), [HOST_SERVICE_TOKEN_ENV]: token },
-            stdio: observe
-              ? ["ignore", "pipe", "pipe", "pipe", "pipe"]
-              : ["ignore", "pipe", "pipe", "pipe"],
+            env: {
+              ...observation.nodeEnv(login, req, observe || read),
+              [HOST_SERVICE_TOKEN_ENV]: token,
+            },
+            stdio: observation.stdio(observe, read),
             detached: true,
           });
         } catch (error) {
@@ -119,7 +121,8 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
       })();
       const lifeline = child.stdio[3] as Writable | undefined;
       lifeline?.on("error", () => {});
-      const localObservation = observation.pipe(child);
+      const localObservation = observation.pipe(child, 4);
+      const localSessionRead = read ? observation.pipe(child, 5) : undefined;
       const state: HostLaunchState = {
         registered: undefined,
         releaseAttempted: false,
@@ -205,6 +208,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
       }
       return {
         ...(localObservation && { localObservation }),
+        ...(localSessionRead && { localSessionRead }),
         exited: ended,
         async stop(graceMs) {
           await reapGroup(graceMs);
