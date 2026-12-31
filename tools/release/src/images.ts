@@ -34,6 +34,7 @@ import {
 
 export const REGISTRY = "ghcr.io";
 export const NAMESPACE = "capybara-hq";
+export const OCI_REVISION_LABEL = "org.opencontainers.image.revision";
 
 export interface ImageTarget {
   /** Package name under ghcr.io/capybara-hq. */
@@ -121,6 +122,14 @@ export interface PlanImagesInput {
   workspaceBootstrap?: readonly string[];
   /** `name@version` of the `"source": "npm"` bootstrap pins that are prereleases. Unset = none. */
   prereleasePins?: readonly string[];
+  /**
+   * Commit SHA being built by this run (e.g. `GITHUB_SHA`). When set and some images already carry
+   * `version` while others are missing (partial publication recovery), every already-tagged image
+   * must carry `org.opencontainers.image.revision === sourceRevision` or the plan refuses.
+   */
+  sourceRevision?: string | undefined;
+  /** Image name -> `org.opencontainers.image.revision` label of its already-present `version` tag. */
+  tagRevisions?: Readonly<Record<string, string | undefined>>;
 }
 
 /** An image to build, and whether its multi-arch tag set includes `latest`. */
@@ -209,6 +218,32 @@ function selectImagesToBuild(input: PlanImagesInput, latest: boolean): PlannedIm
   return build;
 }
 
+function assertConsistentRecoveryRevision(
+  input: PlanImagesInput,
+  build: readonly PlannedImage[],
+): void {
+  const expected = input.sourceRevision?.trim();
+  if (!expected || build.length === 0) return;
+  const expectedLower = expected.toLowerCase();
+  for (const target of IMAGES) {
+    if (input.tags[target.image] !== "present") continue;
+    const actual = input.tagRevisions?.[target.image]?.trim();
+    if (!actual) {
+      throw new Error(
+        `partial image recovery refused for ${input.version}: ${imageRef(target.image)}:${input.version} ` +
+          `is missing label ${OCI_REVISION_LABEL} (cannot verify it matches current commit ${expected})`,
+      );
+    }
+    if (actual.toLowerCase() !== expectedLower) {
+      throw new Error(
+        `partial image recovery refused for ${input.version}: ${imageRef(target.image)}:${input.version} ` +
+          `was published from revision ${actual}, which does not match current commit ${expected}. ` +
+          `Retry the release workflow on commit ${actual} or bump the version`,
+      );
+    }
+  }
+}
+
 export function planImages(input: PlanImagesInput): ImagePlan {
   const { mode, version } = input;
   if (!SEMVER_RE.test(version)) {
@@ -224,6 +259,7 @@ export function planImages(input: PlanImagesInput): ImagePlan {
     return { version, push: false, latest, build: [], reason: blocked };
   }
   const build = selectImagesToBuild(input, latest);
+  assertConsistentRecoveryRevision(input, build);
   const reason =
     build.length === 0
       ? `every image already has tag ${version}`
@@ -316,4 +352,99 @@ export async function tagState(
   if (res.status === 404) return "missing";
   if (res.status === 401 || res.status === 403) return "denied";
   throw new Error(`${imageRef(image)}:${tag}: HTTP ${res.status}`);
+}
+
+interface OciManifestDescriptor {
+  digest?: unknown;
+  platform?: { os?: unknown; architecture?: unknown };
+  annotations?: Record<string, unknown>;
+}
+
+const OCI_DIGEST_RE = /^[a-z0-9]+(?:[+._-][a-z0-9]+)*:[a-zA-Z0-9=_-]+$/;
+
+function isPlatformManifest(desc: OciManifestDescriptor): desc is { digest: string } {
+  if (typeof desc.digest !== "string" || !OCI_DIGEST_RE.test(desc.digest)) return false;
+  if (desc.annotations?.["vnd.docker.reference.type"] === "attestation-manifest") return false;
+  if (desc.platform?.os === "unknown" || desc.platform?.architecture === "unknown") return false;
+  return true;
+}
+
+async function readConfigRevision(
+  f: typeof fetch,
+  repo: string,
+  token: string,
+  configDigest: string,
+  label: string,
+): Promise<string | undefined> {
+  if (!OCI_DIGEST_RE.test(configDigest)) return undefined;
+  const res = await f(`https://${REGISTRY}/v2/${repo}/blobs/${configDigest}`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401 || res.status === 403 || res.status === 404) return undefined;
+  if (!res.ok) throw new Error(`${label} config ${configDigest}: HTTP ${res.status}`);
+  const cfg = (await res.json()) as { config?: { Labels?: Record<string, unknown> } };
+  const rev = cfg.config?.Labels?.[OCI_REVISION_LABEL];
+  return typeof rev === "string" && rev.trim() !== "" ? rev.trim() : undefined;
+}
+
+async function readManifestRevision(
+  f: typeof fetch,
+  repo: string,
+  token: string,
+  digest: string,
+  label: string,
+): Promise<string | undefined> {
+  if (!OCI_DIGEST_RE.test(digest)) return undefined;
+  const res = await f(`https://${REGISTRY}/v2/${repo}/manifests/${digest}`, {
+    headers: { authorization: `Bearer ${token}`, accept: MANIFEST_ACCEPT },
+  });
+  if (res.status === 401 || res.status === 403 || res.status === 404) return undefined;
+  if (!res.ok) throw new Error(`${label} manifest ${digest}: HTTP ${res.status}`);
+  const manifest = (await res.json()) as { config?: { digest?: unknown } };
+  const configDigest = manifest.config?.digest;
+  if (typeof configDigest !== "string" || !OCI_DIGEST_RE.test(configDigest)) return undefined;
+  return readConfigRevision(f, repo, token, configDigest, label);
+}
+
+/**
+ * Reads `org.opencontainers.image.revision` from `ghcr.io/capybara-hq/<image>:<tag>`. For a
+ * multi-arch OCI index, verifies every platform manifest (excluding attestation manifests) agrees
+ * on the same revision and throws if they disagree.
+ */
+export async function tagRevision(
+  image: string,
+  tag: string,
+  opts: TagStateOptions = {},
+): Promise<string | undefined> {
+  const f = opts.fetch ?? fetch;
+  const repo = `${NAMESPACE}/${image}`;
+  const label = `${imageRef(image)}:${tag}`;
+  const token = await pullToken(repo, opts);
+  if (token === "denied") return undefined;
+  const res = await f(`https://${REGISTRY}/v2/${repo}/manifests/${encodeURIComponent(tag)}`, {
+    headers: { authorization: `Bearer ${token}`, accept: MANIFEST_ACCEPT },
+  });
+  if (res.status === 401 || res.status === 403 || res.status === 404) return undefined;
+  if (!res.ok) throw new Error(`${label}: HTTP ${res.status}`);
+  const body = (await res.json()) as {
+    manifests?: OciManifestDescriptor[];
+    config?: { digest?: unknown };
+  };
+  if (Array.isArray(body.manifests)) {
+    const platforms = body.manifests.filter(isPlatformManifest);
+    if (platforms.length === 0) return undefined;
+    let agreed: string | undefined;
+    for (const desc of platforms) {
+      const rev = await readManifestRevision(f, repo, token, desc.digest, label);
+      if (!rev) return undefined;
+      if (agreed === undefined) agreed = rev;
+      else if (agreed.toLowerCase() !== rev.toLowerCase()) {
+        throw new Error(`${label}: mixed platform revisions (${agreed} vs ${rev})`);
+      }
+    }
+    return agreed;
+  }
+  const configDigest = body.config?.digest;
+  if (typeof configDigest !== "string" || configDigest === "") return undefined;
+  return readConfigRevision(f, repo, token, configDigest, label);
 }

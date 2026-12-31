@@ -16,6 +16,7 @@ import {
   type ImageMode,
   type ImagePlan,
   planImages,
+  tagRevision as registryTagRevision,
   tagState as registryTagState,
   listTags as registryTags,
   type TagState,
@@ -69,7 +70,10 @@ export interface ImageReleaseDeps {
   /** Versions of an npm package on the registry (default: the npm registry). */
   publishedVersions?: (name: string) => Promise<readonly string[]>;
   tagState?: (image: string, tag: string) => Promise<TagState>;
+  tagRevision?: (image: string, tag: string) => Promise<string | undefined>;
   listTags?: (image: string) => Promise<string[]>;
+  /** Commit SHA being built by this run; binds partial publication recovery to one commit. */
+  sourceRevision?: string | undefined;
   log?: (line: string) => void;
 }
 
@@ -108,6 +112,7 @@ export async function planImageRelease(deps: ImageReleaseDeps): Promise<ImagePla
   }
 
   const state = deps.tagState ?? registryTagState;
+  const revision = deps.tagRevision ?? registryTagRevision;
   const list = deps.listTags ?? registryTags;
   const tags: Record<string, TagState> = {};
   const existingTags: string[] = [];
@@ -116,6 +121,15 @@ export async function planImageRelease(deps: ImageReleaseDeps): Promise<ImagePla
     existingTags.push(...(await list(t.image)));
     log(`${t.image}:${version}: ${tags[t.image]}`);
   }
+  const sourceRevision = deps.sourceRevision?.trim() || undefined;
+  const presentImages = IMAGES.filter((t) => tags[t.image] === "present");
+  const tagRevisions: Record<string, string | undefined> = {};
+  if (sourceRevision && presentImages.length > 0 && presentImages.length < IMAGES.length) {
+    for (const t of presentImages) {
+      tagRevisions[t.image] = await revision(t.image, version);
+      log(`${t.image}:${version} revision: ${tagRevisions[t.image] ?? "missing"}`);
+    }
+  }
   return planImages({
     mode,
     version,
@@ -123,6 +137,8 @@ export async function planImageRelease(deps: ImageReleaseDeps): Promise<ImagePla
     tags,
     existingTags,
     npmOnlyTreeVersions,
+    sourceRevision,
+    tagRevisions,
     ...gates,
   });
 }
