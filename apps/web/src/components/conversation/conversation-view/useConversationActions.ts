@@ -63,17 +63,17 @@ export function resolveStatusText(opts: {
   externalState: "idle" | "running" | "waiting" | "ended";
   running: boolean;
   waiting: boolean;
-  busy: boolean;
+  delivery: string | null;
   last: RunStats["last"];
   t: ReturnType<typeof useTranslations<"chat">>;
 }): string {
-  const { isExternal, externalState, running, waiting, busy, last, t } = opts;
+  const { isExternal, externalState, running, waiting, delivery, last, t } = opts;
   if (isExternal) {
     return externalState === "ended" ? t("external.ended") : t(`status.${externalState}`);
   }
   if (running) return t("status.running");
   if (waiting) return t("status.waiting");
-  if (busy) return t("status.running");
+  if (delivery) return delivery;
   if (last === "aborted") return t("status.stopped");
   if (last === "failed") return t("status.failed");
   return t("status.idle");
@@ -83,11 +83,11 @@ export function resolveRunState(opts: {
   isExternal: boolean;
   externalWaiting: boolean;
   waiting: boolean;
-  busy: boolean;
+  running: boolean;
   statusFailed: boolean;
 }): "waiting" | "running" | "failed" | "idle" {
   if (opts.isExternal ? opts.externalWaiting : opts.waiting) return "waiting";
-  if (opts.busy) return "running";
+  if (opts.running) return "running";
   if (opts.statusFailed) return "failed";
   return "idle";
 }

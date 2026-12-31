@@ -116,11 +116,10 @@ export function composerWait(
 
 /**
  * Whether the working line shows (conversation send spec §2.2, review fix 1): never while the run
- * waits for a person (the card is the output); else when this view has a pending send, when the
- * run in progress has no output since it started or since its last settled tool result (and no
- * call the run logged is still without its result: pending, waiting or running), or when a message
- * this tab sent waits for its run ({@link awaitingRun}). An idle conversation, one whose message
- * the kernel could not deliver, and a child conversation that is not running show none.
+ * waits for a person (the card is the output). Without a run, show delivery while this view has
+ * a pending send or a message this tab sent waits for its run ({@link awaitingRun}). During a run,
+ * show planning only when it has no output since it started or since its last settled tool result
+ * and no call it logged is still without a result.
  */
 export function workingLineVisible(
   events: readonly ConversationEvent[],
@@ -133,9 +132,9 @@ export function workingLineVisible(
   },
 ): boolean {
   if (s.waiting) return false;
-  if (s.pending > 0) return true;
   const run = activeRun(events);
-  if (run === null) return awaitingRun(events, s.sentHere, s.now);
+  // An interjection must not put a planning row over an active run's output.
+  if (run === null) return s.pending > 0 || awaitingRun(events, s.sentHere, s.now);
   if (
     drafts.some(
       (d) => d.runId === run.runId && (d.text !== "" || d.thinking !== "" || d.tools.length > 0),

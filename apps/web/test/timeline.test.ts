@@ -1670,6 +1670,7 @@ describe("workingLineVisible (conversation send spec §2.2)", () => {
       started(4, "c1", "Bash"),
     ];
     expect(at(tool)).toBe(false);
+    expect(at(tool, { pending: 1 })).toBe(false);
   });
 
   it("shows again after a tool result while the model has not answered", () => {

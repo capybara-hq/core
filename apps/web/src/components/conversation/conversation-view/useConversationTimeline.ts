@@ -17,7 +17,6 @@ import {
 } from "../../../lib/subagents";
 import {
   awaitedMessage,
-  awaitingRun,
   buildEventTimeline,
   composerWait,
   type EventTimeline,
@@ -51,6 +50,7 @@ export function useConversationTimeline(opts: {
   externalState: "idle" | "running" | "waiting" | "ended";
 }) {
   const { orgId, conversationId, conv, accountId, isExternal, external, externalState } = opts;
+  const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
 
   // a streaming call's tool too: its row shows what the tool's `inputView` declares (spec §6.4)
@@ -133,17 +133,14 @@ export function useConversationTimeline(opts: {
   const sendingCount = pending.shown.filter((p) => !p.retry).length;
   const qc = useQueryClient();
   const sentHere = sentHereOf(qc, orgId, conversationId);
-  // One source for the composer's mode, the run state and the working line (review fix L1, L2):
-  // a pending send of this view, a message this tab sent that waits for its run, or a run per the
-  // log. While any holds, a message is an interjection (run input spec D1).
+  // Keep the composer active across submission and receipt, even before the run starts.
   const awaited = awaitedMessage(conv.events, sentHere);
   const awaitAt = useAwaitBackstop(
     awaited?.type === "user_message" && awaited.payload.clientMessageId !== undefined
       ? sentHere.get(awaited.payload.clientMessageId)
       : undefined,
   );
-  const awaiting = awaitingRun(conv.events, sentHere, awaitAt);
-  const planning =
+  const showLine =
     !isExternal &&
     workingLineVisible(conv.events, conv.state.drafts, {
       waiting: conv.waiting,
@@ -151,8 +148,9 @@ export function useConversationTimeline(opts: {
       sentHere,
       now: awaitAt,
     });
-  const planningAfterPending = planning && windowStats.runId === null && sendingCount > 0;
-  const planningInThread = planning && !planningAfterPending;
+  const planningInThread = showLine && conv.running;
+  const delivering = showLine && !conv.running;
+  const deliveryLabel = sendingCount > 0 ? t("status.sending") : t("interjectionPending");
   // the going run's clock times its latest block's head from the run's start (spec §1.3)
   const threadEntries = useMemo(
     () =>
@@ -181,10 +179,8 @@ export function useConversationTimeline(opts: {
   // a local agent's conversation runs by the state it reported (`external_state`), not by runs
   const externalWorking = isExternal && externalState === "running";
   const externalWaiting = isExternal && externalState === "waiting";
-  const busy = isExternal
-    ? externalWorking || sendingCount > 0
-    : conv.running || sendingCount > 0 || awaiting;
-  const active = isExternal ? busy || externalWaiting : busy || conv.waiting;
+  const running = isExternal ? externalWorking || sendingCount > 0 : conv.running;
+  const active = isExternal ? running || externalWaiting : running || conv.waiting || delivering;
   // what a message does while the run waits for a person: skips the viewer's question, or waits
   const waitHint = useMemo(
     () => (conv.waiting && !isExternal ? composerWait(conv.events, accountId) : null),
@@ -209,12 +205,12 @@ export function useConversationTimeline(opts: {
     entries,
     pending,
     sentHere,
-    planningAfterPending,
+    delivery: delivering ? deliveryLabel : null,
     threadEntries,
     read,
     latestPrompt,
     externalWaiting,
-    busy,
+    running,
     active,
     waitHint,
     stats,

@@ -18,6 +18,7 @@ import { ComposerEditor, type ComposerEditorHandle } from "./composer-editor/ind
 import type { ComposerMenuCaret } from "./composer-menu";
 import { useComposerSelection } from "./composer-options";
 import { ComposerPlaceStrip } from "./composer-place";
+import { Spinner } from "./prose";
 import { findTokenLikeSpans } from "./token-like";
 import { useComposerSuggestion } from "./use-composer-suggestion";
 
@@ -115,7 +116,15 @@ function ComposerSendButton({
       data-cap-part="button composer.send"
       variant="ghost"
       label={t("composer.send")}
-      icon={<Icon name="arrow-up" size={16} />}
+      icon={
+        send.busy ? (
+          <span aria-hidden="true">
+            <Spinner size={16} />
+          </span>
+        ) : (
+          <Icon name="arrow-up" size={16} />
+        )
+      }
       disabled={send.disabled || send.busy}
       aria-busy={send.busy ? true : undefined}
       onClick={onSendClick}
