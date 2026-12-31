@@ -362,6 +362,17 @@ input.r-input[data-step="dense"] {
 .r-input::placeholder {
   color: var(--cb-faint);
 }
+.r-input:enabled::placeholder,
+div.r-textarea > textarea:enabled::placeholder,
+.r-select-field:enabled [data-part="select-label"][data-placeholder="true"] {
+  color: var(--cb-faint);
+  opacity: 1;
+}
+:root[data-theme="light"] .r-input:enabled::placeholder,
+:root[data-theme="light"] div.r-textarea > textarea:enabled::placeholder,
+:root[data-theme="light"] .r-select-field:enabled [data-part="select-label"][data-placeholder="true"] {
+  color: var(--cb-muted);
+}
 .r-input[data-state~="focus"] {
   border-color: var(--cb-accent);
   box-shadow: 0 0 0 3px var(--cb-focus-ring);
