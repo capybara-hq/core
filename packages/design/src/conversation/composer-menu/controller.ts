@@ -30,14 +30,14 @@ function readCaret(e: KeyboardEvent<HTMLElement>): ComposerMenuCaret {
  * (label, `keywords` as its search text, description), non-matches are hidden and the rest of a
  * group is ordered by score (stable); the groups keep the caller's order, so commands, given last,
  * never take the first ↵ meant for a skill. Without `filter` (or with an empty query) everything
- * stays as given. Groups left without rows are dropped.
+ * stays as given. Empty groups stay only during the initial load.
  */
 export function rankComposerMenu(
   groups: ComposerMenuGroup[],
   query: string,
   filter: boolean,
 ): ComposerMenuGroup[] {
-  if (!filter || query.trim() === "") return groups.filter((g) => g.items.length > 0);
+  if (!filter || query.trim() === "") return groups.filter((g) => g.loading || g.items.length > 0);
   return groups
     .map((g) => ({
       ...g,
@@ -58,7 +58,7 @@ export function rankComposerMenu(
         .sort((a, b) => b.score - a.score || a.i - b.i)
         .map((x) => x.item),
     }))
-    .filter((g) => g.items.length > 0);
+    .filter((g) => g.loading || g.items.length > 0);
 }
 
 const noModifier = (e: ComposerMenuKeyEvent) =>
@@ -194,8 +194,7 @@ export function useComposerMenu(p: ComposerMenuProps | null): ComposerMenuContro
   const active = activeIndex >= 0 ? flat[activeIndex] : undefined;
   let n = 0;
   const shown: ComposerMenuShownGroup[] = ranked.map((g) => ({
-    id: g.id,
-    ...(g.label ? { label: g.label } : {}),
+    ...g,
     items: g.items.map((item) => {
       const key = `${g.id}/${item.id}`;
       return { item, key, domId: domId(n++), active: key === activeKey };

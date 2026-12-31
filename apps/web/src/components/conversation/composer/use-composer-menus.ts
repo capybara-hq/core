@@ -432,6 +432,7 @@ export function useComposerMenus(params: UseComposerMenusParams) {
     skills,
     prompts,
     mentionable: mentionableQ.data,
+    connectorsLoading: wantsConnectors && mentionableQ.isLoading,
     resources: resourcesQ.data,
     filesData: filesQ.data?.files,
     filesFor,

@@ -1,7 +1,7 @@
 import { type JSX, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useDesignT } from "../../provider";
 import { menuPlacement } from "../menu";
-import { Footer, Lead, LevelHead, List, SearchField } from "./list";
+import { Footer, Lead, LevelHead, List, LoadingRows, SearchField } from "./list";
 import type { ComposerMenuController, ComposerMenuProps } from "./types";
 
 /** Keep the source actions independently scrollable while switching picker content. */
@@ -12,6 +12,7 @@ function AddActions({ panel }: { panel: NonNullable<ComposerMenuProps["panel"]> 
       {panel.groups.map((g) => (
         <div key={g.id}>
           {g.label ? <div className="cb-cmm-group-label">{g.label}</div> : null}
+          {g.loading ? <LoadingRows /> : null}
           {g.items.map((item) => (
             <button
               type="button"
@@ -32,6 +33,20 @@ function AddActions({ panel }: { panel: NonNullable<ComposerMenuProps["panel"]> 
   );
 }
 
+/** A centered new chat lives in a scrollport below the title bar. */
+function visibleBounds(frame: HTMLElement, viewport: VisualViewport | null) {
+  let top = viewport?.offsetTop ?? 0;
+  let bottom = top + (viewport?.height ?? window.innerHeight);
+  for (let el = frame.parentElement; el; el = el.parentElement) {
+    const overflow = getComputedStyle(el).overflowY;
+    if (!overflow || overflow === "visible") continue;
+    const rect = el.getBoundingClientRect();
+    top = Math.max(top, rect.top + el.clientTop);
+    bottom = Math.min(bottom, rect.top + el.clientTop + (el.clientHeight || rect.height));
+  }
+  return { top, bottom };
+}
+
 /** Recompute available space when the draft grows or a docked keyboard changes the viewport. */
 function useMenuBounds(ref: RefObject<HTMLDivElement | null>, fixed: boolean) {
   useLayoutEffect(() => {
@@ -39,13 +54,14 @@ function useMenuBounds(ref: RefObject<HTMLDivElement | null>, fixed: boolean) {
     const frame = node?.closest<HTMLElement>('[data-part="composer"]');
     if (!node || !frame || fixed) return;
     const viewport = window.visualViewport;
-    const update = () => {
+    const update = (event?: Event) => {
+      if (event?.target instanceof Node && node.contains(event.target)) return;
       const bounds = frame.getBoundingClientRect();
-      const top = viewport?.offsetTop ?? 0;
+      const { top, bottom } = visibleBounds(frame, viewport);
       const { side, maxHeight } = menuPlacement({
         triggerTop: bounds.top - top,
         triggerBottom: bounds.bottom - top,
-        viewportHeight: viewport?.height ?? window.innerHeight,
+        viewportHeight: bottom - top,
         // Reserve the full cap, so a new query cannot move the picker to the opposite side.
         contentHeight: Number.POSITIVE_INFINITY,
         prefer: "top",
@@ -55,8 +71,9 @@ function useMenuBounds(ref: RefObject<HTMLDivElement | null>, fixed: boolean) {
       node.style.setProperty("--cb-cmm-room", `${maxHeight}px`);
     };
     update();
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
-    observer?.observe(frame);
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(() => update()) : null;
+    for (let el: HTMLElement | null = frame; el; el = el.parentElement) observer?.observe(el);
     window.addEventListener("scroll", update, true);
     window.addEventListener("resize", update);
     viewport?.addEventListener("resize", update);

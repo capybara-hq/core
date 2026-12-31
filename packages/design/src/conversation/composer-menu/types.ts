@@ -40,6 +40,8 @@ export type ComposerMenuGroup = {
   id: string;
   /** The group label (`micro` `muted`); absent for a group without one. */
   label?: string;
+  /** Reserve the group while its initial results are pending. */
+  loading?: boolean;
   items: ComposerMenuItem[];
 };
 
@@ -101,6 +103,7 @@ export type ComposerMenuShownItem = {
 export type ComposerMenuShownGroup = {
   id: string;
   label?: string;
+  loading?: boolean;
   items: ComposerMenuShownItem[];
 };
 

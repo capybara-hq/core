@@ -66,6 +66,7 @@ export type MenuBuildersContext = {
   skillToken: ComposerTokenData | undefined;
   skills: readonly InvocableSkill[] | undefined;
   prompts: { prompts: ConnectorPrompt[]; unavailable?: ConnectorUnavailable[] } | undefined;
+  connectorsLoading?: boolean;
   mentionable: readonly MentionableConnector[] | undefined;
   resources: { resources: ConnectorResource[] } | undefined;
   filesData: readonly LibraryFileView[] | undefined;
@@ -300,6 +301,10 @@ function buildConnectorItem(
 
 /** The agent's connectors matching the query, best first, at most {@link CONNECTOR_ROWS}. */
 function buildConnectorsGroup(ctx: MenuBuildersContext): ComposerMenuGroup[] {
+  if (ctx.connectorsLoading)
+    return [
+      { id: "connectors", label: ctx.t("composerMenu.connectorsGroup"), items: [], loading: true },
+    ];
   const q = ctx.atQuery;
   const list = (ctx.mentionable ?? [])
     .map((c, i) => ({
@@ -499,6 +504,7 @@ export function buildPlusGroups(ctx: MenuBuildersContext): ComposerMenuGroup[] {
     {
       id: "connectors",
       label: ctx.t("composerMenu.connectors"),
+      ...(ctx.connectorsLoading ? { loading: true } : {}),
       items: (ctx.mentionable ?? []).map((c) => buildConnectorItem(c, true, ctx)),
     },
   ];

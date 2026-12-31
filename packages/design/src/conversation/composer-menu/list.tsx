@@ -1,6 +1,7 @@
 import { type JSX, type RefObject, useId } from "react";
 import { Badge } from "../../display/basic";
 import { ObjectMark } from "../../display/object-mark";
+import { SkeletonBox, SkeletonText } from "../../display/skeleton";
 import { Icon } from "../../icons/icon";
 import { useDesignLink, useDesignT } from "../../provider";
 import { TypeBadge, typeBadge } from "../files";
@@ -111,6 +112,30 @@ function Row({
   );
 }
 
+export function LoadingRows() {
+  return (
+    <>
+      {[80, 56, 72].map((width) => (
+        <div
+          key={width}
+          className="cb-cmm-item"
+          data-described="true"
+          data-part="composer-menu-skeleton"
+          aria-hidden="true"
+        >
+          <span className="cb-cmm-lead">
+            <SkeletonBox part="mark" width={24} height={24} />
+          </span>
+          <span className="cb-cmm-body">
+            <SkeletonText width={width} />
+            <SkeletonText size="small" width="45%" />
+          </span>
+        </div>
+      ))}
+    </>
+  );
+}
+
 function Group({
   g,
   controller,
@@ -121,7 +146,11 @@ function Group({
   sheet: boolean;
 }): JSX.Element {
   const id = useId();
-  const rows = g.items.map((row) => <Row key={row.key} row={row} controller={controller} />);
+  const rows = g.loading ? (
+    <LoadingRows />
+  ) : (
+    g.items.map((row) => <Row key={row.key} row={row} controller={controller} />)
+  );
   return (
     // biome-ignore lint/a11y/useSemanticElements: a labelled group of a listbox's options, not a fieldset
     <div role="group" className="cb-cmm-group" {...(g.label ? { "aria-labelledby": id } : {})}>
@@ -206,6 +235,8 @@ export function List({
   title: string;
   sheet?: boolean;
 }): JSX.Element {
+  const t = useDesignT();
+  const loadingGroup = controller.shown.some((g) => g.loading);
   const rows = controller.shown.reduce((n, g) => n + g.items.length, 0);
   return (
     <>
@@ -222,7 +253,11 @@ export function List({
       </div>
       {/* always mounted, so the empty line and the loading row are announced */}
       <div role="status" className="cb-cmm-status">
-        <ListStatus loading={p.loading} rows={rows} empty={p.empty} />
+        {loadingGroup ? (
+          <span className="cb-sr-only">{t("composerMenu.loading")}</span>
+        ) : (
+          <ListStatus loading={p.loading} rows={rows} empty={p.empty} />
+        )}
       </div>
       {p.notice ? <Notice notice={p.notice} onClose={p.onClose} /> : null}
     </>

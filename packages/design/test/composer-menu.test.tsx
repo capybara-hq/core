@@ -841,4 +841,14 @@ it("the add picker tracks the visual viewport and never exceeds the design cap",
   viewport.dispatchEvent(new Event("resize"));
   expect(menu.dataset.side).toBe("top");
   expect(menu.style.getPropertyValue("--cb-cmm-room")).toBe("214px");
+
+  // The new chat scrollport starts below the title and ends above the viewport edge.
+  container.style.overflowY = "auto";
+  vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 80, 720, 320));
+  viewport.dispatchEvent(new Event("resize"));
+  expect(menu.style.getPropertyValue("--cb-cmm-room")).toBe("154px");
+  vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 120, 720, 100));
+  window.dispatchEvent(new Event("scroll"));
+  expect(menu.dataset.side).toBe("bottom");
+  expect(menu.style.getPropertyValue("--cb-cmm-room")).toBe("164px");
 });
