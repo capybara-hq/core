@@ -303,15 +303,18 @@ it.each(["group", "session", "scan", "write", "shutdown"])(
 require("node:fs").writeFileSync(${JSON.stringify(sleeper)}, String(sleeper.pid));
 process.on("SIGTERM",()=>{`;
     const helper = `import os,signal; os.${mode === "group" || mode === "shutdown" ? "setpgrp" : "setsid"}(); signal.alarm(120); print(os.getpid(),flush=True); signal.pause()`;
+    // The supervisor observes socket readiness. Publish it after the helper
+    // has its own group, except when SIGTERM itself must create the helper.
+    const listen = `require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
     const source = `
 ${mode === "shutdown" ? shutdown : ""}
 const child = require("node:child_process").spawn("/usr/bin/python3",["-I","-S","-c",${JSON.stringify(helper)}],{env:{},stdio:["ignore","pipe","ignore"]});
 child.stdout.once("data",pid=>{
   require("node:fs").writeFileSync(${JSON.stringify(marker)},pid);
-  ${mode === "shutdown" ? "process.exit(0)" : ""}
+  ${mode === "shutdown" ? "process.exit(0)" : listen}
 });
 ${mode === "shutdown" ? "});" : ""}
-require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});`;
+${mode === "shutdown" ? listen : ""}`;
     let pid: number | undefined;
     try {
       const launched = await serveServiceOp(supervisor, hostEnsure(source), signal());
@@ -319,8 +322,7 @@ require("node:net").createServer().listen(process.env.${DEVICE_SERVICE_SOCKET_EN
       const file = join(records, `${KEY}.json`);
       const leader = JSON.parse(readFileSync(file, "utf8"));
       expect(leader.containment).toBe("process-group");
-      if (mode !== "shutdown")
-        await vi.waitFor(() => expect(Number(readFileSync(marker, "utf8"))).toBeGreaterThan(1));
+      if (mode !== "shutdown") expect(Number(readFileSync(marker, "utf8"))).toBeGreaterThan(1);
       if (process.platform === "linux") {
         // Only enumerate this fixture's real processes through restart and retry.
         // An unrelated exit can invalidate the sole pre-stop observation permanently.
