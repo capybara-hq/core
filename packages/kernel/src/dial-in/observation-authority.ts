@@ -120,7 +120,8 @@ export async function readLocalSessionPlacement(
   const current = await approvedLocalSessionPlacement(db.db, identity.orgId, placement);
   if (!current) return;
   const service = observationService(current.placement);
-  if (service) return { service, grant: current.grant };
+  if (service)
+    return { service, ceilingRevision: current.placement.consent_revision, grant: current.grant };
 }
 
 /** Only after a negotiated hello, under the authenticated machine's org scope.

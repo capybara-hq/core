@@ -630,7 +630,11 @@ it("keeps passive observation available without exact persisted local read autho
     await placement()
       .set({ spec: plan({ sha256, localReadGrant: isolated }) })
       .execute();
-    expect(await active()).toEqual({ service, grant: installedGrant });
+    expect(await active()).toEqual({
+      service,
+      ceilingRevision: hostCeiling.revision,
+      grant: installedGrant,
+    });
   }));
 
 it("requires the config-declared revision's exact live serving digest", () =>
@@ -665,7 +669,11 @@ it("requires the config-declared revision's exact live serving digest", () =>
       expect(await active()).toBeUndefined();
       await write(sha512);
       expect(await recheck()).toEqual(service);
-      expect(await active()).toEqual({ service, grant: { ...installedGrant, sha256: null } });
+      expect(await active()).toEqual({
+        service,
+        ceilingRevision: hostCeiling.revision,
+        grant: { ...installedGrant, sha256: null },
+      });
       await placement()
         .set({
           spec: plan({ revision: { version, sha512, extra: true }, localReadGrant: isolated }),
@@ -720,7 +728,11 @@ it("binds a config archive to both served digests on one fresh replica without a
       .returningAll()
       .executeTakeFirstOrThrow();
     try {
-      const expected = { service, grant: { ...installedGrant, sha256: null } };
+      const expected = {
+        service,
+        ceilingRevision: hostCeiling.revision,
+        grant: { ...installedGrant, sha256: null },
+      };
       expect(await active()).toEqual(expected);
       expect(await recheck()).toBeUndefined();
       for (const overrides of [
@@ -770,7 +782,11 @@ async function activeFixture() {
       .set({ spec: f.plan({ sha256, localReadGrant }, overrides) })
       .execute();
   await setProof(isolated);
-  expect(await f.active()).toEqual({ service: f.service, grant: installedGrant });
+  expect(await f.active()).toEqual({
+    service: f.service,
+    ceilingRevision: hostCeiling.revision,
+    grant: installedGrant,
+  });
   return { ...f, setProof };
 }
 
@@ -810,7 +826,11 @@ it("requires the authenticated placement and a matching ready plan with no pendi
       expect(await recheck()).toEqual(service);
       await placement().set({ status: "ready", next_spec: null, rotation_from: null }).execute();
     }
-    expect(await active()).toEqual({ service, grant: installedGrant });
+    expect(await active()).toEqual({
+      service,
+      ceilingRevision: hostCeiling.revision,
+      grant: installedGrant,
+    });
   }));
 
 const localGrant = () => db.updateTable("extension_revision_grants").where("plugin", "=", plugin);
@@ -830,7 +850,11 @@ it("does not lend a new approval generation to a placement of the identical pack
       expect(await recheck()).toEqual(service);
       expect(await active()).toBeUndefined();
       await setProof(replacement);
-      expect(await active()).toEqual({ service, grant: { ...installedGrant, generation: 2 } });
+      expect(await active()).toEqual({
+        service,
+        ceilingRevision: hostCeiling.revision,
+        grant: { ...installedGrant, generation: 2 },
+      });
     } finally {
       await pointer().set({ approved_generation: 1 }).execute();
       await db
@@ -900,7 +924,11 @@ it.each(["host.no-isolation", "execution.config.unsupported"])(
           .execute();
         expect(await active()).toBeUndefined();
         await localGrant().set({ realms }).execute();
-        expect(await active()).toEqual({ service, grant: { ...installedGrant, ...inProcess } });
+        expect(await active()).toEqual({
+          service,
+          ceilingRevision: hostCeiling.revision,
+          grant: { ...installedGrant, ...inProcess },
+        });
         await localGrant()
           .set({ retired_forcing: JSON.stringify({ server: [reason] }) })
           .execute();

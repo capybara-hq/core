@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { localAgentModeDigest, localAgentModePolicy } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import type { LocalOwner } from "../../../device-access/host-decisions.js";
@@ -105,13 +106,27 @@ export async function currentLocalReadBinding(db: KernelDb, who: LocalOwner) {
     placement.service.instanceId !== launch.instanceId
   )
     return null;
-  return {
+  return Object.freeze({
     ...placement.service,
     conversationId: who.conversationId,
     ...launch,
     ...turn,
     modeDigest,
     cwd: root,
-    grant: placement.grant,
-  };
+    ceilingRevision: placement.ceilingRevision,
+    grant: Object.freeze(placement.grant),
+  });
+}
+
+export type LocalReadBinding = NonNullable<Awaited<ReturnType<typeof currentLocalReadBinding>>>;
+
+/** Under the same locks in a fresh transaction, compare against the kernel's
+ * original snapshot. This does not validate the owner slot or socket lease. */
+export async function revalidateLocalReadBinding(
+  db: KernelDb,
+  who: LocalOwner,
+  prior: LocalReadBinding,
+): Promise<boolean> {
+  const live = await currentLocalReadBinding(db, who);
+  return live !== null && isDeepStrictEqual(live, prior);
 }
