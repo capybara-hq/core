@@ -9,7 +9,9 @@ import { DialInModule } from "../dial-in/dial-in.module.js";
 import { DialInGateway } from "../dial-in/gateway.js";
 import { GatewayObservations } from "../dial-in/gateway-observations.js";
 import { GatewayRestarts } from "../dial-in/gateway-restarts.js";
+import { SessionReadServer } from "../dial-in/session-read-server.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
+import { AccountsModule } from "../identity/accounts.js";
 import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
@@ -27,6 +29,7 @@ import { GatewayRole } from "./gateway-role.js";
  */
 @Module({
   imports: [
+    AccountsModule,
     ChannelsModule,
     DevicesModule,
     OrgLockModule,
@@ -43,6 +46,7 @@ import { GatewayRole } from "./gateway-role.js";
     ChannelWebhooks,
     GatewayObservations,
     GatewayRestarts,
+    SessionReadServer,
     DialInGateway,
     DeviceStreamViewers,
     GatewayRole,

@@ -247,6 +247,7 @@ describe("role modules", () => {
       "GET /device/stream",
       "GET /healthz",
       "GET /internal/device-stream/:ticketId",
+      "GET /internal/local-session-read",
       "GET /readyz",
       "POST /channels/webhook/:connectionId",
     ]);

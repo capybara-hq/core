@@ -42,6 +42,7 @@ import {
   withBlockedSlot,
 } from "./gateway-read-fixture.js";
 import { holderCases } from "./read-holder-cases.js";
+import { upgradeCases } from "./read-upgrade-cases.js";
 
 type User = Extract<Principal, { via: "session" }>;
 let user: User;
@@ -59,7 +60,7 @@ beforeAll(async () => {
     { roles: ["api"], db: { rls: "enforce" } },
   );
   a = await startKernel(config);
-  b = await startKernel(config);
+  b = await startKernel({ ...config, roles: ["api", "gateway"] });
   const owner = await a.app.get(AccountsService).createLocal({
     login: "owner",
     displayName: "Owner",
@@ -856,7 +857,7 @@ it.each([
   },
 );
 
-holderCases(async () => {
+async function holderSetup() {
   const f = await permitFixture();
   onTestFinished(() => {
     f.live.mockRestore();
@@ -878,4 +879,6 @@ holderCases(async () => {
       transactions: b.app.get(TransactionHost),
     },
   };
-});
+}
+holderCases(holderSetup);
+upgradeCases(() => ({ a, b }), holderSetup);

@@ -276,6 +276,14 @@ serving containers down ([upgrade.md](upgrade.md#docker-compose)).
   authenticated (an HMAC under the master key) but plain http by default, so its frames (the
   device's screen and the viewer's input) cross the network unencrypted: keep the gateways on a
   private network, as compose does, or give each an https origin.
+- **Private local session reads:** the API connects directly to the gateway replica at its
+  advertised internal origin. Keep `/internal/local-session-read` off public ingress.
+  The two roles must share the deployment keyring, have synchronized clocks and be on a
+  low-latency private network (the hop rejects timestamp differences over 100 ms).
+  A blocked connection or lease change makes that read unavailable. With the Helm chart's
+  network policy enabled, the default gateway ingress excludes API pods. To enable this path,
+  include only the deployment's API pods as additional peers in
+  `networkPolicy.gateway.ingressFrom` and allow matching egress on TCP 8080 if restricted.
 - **Image source:** `CAPYBARA_VERSION` picks the tag. Its default is the version the compose file
   belongs to: every release tags its commit `v<version>`, and the compose file at that tag defaults
   to that version's images. When `CAPYBARA_IMAGE_PREFIX` is
