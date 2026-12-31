@@ -9,6 +9,7 @@ import { useHaptics } from "../native";
 import { useDesignT } from "../provider";
 import { useClassForm } from "../shell/class-forms";
 import { useFocusReturn } from "./focus-return";
+import { preventDismissDuringComposition } from "./ime-escape";
 import { FIRST_FOCUSABLE, focusOnOpen } from "./quiet-focus";
 import { useOverlayHistory } from "./use-overlay-history";
 
@@ -133,6 +134,7 @@ export function Dialog({
           data-part="dialog"
           data-danger={danger ? "true" : undefined}
           aria-describedby={describedBy}
+          onEscapeKeyDown={preventDismissDuringComposition}
           onCloseAutoFocus={focusReturn.restore}
           onOpenAutoFocus={(e) => {
             focusReturn.capture();

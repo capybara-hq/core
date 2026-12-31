@@ -411,6 +411,27 @@ describe("Select: its Field label (review fix 3)", () => {
 });
 
 describe(`Select: a long list (more than ${MENU_FILTER_THRESHOLD} options)`, () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "keeps the filter focused on IME Escape (%j) and dismisses on plain Escape",
+    async (ime) => {
+      const user = userEvent.setup();
+      const onChange = vi.fn();
+      zh(<Controlled options={MANY} initial="m30" onChange={onChange} />);
+      await user.click(screen.getByRole("combobox", { name: "模型" }));
+      const list = await screen.findByRole("listbox");
+      const filter = within(list).getByRole("textbox");
+      await vi.waitFor(() => expect(document.activeElement).toBe(filter));
+      await user.keyboard("model-1");
+      fireEvent.keyDown(filter, { key: "Escape", ...ime });
+      expect(screen.queryByRole("listbox")).toBe(list);
+      expect(document.activeElement).toBe(filter);
+      expect(screen.getByDisplayValue("model-1")).toBe(filter);
+      await user.keyboard("{Escape}");
+      expect(screen.queryByRole("listbox")).toBeNull();
+      expect(onChange).not.toHaveBeenCalled();
+    },
+  );
+
   it("has the menu's filter: focus starts there, typing narrows, Enter picks the first match", async () => {
     const onChange = vi.fn();
     zh(<Controlled options={MANY} initial="m30" onChange={onChange} />);

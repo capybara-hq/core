@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -87,6 +87,27 @@ describe("Dialog", () => {
 });
 
 describe("Dialog: focus and danger", () => {
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "keeps the note focused on IME Escape (%j) and dismisses on plain Escape",
+    async (ime) => {
+      const user = userEvent.setup();
+      const onOpenChange = vi.fn();
+      zh(
+        <Dialog open onOpenChange={onOpenChange} title="Note" footer={null}>
+          <textarea aria-label="Note" />
+        </Dialog>,
+      );
+      const note = screen.getByRole("textbox");
+      await user.type(note, "draft");
+      fireEvent.keyDown(note, { key: "Escape", ...ime });
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(note);
+      expect(screen.getByDisplayValue("draft")).toBe(note);
+      await user.keyboard("{Escape}");
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    },
+  );
+
   it("a dialog that asks for input starts on its first field", () => {
     zh(
       <Dialog
