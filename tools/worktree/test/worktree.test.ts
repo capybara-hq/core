@@ -218,6 +218,8 @@ describe("wt:new / wt:rm", () => {
 describe("wt:prune", () => {
   let repo: Sandbox;
   let ancestorWt: string;
+  let freshWt: string;
+  let stackedWt: string;
   let squashWt: string;
   let legacyWt: string;
   let dirtyWt: string;
@@ -235,7 +237,18 @@ describe("wt:prune", () => {
       return dir;
     };
 
+    // A branch with its own commit, landed through a merge commit.
     ancestorWt = addWt(join(repo.main, WORKTREE_DIR, "feat-ancestor"), "feat/ancestor");
+    writeFileSync(join(ancestorWt, "ancestor.txt"), "landed via merge commit\n");
+    git(ancestorWt, "add", ".");
+    git(ancestorWt, "commit", "-q", "-m", "feat: add ancestor file");
+    git(repo.main, "merge", "-q", "--no-ff", "-m", "Merge feat/ancestor", "feat/ancestor");
+
+    // Just created and not committed to yet: from main, and stacked on a branch that has merged.
+    freshWt = addWt(join(repo.main, WORKTREE_DIR, "feat-fresh"), "feat/fresh");
+    stackedWt = join(repo.main, WORKTREE_DIR, "feat-stacked");
+    git(repo.main, "worktree", "add", "-q", "-b", "feat/stacked", stackedWt, "feat/ancestor");
+
     squashWt = addWt(join(repo.main, WORKTREE_DIR, "feat-squashed"), "feat/squashed");
     writeFileSync(join(squashWt, "squashed.txt"), "landed via squash\n");
     git(squashWt, "add", ".");
@@ -247,7 +260,23 @@ describe("wt:prune", () => {
     git(repo.main, "commit", "-q", "-m", "feat: add squashed file (#1)");
     git(repo.main, "push", "-q", "origin", "main");
 
-    legacyWt = addWt(join(repo.main, ".claude/worktrees/feat-old-claude"), "feat/old-claude");
+    legacyWt = join(repo.main, ".claude/worktrees/feat-old-claude");
+    git(
+      repo.main,
+      "worktree",
+      "add",
+      "-q",
+      "--no-track",
+      "-b",
+      "feat/old-claude",
+      legacyWt,
+      "main",
+    );
+    writeFileSync(join(legacyWt, "legacy.txt"), "landed via merge commit\n");
+    git(legacyWt, "add", ".");
+    git(legacyWt, "commit", "-q", "-m", "feat: add legacy file");
+    git(repo.main, "merge", "-q", "--no-ff", "-m", "Merge feat/old-claude", "feat/old-claude");
+    git(repo.main, "push", "-q", "origin", "main");
 
     dirtyWt = addWt(join(repo.main, WORKTREE_DIR, "feat-dirty"), "feat/dirty");
     writeFileSync(join(dirtyWt, "uncommitted.txt"), "wip\n");
@@ -300,8 +329,12 @@ describe("wt:prune", () => {
         { path: dirtyWt, branch: "feat/dirty", reason: "dirty" },
         { path: unmergedWt, branch: "feat/unmerged", reason: "unmerged" },
         { path: lockedWt, branch: "feat/locked", reason: "locked" },
+        { path: freshWt, branch: "feat/fresh", reason: "fresh" },
+        { path: stackedWt, branch: "feat/stacked", reason: "fresh" },
       ]),
     );
+    expect(existsSync(freshWt)).toBe(true);
+    expect(existsSync(stackedWt)).toBe(true);
     expect(existsSync(ancestorWt)).toBe(false);
     expect(existsSync(squashWt)).toBe(false);
     expect(existsSync(legacyWt)).toBe(false);

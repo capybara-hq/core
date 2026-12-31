@@ -187,7 +187,8 @@ pnpm exec vitest run <path>   # a single test: from the repo root, not pnpm --fi
 pnpm check       # custom checks
 pnpm dev:kernel  # capybara start, pretty logs, copied to /tmp/capybara-dev-kernel.log
 pnpm dev:web     # the web app, output copied to /tmp/capybara-dev-web.log
-pnpm wt:new <branch>   # start a task worktree (`pnpm wt:prune` cleans merged ones)
+pnpm wt:new <branch>   # start a task worktree (`pnpm wt:prune` cleans merged ones; `--dry-run` lists,
+                       # `--merged-prs` asks GitHub too, `--delete-branches` drops their branches)
 pnpm doctor:env  # check your environment
 pnpm verify --fast   # the local check before pushing: lint, typecheck, custom checks, CI's PR-only
                      # checks against the local origin/main (English comments, commitlint, applied
@@ -198,7 +199,8 @@ pnpm verify --fast   # the local check before pushing: lint, typecheck, custom c
                      # or container tests: CI on the PR runs those and is the gate
 pnpm verify      # optional: what CI runs for this branch, locally; full-suite diffs run only the
                  # touched packages' tests (--full: all); heavy (testcontainers, a worker per core)
-CAPYBARA_TEST_WORKERS=4 pnpm verify   # cap vitest's workers to keep the machine usable (unset: one per core)
+CAPYBARA_TEST_WORKERS=4 pnpm verify   # cap vitest's workers (unset: chosen from the load). Runs in
+                     # several worktrees take turns; `--no-lock` skips the wait
 docker compose -f docker/compose.dev.yaml up -d   # local postgres + valkey
 ```
 

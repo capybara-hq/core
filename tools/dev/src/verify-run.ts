@@ -149,19 +149,20 @@ export function runVerifyCli(argv: string[], opts: VerifyCliOptions = {}): numbe
   // In --json mode stdout carries only the report; progress goes to stderr.
   const say = (s: string) => (json ? console.error(s) : console.log(s));
 
-  const guarded = planOnly ? { env, applied: [], cpuCount: 0, load1m: 0 } : resolveVerifyEnv(env);
-  if (guarded.applied.length > 0) {
-    say(
-      `[verify] resource guard: ${guarded.applied.join(" ")} ` +
-        `(load ${guarded.load1m.toFixed(1)}/${guarded.cpuCount})`,
-    );
-  }
-  const runEnv = guarded.env;
   const lock = noLock
     ? null
-    : acquireVerifyLock({ lockPath: resolveVerifyLockPath(root, runEnv), cwd: root, say });
+    : acquireVerifyLock({ lockPath: resolveVerifyLockPath(root, env), cwd: root, say });
 
   try {
+    // Measured once the lock is held: before that, the load is the other run's.
+    const guarded = planOnly ? { env, applied: [], cpuCount: 0, load1m: 0 } : resolveVerifyEnv(env);
+    if (guarded.applied.length > 0) {
+      say(
+        `[verify] resource guard: ${guarded.applied.join(" ")} ` +
+          `(load ${guarded.load1m.toFixed(1)}/${guarded.cpuCount})`,
+      );
+    }
+    const runEnv = guarded.env;
     if (fast) return runFastVerify({ root, env: runEnv, full, planOnly, json, say });
     return runPlannedVerify({ root, env: runEnv, full, json, say });
   } finally {

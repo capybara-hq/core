@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   acquireVerifyLock,
@@ -115,7 +116,6 @@ describe("acquireVerifyLock", () => {
       lockPath,
       cwd: dir,
       pid: 4242,
-      registerSignals: false,
     });
     expect(handle.acquired).toBe(true);
     expect(handle.waited).toBe(false);
@@ -144,7 +144,6 @@ describe("acquireVerifyLock", () => {
       cwd: dir,
       pid: 1234,
       isPidAlive: () => false,
-      registerSignals: false,
     });
     expect(handle.acquired).toBe(true);
     expect(handle.waited).toBe(false);
@@ -180,7 +179,6 @@ describe("acquireVerifyLock", () => {
         ticks += 1;
         if (ticks === 2) rmSync(lockPath);
       },
-      registerSignals: false,
     });
 
     expect(handle.acquired).toBe(true);
@@ -214,7 +212,6 @@ describe("acquireVerifyLock", () => {
       sleep: (ms) => {
         clock += ms;
       },
-      registerSignals: false,
     });
 
     expect(handle.acquired).toBe(false);
@@ -244,7 +241,6 @@ describe("acquireVerifyLock", () => {
       sleep: (ms) => {
         clock += ms;
       },
-      registerSignals: false,
     });
     expect(handle.acquired).toBe(true);
     expect(handle.waited).toBe(true);
@@ -258,12 +254,102 @@ describe("acquireVerifyLock", () => {
       lockPath,
       cwd: dir,
       pid: 4444,
-      registerSignals: false,
     });
 
     // Simulate another process replacing the lock file before release.
     writeFileSync(lockPath, "");
     handle.release();
     expect(existsSync(lockPath)).toBe(true);
+  });
+
+  it("lets only one of two processes reclaim the same stale lock", () => {
+    const dir = makeTempDir();
+    const lockPath = join(dir, "verify.lock");
+    writeFileSync(lockPath, JSON.stringify({ pid: 999, cwd: "/dead", startedAt: "" }));
+
+    // The second process judges, reclaims and acquires while the first is still judging.
+    let second: ReturnType<typeof acquireVerifyLock> | undefined;
+    const first = acquireVerifyLock({
+      lockPath,
+      cwd: "/first",
+      pid: 1,
+      pollMs: 0,
+      waitTimeoutMs: 0,
+      isPidAlive: (pid) => {
+        if (pid === 999 && second === undefined) {
+          second = acquireVerifyLock({
+            lockPath,
+            cwd: "/second",
+            pid: 2,
+            isPidAlive: (p) => p !== 999,
+          });
+        }
+        return pid !== 999;
+      },
+    });
+
+    expect(second?.acquired).toBe(true);
+    expect(first.acquired).toBe(false);
+    expect((JSON.parse(readFileSync(lockPath, "utf8")) as { pid: number }).pid).toBe(2);
+  });
+
+  it("recovers when a process died while reclaiming", () => {
+    const dir = makeTempDir();
+    const lockPath = join(dir, "verify.lock");
+    writeFileSync(lockPath, JSON.stringify({ pid: 999, cwd: "/dead", startedAt: "" }));
+    writeFileSync(`${lockPath}.reclaim`, "");
+
+    let clock = Date.now();
+    const handle = acquireVerifyLock({
+      lockPath,
+      cwd: dir,
+      pid: 1,
+      isPidAlive: () => false,
+      now: () => clock,
+      sleep: (ms) => {
+        clock += ms;
+      },
+    });
+    expect(handle.acquired).toBe(true);
+    expect(existsSync(`${lockPath}.reclaim`)).toBe(false);
+  });
+
+  it("stops at once on a signal instead of running the next step", async () => {
+    const dir = makeTempDir();
+    const lockPath = join(dir, "verify.lock");
+    const script = join(dir, "holder.mjs");
+    const guard = fileURLToPath(new URL("../src/verify-guard.ts", import.meta.url));
+    writeFileSync(
+      script,
+      [
+        'import { spawnSync } from "node:child_process";',
+        `const { acquireVerifyLock } = await import(${JSON.stringify(guard)});`,
+        `acquireVerifyLock({ lockPath: ${JSON.stringify(lockPath)}, cwd: "/holder" });`,
+        'spawnSync("sh", ["-c", "echo ready; exec sleep 30"], { stdio: "inherit" });',
+        'console.log("next step");',
+      ].join("\n"),
+    );
+
+    // Its own process group, signalled as a whole: what Ctrl-C does in a terminal.
+    const child = spawn(process.execPath, [script], {
+      detached: true,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    let out = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      if (!out.includes("ready") && chunk.includes("ready")) {
+        process.kill(-(child.pid as number), "SIGINT");
+      }
+      out += chunk;
+    });
+    const signal = await new Promise((done) => child.on("close", (_code, sig) => done(sig)));
+    expect(signal).toBe("SIGINT");
+    expect(out).not.toContain("next step");
+
+    // The lock it left behind belongs to a dead process, so the next run takes it at once.
+    const next = acquireVerifyLock({ lockPath, cwd: dir });
+    expect(next).toMatchObject({ acquired: true, waited: false });
+    next.release();
   });
 });
