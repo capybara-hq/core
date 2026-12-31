@@ -89,7 +89,7 @@ export async function reserveLocalReadSlot(
     ON CONFLICT (org_id, conversation_id, method) DO UPDATE SET
       account_id = excluded.account_id, device_id = excluded.device_id,
       sequence = slot.sequence + 1, request_id = excluded.request_id,
-      started_at = excluded.started_at, expires_at = excluded.expires_at, finished = false
+      started_at = excluded.started_at, expires_at = excluded.expires_at, finished = false, permit_digest = NULL
     WHERE clock_timestamp() < least(excluded.expires_at, ${pin.expiresAt}::timestamptz)
     RETURNING sequence, expires_at, clock_timestamp() < least(expires_at,${pin.expiresAt}::timestamptz) AS fresh
   `.execute(db.db);
@@ -141,18 +141,19 @@ export async function currentLocalReadSlot(
   return !!row;
 }
 
-/** Consume a pending attempt at most once. This records neither success nor support. */
-export async function finishLocalReadSlot(
+/** Acquire the slot after its owner, device and conversation. Use the returned
+ * predicate in the final write so all later waits count against both clocks. */
+export async function lockPendingLocalRead(
   db: KernelDb,
   slot: LocalReadSlot,
   authority: Authority,
   actor: Principal,
-): Promise<boolean> {
+) {
   const pin = await recheck(db, slot, authority, actor);
-  if (!pin) return false;
+  if (!pin) return;
   // An UPDATE can evaluate its predicate before waiting for a row lock. Take
   // that lock first so the final clock check includes even a slot-only wait.
-  await db
+  const locked = await db
     .selectFrom("conversation_local_read_slots")
     .select("request_id")
     .where("org_id", "=", slot.orgId)
@@ -160,11 +161,23 @@ export async function finishLocalReadSlot(
     .where("method", "=", slot.method)
     .forUpdate()
     .executeTakeFirst();
+  if (locked?.request_id === slot.requestId) return pending(slot, pin.expiresAt);
+}
+
+/** Consume a pending attempt at most once. This records neither success nor support. */
+export async function finishLocalReadSlot(
+  db: KernelDb,
+  slot: LocalReadSlot,
+  authority: Authority,
+  actor: Principal,
+): Promise<boolean> {
+  const condition = await lockPendingLocalRead(db, slot, authority, actor);
+  if (!condition) return false;
   const row = await db
     .updateTable("conversation_local_read_slots")
     .set({ finished: true })
     .where("org_id", "=", slot.orgId)
-    .where(pending(slot, pin.expiresAt))
+    .where(condition)
     .returning("request_id")
     .executeTakeFirst();
   return !!row;

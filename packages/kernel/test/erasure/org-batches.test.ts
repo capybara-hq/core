@@ -144,10 +144,10 @@ it("erases the deleted org's directories and read positions with their conversat
     insert into capybara.local_stop_intents (org_id,conversation_id,message_seq,click_seq) values
       ('rules-target','rules-conv-a',1,2),('rules-survivor','rules-conv-b',1,3);
     insert into capybara.conversation_local_read_slots
-      (org_id,conversation_id,account_id,device_id,method,sequence,request_id,started_at,expires_at)
+      (org_id,conversation_id,account_id,device_id,method,sequence,request_id,started_at,expires_at,permit_digest)
     values
-      ('rules-target','rules-conv-a','rules-alice','rules-dev-a','readLocalGoal',1,gen_random_uuid(),now(),now()+interval '30 seconds'),
-      ('rules-survivor','rules-conv-b','rules-bob','rules-dev-b','readLocalGoal',1,gen_random_uuid(),now(),now()+interval '30 seconds');
+      ('rules-target','rules-conv-a','rules-alice','rules-dev-a','readLocalGoal',1,gen_random_uuid(),now(),now()+interval '30 seconds',repeat('a',64)),
+      ('rules-survivor','rules-conv-b','rules-bob','rules-dev-b','readLocalGoal',1,gen_random_uuid(),now(),now()+interval '30 seconds','spent');
     insert into capybara.conversation_output_reads (org_id, conversation_id, account_id, latest_seq) values
       ('rules-target','rules-conv-a','rules-alice',1),
       ('rules-survivor','rules-conv-b','rules-bob',2);

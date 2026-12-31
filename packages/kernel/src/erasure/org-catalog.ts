@@ -163,6 +163,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // Committed delivery blocks evidence disposal until the journal finish is recorded.
 // 0322 and 0323 add transaction and boot boundaries to the cursor with no new subject
 // references. Erasure of the enrollment cursor also removes both boundaries.
+// 0324 stores a single-use permit digest or spent marker on the 0316 slot.
+// Neither adds subject references. Both disappear with the slot.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -194,5 +196,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "514951b90653e9176d1dab736210a208" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "f0a7fee2b3661d19d4773d264b0e3e41" ? undefined : "schema-drift";
 }

@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import * as bindings from "../../src/conversations/external/service/local-read-binding.js";
 import * as ownerLocks from "../../src/conversations/external/service/local-read-owner.js";
+import {
+  claimLocalReadPermit,
+  issueLocalReadPermit,
+  type LocalReadRoute,
+} from "../../src/conversations/external/service/local-read-permit.js";
 import {
   currentLocalReadSlot,
   finishLocalReadSlot,
@@ -476,4 +482,210 @@ it("preserves the current reservation if the incoming session expires during loc
     lock.mockRestore();
   }
   expect(await check(a, prior)).toBe(true);
+});
+
+async function permitFixture() {
+  const who = await seed();
+  const slot = await reserve(a, who, goal);
+  const binding = {
+    ...who,
+    machineId: randomUUID(),
+    epoch: "original",
+    instanceId: "instance",
+    placementId: randomUUID(),
+    digest: `sha256:${"b".repeat(64)}`,
+    treeId: randomUUID(),
+    bindingId: randomUUID(),
+    bindingRevision: 2,
+    modeId: randomUUID(),
+    modeRevision: 7,
+    hostConsentId: randomUUID(),
+    hostConsentRevision: 1,
+    serviceConsentId: randomUUID(),
+    serviceConsentRevision: 1,
+    agent: "codex",
+    mode: "read-only",
+    root: "~/demo",
+    cwd: "~/demo",
+    modeDigest: "c".repeat(64),
+    model: null,
+    effort: null,
+    turnId: null,
+    deliveredSeq: "9007199254740993",
+    ceilingRevision: 4,
+    grant: {
+      generation: 1,
+      realm: "isolated",
+      sha256: null,
+      sha512: "a".repeat(128),
+      version: "1",
+    },
+  } as const satisfies bindings.LocalReadBinding;
+  const route = {
+    machineId: binding.machineId,
+    epoch: binding.epoch,
+    consentRevision: binding.ceilingRevision,
+    connectionId: randomUUID(),
+    ready: {
+      kind: "ready",
+      placementId: binding.placementId,
+      digest: binding.digest,
+      launchId: randomUUID(),
+      readConnectionId: randomUUID(),
+    },
+  } as const;
+  // The admission join has its own two-replica tests. Keep session locks, expiry,
+  // conversation, slot and transaction boundaries real here.
+  const live = vi.spyOn(bindings, "currentLocalReadBinding").mockResolvedValue(binding);
+  const issue = (k: TestKernel, attempt = slot) =>
+    run(k, (db, authority) =>
+      issueLocalReadPermit({ db, authority, actor: user }, attempt, binding, route),
+    );
+  const claim = (
+    k: TestKernel,
+    key: string,
+    pin: LocalReadRoute = route,
+    attempt = slot,
+    actor: Principal = user,
+  ) => run(k, (db, authority) => claimLocalReadPermit({ db, authority, actor }, attempt, pin, key));
+  return { who, slot, binding, route, live, issue, claim };
+}
+
+it("issues and claims a single private handoff across replicas and resets it only on supersession", async () => {
+  const { slot, who, issue, claim, live, binding, route } = await permitFixture();
+  try {
+    const tokens = (await Promise.all([issue(a), issue(b)])).filter((t) => t !== null);
+    expect(tokens).toHaveLength(1);
+    const token = tokens[0];
+    if (!token) throw Error("No handoff");
+    const stored = await run(a, (db) =>
+      db
+        .selectFrom("conversation_local_read_slots")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", who.conversationId)
+        .executeTakeFirstOrThrow(),
+    );
+    expect(stored.permit_digest).toMatch(/^[0-9a-f]{64}$/);
+    for (const secret of [
+      token,
+      binding.root,
+      binding.treeId,
+      slot.ownerStamp,
+      route.connectionId,
+      user.sessionId,
+    ])
+      expect(JSON.stringify(stored)).not.toContain(secret);
+    const results = (await Promise.all([claim(a, token), claim(b, token)])).filter(
+      (r) => r !== null,
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0]).toEqual(binding);
+    expect(await issue(a)).toBeNull();
+    expect(await claim(b, token)).toBeNull();
+    expect(await check(a, slot)).toBe(true);
+    const replacement = await reserve(b, who, goal);
+    expect(await claim(a, token, route, replacement)).toBeNull();
+    const next = await issue(b, replacement);
+    if (!next) throw Error("Missing replacement");
+    expect(await claim(a, token, route, replacement)).toBeNull();
+    expect(await check(a, replacement, finishLocalReadSlot)).toBe(true);
+    expect(await claim(b, next, route, replacement)).toBeNull();
+  } finally {
+    live.mockRestore();
+  }
+});
+
+it("refuses changed owners, registrations and launch evidence without spending a valid handoff", async () => {
+  const { slot, who, issue, claim, live, binding, route } = await permitFixture();
+  try {
+    live.mockResolvedValueOnce({ ...binding, deliveredSeq: "9007199254740994" });
+    expect(await issue(a)).toBeNull();
+    const key = await issue(a);
+    if (!key) throw Error("No handoff");
+    const sessionId = randomUUID();
+    await addSession(sessionId);
+    expect(await claim(b, key, route, slot, { ...user, sessionId })).toBeNull();
+    expect(await claim(b, randomUUID())).toBeNull();
+    const other = await reserve(b, who, catalog);
+    expect(await claim(a, key, route, other)).toBeNull();
+    for (const update of [
+      { connectionId: randomUUID() },
+      { machineId: randomUUID() },
+      { epoch: "different" },
+      { consentRevision: 5 },
+      ...["digest", "placementId", "launchId", "readConnectionId"].map((field) => ({
+        ready: { ...route.ready, [field]: randomUUID() },
+      })),
+    ])
+      expect(await claim(b, key, { ...route, ...update })).toBeNull();
+    for (const updated of [
+      null,
+      { ...binding, deliveredSeq: "9007199254740994" },
+      { ...binding, grant: { ...binding.grant, generation: 2 } },
+      { ...binding, treeId: randomUUID() },
+      { ...binding, root: "~/different" },
+    ]) {
+      live.mockResolvedValueOnce(updated);
+      expect(await claim(b, key)).toBeNull();
+    }
+    const rollback = new Error("rollback");
+    await expect(
+      run(a, async (db, authority) => {
+        expect(
+          await claimLocalReadPermit({ db, authority, actor: user }, slot, route, key),
+        ).toEqual(binding);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    expect(await claim(b, key)).toEqual(binding);
+  } finally {
+    live.mockRestore();
+  }
+});
+
+it("checks the slot at the final handoff write after waiting for launch evidence", async () => {
+  const { slot, issue, claim, live, binding } = await permitFixture();
+  try {
+    const key = await issue(a);
+    if (!key) throw Error("No handoff");
+    live.mockImplementationOnce(async (db) => {
+      await db
+        .updateTable("conversation_local_read_slots")
+        .set({
+          started_at: sql`started_at - interval '1 minute'`,
+          expires_at: sql`expires_at - interval '1 minute'`,
+        })
+        .where("org_id", "=", orgId)
+        .where("request_id", "=", slot.requestId)
+        .executeTakeFirstOrThrow();
+      return binding;
+    });
+    expect(await claim(b, key)).toBeNull();
+    expect(await check(a, slot)).toBe(false);
+  } finally {
+    live.mockRestore();
+  }
+});
+
+it("refuses an expired session clock at claim without changing the slot or spending the permit", async () => {
+  const { issue, claim, live, binding } = await permitFixture();
+  const original = ownerLocks.lockReadOwner;
+  try {
+    const key = await issue(a);
+    if (!key) throw Error("No handoff");
+    const lock = vi.spyOn(ownerLocks, "lockReadOwner").mockImplementationOnce(async (...args) => {
+      const pin = await original(...args);
+      if (!pin) throw Error("Missing owner");
+      return { ...pin, expiresAt: new Date(0) };
+    });
+    try {
+      expect(await claim(b, key)).toBeNull();
+    } finally {
+      lock.mockRestore();
+    }
+    expect(await claim(a, key)).toEqual(binding);
+  } finally {
+    live.mockRestore();
+  }
 });
