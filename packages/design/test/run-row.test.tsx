@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, render, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -104,6 +106,33 @@ describe("RunRow (spec §6.16.23)", () => {
     expect(screen.getByRole("link", { name: "去配置模型服务" }).getAttribute("href")).toBe(
       "/admin/capabilities/models",
     );
+  });
+
+  it("wraps only the stopped status beside its mark and lets the row grow", () => {
+    const css = readFileSync(
+      resolve(import.meta.dirname, "../src/styles/conversation.css"),
+      "utf8",
+    );
+    wrap(
+      <>
+        <style>{css}</style>
+        <RunRow status="stopped" parts={["flash", "4.2s"]} statusText="Stopped by Ada at 14:03" />
+        <RunRow status="ok" parts={["flash", "4.2s"]} />
+      </>,
+    );
+    const words = screen.getByText("Stopped by Ada at 14:03");
+    const status = words.closest('[data-part="run-status"]');
+    const line = words.closest('[data-part="run-row"]');
+    const mark = status?.querySelector('[data-part="run-mark"]');
+    if (!status || !line || !mark) throw new Error("Missing stopped run status or mark");
+    expect(getComputedStyle(status).whiteSpace).toBe("normal");
+    expect(getComputedStyle(status).flexShrink).toBe("1");
+    expect(getComputedStyle(words).overflowWrap).toBe("anywhere");
+    expect(getComputedStyle(mark).flexShrink).toBe("0");
+    expect(getComputedStyle(line).height).toBe("auto");
+    const done = screen.getByText("Done").closest('[data-part="run-status"]');
+    if (!done) throw new Error("Missing completed run status");
+    expect(getComputedStyle(done).whiteSpace).toBe("nowrap");
   });
 
   it("a stopped run uses the page's status words and stays closed", () => {

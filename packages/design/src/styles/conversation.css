@@ -952,6 +952,30 @@ span.cb-bubble-conv {
 .cb-run-status[data-status="failed"] .cb-run-mark {
   color: var(--cb-fail);
 }
+/* Keep the stop mark on the first line when the actor and timestamp wrap. */
+.cb-run-row[data-status="stopped"] > .cb-tool-line {
+  height: auto;
+  align-items: baseline;
+}
+.cb-run-row[data-status="stopped"] .cb-tool-label {
+  flex-shrink: 0;
+  max-width: 45%;
+}
+.cb-run-row[data-status="stopped"] .cb-run-status {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: normal;
+  align-items: baseline;
+}
+.cb-run-row[data-status="stopped"] .cb-run-status-word {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cb-run-row[data-status="stopped"] .cb-run-mark {
+  flex: none;
+  position: relative;
+  top: 1px;
+}
 .cb-run-detail {
   display: flex;
   flex-direction: column;
