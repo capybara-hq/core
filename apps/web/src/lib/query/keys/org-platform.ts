@@ -135,12 +135,11 @@ export function orgPlatformKeys(all: OrgPrefix) {
       query === undefined
         ? [...all, "connectorItems", "resources", connectorId]
         : [...all, "connectorItems", "resources", connectorId, query],
-    /** The connectors an agent can be pointed at with `@` (the `@` menu's first level). */
-    mentionableConnectors: (agentId: string): readonly unknown[] => [
-      ...all,
-      "mentionableConnectors",
-      agentId,
-    ],
+    /** Connector changes refresh all menus. Omit the agent to invalidate only menu choices. */
+    mentionableConnectors: (agentId?: string): readonly unknown[] =>
+      agentId === undefined
+        ? [...all, "connectors", "mentionableConnectors"]
+        : [...all, "connectors", "mentionableConnectors", agentId],
     /** The extensions' UI contributions (enabled and loaded). */
     contributions: (): readonly unknown[] => [...all, "contributions"],
     /** The org's UI arrangement listing (every arrangeable slot, with the hidden ones). */

@@ -102,10 +102,10 @@ export function usePersonalConnections({
   const { start, starting } = useStartConnect(orgId);
   const [open, setOpen] = useState<Open | null>(null);
   const [clearing, setClearing] = useState<string | null>(null);
-  // My credential changes this connector's credential status: it is read again.
+  // The detail and composer menu both show the viewer’s credential state.
   const clearMine = useAppMutation({
     fn: (id: string) => clearMyCredential(orgId, id),
-    invalidates: (id) => [keys.org(orgId).connector(id)],
+    invalidates: (id) => [keys.org(orgId).connector(id), keys.org(orgId).mentionableConnectors()],
   });
 
   // `#connector-<id>`: the credential sheet of that connector opens once it is loaded (an OAuth
@@ -253,7 +253,7 @@ function CredentialSheet({
   const [error, setError] = useState<string>();
   const saveMine = useAppMutation({
     fn: (credential: CredentialValue) => setMyCredential(orgId, app.id, credential),
-    invalidates: () => [keys.org(orgId).connector(app.id)],
+    invalidates: () => [keys.org(orgId).connector(app.id), keys.org(orgId).mentionableConnectors()],
   });
   const auth = app.auth;
   const type = auth.type === "oauth_code" || auth.type === "oauth_client" ? "none" : auth.type;

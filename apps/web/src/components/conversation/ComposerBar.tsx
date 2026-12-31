@@ -10,8 +10,10 @@ import {
   type ComposerSelection,
   type ComposerTokenData,
   type ComposerUsage,
+  ConfirmDialog,
   FileDrop,
   isTouchPointer,
+  Text,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
@@ -27,13 +29,14 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ConnectorPrompt } from "../../lib/connectors";
+import type { ConnectorPrompt, MentionableConnector } from "../../lib/connectors";
 import { focusWhenPossible } from "../../lib/deferred-focus";
 import { invocableSkillsQuery } from "../../lib/query/conversation";
 import type { InvocableSkill } from "../../lib/skills";
 import type { PromptSuggestion } from "../../lib/stream";
 import { acceptAttribute } from "../../lib/uploads";
 import { useErrorMessage } from "../../lib/use-error-message";
+import { useConnectConnector } from "../ConnectCard";
 import { useRunStateValue } from "../client-ext/run-state";
 import { ExtensionSlot } from "../extension-ui/ExtensionSlot";
 import { useDraftFiles } from "../use-draft-files";
@@ -251,6 +254,8 @@ export function ComposerBar({
   };
 
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const { connect } = useConnectConnector(orgId);
+  const [confirmConnection, setConfirmConnection] = useState<MentionableConnector | null>(null);
   const [argsFor, setArgsFor] = useState<ConnectorPrompt | null>(null);
   // Results from a previous scope cannot insert text into the current draft.
   const projectKey = JSON.stringify([binding?.deviceId, binding?.name, binding?.path]);
@@ -265,6 +270,7 @@ export function ComposerBar({
     setPickingFiles(false);
     setMenu(null);
     setArgsFor(null);
+    setConfirmConnection(null);
   }
 
   /** The draft's skill token (at most one counts), and the skill it names as listed. */
@@ -412,6 +418,16 @@ export function ComposerBar({
     errorMessage,
     loadSkills,
     onSelectSkill: setPickedSkill,
+    onConnect: (connector) => {
+      // Browser OAuth and the personal credential page both leave this in-memory draft.
+      const trigger = menu?.trigger ? `@${menu.q}` : "";
+      const draft = segmentsNow.current;
+      if (files.length > 0 || draft.some(isToken) || draft.join("").trim() !== trigger) {
+        setConfirmConnection(connector);
+        return;
+      }
+      void connect(connector.id);
+    },
     onCompact,
     runCompact,
     dismissSuggestion,
@@ -591,6 +607,22 @@ export function ComposerBar({
           }}
         />
       ) : null}
+      {confirmConnection && (
+        <ConfirmDialog
+          open
+          danger
+          title={t("composerMenu.connectTitle", { name: confirmConnection.name })}
+          description={<Text variant="prose">{t("composerMenu.connectDraftWarning")}</Text>}
+          confirmLabel={t("composerMenu.connectContinue")}
+          onOpenChange={(open) => {
+            if (!open) setConfirmConnection(null);
+          }}
+          onConfirm={async () => {
+            await connect(confirmConnection.id);
+            setConfirmConnection(null);
+          }}
+        />
+      )}
       <PromptArgsDialog
         prompt={argsFor}
         args={args}

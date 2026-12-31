@@ -83,6 +83,7 @@ export type MenuBuildersContext = {
   onSelectSkill: (sk: InvocableSkill) => void;
   onPickPrompt: (p: ConnectorPrompt) => void;
   onInsertToken: (token: ComposerTokenData) => void;
+  onConnect: (connector: MentionableConnector) => void;
   onCloseMenu: () => void;
   onOpenPanel: (source: "skills" | "files" | MentionableConnector) => void;
   onDrillInto: (c: MentionableConnector) => void;
@@ -243,29 +244,49 @@ function buildConnectorToken(c: MentionableConnector): ComposerTokenData {
   };
 }
 
-/**
- * A connector row (composer inline tokens spec §4): its icon, its name, its description (or
- * "Connect your account first"); waiting for setup it is disabled with its Needs setup badge;
- * with readable resources a → opens them. The row's pick inserts the connector's token.
- */
+/** Both menus can start a first connection. Only offered tools permit a mention. */
 function buildConnectorItem(
   c: MentionableConnector,
   fromPlus: boolean,
   ctx: MenuBuildersContext,
 ): ComposerMenuItem {
-  const waiting = c.state === "needs_config";
+  const base = {
+    id: `connector:${c.id}`,
+    label: c.name,
+    mark: { text: c.name, ...(c.icon ? { image: c.icon } : {}) },
+    keywords: [c.slug],
+  };
+  if (c.state === "needs_config") {
+    return {
+      ...base,
+      disabled: true,
+      badge: ctx.t("composerMenu.needsConfig"),
+      onSelect: () => {},
+    };
+  }
+  if (c.toolCount === 0) {
+    if (c.credential === "missing") {
+      return {
+        ...base,
+        description: ctx.t("composerMenu.startConnection"),
+        onSelect: () => ctx.onConnect(c),
+      };
+    }
+    return {
+      ...base,
+      disabled: true,
+      description: ctx.t("composerMenu.noConnectorTools"),
+      onSelect: () => {},
+    };
+  }
   const description =
     c.credential === "missing"
       ? ctx.t("composerMenu.connectYourAccount")
       : mentionableDescriptionOf(c, ctx.locale);
   return {
-    id: `connector:${c.id}`,
-    label: c.name,
-    mark: { text: c.name, ...(c.icon ? { image: c.icon } : {}) },
-    keywords: [c.slug],
+    ...base,
     ...(description !== undefined && description !== "" ? { description } : {}),
-    ...(waiting ? { disabled: true, badge: ctx.t("composerMenu.needsConfig") } : {}),
-    ...(c.resources && !waiting
+    ...(c.resources
       ? {
           drill: {
             label: ctx.t("composerMenu.drill", { name: c.name }),

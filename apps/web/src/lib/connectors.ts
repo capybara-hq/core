@@ -500,9 +500,9 @@ export const listConnectorResources = (orgId: string, connectorId: string, query
 };
 
 /**
- * A connector the `@` menu offers for an agent (kernel `MentionableConnector`, composer inline
- * tokens spec §4): the org's live connectors the agent is offered tools of, and the ones waiting
- * for setup (`needs_config`, drawn disabled). `icon` is the kernel icon URL (null: the initial);
+ * A connector the + and @ menus offer for an agent (kernel `MentionableConnector`, composer inline
+ * tokens spec §4). A zero tool count allows discovery or setup only.
+ * Org setup comes before personal connection. `icon` is the kernel icon URL or null.
  * `credential` is the viewer's own credential for a personal one; `resources`: the agent may read
  * its resources (the row's second level). `descriptionZh`: the template's Chinese description,
  * when `description` is the template's English one.

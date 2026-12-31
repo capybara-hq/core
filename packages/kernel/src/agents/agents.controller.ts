@@ -173,9 +173,8 @@ export class AgentsController {
   }
 
   /**
-   * The connectors the web input box's `@` menu offers for this agent (composer inline tokens
-   * spec §4): the org's live, active connectors the agent is offered tools of, plus the
-   * `needs_config` ones, with the caller's credential state. A person only (a service token ->
+   * The active connectors the + and @ menus show this agent, including those awaiting
+   * setup or first connection, with the caller's credential state. A person only (a service token ->
    * 403 `forbidden`); an agent the caller cannot see -> 404 `agent.not_found`. Opens no
    * connector session.
    */
