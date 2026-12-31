@@ -177,7 +177,8 @@ describe("the package's permission parts (plugin package and extension spec §4)
     );
     const realms = screen.getByRole("region", { name: P.realms.title });
     expect(within(realms).getByText(P.realms.mode.isolated)).toBeTruthy();
-    expect(within(realms).getByText(P.realms.realm.browser)).toBeTruthy();
+    const browser = within(realms).getByText(P.realms.realm.browser);
+    expect(browser.closest('[data-part="key-value"]')?.getAttribute("data-wrap")).toBe("true");
     const declared = screen.getByRole("region", { name: P.declared.title });
     expect(`${realms.textContent}${declared.textContent}`.match(/v1\.1\.0/g)).toHaveLength(1);
     // the client code is sensitive: open; provides and network fold under one count
@@ -185,7 +186,10 @@ describe("the package's permission parts (plugin package and extension spec §4)
     expect(within(declared).queryByText("api.acme.example")).toBeNull();
     const quiet = within(declared).getByRole("button", { name: /2 other permissions/ });
     await userEvent.setup().click(quiet);
-    expect(within(declared).getByText("api.acme.example")).toBeTruthy();
+    for (const item of ["client/index.js", "api.acme.example"]) {
+      const value = within(declared).getByText(item);
+      expect(value.closest('[data-part="key-value"]')?.getAttribute("data-wrap")).toBe("true");
+    }
     const grants = screen.getByRole("region", { name: P.grants.title });
     expect(within(grants).getByText(P.grants.running)).toBeTruthy();
     expect(within(grants).getByRole("link", { name: P.grants.confirm }).getAttribute("href")).toBe(
