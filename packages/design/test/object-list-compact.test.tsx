@@ -80,7 +80,7 @@ describe("ObjectRow at 390", () => {
     const wrapping = (el: Element) =>
       rules
         .filter((r) => r.selector.includes(".cb-object-desc") && el.matches(r.selector))
-        .reduce((style, r) => ({ ...style, ...r.decls }), {});
+        .reduce((style, r) => Object.assign(style, r.decls), {});
     expect(wrapping(descriptions.item(0))).toMatchObject({ "white-space": "nowrap" });
     expect(wrapping(descriptions.item(1))).toMatchObject({
       "white-space": "normal",
