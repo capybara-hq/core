@@ -6,8 +6,10 @@ import {
   imageRef,
   isPrerelease,
   listTags,
+  OCI_REVISION_LABEL,
   planImages,
   type TagState,
+  tagRevision,
   tagState,
   takesLatest,
 } from "../src/images.js";
@@ -541,5 +543,186 @@ describe("tagState", () => {
     await expect(tagState("capybara-api", "0.2.0", { fetch: fakeFetch(200, 502) })).rejects.toThrow(
       /502/,
     );
+  });
+});
+
+describe("planImages partial recovery revision binding (#1434 D04)", () => {
+  const shaA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const shaB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+  it("refuses partial recovery when an already-tagged image came from a different commit", () => {
+    expect(() =>
+      planImages({
+        mode: "auto",
+        version: "0.2.0",
+        npmReleased: true,
+        tags: { ...all("missing"), "capybara-api": "present", "capybara-worker": "present" },
+        sourceRevision: shaB,
+        tagRevisions: { "capybara-api": shaA, "capybara-worker": shaA },
+      }),
+    ).toThrow(
+      new RegExp(
+        `partial image recovery refused for 0\\.2\\.0.*capybara-api:0\\.2\\.0.*${shaA}.*${shaB}`,
+      ),
+    );
+  });
+
+  it("refuses partial recovery when an already-tagged image is missing the OCI revision label", () => {
+    expect(() =>
+      planImages({
+        mode: "auto",
+        version: "0.2.0",
+        npmReleased: true,
+        tags: { ...all("missing"), "capybara-api": "present" },
+        sourceRevision: shaA,
+        tagRevisions: { "capybara-api": undefined },
+      }),
+    ).toThrow(new RegExp(`missing label ${OCI_REVISION_LABEL}`));
+  });
+
+  it("allows partial recovery when every already-tagged image matches sourceRevision", () => {
+    const plan = planImages({
+      mode: "auto",
+      version: "0.2.0",
+      npmReleased: true,
+      tags: { ...all("missing"), "capybara-api": "present", "capybara-worker": "present" },
+      sourceRevision: shaA.toUpperCase(),
+      tagRevisions: { "capybara-api": shaA, "capybara-worker": shaA },
+    });
+    expect(plan.push).toBe(true);
+    expect(names(plan)).toEqual(
+      IMAGES.filter((t) => t.image !== "capybara-api" && t.image !== "capybara-worker").map(
+        (t) => t.image,
+      ),
+    );
+  });
+
+  it("allows fresh releases (none present) and already-complete releases (all present) without error", () => {
+    const fresh = planImages({
+      mode: "auto",
+      version: "0.2.0",
+      npmReleased: true,
+      tags: all("missing"),
+      sourceRevision: shaB,
+    });
+    expect(fresh.push).toBe(true);
+    expect(fresh.build).toHaveLength(IMAGES.length);
+
+    const complete = planImages({
+      mode: "auto",
+      version: "0.2.0",
+      npmReleased: true,
+      tags: all("present"),
+      sourceRevision: shaB,
+    });
+    expect(complete.push).toBe(false);
+    expect(complete.allTagged).toBe(true);
+  });
+});
+
+describe("tagRevision", () => {
+  const shaA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const shaB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+  function requestUrl(input: string | URL | Request): string {
+    if (typeof input === "string") return input;
+    if (input instanceof URL) return input.toString();
+    return input.url;
+  }
+
+  function mockRegistry(routes: Record<string, { status: number; body: unknown }>): typeof fetch {
+    return (async (input: string | URL | Request) => {
+      const url = requestUrl(input);
+      if (url.startsWith("https://ghcr.io/token")) {
+        return new Response(JSON.stringify({ token: "tok" }), { status: 200 });
+      }
+      const key = url.replace("https://ghcr.io", "");
+      const hit = routes[key];
+      if (!hit) return new Response("not found", { status: 404 });
+      return new Response(JSON.stringify(hit.body), { status: hit.status });
+    }) as typeof fetch;
+  }
+
+  it("reads revision from a multi-arch OCI index while ignoring attestation manifests", async () => {
+    const f = mockRegistry({
+      "/v2/capybara-hq/capybara-api/manifests/0.2.0": {
+        status: 200,
+        body: {
+          manifests: [
+            { digest: "sha256:aaaa", platform: { os: "linux", architecture: "amd64" } },
+            { digest: "sha256:bbbb", platform: { os: "linux", architecture: "arm64" } },
+            {
+              digest: "sha256:cccc",
+              platform: { os: "unknown", architecture: "unknown" },
+              annotations: { "vnd.docker.reference.type": "attestation-manifest" },
+            },
+          ],
+        },
+      },
+      "/v2/capybara-hq/capybara-api/manifests/sha256:aaaa": {
+        status: 200,
+        body: { config: { digest: "sha256:1111" } },
+      },
+      "/v2/capybara-hq/capybara-api/manifests/sha256:bbbb": {
+        status: 200,
+        body: { config: { digest: "sha256:2222" } },
+      },
+      "/v2/capybara-hq/capybara-api/blobs/sha256:1111": {
+        status: 200,
+        body: { config: { Labels: { [OCI_REVISION_LABEL]: shaA } } },
+      },
+      "/v2/capybara-hq/capybara-api/blobs/sha256:2222": {
+        status: 200,
+        body: { config: { Labels: { [OCI_REVISION_LABEL]: shaA } } },
+      },
+    });
+    expect(await tagRevision("capybara-api", "0.2.0", { fetch: f })).toBe(shaA);
+  });
+
+  it("throws if platforms inside the same multi-arch index have different revisions", async () => {
+    const f = mockRegistry({
+      "/v2/capybara-hq/capybara-api/manifests/0.2.0": {
+        status: 200,
+        body: {
+          manifests: [
+            { digest: "sha256:aaaa", platform: { os: "linux", architecture: "amd64" } },
+            { digest: "sha256:bbbb", platform: { os: "linux", architecture: "arm64" } },
+          ],
+        },
+      },
+      "/v2/capybara-hq/capybara-api/manifests/sha256:aaaa": {
+        status: 200,
+        body: { config: { digest: "sha256:1111" } },
+      },
+      "/v2/capybara-hq/capybara-api/manifests/sha256:bbbb": {
+        status: 200,
+        body: { config: { digest: "sha256:2222" } },
+      },
+      "/v2/capybara-hq/capybara-api/blobs/sha256:1111": {
+        status: 200,
+        body: { config: { Labels: { [OCI_REVISION_LABEL]: shaA } } },
+      },
+      "/v2/capybara-hq/capybara-api/blobs/sha256:2222": {
+        status: 200,
+        body: { config: { Labels: { [OCI_REVISION_LABEL]: shaB } } },
+      },
+    });
+    await expect(tagRevision("capybara-api", "0.2.0", { fetch: f })).rejects.toThrow(
+      /mixed platform revisions/,
+    );
+  });
+
+  it("reads revision from a single-arch manifest config blob", async () => {
+    const f = mockRegistry({
+      "/v2/capybara-hq/capybara-web/manifests/0.2.0": {
+        status: 200,
+        body: { config: { digest: "sha256:3333" } },
+      },
+      "/v2/capybara-hq/capybara-web/blobs/sha256:3333": {
+        status: 200,
+        body: { config: { Labels: { [OCI_REVISION_LABEL]: shaB } } },
+      },
+    });
+    expect(await tagRevision("capybara-web", "0.2.0", { fetch: f })).toBe(shaB);
   });
 });

@@ -10,7 +10,7 @@
  * push, build (any image to build) and matrix (JSON list of the targets, each with its `latest`).
  */
 import { appendFileSync } from "node:fs";
-import { type ImageMode, listTags, tagState } from "./images.js";
+import { type ImageMode, listTags, tagRevision, tagState } from "./images.js";
 import { imageOutputs, planImageRelease } from "./images-release.js";
 
 const MODES: readonly ImageMode[] = ["auto", "manual", "dry-run"];
@@ -26,11 +26,18 @@ const mode = args[1] as ImageMode;
 if (!MODES.includes(mode)) usage(`unknown mode ${args[1]}`);
 
 const githubToken = process.env.GITHUB_TOKEN;
+const sourceRevision = process.env.GITHUB_SHA?.trim() || undefined;
+if (process.env.GITHUB_ACTIONS === "true" && mode !== "dry-run" && !sourceRevision) {
+  console.error("image release plan failed: GITHUB_SHA is required under GitHub Actions");
+  process.exit(1);
+}
 
 try {
   const plan = await planImageRelease({
     mode,
+    sourceRevision,
     tagState: (image, tag) => tagState(image, tag, { githubToken }),
+    tagRevision: (image, tag) => tagRevision(image, tag, { githubToken }),
     listTags: (image) => listTags(image, { githubToken }),
   });
   console.log(plan.reason);

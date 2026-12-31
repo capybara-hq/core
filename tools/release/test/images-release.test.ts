@@ -278,6 +278,75 @@ describe("planImageRelease", () => {
     expect(p).toMatchObject({ push: false });
     expect(p.build).toHaveLength(IMAGES.length);
   });
+
+  it("rejects partial recovery from commit B after commit A tagged a subset, and resumes cleanly on commit A", async () => {
+    const shaA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const shaB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const partialTagState = async (image: string) =>
+      image === "capybara-api" || image === "capybara-worker" ? "present" : "missing";
+    const inspected: string[] = [];
+
+    await expect(
+      planImageRelease({
+        mode: "auto",
+        root,
+        log: quiet,
+        sourceRevision: shaB,
+        publishedVersions: async () => ["0.1.0"],
+        tagState: partialTagState,
+        tagRevision: async (image) => {
+          inspected.push(image);
+          return shaA;
+        },
+        listTags: async () => [],
+      }),
+    ).rejects.toThrow(/partial image recovery refused/);
+    expect(inspected).toEqual(["capybara-api", "capybara-worker"]);
+
+    const resumed = await planImageRelease({
+      mode: "auto",
+      root,
+      log: quiet,
+      sourceRevision: shaA,
+      publishedVersions: async () => ["0.1.0"],
+      tagState: partialTagState,
+      tagRevision: async () => shaA,
+      listTags: async () => [],
+    });
+    expect(resumed.push).toBe(true);
+    expect(resumed.build.map((t) => t.image)).not.toContain("capybara-api");
+    expect(resumed.build.map((t) => t.image)).not.toContain("capybara-worker");
+    expect(resumed.build).toHaveLength(IMAGES.length - 2);
+  });
+
+  it("skips tagRevision lookups when no partial recovery is occurring", async () => {
+    let revisionCalls = 0;
+    const tagRevision = async () => {
+      revisionCalls += 1;
+      return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    };
+    await planImageRelease({
+      mode: "auto",
+      root,
+      log: quiet,
+      sourceRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      publishedVersions: async () => ["0.1.0"],
+      tagState: missing,
+      tagRevision,
+      listTags: async () => [],
+    });
+    await planImageRelease({
+      mode: "auto",
+      root,
+      log: quiet,
+      sourceRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      publishedVersions: async () => ["0.1.0"],
+      tagState: present,
+      tagRevision,
+      listTags: async () => [],
+    });
+    expect(revisionCalls).toBe(0);
+  });
 });
 
 describe("imageOutputs", () => {
