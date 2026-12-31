@@ -76,6 +76,15 @@ function sidebarRefreshes() {
   const groups = JSON.stringify(keys.org("o1").conversationGroupsAll());
   return () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === groups).length;
 }
+
+function expectDelivery(label: string) {
+  expect(document.querySelector('[role="status"][data-part="run-announce"]')?.textContent).toBe(
+    label,
+  );
+  expect(screen.getByText(label, { selector: '[aria-hidden="true"] *' })).toBeTruthy();
+  expect(document.querySelector('[data-part="rail-planning"]')).toBeNull();
+}
+
 const input = (m = en) =>
   screen.getByLabelText(m.chat.inputLabel, { selector: "[contenteditable]" });
 const posts = (calls: Call[], path: string) =>
@@ -764,12 +773,20 @@ describe("the conversation page (ConversationPage)", () => {
           [`GET ${BASE}/events`]: () =>
             json(200, { events: [userMsg(1, "hi"), started(ME.account.id), approval] }),
           "GET /api/v1/orgs/o1/approvals/ap1": () => json(404, { error: { code: "not_found" } }),
+          [`POST ${BASE}/messages`]: () => json(202, { event: userMsg(4, "next") }),
         });
         await renderChat(locale);
         await screen.findByText("hi");
         await vi.waitFor(() =>
           expect(input(m).getAttribute("aria-placeholder")).toBe(m.chat.waitingHint),
         );
+        sendComposer("next", input(m));
+        expect(document.querySelector("[data-pending]")).not.toBeNull();
+        expect(document.querySelector('[data-part="run-announce"]')?.textContent).toBe(
+          m.chat.status.waiting,
+        );
+        expect(screen.queryByText(m.chat.status.sending)).toBeNull();
+        expect(document.querySelector('[data-part="rail-planning"]')).toBeNull();
       },
     );
 
@@ -805,6 +822,32 @@ describe("the conversation page (ConversationPage)", () => {
       });
       return { calls, answer: (r: Response) => answer(r), cmid: () => cmid };
     }
+
+    it("announces the Chinese submission and receipt states", async () => {
+      const d = deferredSend();
+      await renderChat("zh");
+      await screen.findByText("hi");
+      sendComposer("next", input(zh));
+      expectDelivery("正在发送");
+      await vi.waitFor(() => expect(d.cmid()).not.toBe(""));
+      const event = userMsg(2, "next", { clientMessageId: d.cmid() });
+      await act(async () => d.answer(json(202, { event })));
+      expectDelivery(zh.chat.interjectionPending);
+    });
+
+    it("keeps an existing run visible during a send", async () => {
+      deferredSend();
+      await renderChat();
+      await screen.findByText("hi");
+      act(() => FakeEventSource.instances[0]?.emit("event", runStarted(2)));
+      sendComposer("next");
+      expect(document.querySelector("[data-pending]")).not.toBeNull();
+      expect(document.querySelector('[data-part="run-announce"]')?.textContent).toBe(
+        en.chat.status.running,
+      );
+      expect(screen.queryByText(en.chat.status.sending)).toBeNull();
+      expect(document.querySelector('[data-part="rail-planning"]')).not.toBeNull();
+    });
 
     it("clears the composer and shows a pending bubble in the same tick as ↵", async () => {
       const d = deferredSend();
@@ -852,7 +895,7 @@ describe("the conversation page (ConversationPage)", () => {
       expect(bubbles("next")).toHaveLength(1);
     });
 
-    it("the planning row shows from the send until the first output, again after a tool result, and goes at the run's end", async () => {
+    it("the planning row shows from run start until the first output, again after a tool result, and goes at the run's end", async () => {
       const d = deferredSend();
       const { container } = await renderChat();
       await screen.findByText("hi");
@@ -868,11 +911,13 @@ describe("the conversation page (ConversationPage)", () => {
       );
       expect(line()).toBeNull();
       sendComposer("next");
-      expect(line()).not.toBeNull();
+      expect(line()).toBeNull();
       await vi.waitFor(() => expect(d.cmid()).not.toBe(""));
       const es = FakeEventSource.instances[0] as FakeEventSource;
       act(() => es.emit("event", userMsg(4, "next", { clientMessageId: d.cmid() })));
+      expect(line()).toBeNull();
       act(() => es.emit("event", runStarted(5, "r2")));
+      expect(screen.queryByText(en.chat.interjectionPending)).toBeNull();
       expect(line()).not.toBeNull();
       // exactly one, the last row of the run's block, which stands before its first step; no
       // separate indicator area under the thread
@@ -954,7 +999,7 @@ describe("the conversation page (ConversationPage)", () => {
       expect(posts(calls, `${BASE}/queue`)).toHaveLength(0);
     });
 
-    it("right after a send the composer is in running mode and the status says running (L2)", async () => {
+    it("keeps the composer busy while distinguishing submission, receipt and execution", async () => {
       const d = deferredSend();
       const { container } = await renderChat();
       await screen.findByText("hi");
@@ -965,14 +1010,16 @@ describe("the conversation page (ConversationPage)", () => {
       sendComposer("next");
       expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
       expect(input().getAttribute("aria-placeholder")).toBe(en.chat.runningHint);
-      expect(status()).toContain(en.chat.status.running);
-      expect(container.querySelector('[data-part="rail-planning"]')).not.toBeNull();
-      // the log has the message, its run has not started: still running, all three agree
+      expectDelivery(en.chat.status.sending);
       await vi.waitFor(() => expect(posts(d.calls, `${BASE}/messages`)).toHaveLength(1));
       const event = userMsg(2, "next", { clientMessageId: d.cmid() });
       await act(async () => d.answer(json(202, { event })));
       expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
-      expect(status()).toContain(en.chat.status.running);
+      expectDelivery(en.chat.interjectionPending);
+      expect(screen.queryByText(en.chat.status.sending)).toBeNull();
+      act(() => FakeEventSource.instances[0]?.emit("event", runStarted(3)));
+      expect(status()).toBe(en.chat.status.running);
+      expect(screen.queryByText(en.chat.interjectionPending)).toBeNull();
       expect(container.querySelector('[data-part="rail-planning"]')).not.toBeNull();
     });
 
@@ -991,7 +1038,7 @@ describe("the conversation page (ConversationPage)", () => {
       await screen.findByText("hi");
       sendComposer("next");
       await vi.waitFor(() => expect(container.querySelector("[data-pending]")).toBeNull());
-      expect(container.querySelector('[data-part="rail-planning"]')).not.toBeNull();
+      expectDelivery(en.chat.interjectionPending);
       expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
     });
 
@@ -1010,12 +1057,12 @@ describe("the conversation page (ConversationPage)", () => {
       try {
         sendComposer("next");
         await vi.waitFor(() => expect(container.querySelector("[data-pending]")).toBeNull());
-        expect(container.querySelector('[data-part="rail-planning"]')).not.toBeNull();
+        expectDelivery(en.chat.interjectionPending);
         act(() => vi.advanceTimersByTime(59_000));
-        expect(container.querySelector('[data-part="rail-planning"]')).not.toBeNull();
+        expectDelivery(en.chat.interjectionPending);
         // no run_started 60 s after the send: the timer re-renders and the line goes
         act(() => vi.advanceTimersByTime(1_100));
-        expect(container.querySelector('[data-part="rail-planning"]')).toBeNull();
+        expect(screen.queryByText(en.chat.interjectionPending)).toBeNull();
         expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
       } finally {
         vi.useRealTimers();
@@ -1037,7 +1084,7 @@ describe("the conversation page (ConversationPage)", () => {
       await screen.findByText("hi");
       sendComposer("next");
       await vi.waitFor(() => expect(container.querySelector("[data-pending]")).toBeNull());
-      expect(container.querySelector('[data-part="rail-planning"]')).not.toBeNull();
+      expectDelivery(en.chat.interjectionPending);
       expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
     });
 
@@ -1268,8 +1315,10 @@ describe("the conversation page (ConversationPage)", () => {
       const { user, event, reply } = await unconfirmed();
       await user.keyboard("{Enter}");
       expect(document.activeElement).toBe(document.querySelector("[data-pending]"));
+      expectDelivery(en.chat.status.sending);
       reply(json(202, { event }));
       await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+      expectDelivery(en.chat.interjectionPending);
       expect(document.activeElement).toBe(input());
       expect(draftText()).toBe("draft");
     });
@@ -1279,6 +1328,7 @@ describe("the conversation page (ConversationPage)", () => {
       await user.keyboard("{Enter}");
       reject();
       const dismiss = await screen.findByRole("button", { name: "Dismiss failed message" });
+      expect(screen.queryByText(en.chat.status.sending)).toBeNull();
       expect(screen.getByText(en.errors.forbidden).closest('[role="alert"]')).toBeTruthy();
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry" }));
       await user.tab();
@@ -2179,8 +2229,8 @@ describe("the first message from / (conversation send spec §2.1)", () => {
     });
     expect(screen.getByText("start", { selector: '[data-part="bubble-body"]' })).toBeTruthy();
     expect(FakeEventSource.instances.map((e) => e.url)).toEqual([`${C9}/stream?after=1`]);
-    // the first message was sent from this tab: the working line carries over the navigation
-    expect(document.querySelector('[data-part="rail-planning"]')).not.toBeNull();
+    // The receipt carries over navigation while this tab waits for the first run.
+    expectDelivery(en.chat.interjectionPending);
     await new Promise((r) => setTimeout(r, 20));
     const reads = calls.filter((x) => x.method === "GET").map((x) => x.url.split("?")[0]);
     for (const path of [C9, `${C9}/events`, `${C9}/queue`, `${C9}/files`, `${C9}/device`])

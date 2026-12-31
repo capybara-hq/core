@@ -3,6 +3,7 @@
 import {
   type ConversationPageProps,
   RenameDialog,
+  Text,
   untitledLabel,
   useNow,
   useTimeZone,
@@ -30,7 +31,7 @@ import { useLocalMode } from "../LocalMode";
 import { LeftoverBubbles, PendingBubbles } from "../PendingBubbles";
 import { useConversationPermission } from "../PermissionPicker";
 import { useRightAreaSlot } from "../RightArea";
-import { PlanningBlock, Thread } from "../Thread";
+import { Thread } from "../Thread";
 import { useComposerUsage } from "../useComposerUsage";
 import { useConversation } from "../useConversation";
 import { useRootPermissionSubscription } from "../useRootPermissionSubscription";
@@ -220,7 +221,14 @@ function ConversationThread({
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
       <PendingBubbles items={tl.pending.shown} composer={composer} />
-      {tl.planningAfterPending ? <PlanningBlock /> : null}
+      {tl.delivery ? (
+        // The page's persistent status region announces this line once.
+        <div aria-hidden="true">
+          <Text variant="small" tone="muted">
+            {tl.delivery}
+          </Text>
+        </div>
+      ) : null}
     </>
   );
 }
@@ -424,7 +432,7 @@ export function useConversationPage(
     externalState,
     running: conv.running,
     waiting: conv.waiting,
-    busy: tl.busy,
+    delivery: tl.delivery,
     last: tl.stats.last,
     t,
   });
@@ -436,7 +444,7 @@ export function useConversationPage(
       isExternal,
       externalWaiting: tl.externalWaiting,
       waiting: conv.waiting,
-      busy: tl.busy,
+      running: tl.running,
       statusFailed,
     }),
   );

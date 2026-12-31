@@ -2034,6 +2034,7 @@
     "copyLink": "Copy link",
     "copied": "Copied",
     "status": {
+      "sending": "Sending",
       "running": "Running",
       "waiting": "Waiting for you",
       "stopped": "Stopped",
