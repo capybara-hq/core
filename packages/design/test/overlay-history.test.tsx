@@ -7,6 +7,7 @@ import {
   DesignProvider,
   Drawer,
   OVERLAY_HISTORY_MARKER,
+  popOverlaysThen,
   useOverlayHistory,
 } from "../src/index";
 import { POP_SETTLE_LIMIT_MS } from "../src/overlays/use-overlay-history";
@@ -402,6 +403,51 @@ describe("useOverlayHistory: a push waits for an in-flight pop", () => {
   }
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("serializes separate nested closes and restores both entries before the next Back", async () => {
+    const closeB = vi.fn();
+    const { rerender } = render(<Two a b />);
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    const push = vi.spyOn(history, "pushState");
+    // A resize can release the two entries in separate commits before WebKit delivers a pop.
+    await act(async () => rerender(<Two a b={false} />));
+    expect(back).toHaveBeenCalledTimes(1);
+    await act(async () => rerender(<Two a={false} b={false} />));
+    await act(async () => rerender(<Two a b closeB={closeB} />));
+    expect(back).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(back).toHaveBeenCalledTimes(2);
+    expect(push).not.toHaveBeenCalled();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(push).toHaveBeenCalledTimes(2);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(closeB).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+
+  it("checks the route again before popping a queued close", async () => {
+    const { rerender } = render(<Two a b />);
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    await act(async () => rerender(<Two a b={false} />));
+    await act(async () => rerender(<Two a={false} b={false} />));
+    history.replaceState(null, "", "/other");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(back).toHaveBeenCalledTimes(1);
+  });
+
+  it("queues a drawer pick behind a sheet close and navigates after both pops", async () => {
+    const { rerender } = render(<Two a b />);
+    const back = vi.spyOn(history, "back").mockImplementation(() => {});
+    const navigate = vi.fn();
+    await act(async () => rerender(<Two a b={false} />));
+    expect(popOverlaysThen(navigate)).toBe(true);
+    expect(back).toHaveBeenCalledTimes(1);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(back).toHaveBeenCalledTimes(2);
+    expect(navigate).not.toHaveBeenCalled();
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(navigate).toHaveBeenCalledTimes(1);
   });
 
   it("the bound pushes it when the pop's popstate never lands, and the next back still closes", async () => {
