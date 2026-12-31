@@ -154,6 +154,45 @@ export async function prepareServingLocalRead<M extends LocalReadMethod>(
   });
 }
 
+/** Verify the gateway replica independently. Consume the ticket here so
+ * this side of the hop never exposes a callable provider or its config. */
+export async function prepareGatewayReadGuard(
+  points: Pick<ExtensionPointServing, "pinLocalRead">,
+  orgId: string,
+  grant: LocalSessionGrant,
+  method: LocalReadMethod,
+  signal: AbortSignal,
+) {
+  const ticket = await prepareServingLocalRead(points, orgId, grant, method, signal);
+  if (!ticket) return;
+  const pin = pins.get(ticket);
+  pins.delete(ticket);
+  if (!pin?.serving) return;
+  const { serving, current } = pin;
+  const check = () =>
+    withoutMirrorWrites(
+      () =>
+        !signal.aborted &&
+        matchesOrg(orgId) &&
+        current() &&
+        serving.check() === true &&
+        !signal.aborted,
+    );
+  return Object.freeze({
+    check,
+    confirm(request: AbortSignal) {
+      return withoutMirrorWrites(
+        async () =>
+          !request.aborted &&
+          check() &&
+          (await serving.confirm(request)) === true &&
+          !request.aborted &&
+          check(),
+      );
+    },
+  });
+}
+
 function matchesOrg(orgId: string) {
   const scope = currentScope();
   return scope?.kind === "org" && scope.orgId === orgId;

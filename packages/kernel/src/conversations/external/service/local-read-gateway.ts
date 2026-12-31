@@ -2,6 +2,7 @@ import { parseLocalSessionReadRequest } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { type ReadPermit, readBudget } from "../../../dial-in/gateway/session-read-exchange.js";
 import type { ConnectionContext } from "../../../dial-in/gateway/types.js";
+import type { ExtensionPointServing } from "../../../extensions/point-serving.js";
 import { currentScope } from "../../../infra/database/org-scope.js";
 import { currentStore, type TransactionHost } from "../../../infra/database/transaction-host.js";
 import { type LinkedSignal, linkSignals } from "../../../linked-signal.js";
@@ -9,8 +10,12 @@ import { untilAborted } from "../../../until-aborted.js";
 import { type LocalReadBinding, revalidateLocalReadBinding } from "./local-read-binding.js";
 import { claimLocalReadPermit, type LocalReadRoute } from "./local-read-permit.js";
 import { type LocalReadSlot, lockPendingLocalRead } from "./local-read-slot.js";
+import { prepareGatewayReadGuard } from "./local-reads.js";
 
-type Host = Parameters<typeof claimLocalReadPermit>[0] & { transactions: TransactionHost };
+type Host = Parameters<typeof claimLocalReadPermit>[0] & {
+  transactions: TransactionHost;
+  points: Pick<ExtensionPointServing, "pinLocalRead">;
+};
 
 function independent(orgId: string) {
   const scope = currentScope();
@@ -94,6 +99,42 @@ function project(
   });
 }
 
+async function authorize(
+  host: Host,
+  slot: LocalReadSlot,
+  binding: LocalReadBinding,
+  signal: AbortSignal,
+  policy: Omit<ReadPermit, "remaining">,
+  live: () => boolean,
+  remaining: () => number,
+): Promise<ReadPermit | undefined> {
+  const serving = await prepareGatewayReadGuard(
+    host.points,
+    slot.orgId,
+    binding.grant,
+    slot.method,
+    signal,
+  );
+  if (!serving) return;
+  const check = () => live() && serving.check() && live();
+  return {
+    signal,
+    remaining,
+    transitMs: policy.transitMs,
+    check,
+    async confirm(abort) {
+      if (!check() || (await policy.confirm(abort)) !== true || abort.aborted || !check())
+        return false;
+      if (!(await serving.confirm(abort)) || abort.aborted || !check()) return false;
+      return (
+        (await boundedTransaction(host, abort, remaining, () =>
+          stillCurrent(host, slot, binding),
+        )) && check()
+      );
+    },
+  };
+}
+
 function once(life: LinkedSignal, live: () => boolean, verify: () => Promise<boolean>) {
   let used = false;
   return async () => {
@@ -127,13 +168,19 @@ export function captureLocalReadGateway(
       reservation: LocalReadSlot,
       key: string,
       remainingMs: number,
-      policy: Omit<ReadPermit, "remaining">,
+      caller: Omit<ReadPermit, "remaining">,
     ) {
       const start = performance.now();
       const wall = Date.now();
       const slot = Object.freeze({ ...reservation });
       const host = { ...context };
-      const { transitMs, signal } = policy;
+      const { transitMs, signal } = caller;
+      const policy = {
+        transitMs,
+        signal,
+        check: caller.check.bind(caller),
+        confirm: caller.confirm.bind(caller),
+      };
       if (
         slot.orgId !== orgId ||
         slot.accountId !== accountId ||
@@ -165,29 +212,17 @@ export function captureLocalReadGateway(
           life.signal,
         );
         if (!binding || !live()) return;
+        const access = await untilAborted(
+          authorize(host, slot, binding, life.signal, policy, live, remaining),
+          life.signal,
+        );
+        if (!access?.check()) return;
         const request = project(slot, route, binding, remaining());
         if (!request) return;
-        const reply = await source.read(request, {
-          signal: life.signal,
-          transitMs,
-          remaining,
-          check: live,
-          async confirm(abort) {
-            return (
-              live() &&
-              (await policy.confirm(abort)) === true &&
-              !abort.aborted &&
-              live() &&
-              (await boundedTransaction(host, abort, remaining, () =>
-                stillCurrent(host, slot, binding),
-              )) &&
-              live()
-            );
-          },
-        });
-        if (!reply || !live()) return;
+        const reply = await source.read(request, access);
+        if (!reply || !access.check()) return;
         retained = reply.result.revision !== null;
-        return { result: reply.result, check: once(life, live, reply.check) };
+        return { result: reply.result, check: once(life, access.check, reply.check) };
       } catch {
         // A failed check cannot authorize fallback or another attempt.
       } finally {

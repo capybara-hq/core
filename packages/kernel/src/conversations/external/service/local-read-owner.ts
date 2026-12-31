@@ -4,6 +4,31 @@ import type { LocalOwner } from "../../../device-access/host-decisions.js";
 import { decisionSessionAccountId, type Principal } from "../../../identity/principal.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
 
+// 0234 and 0290 track deployment grants and config, org switches, overrides,
+// and owner/location changes, including a change followed by restoration.
+// Use a scalar subquery so the final slot predicate shares this snapshot.
+export function localReadHistory(db: KernelDb, who: LocalOwner) {
+  const changes = db
+    .selectFrom("device_listing_changes")
+    .select(
+      sql<string>`jsonb_agg(jsonb_build_array(kind, key, seq::text) order by kind, key)::text`.as(
+        "versions",
+      ),
+    )
+    .where("org_id", "=", who.orgId)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb("kind", "=", "provider"), eb("key", "in", ["local-agents", "device-local"])]),
+        eb.and([eb("kind", "=", "device"), eb("key", "=", who.deviceId)]),
+        eb.and([eb("kind", "=", "conversation"), eb("key", "=", who.conversationId)]),
+      ]),
+    );
+  return db
+    .selectFrom("extension_grant_epoch")
+    .where("id", "=", 1)
+    .select(sql<string>`epoch::text || '/' || coalesce((${changes}), '')`.as("history"));
+}
+
 // Caller checked org and transaction. Take shared locks in org, membership,
 // account, session order, before any device or conversation locks. A session
 // refresh can supersede a read but can never extend its authority.
@@ -56,6 +81,14 @@ export async function lockReadOwner(
     .executeTakeFirst();
   if (!session) return;
 
+  const snapshot = await localReadHistory(db, {
+    orgId,
+    accountId,
+    conversationId,
+    deviceId,
+  }).executeTakeFirst();
+  if (!snapshot?.history) return;
+  const { history } = snapshot;
   // Compare row versions only within the short-lived slot. Keep the raw
   // session ID out of the slot, provider input and device request.
   const stamp = createHash("sha256")
@@ -72,9 +105,10 @@ export async function lockReadOwner(
         account.version,
         sessionId,
         session.version,
+        history,
         session.expires_at,
       ]),
     )
     .digest("hex");
-  return { stamp, expiresAt: session.expires_at };
+  return { stamp, expiresAt: session.expires_at, history };
 }

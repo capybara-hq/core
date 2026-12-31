@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { LocalSessionReadRequest } from "@capybara-hq/plugin-sdk";
+import { vi } from "vitest";
 import type { LocalReadBinding } from "../../src/conversations/external/service/local-read-binding.js";
 import type { LocalReadRoute } from "../../src/conversations/external/service/local-read-permit.js";
 import type { LocalReadSlot } from "../../src/conversations/external/service/local-read-slot.js";
 import type { LocalOwner } from "../../src/device-access/host-decisions.js";
 import { captureSessionReadOffer } from "../../src/dial-in/gateway/session-read-binding.js";
+import type { ExtensionPointServing } from "../../src/extensions/point-serving.js";
 import type { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { currentStore } from "../../src/infra/database/transaction-host.js";
 import { restartSocket } from "../dial-in/restart-binding-fixture.js";
@@ -129,4 +131,64 @@ export async function withBlockedSlot(
     release.resolve();
     await blocker;
   }
+}
+
+export function gatewayTarget() {
+  const readLocalGoal = vi.fn<() => void>();
+  const impl = { localReadInputV1: { readLocalGoal: true }, readLocalGoal };
+  const effective = {
+    ok: true,
+    source: "copy",
+    config: { privateValue: "hidden-config" },
+  } as const;
+  const refresh = vi.fn(
+    async (): Promise<{ ok: true; source: "copy" | "platform"; config: unknown } | undefined> =>
+      effective,
+  );
+  const check = vi.fn(() => true);
+  const pinLocalRead = vi.fn<ExtensionPointServing["pinLocalRead"]>(() => ({
+    impl: impl as never,
+    refresh,
+    check,
+  }));
+  return { points: { pinLocalRead }, readLocalGoal, impl, refresh, check, effective };
+}
+
+export function changeConfigDuring(
+  run: (fn: (db: KernelDb) => Promise<void>) => Promise<void>,
+  orgId: string,
+  kind: "restore" | "copy" | "deployment",
+) {
+  const ready = barrier();
+  const changed = ready.promise.then(async () => {
+    if (kind === "deployment") {
+      await run(async (db) => {
+        await db
+          .insertInto("extension_deployment_configs")
+          .values({ plugin: "local-agents", config: "{}" })
+          .onConflict((c) => c.column("plugin").doUpdateSet({ updated_at: new Date() }))
+          .execute();
+      });
+      return;
+    }
+    await run(async (db) => {
+      await db
+        .insertInto("extension_org_overrides")
+        .values({ org_id: orgId, plugin: "local-agents" })
+        .onConflict((c) => c.columns(["plugin", "org_id"]).doUpdateSet({ updated_at: new Date() }))
+        .execute();
+    });
+    if (kind === "restore")
+      await run(async (db) => {
+        await db
+          .deleteFrom("extension_org_overrides")
+          .where("org_id", "=", orgId)
+          .where("plugin", "=", "local-agents")
+          .execute();
+      });
+  });
+  return async () => {
+    ready.resolve();
+    await changed;
+  };
 }

@@ -11,7 +11,7 @@ import {
   assertAuthorityHeld,
   type PermissionAuthorityLock,
 } from "../../../sandbox/permission-authority-lock.js";
-import { lockReadOwner } from "./local-read-owner.js";
+import { localReadHistory, lockReadOwner } from "./local-read-owner.js";
 import { lockLiveConversation } from "./shared.js";
 
 export type LocalReadSlot = Readonly<
@@ -105,11 +105,16 @@ export async function reserveLocalReadSlot(
   });
 }
 
-function pending(slot: LocalReadSlot, sessionExpiry: Date) {
+function pending(
+  db: KernelDb,
+  slot: LocalReadSlot,
+  { expiresAt: sessionExpiry, history }: { expiresAt: Date; history: string },
+) {
   return sql<boolean>`conversation_id = ${slot.conversationId}
     AND account_id = ${slot.accountId} AND device_id = ${slot.deviceId}
     AND method = ${slot.method} AND sequence = ${slot.sequence}
     AND request_id = ${slot.requestId} AND NOT finished
+    AND (${localReadHistory(db, slot)}) = ${history}
     AND expires_at = ${new Date(slot.expiresAt)} AND clock_timestamp() < least(expires_at,${sessionExpiry}::timestamptz)`;
 }
 
@@ -136,7 +141,7 @@ export async function currentLocalReadSlot(
     .selectFrom("conversation_local_read_slots")
     .select("request_id")
     .where("org_id", "=", slot.orgId)
-    .where(pending(slot, pin.expiresAt))
+    .where(pending(db, slot, pin))
     .executeTakeFirst();
   return !!row;
 }
@@ -161,7 +166,7 @@ export async function lockPendingLocalRead(
     .where("method", "=", slot.method)
     .forUpdate()
     .executeTakeFirst();
-  if (locked?.request_id === slot.requestId) return pending(slot, pin.expiresAt);
+  if (locked?.request_id === slot.requestId) return pending(db, slot, pin);
 }
 
 /** Consume a pending attempt at most once. This records neither success nor support. */
