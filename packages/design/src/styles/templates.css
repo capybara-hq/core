@@ -1663,6 +1663,12 @@ a.cb-object-name:hover {
   }
 }
 
+.cb-object-row[data-wrap-description="true"] .cb-object-desc {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
 /* EmptyState (spec §6.18) */
 .cb-empty-state {
   display: flex;

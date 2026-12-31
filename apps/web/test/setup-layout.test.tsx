@@ -290,6 +290,7 @@ describe("optional setup steps", () => {
       const row = link.closest("li") as HTMLElement;
       expect(row.querySelector(`[data-icon="${icon}"]`)).not.toBeNull();
       expect(within(row).getByText(zh.home.setup.laterHint[id])).toBeTruthy();
+      expect(row.getAttribute("data-wrap-description")).toBe("true");
       expect(item?.getAttribute("data-rove")).toBe(id);
       expect(item?.querySelector(".cb-sidebar-label")?.textContent).toBe(label);
       expect(item?.getAttribute("href")).toBe(href);

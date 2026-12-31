@@ -71,6 +71,23 @@ const touch = (type: string, el: Element) =>
   );
 
 describe("ObjectRow at 390", () => {
+  it("wraps only descriptions that opt in, even under the compact one-line rule", () => {
+    renderAtClass(390, list([row(), row({ name: "Setup", wrapDescription: true })]));
+    const descriptions = document.querySelectorAll(".cb-object-desc");
+    const rules = parseCss(css("templates.css")).filter(
+      (r) => r.at === null || r.at === "not all and (min-width: 600px)",
+    );
+    const wrapping = (el: Element) =>
+      rules
+        .filter((r) => r.selector.includes(".cb-object-desc") && el.matches(r.selector))
+        .reduce((style, r) => ({ ...style, ...r.decls }), {});
+    expect(wrapping(descriptions.item(0))).toMatchObject({ "white-space": "nowrap" });
+    expect(wrapping(descriptions.item(1))).toMatchObject({
+      "white-space": "normal",
+      "overflow-wrap": "anywhere",
+    });
+  });
+
   it("row with href has no buttons at 390", () => {
     renderAtClass(390, list([row()]));
     expect(screen.queryAllByRole("button")).toHaveLength(0);
