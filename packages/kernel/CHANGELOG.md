@@ -1,5 +1,14 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.245
+
+### Patch Changes
+
+- 0bb2a51: Bind private local session reads to a single committed gateway permit and recheck the original owner and placement on each exchange.
+- 4e2052f: Bind each private local session read handoff to one authenticated connection and consume it at most once across replicas.
+- 9eccc0f: Improve the contrast of placeholder text in enabled inputs, text areas and selects. Preserve the existing hint color where the resolved theme already provides sufficient contrast.
+- 44b49f7: Check the local agent method, extension grant and effective organization configuration on the gateway before and after each private session read or revision check.
+
 ## 0.1.0-rc.244
 
 ### Patch Changes

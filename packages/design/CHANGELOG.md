@@ -1,5 +1,12 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.89
+
+### Patch Changes
+
+- 5d26132: Keep the server-rendered composer read-only until the editor can accept input without losing the first keystrokes.
+- 9eccc0f: Improve the contrast of placeholder text in enabled inputs, text areas and selects. Preserve the existing hint color where the resolved theme already provides sufficient contrast.
+
 ## 0.2.0-rc.88
 
 ### Patch Changes
