@@ -88,9 +88,9 @@ export type ListedTheme = ThemeRef & { swatches: Partial<Record<ThemeScheme, The
  * `renderThemeCss`'s output format changes, so no browser keeps an older format under a URL
  * that now means the new one. The delivery route serves only the current revision (404
  * `theme.not_found` otherwise). History: (none, `<version>/theme.css`) plain rules; 2: one
- * `@layer theme { … }` block (client extensions spec §7.2).
+ * `@layer theme { … }` block (client extensions spec §7.2); 3: field placeholder contrast by scheme.
  */
-export const THEME_CSS_REVISION = 2;
+export const THEME_CSS_REVISION = 3;
 
 /**
  * The delivery URL of a theme version (spec §8): its stylesheet (with the render revision,
