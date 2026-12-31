@@ -1,6 +1,8 @@
 import type { RefObject } from "react";
 import { readTouch } from "../../shell/touch";
 
+const MIN_LANDSCAPE_WIDTH = 480;
+
 type Insets = Record<"top" | "right" | "bottom" | "left", number>;
 
 function visualAnchor(trigger: HTMLElement, vv: VisualViewport) {
@@ -20,7 +22,12 @@ function needsColumns(
   // Safari can shrink innerHeight to the keyboard-reduced height too. The short
   // screen edge still gives a lower bound on the unoccluded landscape height.
   const fullHeight = Math.max(window.innerHeight, Math.min(screen.width, screen.height));
-  if (vv.scale !== 1 || vv.width < 480 || vv.width <= fullHeight || fullHeight - vv.height < 120)
+  if (
+    vv.scale !== 1 ||
+    vv.width < MIN_LANDSCAPE_WIDTH ||
+    vv.width <= fullHeight ||
+    fullHeight - vv.height < 120
+  )
     return false;
 
   // A touch filter (44), one web option (36, or 44 in native navigation),
@@ -128,6 +135,12 @@ export function guardSelectRotation(filter: HTMLInputElement, list: HTMLElement)
     expiry = 0;
     portraitFocus = false;
   };
+  const expire = () => {
+    cancel();
+    // Safari can deliver the portrait resize before the orientation event.
+    // Keep the same focused filter eligible for the next landscape turn.
+    portraitFocus = filter === document.activeElement && !composing && portrait();
+  };
   const onFocus = () => {
     restoring = false;
     portraitFocus = portrait();
@@ -150,7 +163,7 @@ export function guardSelectRotation(filter: HTMLInputElement, list: HTMLElement)
       filter === document.activeElement &&
       !composing &&
       vv.scale === 1 &&
-      vv.width > 600 &&
+      vv.width >= MIN_LANDSCAPE_WIDTH &&
       !portrait() &&
       vv.height < 44
     ) {
@@ -160,19 +173,17 @@ export function guardSelectRotation(filter: HTMLInputElement, list: HTMLElement)
     }
   };
   const resize = () => {
-    if (!expiry && !restoring) {
-      if (filter === document.activeElement && portrait()) portraitFocus = true;
-      return;
-    }
+    if (filter === document.activeElement && !composing && portrait()) portraitFocus = true;
+    if (!expiry && !restoring) return;
     window.clearTimeout(settled);
     // Let transient undershoots recover to the usable split layout.
     settled = window.setTimeout(check, 180);
   };
   const rotate = () => {
     if (!portraitFocus || composing || filter !== document.activeElement) return;
-    portraitFocus = false;
+    cancel();
     // The final keyboard resize can trail the orientation event by half a second.
-    expiry = window.setTimeout(cancel, 1500);
+    expiry = window.setTimeout(expire, 1500);
     resize();
   };
   filter.addEventListener("focus", onFocus);

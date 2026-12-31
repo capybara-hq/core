@@ -188,20 +188,20 @@ it.each([
   expect(reveal).toHaveBeenCalledTimes(1);
 });
 
-async function portraitFilter() {
-  const { viewport, filter, orientation, trigger } = await openSelect(402);
+async function focusedFilter(width = 402) {
+  const { viewport, filter, orientation, trigger } = await openSelect(width);
   vi.useFakeTimers();
   const advance = (ms: number) =>
     act(() => {
       vi.advanceTimersByTime(ms);
     });
   const blur = vi.spyOn(filter, "blur");
-  const rotate = () => {
-    orientation.type = "landscape-primary";
+  const rotate = (type = "landscape-primary") => {
+    orientation.type = type;
     orientation.dispatchEvent(new Event("change"));
   };
-  const resize = (height: number) => {
-    Object.assign(viewport, { width: 750, height });
+  const resize = (height: number, width = 750) => {
+    Object.assign(viewport, { width, height });
     vi.stubGlobal("innerHeight", 292);
     act(() => {
       window.dispatchEvent(new Event("resize"));
@@ -214,7 +214,7 @@ async function portraitFilter() {
 it.each([14, -32])(
   "dismisses once after rotation settles at %ipx and reveals the match",
   async (height) => {
-    const { filter, trigger, advance, blur, rotate, resize } = await portraitFilter();
+    const { filter, trigger, advance, blur, rotate, resize } = await focusedFilter();
     if (height === 14) rotate();
     resize(225);
     advance(500);
@@ -245,7 +245,7 @@ it.each([14, -32])(
 it.each(["resize", "composition", "zoom", "transient", "boundary", "expired"])(
   "keeps the keyboard during %s",
   async (reason) => {
-    const { viewport, filter, advance, blur, rotate, resize } = await portraitFilter();
+    const { viewport, filter, advance, blur, rotate, resize } = await focusedFilter();
     if (reason === "composition") filter.dispatchEvent(new Event("compositionstart"));
     if (reason !== "resize") rotate();
     if (reason === "expired") advance(3000);
@@ -258,5 +258,46 @@ it.each(["resize", "composition", "zoom", "transient", "boundary", "expired"])(
     advance(500);
     expect(blur).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(filter);
+  },
+);
+
+it.each([1400, 2000])(
+  "handles portrait resize before orientation and returns to landscape after %i ms",
+  async (delay) => {
+    const { filter, advance, blur, rotate, resize } = await focusedFilter(874);
+    resize(383, 402);
+    rotate("portrait-primary");
+    advance(delay);
+    expect(document.activeElement).toBe(filter);
+    rotate();
+    resize(14);
+    advance(400);
+    expect(blur).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("rearms when returning to portrait during the previous rotation window", async () => {
+  const { filter, advance, blur, rotate, resize } = await focusedFilter();
+  rotate();
+  resize(78);
+  advance(300);
+  rotate("portrait-primary");
+  resize(383, 402);
+  advance(2000);
+  expect(document.activeElement).toBe(filter);
+  rotate();
+  resize(14);
+  advance(400);
+  expect(blur).toHaveBeenCalledTimes(1);
+});
+
+it.each([479, 480, 568])(
+  "uses the split layout's landscape width threshold at %i px",
+  async (width) => {
+    const { advance, blur, rotate, resize } = await focusedFilter();
+    rotate();
+    resize(14, width);
+    advance(400);
+    expect(blur).toHaveBeenCalledTimes(width >= 480 ? 1 : 0);
   },
 );
