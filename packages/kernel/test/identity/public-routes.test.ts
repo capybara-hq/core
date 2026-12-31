@@ -56,6 +56,8 @@ const PUBLIC_ROUTES = new Set([
   // only credential, the replica hop carries an HMAC with issued-at, accepted once per ticket
   "GET /device/stream",
   "GET /internal/device-stream/:ticketId",
+  // Gateway-only raw upgrade. A single-use keyring offer replaces Nest authentication.
+  "GET /internal/local-session-read",
   // API role: the git gateway, a raw Fastify route outside Nest; the run ticket is checked by the
   // gateway itself (sandbox git credentials spec §5)
   "GET /git/v1/*",

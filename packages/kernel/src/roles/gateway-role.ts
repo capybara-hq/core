@@ -10,6 +10,7 @@ import {
 import { DeviceStreamViewers } from "../device-access/viewer.js";
 import { viewerThrottleOn } from "../device-access/viewer-routes.js";
 import { DialInGateway } from "../dial-in/gateway.js";
+import { SessionReadServer } from "../dial-in/session-read-server.js";
 import { ExtensionHost } from "../extensions/host.js";
 import type { GatewayRoutes } from "../http/gateway-routes.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -43,6 +44,7 @@ export class GatewayRole {
     @Inject(KERNEL_BUS) private readonly bus: Pick<ExtensionContext["bus"], "subscribe">,
     @Inject(ChannelSupervisor) private readonly supervisor: ChannelSupervisor,
     @Inject(ChannelWebhooks) private readonly webhooks: ChannelWebhooks,
+    @Inject(SessionReadServer) private readonly reads: SessionReadServer,
     @Inject(DialInGateway) private readonly devices: DialInGateway,
     @Inject(DeviceStreamViewers) private readonly viewers: DeviceStreamViewers,
     @Inject(CredentialThrottler) private readonly throttler: CredentialThrottler,
@@ -59,6 +61,7 @@ export class GatewayRole {
       webhookMaxBodyBytes: config.channels.webhookMaxBodyBytes,
       devices: {
         gateway: this.devices,
+        reads: this.reads,
         throttler: this.throttler,
         maxFrameBytes: config.devices.dialIn.maxFrameBytes,
         streams: {
@@ -141,6 +144,7 @@ export class GatewayRole {
    * learns of the shutdown rather than of its machine going offline.
    */
   async stopDevices(): Promise<void> {
+    this.reads.stop();
     await this.viewers.stop();
     await this.devices.stop();
   }

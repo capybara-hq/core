@@ -61,7 +61,7 @@ return 1
  * only when its token is the current lease's (an expired lease or a takeover whose holder has not
  * written its address yet answers nothing, never a gone or replaced replica's address).
  */
-export const READ_ADDR = `
+const CHECK_HOLDER = `
 local holder = redis.call('GET', KEYS[1])
 if not holder then return false end
 local raw = redis.call('GET', KEYS[2])
@@ -70,8 +70,9 @@ local ok, rec = pcall(cjson.decode, raw)
 if not ok or type(rec) ~= 'table' or rec.token ~= holder or type(rec.address) ~= 'string' then
   return false
 end
-return rec.address
 `;
+export const READ_ADDR = `${CHECK_HOLDER}return rec.address`;
+export const READ_HOLDER = `${CHECK_HOLDER}return {rec.address, holder}`;
 
 /**
  * Deletes the holder's address `KEYS[2]` once the lease `KEYS[1]` is free or still the token

@@ -10,6 +10,7 @@ import { ApiError, errorBody } from "../errors.js";
 import { UpgradeServer, upgradeHandler } from "../http/upgrades.js";
 import { isEmbedTicket } from "../ui/embed-tickets.js";
 import type { DialInAdmission } from "./gateway.js";
+import { READ_PATH, type ReadEndpoint, registerReadRoute } from "./session-read-route.js";
 
 /** The device connection route (environments spec §13.4). */
 export const DEVICE_CONNECT_ROUTE = "/device/connect";
@@ -40,10 +41,12 @@ export interface DeviceRoutesOptions {
    * WebSocket scope when given (`@fastify/websocket` serves one upgrade listener per server).
    */
   streams?: DeviceStreamRoutesOptions;
+  reads?: ReadEndpoint;
 }
 
 /** The routes of the gateway role that accept a WebSocket upgrade. */
 export const DEVICE_UPGRADE_ROUTES: ReadonlySet<string> = new Set([
+  READ_PATH,
   DEVICE_CONNECT_ROUTE,
   DEVICE_STREAM_ROUTE,
   DEVICE_STREAM_HOP_ROUTE,
@@ -181,5 +184,6 @@ export async function registerDeviceConnectRoute(
       void opts.gateway.accept(socket, a.credential, a.protocol, req.socket.localPort);
     }),
   );
+  if (opts.reads) registerReadRoute(scope, opts.reads);
   if (opts.streams) await registerDeviceStreamRoutes(scope, opts.streams, server);
 }
