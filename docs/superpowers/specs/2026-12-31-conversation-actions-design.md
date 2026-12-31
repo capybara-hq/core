@@ -30,3 +30,5 @@ failed or stopped run. A call result or a later wait does not prove a person act
 Use org-scoped reads, preserve tool policy and message validation, and keep the conversation
 log authoritative. Use design primitives, English and Chinese messages, and query helpers.
 No new routes, grants, model-visible input or SDK changes.
+
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
