@@ -15,8 +15,7 @@ export function restartBinding(device: Device, machine?: Machine) {
     device.machine.id !== machine.machineId ||
     !device.machine.name.trim() ||
     !machine.ceiling?.hostServices ||
-    machine.pending ||
-    hasOldWork(machine)
+    machine.pending
   )
     return;
   const grant = machine.consents.find(
@@ -29,12 +28,13 @@ export function restartBinding(device: Device, machine?: Machine) {
     machine.ceiling.revision,
     grant.id,
     grant.revision,
+    hasOldWork(machine),
   ]);
 }
 
 type Snapshot = { snapshotId: string; expiresAt: number };
 export type RestartStatus =
-  | { state: "none" | "unresolved" | "delivering" | "finishing" }
+  | { state: "none" | "commandBlocked" | "unresolved" | "delivering" | "finishing" }
   | { state: "eligible"; count: number }
   | (Snapshot & { state: "preparing" | "preparationRecorded" })
   | (Snapshot & { state: "awaitingObservation" | "observationNeeded" | "observationRecorded" });

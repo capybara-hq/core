@@ -21,7 +21,10 @@ function setup(initial: string, online = true, other = false, failed = () => fal
     [`GET ${base}`]: () =>
       failed()
         ? json(503, { error: { code: "unavailable" } })
-        : json(200, { state, ...(state === "eligible" ? { count: 3 } : record) }),
+        : json(200, {
+            state,
+            ...(state === "eligible" ? { count: 3 } : state === "commandBlocked" ? {} : record),
+          }),
     [`POST ${base}/prepare`]: () => {
       state = "preparationRecorded";
       return json(202, { state: "preparing", snapshotId: "snapshot" });
@@ -402,4 +405,13 @@ it("withdraws restart guidance when a new hello arrives between two online readi
     ["/prepare", {}],
     ["/check", { snapshotId: "snapshot" }],
   ]);
+});
+
+it("explains outstanding command stops and only re-reads the status", async () => {
+  const sent = setup("commandBlocked");
+  await screen.findByText(/cannot confirm that earlier commands have stopped/i);
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  fireEvent.click(await button("Refresh status"));
+  await waitFor(() => expect(currentPageClient().isFetching()).toBe(0));
+  expect(sent()).toEqual([]);
 });

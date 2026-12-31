@@ -642,6 +642,7 @@ function Recovery({
   return (
     <OwnerRestart
       key={JSON.stringify([orgId, device.id, binding, name])}
+      diagnosticOnly={hasOldWork(machine)}
       binding={binding}
       orgId={orgId}
       deviceId={device.id}

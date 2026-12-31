@@ -51,11 +51,13 @@ export async function readRestartStatus(
       const enrollment = await readRestartEnrollment(db.db, owner);
       if (!enrollment) return saved;
       const work = await readRestartWork(db.db, { ...owner, ...enrollment });
-      if (!work?.length) return saved;
+      const blocked = !work?.length && (await commandBlocked(db, owner));
       const { now } = await db
         .selectNoFrom(sql<Date>`clock_timestamp()`.as("now"))
         .executeTakeFirstOrThrow();
       if (session.expires_at <= now) return saved;
+      if (blocked) return { state: "commandBlocked" as const };
+      if (!work?.length) return saved;
       return { state: "eligible" as const, count: work.length };
     },
     { accessMode: "read only", isolationLevel: "repeatable read" },
@@ -188,4 +190,26 @@ async function readSaved(
     state: row.currentBoot === row.boot_id ? "preparationRecorded" : "awaitingObservation",
     ...scope,
   };
+}
+
+// Explain an existing veto only to the interactive owner. This read cannot
+// authorize preparation or substitute a journal acknowledgment for a stop.
+async function commandBlocked(
+  db: KernelDb,
+  { orgId, deviceId, accountId }: ReturnType<typeof restartActor>["owner"],
+) {
+  const { rows } = await sql<{ blocked: boolean }>`
+ SELECT EXISTS (
+  SELECT FROM capybara.device_provider_stop_evidence e
+  JOIN capybara.device_machines m ON m.org_id=e.org_id AND m.device_id=e.device_id AND m.id=e.machine_id
+  WHERE e.org_id=${orgId} AND e.device_id=${deviceId} AND m.account_id=${accountId}
+   AND e.source_kind='operation' AND e.target_kind='tag'
+   AND e.settled_at IS NULL AND e.retired_at IS NULL
+ ) OR EXISTS (
+  SELECT FROM capybara.sandbox_operation_intents i
+  WHERE i.org_id=${orgId} AND i.device_id=${deviceId} AND i.account_id=${accountId}
+   AND i.provider='device-local' AND i.method IN ('exec','background')
+   AND i.state='revoked' AND NOT i.revoke_acknowledged
+ ) AS blocked`.execute(db.db);
+  return rows[0]?.blocked;
 }
