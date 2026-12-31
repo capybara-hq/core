@@ -8,7 +8,7 @@ import {
   type ObjectStore,
   routeKey,
 } from "@capybara-hq/plugin-sdk";
-import { pluginSchemaName } from "../db/extension-db.js";
+import { pluginSchemaName } from "../db/plugin-schema-name.js";
 import type { ServiceEventHandler } from "../device-access/service-events.js";
 import type { RegisteredHook } from "../extensions/hooks.js";
 import { InflightTracker } from "../extensions/inflight.js";
@@ -83,7 +83,6 @@ export {
   LiveConfig,
   type LoopbackListingSupport,
   type PluginReadsBackend,
-  pluginSchemaName,
   queryEnabledPlugins,
   type RegisteredSetupCheck,
   type RegisteredTool,

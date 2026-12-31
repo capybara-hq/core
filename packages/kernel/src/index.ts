@@ -80,7 +80,6 @@ export { type BusSubscriber, createBus, createBusSubscriber } from "./ctx/bus.js
 export {
   createExtensionContext,
   type KernelDeps,
-  pluginSchemaName,
   type Route,
 } from "./ctx/create-ctx.js";
 export { createKv } from "./ctx/kv.js";
@@ -123,6 +122,7 @@ export {
 } from "./db/extension-login-provisioner.js";
 export { type KernelDatabase, type KernelSchemaDb, kernelDb } from "./db/kernel-schema.js";
 export { type MigrationOwner, migrate } from "./db/migrator.js";
+export { pluginSchemaName } from "./db/plugin-schema-name.js";
 export { createDb } from "./db/pool.js";
 export {
   destructiveStatements,

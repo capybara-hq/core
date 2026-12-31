@@ -16,8 +16,8 @@ import {
   readPluginPackage,
   withoutRemovedManifestFields,
 } from "../catalog/plugin-package.js";
-import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { MIGRATION_FILE_RE, readMigrationFiles } from "../db/migrator.js";
+import { pluginSchemaName } from "../db/plugin-schema-name.js";
 import { ApiError } from "../errors.js";
 import {
   HOST_ZOD_VERSION,

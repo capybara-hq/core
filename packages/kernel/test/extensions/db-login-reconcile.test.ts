@@ -15,7 +15,6 @@ import {
   ConfiguredExtensionDbIdentity,
   databaseOf,
   extensionConnectionUrl,
-  pluginSchemaName,
   unsealExtensionDbPasswords,
 } from "../../src/db/extension-db.js";
 import {
@@ -29,6 +28,7 @@ import {
   provisionExtensionLogin,
 } from "../../src/db/extension-login-provisioner.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { pluginSchemaName } from "../../src/db/plugin-schema-name.js";
 import { createDb } from "../../src/db/pool.js";
 import {
   EXTENSION_DB_RECONCILE_QUEUE,

@@ -13,8 +13,6 @@ import { type ExtensionDbLoginsTable, kernelDb } from "./kernel-schema.js";
 import { pluginSchemaName } from "./plugin-schema-name.js";
 import { createDbOnPool } from "./pool.js";
 
-export { pluginSchemaName };
-
 /** An extension's dedicated login and its connection URL. */
 export type ExtensionDbConnection = {
   login: string;

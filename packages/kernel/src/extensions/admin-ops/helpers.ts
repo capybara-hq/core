@@ -1,9 +1,9 @@
 import { extensionPointRefs, type PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import semver from "semver";
-import { pluginSchemaName } from "../../ctx/create-ctx.js";
 import { EMPTY_EXTENSION_SCHEMA_COMMENT } from "../../db/extension-login-provisioner.js";
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
+import { pluginSchemaName } from "../../db/plugin-schema-name.js";
 import { ApiError } from "../../errors.js";
 import { EXTENSION_EFFECT_HANDOFF } from "../../infra/database/extension-handoff.js";
 import { asPlatform } from "../../infra/database/org-scope.js";

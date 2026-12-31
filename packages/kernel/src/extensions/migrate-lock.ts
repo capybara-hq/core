@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { type PluginExtensionSection, staticPermissionDeclarations } from "@capybara-hq/plugin-sdk";
 import { type QueryExecutorProvider, sql } from "kysely";
 import pg from "pg";
-import { pluginSchemaName } from "../ctx/create-ctx.js";
 import { type ExtensionDbConnection, extensionDbPool } from "../db/extension-db.js";
 import {
   type ExtensionCredentialRecovery,
@@ -10,6 +9,7 @@ import {
 } from "../db/extension-db-pool.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { migrate, type ReviewedMigrationFiles } from "../db/migrator.js";
+import { pluginSchemaName } from "../db/plugin-schema-name.js";
 import { pgConnectOptions } from "../db/pool.js";
 import { type InstallWarmPermit, warmInstallQuery } from "./approved-permissions.js";
 import { grantHostServices } from "./revision-grants.js";

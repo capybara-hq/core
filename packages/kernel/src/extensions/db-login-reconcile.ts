@@ -10,7 +10,6 @@ import {
   databaseOf,
   type ExtensionDbLoginRow,
   extensionConnectionUrl,
-  pluginSchemaName,
   publishExtensionDbLoginChanged,
   unsealExtensionDbPasswords,
 } from "../db/extension-db.js";
@@ -24,6 +23,7 @@ import {
   purgeExtensionLogin,
 } from "../db/extension-login-provisioner.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { pluginSchemaName } from "../db/plugin-schema-name.js";
 import { pgConnectOptions } from "../db/pool.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";

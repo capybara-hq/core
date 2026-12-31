@@ -2,7 +2,7 @@ import { MODEL_PROVIDER_EXTENSION_POINT_V2 } from "@capybara-hq/plugin-sdk";
 import type { z } from "zod";
 import { secretValues } from "../../../config/fields.js";
 import type { KernelExtensionContext } from "../../../ctx/create-ctx.js";
-import { pluginSchemaName } from "../../../db/extension-db.js";
+import { pluginSchemaName } from "../../../db/plugin-schema-name.js";
 import { createRedactor } from "../../../log.js";
 import { packagePath } from "../../../packages/tgz.js";
 import { createIsolatedBroker } from "../broker.js";
