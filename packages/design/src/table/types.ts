@@ -116,8 +116,8 @@ export type DataTableProps<T> = {
   compactLead?(row: T): ReactNode;
   /** Keep the title and trailing headers on simple rows, or label secondary fields inline. */
   compactLabels?: "columns" | "fields";
-  /** Align the title with status and let supporting lines use the remaining row width. */
-  compactSummary?: boolean;
+  /** Align title and status, or let an event title wrap above its actor and time. */
+  compactSummary?: boolean | "event";
   sort?: { key: string; dir: SortDir; onChange(key: string, dir: SortDir): void };
   /**
    * Numbered pages, drawn as given at every width (a client-paged list that holds every row).

@@ -1013,6 +1013,56 @@
   font-family: var(--cb-font-code);
 }
 
+/* Audit events keep the time beside the actor so the action can use the full text width. */
+.cb-table-compact[data-summary="event"] {
+  & .cb-table-compact-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content var(--cb-space-4);
+    gap: calc(var(--cb-space-1) / 2) var(--cb-space-2);
+    padding-block: calc(var(--cb-space-5) / 2);
+  }
+  & .cb-table-compact-text {
+    display: contents;
+  }
+  & .cb-table-compact-title {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+  & .cb-table-compact-title,
+  & .cb-table-compact-title > .cb-text {
+    line-height: var(--cb-space-5);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  & .cb-table-compact-subtitle {
+    grid-area: 2 / 1;
+  }
+  /* Attribution can be longer than the whole actor column. Keep the name beside the avatar. */
+  & .cb-table-compact-subtitle > .cb-person-name:has(.cb-person-name-secondary) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 0;
+
+    & > .cb-person-name-secondary {
+      grid-column: 1 / -1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+  & .cb-table-compact-trailing {
+    grid-area: 2 / 2;
+    align-self: start;
+    max-width: none;
+    line-height: calc(var(--cb-space-4) + var(--cb-space-1) / 2);
+  }
+  & .cb-table-compact-meta {
+    grid-area: 3 / 1 / 4 / 3;
+  }
+  & .cb-table-compact-chevron {
+    grid-area: 1 / 3 / 4 / 4;
+    align-self: center;
+  }
+}
+
 /* A compact summary uses the same column values as the table. Give long metadata
    the space under the status rather than cutting it off at the title's edge. */
 .cb-table-compact[data-summary="true"] {

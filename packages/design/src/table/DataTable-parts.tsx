@@ -432,7 +432,7 @@ export function DataTableCompactList<T>({
       aria-label={label}
       data-part="table-compact"
       data-labels={labels}
-      data-summary={summary && !labels && !expand ? "true" : undefined}
+      data-summary={summary && !labels && !expand ? summary : undefined}
     >
       <CompactHeader columns={columns} menuLabel={rowMenu ? t("table.rowActions") : undefined} />
       <div {...ROLE.rowgroup}>
