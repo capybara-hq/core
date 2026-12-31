@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import type { LocalOwner } from "../../../device-access/host-decisions.js";
 import { lockHostDevice } from "../../../device-access/host-gate.js";
 import type { LocalReadMethod } from "../../../device-access/local-read-person.js";
+import type { Principal } from "../../../identity/principal.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
 import { currentScope } from "../../../infra/database/org-scope.js";
 import { currentStore } from "../../../infra/database/transaction-host.js";
@@ -10,11 +11,13 @@ import {
   assertAuthorityHeld,
   type PermissionAuthorityLock,
 } from "../../../sandbox/permission-authority-lock.js";
+import { lockReadOwner } from "./local-read-owner.js";
 import { lockLiveConversation } from "./shared.js";
 
 export type LocalReadSlot = Readonly<
   LocalOwner & {
     method: LocalReadMethod;
+    ownerStamp: string;
     sequence: string;
     requestId: string;
     expiresAt: number;
@@ -62,6 +65,7 @@ export async function reserveLocalReadSlot(
   authority: Pick<PermissionAuthorityLock, "acquire">,
   owner: LocalOwner,
   method: LocalReadMethod,
+  actor: Principal,
 ): Promise<LocalReadSlot | null> {
   const { orgId, deviceId, accountId, conversationId } = owner;
   const who = { orgId, deviceId, accountId, conversationId };
@@ -69,9 +73,11 @@ export async function reserveLocalReadSlot(
   const start = await db
     .selectNoFrom(sql<Date>`date_trunc('milliseconds', clock_timestamp())`.as("at"))
     .executeTakeFirstOrThrow();
+  const requestId = randomUUID();
+  const pin = await lockReadOwner(db, who, actor, requestId);
+  if (!pin) return null;
   await lockHostDevice(db.db, authority, who);
   if (!(await liveOwner(db, who, method))) return null;
-  const requestId = randomUUID();
   // A concurrent deletion can delay even a fresh insert after the SELECT
   // predicate passed. RETURNING samples the DB clock after that wait.
   const { rows } = await sql<{ sequence: string; expires_at: Date; fresh: boolean }>`
@@ -79,48 +85,71 @@ export async function reserveLocalReadSlot(
       (org_id, conversation_id, account_id, device_id, method, sequence, request_id, started_at, expires_at)
     SELECT ${orgId}, ${conversationId}, ${accountId}, ${deviceId}, ${method}, 1, ${requestId},
       ${start.at}, ${start.at}::timestamptz + interval '30 seconds'
-    WHERE clock_timestamp() < ${start.at}::timestamptz + interval '30 seconds'
+    WHERE clock_timestamp() < least(${start.at}::timestamptz + interval '30 seconds', ${pin.expiresAt}::timestamptz)
     ON CONFLICT (org_id, conversation_id, method) DO UPDATE SET
       account_id = excluded.account_id, device_id = excluded.device_id,
       sequence = slot.sequence + 1, request_id = excluded.request_id,
       started_at = excluded.started_at, expires_at = excluded.expires_at, finished = false
-    WHERE clock_timestamp() < excluded.expires_at
-    RETURNING sequence, expires_at, clock_timestamp() < expires_at AS fresh
+    WHERE clock_timestamp() < least(excluded.expires_at, ${pin.expiresAt}::timestamptz)
+    RETURNING sequence, expires_at, clock_timestamp() < least(expires_at,${pin.expiresAt}::timestamptz) AS fresh
   `.execute(db.db);
   const row = rows[0];
   if (!row?.fresh) return null;
   return Object.freeze({
     ...who,
     method,
+    ownerStamp: pin.stamp,
     sequence: row.sequence,
     requestId,
     expiresAt: row.expires_at.getTime(),
   });
 }
 
-function pending(slot: LocalReadSlot) {
+function pending(slot: LocalReadSlot, sessionExpiry: Date) {
   return sql<boolean>`conversation_id = ${slot.conversationId}
     AND account_id = ${slot.accountId} AND device_id = ${slot.deviceId}
     AND method = ${slot.method} AND sequence = ${slot.sequence}
     AND request_id = ${slot.requestId} AND NOT finished
-    AND expires_at = ${new Date(slot.expiresAt)} AND clock_timestamp() < expires_at`;
+    AND expires_at = ${new Date(slot.expiresAt)} AND clock_timestamp() < least(expires_at,${sessionExpiry}::timestamptz)`;
 }
 
-/** Reacquire lockHostDevice in each new transaction before checking or finishing. */
-export async function currentLocalReadSlot(db: KernelDb, slot: LocalReadSlot): Promise<boolean> {
-  if (!scoped(db, slot, slot.method) || !(await liveOwner(db, slot, slot.method))) return false;
+type Authority = Pick<PermissionAuthorityLock, "acquire">;
+
+async function recheck(db: KernelDb, slot: LocalReadSlot, authority: Authority, actor: Principal) {
+  if (!scoped(db, slot, slot.method)) return;
+  const pin = await lockReadOwner(db, slot, actor, slot.requestId);
+  if (!pin || pin.stamp !== slot.ownerStamp) return;
+  await lockHostDevice(db.db, authority, slot);
+  if (await liveOwner(db, slot, slot.method)) return pin;
+}
+
+/** Start a new transaction for each recheck. Never hold locks across device I/O. */
+export async function currentLocalReadSlot(
+  db: KernelDb,
+  slot: LocalReadSlot,
+  authority: Authority,
+  actor: Principal,
+): Promise<boolean> {
+  const pin = await recheck(db, slot, authority, actor);
+  if (!pin) return false;
   const row = await db
     .selectFrom("conversation_local_read_slots")
     .select("request_id")
     .where("org_id", "=", slot.orgId)
-    .where(pending(slot))
+    .where(pending(slot, pin.expiresAt))
     .executeTakeFirst();
   return !!row;
 }
 
 /** Consume a pending attempt at most once. This records neither success nor support. */
-export async function finishLocalReadSlot(db: KernelDb, slot: LocalReadSlot): Promise<boolean> {
-  if (!scoped(db, slot, slot.method) || !(await liveOwner(db, slot, slot.method))) return false;
+export async function finishLocalReadSlot(
+  db: KernelDb,
+  slot: LocalReadSlot,
+  authority: Authority,
+  actor: Principal,
+): Promise<boolean> {
+  const pin = await recheck(db, slot, authority, actor);
+  if (!pin) return false;
   // An UPDATE can evaluate its predicate before waiting for a row lock. Take
   // that lock first so the final clock check includes even a slot-only wait.
   await db
@@ -135,7 +164,7 @@ export async function finishLocalReadSlot(db: KernelDb, slot: LocalReadSlot): Pr
     .updateTable("conversation_local_read_slots")
     .set({ finished: true })
     .where("org_id", "=", slot.orgId)
-    .where(pending(slot))
+    .where(pending(slot, pin.expiresAt))
     .returning("request_id")
     .executeTakeFirst();
   return !!row;

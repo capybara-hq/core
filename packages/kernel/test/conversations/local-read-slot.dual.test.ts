@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import * as ownerLocks from "../../src/conversations/external/service/local-read-owner.js";
 import {
   currentLocalReadSlot,
   finishLocalReadSlot,
@@ -10,9 +11,9 @@ import {
 } from "../../src/conversations/external/service/local-read-slot.js";
 import { createDb } from "../../src/db/pool.js";
 import type { LocalOwner } from "../../src/device-access/host-decisions.js";
-import { lockHostDevice } from "../../src/device-access/host-gate.js";
 import type { LocalReadMethod } from "../../src/device-access/local-read-person.js";
 import { AccountsService } from "../../src/identity/accounts.js";
+import type { Principal } from "../../src/identity/principal.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
@@ -26,6 +27,8 @@ import {
   type TestKernel,
 } from "../helpers/runs.js";
 
+type User = Extract<Principal, { via: "session" }>;
+let user: User;
 let pg: TestContainer, redis: TestContainer;
 let a: TestKernel, b: TestKernel;
 let orgId: string, otherOrg: string, accountId: string;
@@ -47,9 +50,11 @@ beforeAll(async () => {
     password: PW,
   });
   accountId = owner.id;
+  user = { kind: "user", via: "session", account: owner, sessionId: randomUUID() };
   const req = await session(a, "owner");
   orgId = await createOrg(req);
   otherOrg = await createOrg(req, "Other");
+  await addSession(user.sessionId);
   await withOrgScope(orgId, () =>
     a.app
       .get(KernelDb)
@@ -104,15 +109,21 @@ function run<T>(
 }
 
 async function reserve(k: TestKernel, who: LocalOwner, method: LocalReadMethod) {
-  const slot = await run(k, (db, authority) => reserveLocalReadSlot(db, authority, who, method));
+  const slot = await run(k, (db, authority) =>
+    reserveLocalReadSlot(db, authority, who, method, user),
+  );
   if (!slot) throw Error("Expected a reservation");
   return slot;
 }
 
-function check(k: TestKernel, slot: LocalReadSlot, fn = currentLocalReadSlot) {
+function check(
+  k: TestKernel,
+  slot: LocalReadSlot,
+  fn = currentLocalReadSlot,
+  actor: Principal = user,
+) {
   return run(k, async (db, authority) => {
-    await lockHostDevice(db.db, authority, slot);
-    return fn(db, slot);
+    return fn(db, slot, authority, actor);
   });
 }
 
@@ -167,6 +178,7 @@ it("keeps the DB deadline from before authority waits and refuses expired finish
       },
       who,
       goal,
+      user,
     ),
   );
   if (!slot) throw Error("Missing reservation");
@@ -194,18 +206,32 @@ it("rejects wrong scope, owner, pool, method or target and cascades with the con
   const who = await seed("claude");
   const slot = await reserve(a, who, catalog);
   const db = a.app.get(KernelDb);
-  expect(await withOrgScope(orgId, () => currentLocalReadSlot(db, slot))).toBe(false);
-  expect(await run(b, () => currentLocalReadSlot(db, slot))).toBe(false);
-  expect(await run(a, (reader) => finishLocalReadSlot(reader, slot), otherOrg)).toBe(false);
-  expect(await run(a, (reader, lock) => reserveLocalReadSlot(reader, lock, who, goal))).toBeNull();
+  expect(
+    await withOrgScope(orgId, () =>
+      currentLocalReadSlot(db, slot, a.app.get(PermissionAuthorityLock), user),
+    ),
+  ).toBe(false);
+  expect(
+    await run(b, () => currentLocalReadSlot(db, slot, a.app.get(PermissionAuthorityLock), user)),
+  ).toBe(false);
+  expect(
+    await run(
+      a,
+      (reader) => finishLocalReadSlot(reader, slot, a.app.get(PermissionAuthorityLock), user),
+      otherOrg,
+    ),
+  ).toBe(false);
+  expect(
+    await run(a, (reader, lock) => reserveLocalReadSlot(reader, lock, who, goal, user)),
+  ).toBeNull();
   expect(
     await run(a, (reader, lock) =>
-      reserveLocalReadSlot(reader, lock, who, "stop" as LocalReadMethod),
+      reserveLocalReadSlot(reader, lock, who, "stop" as LocalReadMethod, user),
     ),
   ).toBeNull();
   const other = { ...slot, accountId: randomUUID() };
   expect(
-    await run(b, (reader, lock) => reserveLocalReadSlot(reader, lock, other, catalog)),
+    await run(b, (reader, lock) => reserveLocalReadSlot(reader, lock, other, catalog, user)),
   ).toBeNull();
   expect(await check(a, other, finishLocalReadSlot)).toBe(false);
   const rows = (org: string) =>
@@ -233,7 +259,9 @@ it("rolls back replacement and retains bigint precision", async () => {
   const slot = await reserve(a, who, goal);
   await expect(
     run(b, async (db, lock) => {
-      expect(await reserveLocalReadSlot(db, lock, who, goal)).toMatchObject({ sequence: "2" });
+      expect(await reserveLocalReadSlot(db, lock, who, goal, user)).toMatchObject({
+        sequence: "2",
+      });
       throw Error("abort reservation");
     }),
   ).rejects.toThrow("abort reservation");
@@ -270,8 +298,7 @@ it("does not consume a callback when final validation rolls back", async () => {
   const slot = await reserve(a, await seed(), catalog);
   await expect(
     run(b, async (db, lock) => {
-      await lockHostDevice(db.db, lock, slot);
-      expect(await finishLocalReadSlot(db, slot)).toBe(true);
+      expect(await finishLocalReadSlot(db, slot, lock, user)).toBe(true);
       throw Error("discard result");
     }),
   ).rejects.toThrow("discard result");
@@ -293,7 +320,7 @@ it("withholds a slot that expired between the insert predicate and the write", a
       END $$;
       CREATE TRIGGER expire_read_slot BEFORE INSERT ON capybara.conversation_local_read_slots
         FOR EACH ROW EXECUTE FUNCTION capybara.expire_read_slot()`.execute(raw);
-    expect(await run(a, (db, lock) => reserveLocalReadSlot(db, lock, who, goal))).toBeNull();
+    expect(await run(a, (db, lock) => reserveLocalReadSlot(db, lock, who, goal, user))).toBeNull();
   } finally {
     try {
       await sql`DROP TRIGGER IF EXISTS expire_read_slot ON capybara.conversation_local_read_slots;
@@ -303,4 +330,150 @@ it("withholds a slot that expired between the insert predicate and the write", a
     }
   }
   expect((await reserve(b, who, goal)).sequence).toBe("2");
+});
+
+async function addSession(id: string) {
+  await run(a, (db) =>
+    db
+      .insertInto("sessions")
+      .values({
+        id,
+        account_id: accountId,
+        refresh_hash: randomUUID(),
+        expires_at: sql<Date>`clock_timestamp()+interval '1 hour'`,
+      })
+      .execute(),
+  );
+}
+
+it("requires an interactive session of the actual owner before replacing either slot", async () => {
+  const who = await seed();
+  const initial = await reserve(a, who, goal);
+  const pat = { kind: "user", via: "pat", account: user.account, tokenId: randomUUID() } as const;
+  await expect(
+    run(b, (db, lock) => reserveLocalReadSlot(db, lock, who, goal, pat)),
+  ).rejects.toMatchObject({ code: "auth.session_required" });
+  expect(
+    await run(b, (db, lock) =>
+      reserveLocalReadSlot(db, lock, who, goal, { ...user, sessionId: randomUUID() }),
+    ),
+  ).toBeNull();
+  expect(await check(a, initial)).toBe(true);
+});
+
+it("does not let a second live session or a revoked session finish the first read", async () => {
+  const who = await seed();
+  const sessionId = randomUUID();
+  await addSession(sessionId);
+  const slot = await reserve(a, who, catalog);
+  expect(await check(b, slot, finishLocalReadSlot, { ...user, sessionId })).toBe(false);
+  expect(await check(a, slot)).toBe(true);
+  const scoped = await run(b, (db, lock) =>
+    reserveLocalReadSlot(db, lock, who, catalog, { ...user, sessionId }),
+  );
+  if (!scoped) throw Error("No session reservation");
+  await run(b, (db) =>
+    db
+      .updateTable("sessions")
+      .set({ revoked_at: new Date() })
+      .where("id", "=", sessionId)
+      .execute(),
+  );
+  expect(await check(a, scoped, currentLocalReadSlot, { ...user, sessionId })).toBe(false);
+  expect(await check(b, scoped, finishLocalReadSlot, { ...user, sessionId })).toBe(false);
+});
+
+it("rejects membership changes even when the original role has been restored", async () => {
+  const who = await seed();
+  const slot = await reserve(a, who, goal);
+  const change = (role: "owner" | "admin") =>
+    run(b, (db) =>
+      db
+        .updateTable("memberships")
+        .set({ role })
+        .where("org_id", "=", orgId)
+        .where("account_id", "=", accountId)
+        .execute(),
+    );
+  try {
+    await change("admin");
+  } finally {
+    await change("owner");
+  }
+  expect(await check(b, slot)).toBe(false);
+  expect(await check(a, slot, finishLocalReadSlot)).toBe(false);
+  expect(await check(a, await reserve(b, who, goal))).toBe(true);
+});
+
+it("does not accept an expired session at reservation or finish", async () => {
+  const who = await seed();
+  const actor = { ...user, sessionId: randomUUID() };
+  await addSession(actor.sessionId);
+  const slot = await run(a, (db, lock) => reserveLocalReadSlot(db, lock, who, goal, actor));
+  if (!slot) throw Error("Expected a live session");
+  await run(b, (db) =>
+    db
+      .updateTable("sessions")
+      .set({ expires_at: sql<Date>`clock_timestamp()-interval '1 second'` })
+      .where("id", "=", actor.sessionId)
+      .execute(),
+  );
+  expect(await run(b, (db, lock) => reserveLocalReadSlot(db, lock, who, goal, actor))).toBeNull();
+  expect(await check(a, slot, finishLocalReadSlot, actor)).toBe(false);
+});
+
+it("rejects a fresh stamp copied from another reservation after a membership change", async () => {
+  const who = await seed();
+  const prior = await reserve(a, who, goal);
+  await run(b, (db) =>
+    db
+      .updateTable("memberships")
+      .set({ role: "owner" })
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .execute(),
+  );
+  const next = await reserve(b, who, catalog);
+  expect(await check(a, { ...prior, ownerStamp: next.ownerStamp }, finishLocalReadSlot)).toBe(
+    false,
+  );
+  expect(await check(b, next)).toBe(true);
+});
+
+it("declines immediately while a containment writer holds the session before the account", async () => {
+  const who = await seed();
+  const slot = await reserve(a, who, goal);
+  const raw = createDb(pg.url, 1);
+  try {
+    await raw.transaction().execute(async (tx) => {
+      await sql`select id from capybara.sessions where id=${user.sessionId} for update`.execute(tx);
+      const couldRead = await run(b, async (db, lock) => {
+        await sql`SET LOCAL lock_timeout = '500ms'`.execute(db.db);
+        return currentLocalReadSlot(db, slot, lock, user);
+      });
+      expect(couldRead).toBe(false);
+    });
+  } finally {
+    await raw.destroy();
+  }
+  expect(await check(a, slot)).toBe(true);
+});
+
+it("preserves the current reservation if the incoming session expires during lock waits", async () => {
+  const who = await seed();
+  const prior = await reserve(a, who, goal);
+  const original = ownerLocks.lockReadOwner;
+  const lock = vi.spyOn(ownerLocks, "lockReadOwner").mockImplementationOnce(async (...args) => {
+    const pin = await original(...args);
+    if (!pin) throw Error("Expected an admitted owner");
+    return { ...pin, expiresAt: new Date(0) };
+  });
+  try {
+    expect(
+      await run(b, (db, authority) => reserveLocalReadSlot(db, authority, who, goal, user)),
+    ).toBeNull();
+  } finally {
+    lock.mockRestore();
+  }
+  expect(await check(a, prior)).toBe(true);
 });
