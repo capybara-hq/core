@@ -1,11 +1,8 @@
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import {
-  ConfiguredExtensionDbIdentity,
-  type ExtensionDbIdentity,
-  pluginSchemaName,
-} from "../db/extension-db.js";
+import { ConfiguredExtensionDbIdentity, type ExtensionDbIdentity } from "../db/extension-db.js";
+import { pluginSchemaName } from "../db/plugin-schema-name.js";
 import { ExtensionDbLogins } from "../extensions/db-logins.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import {

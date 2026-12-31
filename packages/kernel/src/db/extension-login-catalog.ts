@@ -1,7 +1,6 @@
 import { EXTENSION_NAME_RE } from "@capybara-hq/plugin-sdk";
 import type pg from "pg";
 import { EXTENSION_EFFECT_HANDOFF } from "../infra/database/extension-handoff.js";
-import { pluginSchemaName } from "./extension-db.js";
 import { extensionLoginName } from "./extension-login-name.js";
 import {
   asRole,
@@ -15,6 +14,7 @@ import {
   runProvisionerTransaction,
 } from "./extension-login-types.js";
 import { lockMigrationSchema, unlockMigrationSchema } from "./migrator.js";
+import { pluginSchemaName } from "./plugin-schema-name.js";
 
 export async function openTarget(
   client: pg.ClientBase,

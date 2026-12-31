@@ -13,7 +13,6 @@ import {
 import { sql } from "kysely";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { pluginSchemaName } from "../../src/ctx/create-ctx.js";
 import { createKeyring } from "../../src/ctx/secrets.js";
 import {
   databaseOf,
@@ -22,6 +21,7 @@ import {
   extensionDbIdentity,
   extensionDbLoginReader,
 } from "../../src/db/extension-db.js";
+import { pluginSchemaName } from "../../src/db/plugin-schema-name.js";
 import { createDb } from "../../src/db/pool.js";
 import { IsolatedDbCredential } from "../../src/extensions/isolated/pg-credential.js";
 import {

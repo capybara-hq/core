@@ -1,11 +1,8 @@
 import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import pg from "pg";
-import {
-  assertExtensionSchemaOwner,
-  assertExtensionSession,
-  pluginSchemaName,
-} from "../../../db/extension-db.js";
+import { assertExtensionSchemaOwner, assertExtensionSession } from "../../../db/extension-db.js";
 import { assertSameMigrationDatabase } from "../../../db/migrator.js";
+import { pluginSchemaName } from "../../../db/plugin-schema-name.js";
 import type { ExtensionPackageSection } from "../../package.js";
 import { PgUpstreamAuthError, type UpstreamTarget, upstreamStream } from "../pg-upstream.js";
 import { SANDBOX_POSTGRES_DIR } from "../sandbox.js";

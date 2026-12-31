@@ -15,10 +15,10 @@ import {
   staticPermissionDeclarations,
 } from "@capybara-hq/plugin-sdk";
 import { unreachableSecrets } from "../../config/fields.js";
-import { pluginSchemaName } from "../../ctx/create-ctx.js";
 import type { ExtensionDbConnection } from "../../db/extension-db.js";
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
 import { migrate } from "../../db/migrator.js";
+import { pluginSchemaName } from "../../db/plugin-schema-name.js";
 import type { KernelIsolationTestSeams } from "../../lifecycle/tokens.js";
 import { packagePath } from "../../packages/tgz.js";
 import { canonicalJson } from "../../tools/canonical-json.js";

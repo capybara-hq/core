@@ -9,9 +9,10 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import type { KernelConfig } from "../../src/config/schema.js";
 import { ExtensionEffectRelay } from "../../src/ctx/durable-relay.js";
-import { databaseOf, pluginSchemaName } from "../../src/db/extension-db.js";
+import { databaseOf } from "../../src/db/extension-db.js";
 import { extensionLoginName } from "../../src/db/extension-login-name.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { pluginSchemaName } from "../../src/db/plugin-schema-name.js";
 import { createDb } from "../../src/db/pool.js";
 import {
   EXTENSION_DB_RECONCILE_QUEUE,

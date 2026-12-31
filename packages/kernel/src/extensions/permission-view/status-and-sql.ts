@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { pluginSchemaName } from "../../ctx/create-ctx.js";
 import { EXTENSION_RLS_PREDICATE } from "../../db/extension-rls-predicate.js";
+import { pluginSchemaName } from "../../db/plugin-schema-name.js";
 import { isDestructiveSql, splitSqlStatements } from "../../db/sql-statements.js";
 import type { DeploymentExtensionStatus, PackageWarning, StatusInput } from "./types.js";
 

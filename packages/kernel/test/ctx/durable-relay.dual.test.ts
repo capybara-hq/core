@@ -25,8 +25,8 @@ import {
 } from "../../src/ctx/durable-job.js";
 import { ExtensionEffectKeys } from "../../src/ctx/durable-keys.js";
 import { ExtensionEffectRelay, UNCONFIRMED_LIMIT_MS } from "../../src/ctx/durable-relay.js";
-import { pluginSchemaName } from "../../src/db/extension-db.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
+import { pluginSchemaName } from "../../src/db/plugin-schema-name.js";
 import { createDb } from "../../src/db/pool.js";
 import { EXTENSION_DB_RECONCILE_QUEUE } from "../../src/extensions/db-login-jobs.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
