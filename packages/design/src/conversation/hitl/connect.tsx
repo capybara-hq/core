@@ -1,5 +1,5 @@
 import type { JSX } from "react";
-import { Button } from "../../controls/button";
+import { Button, IconButton } from "../../controls/button";
 import { initialOf } from "../../display/initial";
 import { Icon } from "../../icons/icon";
 import { useDesignT } from "../../provider";
@@ -16,6 +16,7 @@ export type ConnectBlockProps = {
   closed?: { who: string; when: string };
   busy?: boolean;
   onConnect?(): void;
+  dismiss?: { label: string; onDismiss(): void };
 };
 
 /** A connect request (§6.16.13): the person authorizes a service for themselves. */
@@ -51,6 +52,15 @@ export function ConnectBlock(p: ConnectBlockProps): JSX.Element {
       <Button variant="primary" disabled={p.busy} onClick={p.onConnect}>
         {t("hitl.connect")}
       </Button>
+      {p.dismiss ? (
+        <IconButton
+          label={p.dismiss.label}
+          icon={<Icon name="x" size={14} />}
+          density="dense"
+          disabled={p.busy}
+          onClick={p.dismiss.onDismiss}
+        />
+      ) : null}
     </div>
   );
 }

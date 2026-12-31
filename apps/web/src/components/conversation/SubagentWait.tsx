@@ -1,6 +1,6 @@
 "use client";
 
-import { Button, Stack, Text } from "@capybara-hq/design";
+import { Button, Icon, IconButton, Stack, Text } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import type { ToolInfo } from "../../lib/conversations";
@@ -9,6 +9,7 @@ import { questionQuery } from "../../lib/query/conversation";
 import type { Question } from "../../lib/questions";
 import type { TimelineEntry } from "../../lib/timeline";
 import { ApprovalCard } from "../ApprovalCard";
+import { useConnectionDismissal } from "../ConnectCard";
 import { QuestionCard } from "../QuestionCard";
 
 type Wait = Extract<TimelineEntry, { kind: "subagent-wait" }>;
@@ -58,14 +59,43 @@ function ChildQuestion({ orgId, wait }: { orgId: string; wait: Wait }) {
   );
 }
 
-/**
- * A sub-agent waiting for a person (`subagent_waiting`), in its parent: the child's approval or
- * question with the existing blocks, under a line naming the sub-agent; a connection is made in the
- * child's own record, so that is a line that opens it. The kernel decides who may act (the
- * conversation's starter): anyone else sees a waiting line. Once the wait ended (`wait.ended`, in
- * the process block's rail) a connection is one line saying so; an approval or question draws its
- * decided line, read from its API.
- */
+/** Multiple connection failures from the same child share one link to its transcript. */
+function ChildConnection({
+  orgId,
+  wait,
+  onOpen,
+}: {
+  orgId: string;
+  wait: Wait;
+  onOpen: ((id: string) => void) | undefined;
+}) {
+  const t = useTranslations("subagents");
+  const tc = useTranslations("connect");
+  const { dismissed, dismiss } = useConnectionDismissal(orgId, `${wait.subagent.id}/${wait.key}`);
+  if (dismissed) return null;
+  return (
+    <div data-role="subagent-connect">
+      <Stack direction="row" gap={8} align="center" wrap>
+        <Text variant="small" tone="muted">
+          {t("connect", { name: wait.subagent.name })}
+        </Text>
+        {onOpen ? (
+          <Button variant="ghost" density="dense" onClick={() => onOpen(wait.subagent.id)}>
+            {t("open")}
+          </Button>
+        ) : null}
+        <IconButton
+          density="dense"
+          label={tc("dismiss")}
+          icon={<Icon name="x" size={14} />}
+          onClick={dismiss}
+        />
+      </Stack>
+    </div>
+  );
+}
+
+/** The root links to connection requests and shows questions and approvals inline. */
 export function SubagentWait({
   orgId,
   wait,
@@ -78,30 +108,8 @@ export function SubagentWait({
   onOpen?(id: string): void;
 }) {
   const t = useTranslations("subagents");
-  if (wait.wait === "connect" && wait.ended === true) {
-    return (
-      <div data-role="subagent-connect" data-state="ended">
-        <Text variant="small" tone="muted">
-          {t("connectEnded", { name: wait.subagent.name })}
-        </Text>
-      </div>
-    );
-  }
   if (wait.wait === "connect") {
-    return (
-      <div data-role="subagent-connect">
-        <Stack direction="row" gap={8} align="center">
-          <Text variant="small" tone="muted">
-            {t("connect", { name: wait.subagent.name })}
-          </Text>
-          {onOpen ? (
-            <Button variant="ghost" density="dense" onClick={() => onOpen(wait.subagent.id)}>
-              {t("open")}
-            </Button>
-          ) : null}
-        </Stack>
-      </div>
-    );
+    return <ChildConnection orgId={orgId} wait={wait} onOpen={onOpen} />;
   }
   let waitCard: React.ReactNode = null;
   if (wait.wait === "approval" && wait.approvalId !== undefined) {

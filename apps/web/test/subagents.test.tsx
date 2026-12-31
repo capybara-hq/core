@@ -885,6 +885,28 @@ describe("sub-agents on the conversation page", () => {
     expect(line.textContent).toBe(en.subagents.questionElsewhere.replace("{name}", "Check tests"));
   });
 
+  it("a child connection link stays actionable and dismissible after the child finishes", async () => {
+    api(
+      {},
+      {
+        parent: [
+          ...parentEvents(),
+          waiting(8, { kind: "connect", toolKey: "mcp__gh__issue" }),
+          waiting(9, { kind: "connect", toolKey: "mcp__gh__list" }),
+          finished(10, "k2", "ch2", "completed", 2),
+          agentResult(11, "k2", "Connect first."),
+        ],
+      },
+    );
+    await renderChat();
+    const line = (
+      await screen.findByText(en.subagents.connect.replace("{name}", "Check tests"))
+    ).closest('[data-role="subagent-connect"]') as HTMLElement;
+    expect(within(line).getByRole("button", { name: en.subagents.open })).toBeTruthy();
+    await userEvent.setup().click(within(line).getByRole("button", { name: en.connect.dismiss }));
+    expect(document.querySelector('[data-role="subagent-connect"]')).toBeNull();
+  });
+
   it("a child that needs a connection: a line in the parent that opens the child", async () => {
     api(
       {},

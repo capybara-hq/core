@@ -46,7 +46,7 @@ const item = {
   callId: "c",
   connectorId: "app1",
   connectorName: "Docs",
-  closed: false,
+  requestId: "c1/1",
 };
 
 const install = (capabilities: Record<string, object>) => {
@@ -96,8 +96,13 @@ async function openConnectDialog(status: () => "connected" | "missing" = () => "
     [CONNECT]: () => json(200, { handoffUrl: HANDOFF_URL }),
   });
   const user = userEvent.setup();
-  renderPage(<ConnectCard orgId="o1" item={item} />);
-  await user.click(screen.getByRole("button", { name: en.connect.action }));
+  renderPage(
+    <ConnectCard
+      orgId="o1"
+      item={{ ...item, ...(status() === "connected" && { reconnect: true as const }) }}
+    />,
+  );
+  await user.click(await screen.findByRole("button", { name: en.connect.action }));
   const d = await dialog();
   await vi.waitFor(() => expect(connectorGets(calls)).toBeGreaterThanOrEqual(2));
   return { calls, user, d };
@@ -117,7 +122,7 @@ describe("connector authorization in a shell", () => {
       [CONNECT]: () => json(200, { handoffUrl: HANDOFF_URL }),
     });
     renderPage(<ConnectCard orgId="o1" item={item} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: en.connect.action }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.connect.action }));
     expect(await dialog()).toBeTruthy();
     expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
       returnTo: "/en/chat/c1",
@@ -136,7 +141,7 @@ describe("connector authorization in a shell", () => {
     const user = userEvent.setup();
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     renderPage(<ConnectCard orgId="o1" item={item} />);
-    await user.click(screen.getByRole("button", { name: en.connect.action }));
+    await user.click(await screen.findByRole("button", { name: en.connect.action }));
     const d = await dialog();
     await user.click(within(d).getByRole("button", { name: en.externalAuth.copy }));
     expect(writeText).toHaveBeenCalledWith(HANDOFF_URL);
@@ -150,7 +155,7 @@ describe("connector authorization in a shell", () => {
       [CONNECT]: () => json(200, { handoffUrl: HANDOFF_URL }),
     });
     renderPage(<ConnectCard orgId="o1" item={item} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: en.connect.action }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.connect.action }));
     await dialog();
     await vi.waitFor(() => expect(connectorGets(calls)).toBeGreaterThanOrEqual(2));
     const before = connectorGets(calls);
@@ -168,7 +173,7 @@ describe("connector authorization in a shell", () => {
       [CONNECT]: () => json(200, { handoffUrl: HANDOFF_URL }),
     });
     renderPage(<ConnectCard orgId="o1" item={item} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: en.connect.action }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.connect.action }));
     await dialog();
     await vi.waitFor(() => expect(connectorGets(calls)).toBeGreaterThanOrEqual(2));
     status = "connected";
@@ -187,7 +192,7 @@ describe("connector authorization in a shell", () => {
       [CONNECT]: () => json(200, { authorizationUrl: AUTH_URL }),
     });
     renderPage(<ConnectCard orgId="o1" item={item} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: en.connect.action }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.connect.action }));
     await vi.waitFor(() => expect(navigateBrowser).toHaveBeenCalledWith(AUTH_URL));
     expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({ returnTo: "/en/chat/c1" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -262,7 +267,7 @@ describe("connector authorization in a shell", () => {
       [CONNECT]: () => json(200, { handoffUrl: "javascript:alert(1)" }),
     });
     renderPage(<ConnectCard orgId="o1" item={item} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: en.connect.action }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.connect.action }));
     expect(await screen.findByText(en.connect.result.unknown)).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
     expect(navigateBrowser).not.toHaveBeenCalled();

@@ -818,20 +818,32 @@ describe("the thread draws process blocks", () => {
     expect(prose.contains(theBlock())).toBe(false);
   });
 
-  it("a connect card keeps its Connect while the run goes on past the answer", async () => {
-    api([
-      userMsg(1, "read my docs"),
-      runStarted(2),
-      step(3, 0, [{ type: "tool_call", id: "c9", name: "mcp__docs__read", input: {} }]),
-      ev(4, "connection_required", { callId: "c9", appId: "app1", appName: "Docs" }),
-      ev(5, "tool_result", {
-        step: 0,
-        callId: "c9",
-        toolKey: "mcp__docs__read",
-        content: "not connected",
-        isError: true,
-      }),
-    ]);
+  it("a connection request remains actionable when the run ends", async () => {
+    api(
+      [
+        userMsg(1, "read my docs"),
+        runStarted(2),
+        step(3, 0, [{ type: "tool_call", id: "c9", name: "mcp__docs__read", input: {} }]),
+        ev(4, "connection_required", { callId: "c9", appId: "app1", appName: "Docs" }),
+        ev(5, "tool_result", {
+          step: 0,
+          callId: "c9",
+          toolKey: "mcp__docs__read",
+          content: "not connected",
+          isError: true,
+        }),
+      ],
+      {
+        [`GET ${ORG}/connectors/app1`]: () =>
+          json(200, {
+            connector: {
+              status: "active",
+              auth: { type: "oauth_code", ownership: "personal" },
+              credential: { ownership: "personal", status: "missing" },
+            },
+          }),
+      },
+    );
     await renderChatRoute();
     const button = () =>
       within(document.querySelector('[data-role="connect"]') as HTMLElement).getByRole("button", {
@@ -847,9 +859,12 @@ describe("the thread draws process blocks", () => {
     expect(button()).toBe(before);
     expect(theBlock().contains(before)).toBe(false);
     expect(entries()).toEqual(["user", "process", "connect", "prose"]);
-    // the run ends: the card folds into the block and offers Connect no more
     act(() => es.emit("event", finished(7)));
-    await vi.waitFor(() => expect(entries()).toEqual(["user", "process", "prose", "run"]));
+    await vi.waitFor(() =>
+      expect(entries()).toEqual(["user", "process", "connect", "prose", "run"]),
+    );
+    expect(button()).toBe(before);
+    expect(theBlock().contains(before)).toBe(false);
   });
 
   it("the rail is sectioned by todo item; a done item's section starts closed", async () => {

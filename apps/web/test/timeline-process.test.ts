@@ -938,7 +938,7 @@ describe("groupProcess", () => {
     expect(kinds(failed)).toEqual(["user", "process", "run"]);
   });
 
-  it("a connect card stays outside, with its Connect, until the run ends", () => {
+  it("connection requests stay outside the process on every terminal outcome", () => {
     const connector = {
       id: "c9",
       name: "mcp__docs__read",
@@ -956,13 +956,18 @@ describe("groupProcess", () => {
     // the answer is in but the run goes on: the card still offers Connect, outside the block
     const going = build(head);
     expect(kinds(going)).toEqual(["user", "process", "connect", "prose"]);
-    expect(going[2]).toMatchObject({ kind: "connect", item: { closed: false } });
+
     expect(kinds(block(going).steps)).toEqual(["tools"]);
 
-    // the run ended: the card no longer offers Connect and folds into the rail
-    const ended = build([...head, runFinished(7)]);
-    expect(kinds(ended)).toEqual(["user", "process", "prose", "run"]);
-    expect(kinds(block(ended).steps)).toEqual(["tools", "decided"]);
+    for (const terminal of [
+      runFinished(7),
+      ev(7, "run_aborted", { reason: "stopped" }),
+      ev(7, "run_failed", { error: { code: "model.timeout", message: "timeout" } }),
+    ]) {
+      const ended = build([...head, terminal]);
+      expect(kinds(ended)).toEqual(["user", "process", "connect", "prose", "run"]);
+      expect(kinds(block(ended).steps)).toEqual(["tools"]);
+    }
   });
 
   it("a sub-agent's wait stays outside while it waits and folds once it ended", () => {
@@ -998,7 +1003,44 @@ describe("groupProcess", () => {
     expect(wait).toMatchObject({ kind: "subagent-wait", subagent: { id: "ch1" } });
     expect(wait !== undefined && "ended" in wait).toBe(false);
 
-    // the child finished (its approval decided, its work done): the wait is a rail row
+    // The child can request a connection more than once before a blocking approval.
+    const connect = (seq: number) =>
+      ev(seq, "subagent_waiting", {
+        subagentId: "ch1",
+        childRunId: "run-ch1",
+        kind: "connect",
+        toolKey: "mcp__docs__read",
+      });
+    const requests = [
+      ...head.slice(0, 4),
+      connect(5),
+      connect(6),
+      ev(7, "subagent_waiting", {
+        subagentId: "ch1",
+        childRunId: "run-ch1",
+        kind: "approval",
+        approvalId: "ap1",
+        toolKey: "Bash",
+      }),
+    ];
+    const endedChild = [
+      ...requests,
+      ev(8, "subagent_finished", {
+        subagentId: "ch1",
+        childRunId: "run-ch1",
+        status: "completed",
+        toolCalls: 3,
+        durationMs: 10,
+      }),
+      result(9, "k1", "Agent"),
+      runFinished(10),
+    ];
+    for (const events of [requests, endedChild]) {
+      const links = build(events).filter((e) => e.kind === "subagent-wait" && e.wait === "connect");
+      expect(links).toMatchObject([{ key: "e6" }]);
+    }
+
+    // The child's approval is a rail row once the child finishes.
     const ended = build([
       ...head,
       ev(6, "subagent_finished", {

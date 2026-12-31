@@ -126,8 +126,9 @@ export function applyConnectionRequired(
   e: Extract<ConversationEvent, { type: "connection_required" }>,
   key: string,
 ): void {
-  // until the call's result: the run resumes the call once the person connects
+  // The tool row clears its indicator on the error result. The connection action lives on.
   state.waitOn(e.runId, e.payload.callId, "connect", undefined, state.starterOf(e.runId));
+  if (!state.connectionForViewer(e.runId)) return;
   state.out.push({
     kind: "connect",
     key,
@@ -136,7 +137,7 @@ export function applyConnectionRequired(
       connectorId: e.payload.appId,
       connectorName: e.payload.appName,
       ...(e.payload.reconnect && { reconnect: true as const }),
-      closed: e.runId !== null && state.closedRuns.has(e.runId),
+      requestId: `${e.conversationId}/${e.seq}`,
     },
   });
 }

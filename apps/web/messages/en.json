@@ -3122,8 +3122,9 @@
     "description": "Connect your {connector} account before the agent can use it.",
     "reconnectDescription": "Reconnect your {connector} account to approve its current destination.",
     "action": "Connect",
-    "ended": "{connector} was not connected when this ran. Connect it, then ask the agent again.",
-    "reconnectEnded": "{connector} needs to be reconnected. Reconnect it in Connections, then ask the agent again.",
+    "dismiss": "Dismiss",
+    "connected": "{connector} is connected. Ask the agent to try again.",
+    "unavailable": "{connector} is unavailable.",
     "result": {
       "connected": "Connector connected. Ask the agent to try again.",
       "unknown": "Could not complete the connection. Please try again.",
@@ -7854,7 +7855,7 @@
       "label": "Status"
     },
     "askedBy": "Asked by sub-agent {name}",
-    "connect": "Sub-agent {name} needs a connection. Open it to connect.",
+    "connect": "Sub-agent {name} requested a connection.",
     "questionElsewhere": "Sub-agent {name} is waiting for an answer from someone else.",
     "view": {
       "title": "Sub-agent",
@@ -7864,8 +7865,7 @@
     },
     "contextTotal": "{n} tokens incl. sub-agents",
     "background": "Background tasks",
-    "startingGrant": "Running work keeps the permissions it started with; a permission change applies to new operations. Revoked device or organization access can still stop it.",
-    "connectEnded": "Sub-agent {name} no longer waits for a connection."
+    "startingGrant": "Running work keeps the permissions it started with; a permission change applies to new operations. Revoked device or organization access can still stop it."
   },
   "background": {
     "inBackground": "In background",

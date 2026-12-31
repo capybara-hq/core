@@ -168,7 +168,13 @@ export function applySubagentWaiting(
   // the child's own wait in a run after its last end (a wake): that run is going
   if (s && !deep && s.finished && s.childRunId !== e.payload.childRunId)
     state.reopenSubagent(s, e.payload.childRunId, Number.NaN);
-  if (s && row && !s.finished && (deep || s.childRunId === e.payload.childRunId)) {
+  if (
+    e.payload.kind !== "connect" &&
+    s &&
+    row &&
+    !s.finished &&
+    (deep || s.childRunId === e.payload.childRunId)
+  ) {
     row.status = "waiting";
     const waitKind: SubagentWaitKind =
       e.payload.kind === "input" && e.payload.watch === true ? "watch" : e.payload.kind;
@@ -176,6 +182,7 @@ export function applySubagentWaiting(
     if (deep) state.deepWaits.set(top, { id: e.payload.subagentId, kind: waitKind });
     else state.deepWaits.delete(top);
   }
+  if (e.payload.kind === "connect" && !state.connectionForViewer(e.runId)) return;
   const branch = row?.description || row?.agentType || e.payload.subagentId;
   const wait: Extract<TimelineEntry, { kind: "subagent-wait" }> = {
     kind: "subagent-wait",
@@ -195,6 +202,8 @@ export function applySubagentWaiting(
     ...(e.payload.watch === true ? { watch: true as const } : {}),
   };
   state.out.push(wait);
+  // A connection never blocks the child or supersedes an outstanding approval.
+  if (wait.wait === "connect") return;
   const list = state.subagentWaits.get(top) ?? [];
   list.push(wait);
   state.subagentWaits.set(top, list);

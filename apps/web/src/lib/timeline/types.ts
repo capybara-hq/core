@@ -229,8 +229,8 @@ export interface ConnectItem {
   connectorId: string;
   connectorName: string;
   reconnect?: true;
-  /** The run already ended (a card in the history no longer offers Connect). */
-  closed: boolean;
+  /** A new event gets a new dismissal identity even when a tool reuses a call id. */
+  requestId: string;
 }
 
 export type DividerData =
@@ -443,7 +443,7 @@ export type TimelineEntry =
       watch?: true;
       /**
        * The wait is over: a later wait of the same sub-agent replaced it, or its row no longer
-       * waits (decided, answered, connected, finished). The process block folds it into its rail.
+       * waits. Only approvals and questions settle this way. A connection is a transcript link.
        */
       ended?: true;
     }
