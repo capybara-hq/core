@@ -1,5 +1,16 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.244
+
+### Patch Changes
+
+- 1ba4053: Keep device notices above complete foreground Bash output and show the generated exit code in the footer. Count only command output when folding long results and preserve the full text for copying.
+- 8ce155f: Show enabled connectors in the composer before their first tool discovery. Keep unresolved connection requests accessible after replies and show background sign-in codes until their task ends.
+- 312bdec: Reject stale local session read evidence after a device permission revision or an intervening turn, even when the same process is idle again.
+- dd890d6: Correlate private local agent reads and revision checks on the negotiated device connection, with bounded time and no durable result storage.
+- 9184f28: Require a live interactive owner session and unchanged membership throughout local session read reservations.
+- 62f0e55: Negotiate private local session read registration on eligible device connections. Registrations alone do not authorize reads.
+
 ## 0.1.0-rc.243
 
 ### Patch Changes

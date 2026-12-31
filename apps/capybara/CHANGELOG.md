@@ -1,5 +1,26 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.283
+
+### Patch Changes
+
+- a96abac: Show and announce Sending during message submission and Pending after receipt until a cloud conversation run starts. Keep the editor available and show a disabled spinner in place of Send until Stop applies.
+- 1ba4053: Keep device notices above complete foreground Bash output and show the generated exit code in the footer. Count only command output when folding long results and preserve the full text for copying.
+- 021353a: Wrap long actions in narrow audit logs and show the full timestamp beside the actor above the target.
+- 8ce155f: Show enabled connectors in the composer before their first tool discovery. Keep unresolved connection requests accessible after replies and show background sign-in codes until their task ends.
+- 8c8d95d: Show the full description of each optional setup step on narrow screens, including what connecting an account or device allows.
+- 377efb4: Drop the direct `@opentelemetry/sdk-trace-base` dependency and import `tracing` types and test helpers from `@opentelemetry/sdk-node`.
+- 08d3753: Keep keyboard focus on list filters as the window changes size and return it to the visible Filter button or inline checkbox when the filter sheet closes.
+- 9ff3246: Show that a model is ready on the setup checklist when the organization still needs its first agent.
+- 55b4f09: Wrap long runtime labels, descriptions and declared permissions on organization and platform plugin pages.
+- Updated dependencies [1ba4053]
+- Updated dependencies [8ce155f]
+- Updated dependencies [312bdec]
+- Updated dependencies [dd890d6]
+- Updated dependencies [9184f28]
+- Updated dependencies [62f0e55]
+  - @capybara-hq/kernel@0.1.0-rc.244
+
 ## 0.1.0-rc.282
 
 ### Patch Changes
