@@ -478,21 +478,27 @@ it("recovers a committed event on the same socket after confirm crosses an epoch
   const check = vi.spyOn(live, "confirm");
   const events = appB().get(ServiceEvents);
   const record = events.record.bind(events);
-  const read = authorization.readIsolatedGrant;
-  const reads = vi.spyOn(authorization, "readIsolatedGrant");
+  // Another retained grant can reach readIsolatedGrant first. Pause only the
+  // entry being confirmed by this socket, identified by its authority signal.
+  const grant = [...grants["retained"]()].find(
+    ({ entry }) => entry.abort.signal === live.authoritySignal,
+  )?.entry;
+  if (!grant) throw Error("Missing retained gateway grant");
+  const read = grant.check;
+  const reads = vi.spyOn(grant, "check");
   const crossed = gate();
   const checking = gate();
   let during: string | undefined;
   let result: Promise<boolean> | undefined;
   const saved = vi.spyOn(events, "record").mockImplementationOnce(async (...args) => {
     const outcome = await record(...args);
-    // Finish any previous periodic sweep before staging the next one.
-    await grants.revalidate();
     check.mockImplementationOnce(async () => {
-      reads.mockImplementationOnce(async (...params) => {
+      // Drain previous work immediately before staging the targeted check.
+      await grants.revalidate();
+      reads.mockImplementationOnce(async () => {
         checking.open();
         await crossed.promise;
-        return read(...params);
+        return read();
       });
       const sweep = grants.revalidate();
       during = epoch.fresh();
