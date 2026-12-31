@@ -1,5 +1,15 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.90
+
+### Patch Changes
+
+- e45dca3: Keep composer menus inside the visible chat area and reserve connector rows while the first list loads.
+- 7233e71: Keep Back working on compact touch screens when resizing closes nested overlays in quick succession.
+- d26783f: Announce the final process block’s summary to screen readers when a live run finishes, stops, or fails.
+- 534f1dc: Move focus immediately when navigating Select options with the arrow keys so a quick Enter picks the intended option.
+- f2557cf: Wrap stopped run details beside the stop icon so the full status stays readable in narrow conversations.
+
 ## 0.2.0-rc.89
 
 ### Patch Changes

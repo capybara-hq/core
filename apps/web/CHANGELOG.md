@@ -1,5 +1,18 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.285
+
+### Patch Changes
+
+- d26783f: Announce the final process block’s summary to screen readers when a live run finishes, stops, or fails.
+- 01a327d: Give each Retry button in chat the delivery status and rejection reason of its own message as an accessible description.
+- Updated dependencies [e45dca3]
+- Updated dependencies [7233e71]
+- Updated dependencies [d26783f]
+- Updated dependencies [534f1dc]
+- Updated dependencies [f2557cf]
+  - @capybara-hq/design@0.2.0-rc.90
+
 ## 0.1.0-rc.284
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.246
+
+### Patch Changes
+
+- 245ff1a: Settle command stops only with matching original enrollment evidence and explain outstanding command stops to the device owner.
+- 41f5075: Bind private session reads to one serving gateway connection after validating the owner's pending read.
+- 307502d: Carry one private session read and its verification across a bounded gateway connection.
+- 2a26e56: Route private session reads directly to the gateway holding the device lease.
+
 ## 0.1.0-rc.245
 
 ### Patch Changes
