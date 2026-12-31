@@ -958,8 +958,7 @@ span.cb-bubble-conv {
   align-items: baseline;
 }
 .cb-run-row[data-status="stopped"] .cb-tool-label {
-  flex-shrink: 0;
-  max-width: 45%;
+  min-width: 2em;
 }
 .cb-run-row[data-status="stopped"] .cb-run-status {
   flex: 0 1 auto;

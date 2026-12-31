@@ -117,7 +117,7 @@ describe("RunRow (spec §6.16.23)", () => {
       <>
         <style>{css}</style>
         <RunRow status="stopped" parts={["flash", "4.2s"]} statusText="Stopped by Ada at 14:03" />
-        <RunRow status="ok" parts={["flash", "4.2s"]} />
+        <RunRow status="ok" parts={[]} />
       </>,
     );
     const words = screen.getByText("Stopped by Ada at 14:03");
@@ -130,6 +130,11 @@ describe("RunRow (spec §6.16.23)", () => {
     expect(getComputedStyle(words).overflowWrap).toBe("anywhere");
     expect(getComputedStyle(mark).flexShrink).toBe("0");
     expect(getComputedStyle(line).height).toBe("auto");
+    const label = getComputedStyle(screen.getByText("Run · flash · 4.2s"));
+    expect(label.maxWidth).toMatch(/^(none)?$/);
+    expect(label.flexShrink).toBe("1");
+    expect(Number.parseFloat(label.minWidth)).toBeGreaterThan(0);
+    expect(label.textOverflow).toBe("ellipsis");
     const done = screen.getByText("Done").closest('[data-part="run-status"]');
     if (!done) throw new Error("Missing completed run status");
     expect(getComputedStyle(done).whiteSpace).toBe("nowrap");
