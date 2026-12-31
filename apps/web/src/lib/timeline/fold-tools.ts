@@ -428,6 +428,7 @@ export function applyDeviceCode(
   e: Extract<ConversationEvent, { type: "device_code" }>,
   key: string,
 ): void {
+  if (!state.connectionForViewer(e.runId)) return;
   const entry: Extract<TimelineEntry, { kind: "device-code" }> = {
     kind: "device-code",
     key: `${key}:device-code`,

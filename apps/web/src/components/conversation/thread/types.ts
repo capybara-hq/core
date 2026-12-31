@@ -1,5 +1,5 @@
 import type { ToolGroupProps } from "@capybara-hq/design";
-import type { ReactNode, RefCallback, RefObject } from "react";
+import type { ReactNode, RefCallback } from "react";
 import type { ModelRef, ToolInfo } from "../../../lib/conversations";
 import type { ModelConfigViewer } from "../../../lib/model-config";
 import type { PeopleMap } from "../../../lib/people";
@@ -8,7 +8,6 @@ import type { CompactionProgress } from "../../../lib/stream";
 import type { FailedRun, TimelineEntry } from "../../../lib/timeline";
 import { attachmentDownloadUrl, fileDownloadUrl } from "../../../lib/uploads";
 import type { QuestionPanel } from "../../QuestionCard";
-import type { ComposerControl } from "../ComposerBar";
 
 /** The people map of a thread given none (a record without a log read). */
 export const NO_PEOPLE: PeopleMap = {};
@@ -26,7 +25,6 @@ export type ThreadProps = {
   reasoningOf(m: ModelRef): boolean | undefined;
   /** Retry on the failed run row (the last failure only, while no run is going). */
   onRetry?(d: FailedRun): void;
-  followUpComposer?: RefObject<ComposerControl | null>;
   /**
    * The main thread's run rows link out (spec §6.16.23): View trajectory for the roles the kernel
    * lets read the trajectory (the agent's owner decides for members), Configure model services for
@@ -138,7 +136,6 @@ export type EntryContext = {
   retried: ReadonlySet<string>;
   onImageError(id: string): void;
   lastFailed: string | null;
-  followUpComposer: ThreadProps["followUpComposer"];
   lastConnection: string | undefined;
   paths: ReadonlySet<string>;
   filePaths: ReadonlyMap<string, string> | undefined;

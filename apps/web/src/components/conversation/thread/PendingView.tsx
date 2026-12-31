@@ -43,7 +43,7 @@ export function PendingView({ e, c }: { e: PendingEntry; c: EntryContext }): Rea
             description: t("connectBody"),
             action: {
               label: t("connect"),
-              onClick: () => void connect(target.connectorId),
+              onClick: () => void connect(target.connectorId, it.title),
               busy: busy === target.connectorId,
             },
           },

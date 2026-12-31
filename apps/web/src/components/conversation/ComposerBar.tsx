@@ -29,7 +29,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { ConnectorPrompt, MentionableConnector } from "../../lib/connectors";
+import type { ConnectorPrompt } from "../../lib/connectors";
 import { focusWhenPossible } from "../../lib/deferred-focus";
 import { invocableSkillsQuery } from "../../lib/query/conversation";
 import type { InvocableSkill } from "../../lib/skills";
@@ -255,7 +255,9 @@ export function ComposerBar({
 
   const [menu, setMenu] = useState<MenuState | null>(null);
   const { connect } = useConnectConnector(orgId);
-  const [confirmConnection, setConfirmConnection] = useState<MentionableConnector | null>(null);
+  const [confirmConnection, setConfirmConnection] = useState<{ id: string; name: string } | null>(
+    null,
+  );
   const [argsFor, setArgsFor] = useState<ConnectorPrompt | null>(null);
   // Results from a previous scope cannot insert text into the current draft.
   const projectKey = JSON.stringify([binding?.deviceId, binding?.name, binding?.path]);
@@ -367,6 +369,11 @@ export function ComposerBar({
         // on a touch device the text is only placed, never focused (focus would pop the keyboard
         // for a tap on a quick action)
         if (!isTouchPointer()) focusText();
+      },
+      confirmIfDraft(id: string, name: string) {
+        if (files.length === 0 && segmentsNow.current.every((s) => s === "")) return false;
+        setConfirmConnection({ id, name });
+        return true;
       },
       prepareFollowUp(text: string) {
         if (!editor.current || files.length || segmentsNow.current.some((s) => s !== ""))

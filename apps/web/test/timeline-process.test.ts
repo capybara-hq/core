@@ -1245,3 +1245,17 @@ describe("background sign-in prompts", () => {
     expect(visible(groupProcess(entries))).toEqual(["other"]);
   });
 });
+
+it("does not prompt a different viewer to sign in on the starter's device", () => {
+  const log = [
+    ev(1, "run_started", { triggerAccountId: "other", model: { provider: "test", model: "m" } }),
+    calls(2, [bash("login")]),
+    ev(3, "device_code", {
+      callId: "login",
+      url: "https://github.com/login/device",
+      code: "ABCD-1234",
+    }),
+  ];
+  const entries = buildTimeline(log, [], INFO, "en", { whoWaits: () => "Another member" });
+  expect(kinds(entries)).not.toContain("device-code");
+});

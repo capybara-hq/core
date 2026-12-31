@@ -3,17 +3,21 @@
 import { Button, ConnectBlock, Stack, Text, useToast } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { createContext, type RefObject, useContext, useEffect, useState } from "react";
 import { useRouter } from "../i18n/navigation";
 import { isOAuthCodeConnector, useStartConnect } from "../lib/connect";
 import { connectorQuery } from "../lib/query/conversation";
 import type { ConnectItem } from "../lib/timeline";
 import { useErrorMessage } from "../lib/use-error-message";
+import type { ComposerControl } from "./conversation/ComposerBar";
 import { useSession } from "./shell/session";
 
 /** Personal connections anchor where a static credential can be entered. */
 export const connectionHref = (connectorId: string) =>
   `/account/connections#connector-${encodeURIComponent(connectorId)}`;
+
+/** Cards in the thread and child panels share the current draft guard. */
+export const ConnectionComposer = createContext<RefObject<ComposerControl | null> | null>(null);
 
 /**
  * Connects a connector for the viewer from where they are: an OAuth connector starts its
@@ -21,9 +25,10 @@ export const connectionHref = (connectorId: string) =>
  * enter its credentials. `busy` names the connector whose connect is under way.
  */
 export function useConnectConnector(orgId: string): {
-  connect(connectorId: string): Promise<void>;
+  connect(connectorId: string, name?: string): Promise<void>;
   busy: string | null;
 } {
+  const composer = useContext(ConnectionComposer);
   const router = useRouter();
   const toast = useToast();
   const errorMessage = useErrorMessage();
@@ -31,7 +36,8 @@ export function useConnectConnector(orgId: string): {
   const [busy, setBusy] = useState<string | null>(null);
   const qc = useQueryClient();
 
-  async function connect(connectorId: string) {
+  async function connect(connectorId: string, name?: string) {
+    if (name && composer?.current?.confirmIfDraft(connectorId, name)) return;
     setBusy(connectorId);
     try {
       const app = await qc.fetchQuery(connectorQuery(orgId, connectorId));
@@ -73,13 +79,14 @@ export function useConnectionDismissal(orgId: string, requestId: string) {
 export function ConnectCard({
   orgId,
   item,
-  onPrepare,
+  allowRetry,
 }: {
   orgId: string;
   item: ConnectItem;
-  onPrepare?(text: string): boolean;
+  allowRetry?: boolean;
 }) {
   const toast = useToast();
+  const composer = useContext(ConnectionComposer);
   const t = useTranslations("connect");
   const { connect, busy } = useConnectConnector(orgId);
   const { dismissed, dismiss } = useConnectionDismissal(orgId, item.requestId);
@@ -108,12 +115,23 @@ export function ConnectCard({
           <Text variant="small" tone="muted">
             {t(unavailable ? "unavailable" : "connected", label)}
           </Text>
-          {!unavailable && onPrepare && (
+          {!unavailable && (
+            <Button
+              variant="ghost"
+              density="dense"
+              disabled={busy !== null}
+              onClick={() => void connect(item.connectorId, item.connectorName)}
+            >
+              {t("reconnect")}
+            </Button>
+          )}
+          {!unavailable && allowRetry && composer && (
             <Button
               variant="ghost"
               density="dense"
               onClick={() => {
-                if (!onPrepare(t("followUp", label))) toast.error(t("keepDraft"));
+                if (!composer.current?.prepareFollowUp(t("followUp", label)))
+                  toast.error(t("keepDraft"));
               }}
             >
               {t("prepareRetry")}
@@ -125,7 +143,7 @@ export function ConnectCard({
           service={item.connectorName}
           reason={t(item.reconnect ? "reconnectDescription" : "description", label)}
           busy={busy === item.connectorId}
-          onConnect={() => void connect(item.connectorId)}
+          onConnect={() => void connect(item.connectorId, item.connectorName)}
           dismiss={{ label: t("dismiss"), onDismiss: dismiss }}
         />
       )}

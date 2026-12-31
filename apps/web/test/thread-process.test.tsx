@@ -899,6 +899,11 @@ describe("the thread draws process blocks", () => {
     expect(edited).toContain("with care");
     await user.click(retry);
     expect(input.textContent).toBe(edited);
+    await user.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(await screen.findByText(en.chat.composerMenu.connectDraftWarning)).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(input.textContent).toBe(edited);
+    expect(requests.some((r) => r.url.endsWith("/app1/connect"))).toBe(false);
     expect(requests.filter((r) => r.method === "POST" && r.url.endsWith("/messages"))).toHaveLength(
       0,
     );

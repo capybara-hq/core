@@ -61,7 +61,6 @@ export function Thread({
   info,
   reasoningOf,
   onRetry,
-  followUpComposer,
   onOpenFile,
   onMoreFiles,
   onOpenOutput,
@@ -192,7 +191,6 @@ export function Thread({
       setBlockUi,
       retried,
       onImageError,
-      followUpComposer,
       lastConnection,
       lastFailed,
       paths,
@@ -228,7 +226,6 @@ export function Thread({
       setBlockUi,
       retried,
       onImageError,
-      followUpComposer,
       lastConnection,
       lastFailed,
       paths,
@@ -479,12 +476,7 @@ function EntryNode({
         <ConnectCard
           orgId={orgId}
           item={e.item}
-          {...(c.followUpComposer && e.key === c.lastConnection
-            ? {
-                onPrepare: (text: string) =>
-                  c.followUpComposer?.current?.prepareFollowUp(text) ?? false,
-              }
-            : {})}
+          allowRetry={c.has.retry && e.key === c.lastConnection}
         />
       );
     case "external-request":
