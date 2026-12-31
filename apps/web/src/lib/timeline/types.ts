@@ -519,6 +519,9 @@ export type TimelineEntry =
        * open and the one-time code, under the group that holds the command.
        */
       kind: "device-code";
+      /** TaskOutput only reads a prompt. The background command owns its lifetime. */
+      taskId?: string;
+      taskEnded?: true;
       key: string;
       callId: string;
       url: string;

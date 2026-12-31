@@ -932,6 +932,43 @@ describe("the thread draws process blocks", () => {
     expect(within(block).queryByText(`echo ${n - 1}`)).toBeNull();
   });
 
+  it("keeps a background sign-in code after TaskOutput and the run finish until its task ends", async () => {
+    const task = (taskId: string, seq: number) =>
+      ev(seq, "background_task_finished", {
+        taskId,
+        description: "Sign in",
+        status: "completed",
+        exitCode: 0,
+      });
+    api([
+      userMsg(1, "log in"),
+      runStarted(2),
+      step(3, 0, [
+        { type: "tool_call", id: "read", name: "TaskOutput", input: { task_id: "login" } },
+      ]),
+      ev(4, "device_code", {
+        callId: "read",
+        url: "https://github.com/login/device",
+        code: "AB12-CD34",
+      }),
+      result(5, "read", { toolKey: "TaskOutput" }),
+      finished(6),
+      task("other", 7),
+    ]);
+    await renderChatRoute();
+    expect(entries()).toContain("device-code");
+    expect(screen.getByText("AB12-CD34")).toBeTruthy();
+    const es = FakeEventSource.instances.at(-1);
+    if (!es) throw new Error("no stream");
+    act(() => es.emit("event", task("login", 8)));
+    await vi.waitFor(() => expect(entries()).not.toContain("device-code"));
+    expect(screen.queryByText("AB12-CD34")).toBeNull();
+    await userEvent.setup().click(within(theBlock()).getByRole("button", { expanded: false }));
+    expect(theBlock().querySelector('[data-role="device-code"]')?.getAttribute("data-state")).toBe(
+      "ended",
+    );
+  });
+
   it("a device code stands outside while its call runs and folds into the rail once used", async () => {
     const head = [
       userMsg(1, "log in"),

@@ -26,8 +26,7 @@ import type { DividerData, TimelineEntry, TimelineSubagent, TimelineTool } from 
  * - An undecided approval, question or connect, a device code and a sub-agent's wait stand outside,
  *   right after the block (the block is `waiting` while one is undecided); once decided an
  *   approval or question is a `decided` step at its place in the rail, a connect once its run
- *   ended (until then it still offers Connect), a device code once its call ended (the code was
- *   used or expired), a sub-agent's wait once it ended (`ended`, set by the timeline).
+ *   ended (until then it still offers Connect), a device code once its login command ends, a sub-agent's wait once it ended (`ended`, set by the timeline).
  * - An `event` entry ends the block at its place (the block keeps its live or waiting state while
  *   the run goes on) and stands after the block's blocking cards; adjacent handoffs and reveals
  *   (no step between them) merge into one `pending` entry there. The next step opens a new block.
@@ -230,7 +229,8 @@ function folds(e: Folded, b: ProcessEntry | null): boolean {
     case "connect":
       return e.item.closed;
     case "device-code": {
-      // the code was used or expired: its call ended (a call not in the block stays outside)
+      if (e.taskId !== undefined) return e.taskEnded === true;
+      // Foreground login runs in the call itself.
       const call = b === null ? undefined : toolsOf(b).find((t) => t.callId === e.callId);
       return call !== undefined && !isLive(call.row.status);
     }
@@ -267,7 +267,7 @@ function waits(o: OpenBlock): boolean {
   for (const c of o.blocking) {
     if (c.kind === "approval" || c.kind === "question" || c.kind === "connect") {
       if (!decided(c, o.block)) return true;
-    } else if (c.kind === "device-code") {
+    } else if (c.kind === "device-code" && c.taskId === undefined) {
       const call = rows.find((t) => t.callId === c.callId);
       if (call !== undefined && isLive(call.row.status)) return true;
     }

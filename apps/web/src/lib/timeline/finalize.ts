@@ -246,6 +246,28 @@ function attachGroupExtras(state: TimelineBuilderState, shown: TimelineEntry[]):
   return withExtras;
 }
 
+/** Keep the newest prompt for each login task. A read can succeed while login is pending. */
+function settleDeviceCodes(state: TimelineBuilderState, entries: TimelineEntry[]): TimelineEntry[] {
+  if (state.groupDeviceCodes.size === 0) return entries;
+  const latest = new Map<string, string>();
+  const ended = new Set<string>();
+  for (const e of entries) {
+    if (e.kind === "background" && e.status !== "end_unknown") ended.add(e.taskId);
+    if (e.kind === "device-code" && e.taskId !== undefined) latest.set(e.taskId, e.key);
+  }
+  return entries.filter((e) => {
+    if (e.kind !== "device-code" || e.taskId === undefined) return true;
+    if (latest.get(e.taskId) !== e.key) return false;
+    const task = state.live.backgroundTasks?.get(e.taskId);
+    if (
+      ended.has(e.taskId) ||
+      (task && task.status !== "running" && task.lostReason !== "stop_unconfirmed")
+    )
+      e.taskEnded = true;
+    return true;
+  });
+}
+
 export function finalizeTimeline(state: TimelineBuilderState): TimelineEntry[] {
   finalizePendingInterjections(state);
   finalizeForkWaits(state);
@@ -254,5 +276,5 @@ export function finalizeTimeline(state: TimelineBuilderState): TimelineEntry[] {
   for (const [id, s] of state.subagentRows) finalizeSingleSubagentLive(state, id, s);
   finalizeSubagentWaits(state);
   const shown = dedupeConnectCards(state.out);
-  return attachGroupExtras(state, shown);
+  return settleDeviceCodes(state, attachGroupExtras(state, shown));
 }

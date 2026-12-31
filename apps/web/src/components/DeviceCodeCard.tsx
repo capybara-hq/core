@@ -7,8 +7,7 @@ import { useTranslations } from "next-intl";
  * A `gh auth login --web` device code (auto mode spec §6, P-D13): the GitHub device-login URL as a
  * link and the one-time code as a CopyField (the code line whose copy button reads "Copied" for two
  * seconds). The login runs inside the device's container; the kernel only echoes the prompt,
- * never the token. `ended` (its call ended: the code was used, or it expired or failed) draws the
- * one line the process block's rail keeps (#926), without the spent code.
+ * never the token. A finished task leaves a summary without the code.
  */
 export function DeviceCodeCard({
   url,
@@ -17,7 +16,7 @@ export function DeviceCodeCard({
 }: {
   url: string;
   code: string;
-  ended?: "used" | "expired";
+  ended?: "used" | "expired" | "ended";
 }) {
   const t = useTranslations("chat.deviceCode");
   if (ended !== undefined) {
@@ -25,10 +24,13 @@ export function DeviceCodeCard({
       <div data-role="device-code" data-state={ended}>
         <Stack direction="row" gap={12} align="center" wrap>
           <Text variant="small">{t("title")}</Text>
-          <StatusMark
-            status={ended === "used" ? "success" : "cancelled"}
-            label={t(ended === "used" ? "used" : "expired")}
-          />
+          {ended === "ended" ? (
+            <Text variant="small" tone="muted">
+              {t("ended")}
+            </Text>
+          ) : (
+            <StatusMark status={ended === "used" ? "success" : "cancelled"} label={t(ended)} />
+          )}
         </Stack>
       </div>
     );

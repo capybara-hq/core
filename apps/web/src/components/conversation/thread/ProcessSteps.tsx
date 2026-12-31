@@ -75,14 +75,12 @@ export function DecidedStep({
 }): ReactNode {
   const { questionPanel, onOpenAgent, onOpenSubagent } = c.cb.current;
   switch (e.kind) {
-    case "device-code":
+    case "device-code": {
+      const foreground = call?.row.status === "done" ? "used" : "expired";
       return (
-        <DeviceCodeCard
-          url={e.url}
-          code={e.code}
-          ended={call?.row.status === "done" ? "used" : "expired"}
-        />
+        <DeviceCodeCard url={e.url} code={e.code} ended={e.taskEnded ? "ended" : foreground} />
       );
+    }
     case "subagent-wait": {
       const open = e.deep ? onOpenAgent && ((id: string) => onOpenAgent(id, true)) : onOpenSubagent;
       return (

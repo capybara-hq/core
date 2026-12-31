@@ -1172,3 +1172,34 @@ describe("rail sections by task list item (#924)", () => {
     expect(block(out, 0).taskLists.latest?.cardKey).toBe("t2");
   });
 });
+
+describe("background sign-in prompts", () => {
+  const prompt = (seq: number, id: string, task: string) => [
+    calls(seq, [{ id, name: "TaskOutput", input: { task_id: task } }]),
+    ev(seq + 1, "device_code", { callId: id, url: "https://github.com/login/device", code: id }),
+    result(seq + 2, id, "TaskOutput"),
+  ];
+  const events = [
+    runStarted(1),
+    ...prompt(2, "first", "login"),
+    ...prompt(5, "other", "docs"),
+    ...prompt(8, "latest", "login"),
+    runFinished(11),
+  ];
+  const visible = (entries: ThreadEntry[]) =>
+    entries.flatMap((e) => (e.kind === "device-code" ? [e.code] : []));
+
+  it("keeps only the latest code per task after a run", () => {
+    expect(visible(build(events))).toEqual(["other", "latest"]);
+  });
+
+  it("uses live task status without treating an unconfirmed stop as final", () => {
+    const entries = buildTimeline(events, [], INFO, "en", {
+      backgroundTasks: new Map([
+        ["login", { status: "stopped", exitCode: null, lostReason: null }],
+        ["docs", { status: "lost", exitCode: null, lostReason: "stop_unconfirmed" }],
+      ]),
+    });
+    expect(visible(groupProcess(entries))).toEqual(["other"]);
+  });
+});
