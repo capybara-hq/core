@@ -255,6 +255,38 @@ describe("process blocks of an external thread", () => {
     expect(completions(next, "running")).toEqual(["silent", "announce", undefined]);
   });
 
+  it("keeps the previous turn closed while the next turn has no activity", () => {
+    const entries = groupProcess(
+      buildExternalTimeline([
+        ...log.slice(0, 4),
+        ev(5, "external_turn", { state: "ended" }),
+        user(6, "u2", "again"),
+      ]),
+    );
+    for (const state of ["waiting", "running", "idle"] as const) {
+      expect(
+        settleExternalBlocks(entries, state).filter((e) => e.kind === "process"),
+      ).toMatchObject([
+        { state: "finished", completion: "announce", clock: null, durationMs: 2000 },
+      ]);
+    }
+  });
+
+  it.each([
+    ["process_exited", "failed"],
+    ["stopped", "stopped"],
+  ])("preserves the explicit %s outcome and activity durations across blocks", (code, state) => {
+    const entries = groupProcess(
+      buildExternalTimeline([...log, ev(7, "external_turn", { state: "failed", code })]),
+    );
+    expect(settleExternalBlocks(entries, "idle").filter((e) => e.kind === "process")).toMatchObject(
+      [
+        { state, completion: "silent", clock: null, durationMs: 2000 },
+        { state, completion: "announce", clock: null, durationMs: null },
+      ],
+    );
+  });
+
   it("settles the blocks from the reported state, with the time the activities took", () => {
     const running = settleExternalBlocks(grouped(), "running");
     const [a, b] = running.filter((e): e is ProcessEntry => e.kind === "process");

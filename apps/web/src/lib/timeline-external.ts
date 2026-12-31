@@ -314,7 +314,7 @@ export function withExternalDrafts(
 }
 
 /**
- * Settles the process blocks after `groupProcess` from the state the target reported: a block
+ * Preserves explicit turn outcomes from `groupProcess`. Otherwise the target state applies: a block
  * the target is still working on (the last one, while `running`) counts up from its first
  * activity, one it waits in (`waiting`) stops the clock, every other block is finished with the
  * time its activities took (the first start to the last end), none while an activity has no end.
@@ -326,24 +326,23 @@ export function settleExternalBlocks(
   const lastAt = entries.findLastIndex((e) => e.kind === "process");
   return entries.map((e, i): ThreadEntry => {
     if (e.kind !== "process") return e;
-    const live = i === lastAt && (state === "running" || state === "waiting");
     const rows = e.steps.flatMap((s) => (s.kind === "tools" ? s.rows : []));
     const first = Math.min(...rows.map((r) => r.row.startedAt ?? Number.POSITIVE_INFINITY));
     const ended = rows.every((r) => r.row.durationMs !== undefined);
     const end = Math.max(...rows.map((r) => (r.row.startedAt ?? 0) + (r.row.durationMs ?? 0)));
-    const block: ProcessEntry = { ...e };
+    const durationMs = ended && Number.isFinite(first) ? Math.max(0, end - first) : null;
+    // A turn event fixes the outcome even when the next turn waits before its first activity.
+    if (e.completion !== undefined) return { ...e, durationMs, clock: null };
+    const live = i === lastAt && (state === "running" || state === "waiting");
+    const block: ProcessEntry = { ...e, state: "finished", durationMs, clock: null };
     // Without a turn event, the last activity can finish before the target settles the turn.
-    if (!live) block.completion ??= i === lastAt ? "announce" : "silent";
+    if (!live) block.completion = i === lastAt ? "announce" : "silent";
     // The conversation state can lag the final activity event.
     if (live && (state === "waiting" || rows.some((r) => r.row.status === "running"))) {
       block.state = state === "waiting" ? "waiting" : "running";
       block.durationMs = null;
       block.clock =
         state === "running" && Number.isFinite(first) ? { workedMs: 0, resumedAt: first } : null;
-    } else {
-      block.state = "finished";
-      block.durationMs = ended && Number.isFinite(first) ? Math.max(0, end - first) : null;
-      block.clock = null;
     }
     return block;
   });
