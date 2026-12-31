@@ -23,7 +23,7 @@ import {
   useMenuPadding,
 } from "./menu/anchored-helpers";
 import { Entry } from "./menu/entries";
-import { followSelectKeyboard } from "./menu/select-landscape";
+import { followSelectKeyboard, guardSelectRotation } from "./menu/select-landscape";
 import {
   type ConvMenuEntry,
   type ConvMenuProps,
@@ -131,6 +131,13 @@ function AnchoredContent({
     filterRef,
     listRef,
   });
+
+  // Preserve focus and composition history across changes to the collision padding.
+  useLayoutEffect(() => {
+    const input = filterRef.current;
+    const list = listRef.current;
+    if (listbox && !inline && filterable && input && list) return guardSelectRotation(input, list);
+  }, [listbox, inline, filterable]);
 
   // Insets update on rotation, so remember the layout across observer restarts.
   const wasSplit = useRef(false);
