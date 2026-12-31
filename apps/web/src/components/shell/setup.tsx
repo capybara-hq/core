@@ -405,6 +405,7 @@ export function SetupHome({
                   name={s.label}
                   href={s.href}
                   description={s.reason ?? t(`home.setup.laterHint.${s.id}`)}
+                  wrapDescription
                   state={{
                     label: t(done ? "home.setup.laterDone" : "home.setup.laterAction"),
                     tone: done ? "ok" : "muted",

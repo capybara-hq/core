@@ -50,8 +50,10 @@ export type ObjectRowProps = {
   mono?: boolean;
   /** Scope / kind chips and attention chips after the name. */
   chips?: { label: string; tone?: "neutral" | "warn" }[];
-  /** One line in `muted`. */
+  /** One line in `muted` by default. */
   description?: string;
+  /** Show the entire description when it explains the scope of a setup step. */
+  wrapDescription?: boolean;
   /**
    * One mono line in `faint`; as a list, the parts are joined with " · " and a `{ label, tone:
    * "warn" }` part is drawn in `warn` (a sensitive-permission count); a `{ person }` part is a
@@ -228,6 +230,7 @@ export function ObjectRow({
   mono,
   chips,
   description,
+  wrapDescription,
   meta,
   state,
   trailing,
@@ -274,6 +277,7 @@ export function ObjectRow({
         data-part="object-row"
         data-open={href !== undefined ? "true" : undefined}
         data-press={pressRow ? "true" : undefined}
+        data-wrap-description={wrapDescription ? "true" : undefined}
         {...press}
       >
         <ObjectRowMark mark={mark} name={name} />
