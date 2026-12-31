@@ -2555,7 +2555,7 @@
       "acknowledge": "I understand the consequences and want to abandon this record"
     },
     "restartFlow": {
-      "commandBlocked": "The platform cannot confirm that earlier commands have stopped. Local agent recovery is paused. Do not restart your computer. If this message remains after refreshing, contact your administrator.",
+      "commandBlocked": "The platform cannot confirm that earlier commands have stopped. The agent service cannot be restored yet. Do not restart your computer. If this message remains after refreshing, contact your administrator.",
       "observationNeeded": "The previous review has ended. Request a fresh record from this Mac before reviewing again. Do not restart again.",
       "noEvidence": "No usable record has arrived. Keep this Mac online and do not restart it.",
       "retryEvidence": "Request device record again",
