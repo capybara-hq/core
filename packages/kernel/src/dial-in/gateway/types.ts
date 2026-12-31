@@ -51,6 +51,7 @@ export type HelloFrame = Extract<DialInMachineFrame, { type: "hello" }>;
 
 /** Minimal handle the gateway holds for each open machine socket. */
 export interface ConnectionHandle {
+  readonly sessionReads?: SessionReadLane | undefined;
   readonly restart?: RestartChannel | undefined;
   readonly token: string;
   readonly connectionId: string;

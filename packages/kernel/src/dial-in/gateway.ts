@@ -8,6 +8,7 @@ import {
 import type { WebSocket } from "@fastify/websocket";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
+import { openLocalReadHolder } from "../conversations/external/service/local-read-holder.js";
 import type { Keyring } from "../ctx/secrets.js";
 import type { DeviceProviderOffNotice } from "../device-access/host-service-stop.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -245,6 +246,16 @@ export class DialInGateway implements GatewayHost {
   private serving(deviceId: string): ConnectionHandle | undefined {
     for (const c of this.connections) if (c.deviceId === deviceId && c.serving) return c;
     return undefined;
+  }
+
+  /** Internal holder only. This never dials a device or follows a reconnect. */
+  openLocalRead(
+    host: Parameters<typeof openLocalReadHolder>[1],
+    slot: Parameters<typeof openLocalReadHolder>[2],
+    remainingMs: number,
+    policy: Parameters<typeof openLocalReadHolder>[4],
+  ) {
+    return openLocalReadHolder((id) => this.serving(id), host, slot, remainingMs, policy);
   }
 
   /** Whether this replica holds `deviceId`'s machine socket (past `ready`). */
