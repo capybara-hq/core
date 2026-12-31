@@ -200,8 +200,10 @@ export function captureLocalReadGateway(
         wall,
         caller.remaining.bind(caller),
       );
+      const initial = remaining();
+      if (!(initial > transitMs)) return;
       const life = linkSignals([signal]);
-      life.deadline(remainingMs);
+      life.deadline(initial);
       const active = () =>
         !life.signal.aborted &&
         independent(orgId) &&

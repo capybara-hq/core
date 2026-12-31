@@ -121,6 +121,26 @@ export function holderCases(
     expect(f.frames[0]?.remainingMs).toBeLessThanOrEqual(2050);
     expect(f.frames[1]?.remainingMs).toBeLessThanOrEqual(1350);
   });
+  it("interrupts a stalled confirmation at the shorter caller deadline", async () => {
+    const f = await fixture();
+    const waiting = Promise.withResolvers<boolean>();
+    const confirm = vi.fn(() => waiting.promise);
+    f.policy.confirm = confirm;
+    f.policy.remaining = () => 200;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = f.open();
+      expect(confirm).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(await Promise.race([pending, Promise.resolve("still waiting")])).toBeUndefined();
+      expect(f.policy.signal.aborted).toBe(false);
+      expect(f.lookup).not.toHaveBeenCalled();
+    } finally {
+      f.policy.control.abort();
+      waiting.resolve(false);
+      vi.useRealTimers();
+    }
+  });
   it("interrupts a stalled lease check on cancellation", async () => {
     const f = await fixture();
     const waiting = Promise.withResolvers<boolean>();

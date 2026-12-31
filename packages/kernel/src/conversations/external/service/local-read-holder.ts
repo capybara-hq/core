@@ -51,8 +51,10 @@ export async function openLocalReadHolder(
     Date.now(),
     caller.remaining.bind(caller),
   );
+  const initial = remaining();
+  if (!(initial > transitMs)) return;
   const life = linkSignals([signal]);
-  life.deadline(remainingMs);
+  life.deadline(initial);
   const close = () => life.abort();
   const active = () => !life.signal.aborted && independent(orgId) && remaining() > transitMs;
   const check = caller.check.bind(caller);
