@@ -134,7 +134,7 @@ export async function withBlockedSlot(
 }
 
 export function gatewayTarget() {
-  const readLocalGoal = vi.fn();
+  const readLocalGoal = vi.fn<() => void>();
   const impl = { localReadInputV1: { readLocalGoal: true }, readLocalGoal };
   const effective = {
     ok: true,
@@ -154,13 +154,23 @@ export function gatewayTarget() {
   return { points: { pinLocalRead }, readLocalGoal, impl, refresh, check, effective };
 }
 
-export function changeOverrideDuring(
+export function changeConfigDuring(
   run: (fn: (db: KernelDb) => Promise<void>) => Promise<void>,
   orgId: string,
-  restore: boolean,
+  kind: "restore" | "copy" | "deployment",
 ) {
   const ready = barrier();
   const changed = ready.promise.then(async () => {
+    if (kind === "deployment") {
+      await run(async (db) => {
+        await db
+          .insertInto("extension_deployment_configs")
+          .values({ plugin: "local-agents", config: "{}" })
+          .onConflict((c) => c.column("plugin").doUpdateSet({ updated_at: new Date() }))
+          .execute();
+      });
+      return;
+    }
     await run(async (db) => {
       await db
         .insertInto("extension_org_overrides")
@@ -168,7 +178,7 @@ export function changeOverrideDuring(
         .onConflict((c) => c.columns(["plugin", "org_id"]).doUpdateSet({ updated_at: new Date() }))
         .execute();
     });
-    if (restore)
+    if (kind === "restore")
       await run(async (db) => {
         await db
           .deleteFrom("extension_org_overrides")

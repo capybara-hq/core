@@ -35,7 +35,7 @@ import {
   type TestKernel,
 } from "../helpers/runs.js";
 import {
-  changeOverrideDuring,
+  changeConfigDuring,
   gatewayBinding,
   gatewayTarget,
   readSocket,
@@ -803,7 +803,7 @@ it.each(["unsupported", "grant", "disabled", "config", "source", "method"])(
         .mockResolvedValue({ ...f.effective, source: "platform" });
     if (reason === "method")
       f.guard.confirm = async () => {
-        f.impl.readLocalGoal = vi.fn();
+        f.impl.readLocalGoal = vi.fn<() => void>();
         return true;
       };
     expect(await f.dispatch()).toBeUndefined();
@@ -827,11 +827,16 @@ it("does not send the correlated check after the config changes", async () => {
   expect(f.frames).toHaveLength(1);
 });
 
-it.each([0, 1])(
-  "rejects an override change during locked validation after %i frames",
-  async (count) => {
+it.each([
+  [0, "restore"],
+  [1, "copy"],
+  [0, "deployment"],
+  [1, "deployment"],
+] as const)(
+  "rejects a config change after %i frames during locked validation (%s)",
+  async (count, kind) => {
     const f = await preparedGateway();
-    const change = changeOverrideDuring((fn) => run(a, fn), orgId, count === 0);
+    const change = changeConfigDuring((fn) => run(a, fn), orgId, kind);
     let triggered = false;
     f.recheck.mockImplementation(async () => {
       if (f.frames.length === count) {
