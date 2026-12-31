@@ -4,7 +4,7 @@
  * `cssUrl` from the kernel), so the tests' fixtures build it from this one copy. Bump it with the
  * kernel's.
  */
-export const THEME_CSS_REVISION = 2;
+export const THEME_CSS_REVISION = 3;
 
 /** A theme's stylesheet URL as the kernel answers it. */
 export const themeCssUrl = (id: string, version: string): string =>

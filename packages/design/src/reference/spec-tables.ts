@@ -140,9 +140,18 @@ export function missingStates(
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
+function resolveColor(colors: unknown, path: string, theme: Theme): string | undefined {
+  if (!isRecord(colors)) return undefined;
+  const [dark, light = dark, extra] = path.split("/");
+  if (!dark || !light || extra !== undefined) return undefined;
+  const token = colors[theme === "dark" ? dark : light];
+  const value = isRecord(token) ? token[theme] : undefined;
+  return typeof value === "string" ? value : undefined;
+}
+
 /**
  * A size-table value: a literal number (px), a size path without the `size.` prefix
- * (`row.default`, `pad.default.x`, `type.body`, `type.body.line`), `color.<token>` for `theme`, or
+ * (`row.default`, `pad.default.x`, `type.body`, `type.body.line`), `color.<token>` or `color.<dark>/<light>`, or
  * a percentage literal (`50%`, a circle's radius; measured as its number). With `mobile` (a state
  * measured on a touch device, where `MOBILE_SIZE_QUERY` holds) a size path takes its `touch.size`
  * override when tokens.json has one (spec §2.5 "Mobile sizes").
@@ -161,10 +170,8 @@ export function resolveToken(
   if (!isRecord(tokens)) return fail();
   const parts = value.split(".");
   if (parts[0] === "color") {
-    if (parts.length !== 2) return fail();
-    const c = isRecord(tokens.color) ? tokens.color[parts[1] as string] : undefined;
-    const v = isRecord(c) ? c[theme] : undefined;
-    return typeof v === "string" ? v : fail();
+    if (parts.length !== 2 || !parts[1]) return fail();
+    return resolveColor(tokens.color, parts[1], theme) ?? fail();
   }
   const size = isRecord(tokens.size) ? tokens.size : {};
   const [group, step, sub] = parts as [string, string | undefined, string | undefined];

@@ -101,6 +101,76 @@ describe("renderThemeCss", () => {
     );
   });
 
+  it("chooses each scheme independently and keeps the theme's original faint", () => {
+    const css = renderThemeCss(
+      parse({
+        name: { en: "Fields", zh: "输入框" },
+        schemes: {
+          dark: { color: { faint: "rgba(255,255,255,0.35)" } },
+          light: { color: { faint: "#767676" } },
+        },
+      }),
+      url,
+    );
+    const dark = block(css, ':root[data-theme="dark"]');
+    expect(dark).toContain("--cb-faint: rgba(255,255,255,0.35);");
+    expect(dark).toContain("--cb-field-placeholder: var(--cb-muted);");
+    expect(block(css, ':root[data-theme="light"]')).toContain(
+      "--cb-field-placeholder: var(--cb-faint);",
+    );
+  });
+
+  it("keeps Cyberpunk faint on its clear field under both selectors", () => {
+    const theme = neonGrid();
+    theme.schemes.dark = {
+      color: {
+        bg: "#070A12",
+        panel: "#0C1120",
+        faint: "#7084A8",
+        muted: "#93A7C6",
+        ink: "#E6F4FF",
+      },
+    };
+    const css = renderThemeCss(theme, url);
+    const dark = block(css, ':root[data-theme="dark"]');
+    expect(dark).toContain("--cb-field: rgba(0,0,0,0);");
+    expect(dark).toContain("--cb-field-placeholder: var(--cb-faint);");
+    expect(block(css, ':root[data-theme="light"]')).toBe(dark);
+  });
+
+  it("does not round a ratio just under 4.5 up to passing", () => {
+    const css = renderThemeCss(
+      parse({
+        name: { en: "Paper", zh: "纸" },
+        schemes: { light: { color: { faint: "#777777" } } },
+      }),
+      url,
+    );
+    expect(css.match(/--cb-field-placeholder: var\(--cb-muted\);/g)).toHaveLength(2);
+  });
+
+  it("composites a translucent panel and field before measuring the foreground", () => {
+    const theme = neonGrid();
+    // Stored versions can predate current import checks. The field is #1A1A1A over #333333.
+    theme.schemes.dark = {
+      color: {
+        bg: "#000000",
+        panel: "rgba(255,255,255,0.2)",
+        field: "rgba(0,0,0,0.5)",
+        faint: "#838383",
+      },
+    };
+    expect(renderThemeCss(theme, url)).toContain("--cb-field-placeholder: var(--cb-faint);");
+  });
+
+  it("uses ink for a stored palette where even muted fails on the field", () => {
+    const theme = neonGrid();
+    theme.schemes.dark = {
+      color: { field: "#FFFFFF", faint: "rgba(0,0,0,0.5)", muted: "#888888", ink: "#111111" },
+    };
+    expect(renderThemeCss(theme, url)).toContain("--cb-field-placeholder: var(--cb-ink);");
+  });
+
   it("fonts: @font-face rules from asset URLs and the families first in their role's stack", () => {
     const css = renderThemeCss(neonGrid(), url);
     expect(css).toContain(
@@ -127,6 +197,7 @@ describe("renderThemeCss", () => {
     // A database row changed after parse
     const dark = t.schemes.dark as NonNullable<ParsedTheme["schemes"]["dark"]>;
     (dark.color as Record<string, string>).bg = "#000;}x{";
+    (dark.color as Record<string, string>).faint = "#FFFFFF;}x{";
     (dark.color as Record<string, string>)["ink;}body{x"] = "#FFFFFF";
     (dark.color as Record<string, string>)["avatar-whale"] = "#123456";
     (dark.radius as Record<string, number>).md = 999;
@@ -157,11 +228,13 @@ describe("renderThemeCss", () => {
     expect(block(css, ':root[data-theme="dark"]')).toContain(
       `--cb-bg: ${THEME_TOKENS.color.bg.dark};`,
     );
+    expect(css).toContain("--cb-field-placeholder: var(--cb-faint);");
     expect(css).toContain("--cb-accent: #FCE300;");
     expect(css).toContain('"MiSans"');
     expect(reports).toHaveLength(1);
     expect(reports[0]).toEqual([
       "schemes.dark.color.bg",
+      "schemes.dark.color.faint",
       "schemes.dark.color.ink;}body{x",
       "schemes.dark.color.avatar-whale",
       "schemes.dark.radius.sm",

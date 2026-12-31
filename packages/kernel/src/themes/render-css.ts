@@ -4,6 +4,8 @@
 // inject CSS. A value that fails is left out and reported.
 import {
   canonicalThemeValue,
+  compositeOver,
+  contrastRatio,
   isThemeAssetPath,
   isThemeFontFamily,
   type ParsedTheme,
@@ -73,6 +75,25 @@ function applyRadiusOverrides(
 }
 
 /**
+ * Measure only the revalidated declarations, including clear fields over recoloured panels.
+ * Imported schemes have an opaque bg and readable ink. Older stored palettes may need ink
+ * even when the current import rules would require muted to pass too.
+ */
+function fieldPlaceholder(out: ReadonlyMap<string, string>, scheme: ThemeScheme): string {
+  const color = (name: "bg" | "panel" | "field" | "faint" | "muted") =>
+    out.get(VARIABLE.color(name)) ?? THEME_TOKENS.color[name][scheme];
+  const panel = compositeOver(color("panel"), color("bg"));
+  if (!panel) return "ink";
+  const field = compositeOver(color("field"), panel);
+  if (!field) return "ink";
+  for (const name of ["faint", "muted"] as const) {
+    const text = compositeOver(color(name), field);
+    if (text && contrastRatio(text, field) >= 4.5) return name;
+  }
+  return "ink";
+}
+
+/**
  * One scheme's declarations: the stored overrides that pass their checks, keyed by variable.
  * `full`: start from every built-in value of `scheme` (a single-scheme theme writes the whole
  * scheme, so the other selector draws it too); a skipped override then keeps the built-in value.
@@ -91,12 +112,18 @@ function schemeDeclarations(
     }
   }
   const over: unknown = (theme.schemes as Record<string, unknown> | undefined)?.[scheme];
-  if (!isRecord(over)) return out;
+  const overrides = isRecord(over) ? over : {};
   const colors = new Set<string>();
-  for (const g of GROUPS) applyGroupOverrides(out, colors, over, scheme, g, skip);
+  for (const g of GROUPS) applyGroupOverrides(out, colors, overrides, scheme, g, skip);
   // A token the built-in palette fills only for itself (the SDK names them)
   for (const [n, v] of Object.entries(themeSchemeFallbacks(colors))) out.set(VARIABLE.color(n), v);
-  applyRadiusOverrides(out, over.radius, scheme, skip);
+  applyRadiusOverrides(out, overrides.radius, scheme, skip);
+  // The other selector of a single-scheme theme would inherit the wrong design default.
+  const placeholder = fieldPlaceholder(out, scheme);
+  const designDefault = scheme === "dark" ? "faint" : "muted";
+  if (full || placeholder !== designDefault) {
+    out.set("--cb-field-placeholder", `var(--cb-${placeholder})`);
+  }
   return out;
 }
 

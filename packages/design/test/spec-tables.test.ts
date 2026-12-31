@@ -64,6 +64,12 @@ describe("missingStates", () => {
 });
 
 describe("resolveToken", () => {
+  it("measures a dark/light colour pair using the matching token in each scheme", () => {
+    expect(resolveToken(tokens, "color.faint/muted", "dark")).toBe("#A6A6A1");
+    expect(resolveToken(tokens, "color.faint/muted", "light")).toBe("#5E5E5A");
+    expect(() => resolveToken(tokens, "color.faint/missing", "light")).toThrow();
+  });
+
   it("resolves sizes, type sizes and line heights, padding and colors per theme", () => {
     expect(resolveToken(tokens, "row.default", "dark")).toBe(32);
     expect(resolveToken(tokens, "type.body", "dark")).toBe(13);

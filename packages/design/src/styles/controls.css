@@ -638,9 +638,22 @@
   font: inherit;
   font-variant-numeric: tabular-nums;
 }
+/* The theme layer can choose another token for the scheme's field over panel (§6.2). */
+:root {
+  --cb-field-placeholder: var(--cb-faint);
+}
+:root[data-theme="light"] {
+  --cb-field-placeholder: var(--cb-muted);
+}
 .cb-input input::placeholder,
 .cb-textarea textarea::placeholder {
   color: var(--cb-faint);
+}
+.cb-input > input:enabled::placeholder,
+.cb-textarea > textarea:enabled::placeholder,
+.cb-select:enabled .cb-select-label[data-placeholder="true"] {
+  color: var(--cb-field-placeholder);
+  opacity: 1;
 }
 .cb-input-affix {
   display: inline-flex;

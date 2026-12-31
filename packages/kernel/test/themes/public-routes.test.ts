@@ -102,9 +102,6 @@ describe("theme delivery routes", () => {
   });
 
   it("the stylesheet URL carries the render revision; the URL without one is not served", async () => {
-    // THEME_CSS_REVISION 2: the stylesheet became one `@layer theme` block (client extensions
-    // spec §7.2). A browser holding the revision-less URL cached (immutable) has the unlayered
-    // format; the layered output never answers that URL, least of all with an immutable cache.
     await setThemeScope(env, id, "all");
     await writeUiTheme(env, id);
     const ref = (await anon("/api/v1/platform/theme")).json() as { cssUrl: string };
@@ -112,11 +109,16 @@ describe("theme delivery routes", () => {
     const current = await anon(ref.cssUrl);
     expect(current.statusCode).toBe(200);
     expect(current.headers["cache-control"]).toBe(IMMUTABLE);
+    expect(current.body).toContain("--cb-field-placeholder:");
     expect(current.body.startsWith("@layer theme {")).toBe(true);
-    const old = await anon(`/api/v1/themes/${id}/1/theme.css`);
-    expect(old.statusCode).toBe(404);
-    expect(old.headers["cache-control"]).not.toBe(IMMUTABLE);
-    expect(old.body).not.toContain("@layer theme");
+    // A browser may still have the unlayered original or the layered r2 without field
+    // placeholders cached. Never serve the new format at either immutable URL.
+    for (const path of ["theme.css", "r2/theme.css"]) {
+      const old = await anon(`/api/v1/themes/${id}/1/${path}`);
+      expect(old.statusCode).toBe(404);
+      expect(old.headers["cache-control"]).not.toBe(IMMUTABLE);
+      expect(old.body).not.toContain("@layer theme");
+    }
   });
 
   it("a database row changed after import renders without the tampered value", async () => {

@@ -131,6 +131,38 @@ describe("the login dither is greyscale", () => {
   });
 });
 
+describe("field placeholders", () => {
+  const controls = parseCss(style("controls.css"));
+  const paint = (selector: string) =>
+    controls.find((r) => r.selector.split(", ").includes(selector))?.decls;
+
+  it("keeps dark faint and uses muted on the light field", () => {
+    expect(paint(":root")?.["--cb-field-placeholder"]).toBe("var(--cb-faint)");
+    expect(paint(':root[data-theme="light"]')?.["--cb-field-placeholder"]).toBe("var(--cb-muted)");
+  });
+
+  it("limits the theme choice to enabled input, textarea and select hints", () => {
+    const consumers = controls
+      .filter((r) => r.decls.color === "var(--cb-field-placeholder)")
+      .flatMap((r) => r.selector.split(", "));
+    expect(consumers).toEqual([
+      ".cb-input > input:enabled::placeholder",
+      ".cb-textarea > textarea:enabled::placeholder",
+      '.cb-select:enabled .cb-select-label[data-placeholder="true"]',
+    ]);
+    for (const selector of [
+      ".cb-input input::placeholder",
+      ".cb-textarea textarea::placeholder",
+      '.cb-select-label[data-placeholder="true"]',
+    ]) {
+      expect(paint(selector)?.color).toBe("var(--cb-faint)");
+    }
+    expect(rule(style("conversation.css"), ".cb-composer-input::placeholder")).toContain(
+      "color: var(--cb-faint)",
+    );
+  });
+});
+
 describe("dark theme legibility", () => {
   it("disabled, card hairline and scrollbar thumb are tokens", () => {
     expect(tokens.color.disabled).toBeDefined();

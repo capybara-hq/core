@@ -75,7 +75,7 @@ describe("Select: the closed field", () => {
     expect(screen.queryAllByRole("option")).toHaveLength(0);
   });
 
-  it("shows the placeholder, faint, while the value matches no option", () => {
+  it("shows the placeholder while the value matches no option", () => {
     zh(<Select aria-label="渠道" value="" placeholder="选择渠道" options={MODELS} />);
     const shown = screen
       .getByRole("combobox", { name: "渠道" })
