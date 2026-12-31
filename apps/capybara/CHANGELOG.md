@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.286
+
+### Patch Changes
+
+- bf41330: Keep keyboard input for IME composition from selecting an option or moving focus in Select and composer menus.
+- 1eeb7fa: Keep dialogs and anchored menus open when Escape cancels IME composition.
+- 67ab1da: Dismiss the keyboard when rotating a filtered Select leaves too little space for one option in Safari. Keep the search text and reveal the first match.
+
 ## 0.1.0-rc.285
 
 ### Patch Changes
