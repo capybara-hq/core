@@ -1,7 +1,11 @@
+import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import semver from "semver";
 import { reviewOriginsFor } from "../net/platform-routes.js";
-import { executionDecision } from "./execution-realm.js";
+import { type ExecutionInput, executionDecision } from "./execution-realm.js";
+import { deploymentConfigIsolatable, unbrokeredSecretFields } from "./isolated/admission.js";
 import { unreviewedForcing } from "./isolated/tier.js";
+import type { ExtensionPackage } from "./package.js";
+import { type PermissionSet, permissionKeys } from "./permission-set.js";
 import { grantPurposeRows, reviewDisplay, revisionReviewHash } from "./review-hash.js";
 import { scopeWider } from "./revision-approvals.js";
 import {
@@ -12,11 +16,33 @@ import {
   isLive,
   type RevisionGrant,
 } from "./revision-grants.js";
-import {
-  type RevisionReview,
-  type RevisionReviewInput,
-  revisionExecutionInput,
-} from "./revision-review.js";
+import type { RevisionReview, RevisionReviewInput } from "./revision-review.js";
+
+/**
+ * The execution decision inputs of a reviewed revision, the host aside: every reader of a
+ * revision's placement (the review, its confirm, the review route's live `placement`) builds them
+ * here, so they cannot disagree.
+ */
+export function revisionExecutionInput(
+  pkg: Pick<ExtensionPackage, "section">,
+  set: PermissionSet,
+  /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
+  testIsolatedPoints?: readonly string[],
+): Omit<ExecutionInput, "host"> & {
+  server: true;
+  configSchemaIsolatable: boolean;
+  unbrokeredSecrets: string[];
+} {
+  return {
+    plugin: pkg.section.manifest.name,
+    keys: permissionKeys(set),
+    server: true,
+    client: pkg.section.client !== undefined ? {} : undefined,
+    configSchemaIsolatable: deploymentConfigIsolatable(pkg.section as never),
+    unbrokeredSecrets: unbrokeredSecretFields(pkg.section as PluginExtensionSection),
+    ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
+  };
+}
 
 /**
  * Why a review cannot reopen a grant revoked key by key down to every key, or down to the full

@@ -1,4 +1,3 @@
-import type { PluginExtensionSection } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import type { PublisherEvidence } from "../catalog/provenance.js";
 import { ApiError } from "../errors.js";
@@ -18,18 +17,16 @@ import { refuseTokenGrantConfirmation } from "./ack-token.js";
 import { autoGrantRefusal } from "./auto-grant.js";
 import { ExtensionDbLogins } from "./db-logins.js";
 import {
-  type ExecutionInput,
   executionDecision,
   type HostIsolation,
   placementHost,
   type RealmPlacement,
 } from "./execution-realm.js";
-import { deploymentConfigIsolatable, unbrokeredSecretFields } from "./isolated/admission.js";
 import { IsolationStatusReader } from "./isolated/status.js";
 import { unreviewedForcing } from "./isolated/tier.js";
 import { testIsolatedPointsFor } from "./isolation-test-seam.js";
 import type { ExtensionPackage } from "./package.js";
-import { type PermissionSet, permissionKeys } from "./permission-set.js";
+import type { PermissionSet } from "./permission-set.js";
 import { readPlatformReview } from "./platform-route-review.js";
 import { grantPurposeRows, type ReviewDisplay } from "./review-hash.js";
 import { scopeWider } from "./revision-approvals.js";
@@ -44,10 +41,14 @@ import {
   RevisionGrantError,
   type RevisionIdentity,
 } from "./revision-grants.js";
-import { buildRevisionReview, REVOKED_KEY_BY_KEY } from "./revision-review-build.js";
+import {
+  buildRevisionReview,
+  REVOKED_KEY_BY_KEY,
+  revisionExecutionInput,
+} from "./revision-review-build.js";
 import { matchesSourceGrant } from "./source-fixture-grant.js";
 
-export { buildRevisionReview };
+export { buildRevisionReview, revisionExecutionInput };
 
 /**
  * The permission review of one extension revision at catalog prepare and confirm (extension
@@ -143,32 +144,6 @@ export interface RevisionReviewInput extends PlatformReview {
    * test seam (`testIsolatedPointsFor`); {@link RevisionReviews} sets it, never its callers.
    */
   testIsolatedPoints?: readonly string[] | undefined;
-}
-
-/**
- * The execution decision inputs of a reviewed revision, the host aside: every reader of a
- * revision's placement (the review, its confirm, the review route's live `placement`) builds them
- * here, so they cannot disagree.
- */
-export function revisionExecutionInput(
-  pkg: Pick<ExtensionPackage, "section">,
-  set: PermissionSet,
-  /** TESTS ONLY: `ExecutionInput.testIsolatedPoints` (from `testIsolatedPointsFor`). */
-  testIsolatedPoints?: readonly string[],
-): Omit<ExecutionInput, "host"> & {
-  server: true;
-  configSchemaIsolatable: boolean;
-  unbrokeredSecrets: string[];
-} {
-  return {
-    plugin: pkg.section.manifest.name,
-    keys: permissionKeys(set),
-    server: true,
-    client: pkg.section.client !== undefined ? {} : undefined,
-    configSchemaIsolatable: deploymentConfigIsolatable(pkg.section as never),
-    unbrokeredSecrets: unbrokeredSecretFields(pkg.section as PluginExtensionSection),
-    ...(testIsolatedPoints !== undefined && { testIsolatedPoints }),
-  };
 }
 
 /** Where each realm of a revision runs on a host: the decision's mode per realm. */

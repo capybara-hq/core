@@ -1,8 +1,6 @@
 {
   "cycles": [
-    "apps/web/src/components/conversation-rows.ts <-> apps/web/src/components/shell/conversations.tsx",
     "apps/web/src/components/extension-ui/ExtensionSlot.tsx <-> apps/web/src/components/extension-ui/ReplaceableSlot.tsx",
-    "apps/web/src/lib/connect.ts <-> apps/web/src/lib/handoff.ts",
     "packages/design/src/controls/index.ts <-> packages/design/src/controls/repeater.tsx <-> packages/design/src/overlays/toast.tsx",
     "packages/design/src/conversation/composer-place.tsx <-> packages/design/src/conversation/composer.tsx",
     "packages/design/src/display/card-grid.tsx <-> packages/design/src/display/card-grid/parts.tsx <-> packages/design/src/display/index.ts <-> packages/design/src/display/object-list.tsx <-> packages/design/src/overlays/index.ts <-> packages/design/src/overlays/palette.tsx",
@@ -14,10 +12,7 @@
     "packages/kernel/src/evals/reconstruct.ts <-> packages/kernel/src/evals/reconstruct/assemble.ts <-> packages/kernel/src/runtime/context/in-context-compaction.ts <-> packages/kernel/src/runtime/model-call.ts <-> packages/kernel/src/runtime/model-call/attempt.ts <-> packages/kernel/src/runtime/model-call/compaction-prepare.ts <-> packages/kernel/src/runtime/model-call/compaction.ts <-> packages/kernel/src/runtime/model-call/ladder.ts <-> packages/kernel/src/runtime/model-call/step.ts",
     "packages/kernel/src/extensions/approved-permissions.ts <-> packages/kernel/src/extensions/approved-permissions/cutover.ts <-> packages/kernel/src/extensions/approved-permissions/queries.ts <-> packages/kernel/src/extensions/enabled.ts",
     "packages/kernel/src/extensions/isolated/codecs/device-provider.ts <-> packages/kernel/src/extensions/isolated/device-docker-host.ts <-> packages/kernel/src/extensions/isolated/device-provider-credentials.ts <-> packages/kernel/src/sandbox/device-engine-pairing/routes.ts <-> packages/kernel/src/sandbox/docker-allocations.ts <-> packages/kernel/src/sandbox/docker-dispatch.ts <-> packages/kernel/src/sandbox/e2b-dispatch.ts <-> packages/kernel/src/sandbox/provider-dispatch.ts <-> packages/kernel/src/sandbox/provider-transports/docker.ts <-> packages/kernel/src/sandbox/provider-transports/docker/stop.ts <-> packages/kernel/src/sandbox/provider-transports/e2b.ts <-> packages/kernel/src/sandbox/provider-transports/local-frames.ts <-> packages/kernel/src/sandbox/provider-transports/local-gateway.ts <-> packages/kernel/src/sandbox/provider-transports/local-stop-transport.ts <-> packages/kernel/src/sandbox/provider-transports/local.ts <-> packages/kernel/src/sandbox/providers.ts",
-    "packages/kernel/src/extensions/revision-review-build.ts <-> packages/kernel/src/extensions/revision-review.ts",
-    "packages/kernel/src/tools/connector-setup.ts <-> packages/kernel/src/tools/credentials.ts",
     "packages/plugin-sdk/src/device-provider.ts <-> packages/plugin-sdk/src/device-provider/exec.ts <-> packages/plugin-sdk/src/device-rules.ts",
-    "packages/plugin-sdk/src/permission-declarations.ts <-> packages/plugin-sdk/src/permissions.ts <-> packages/plugin-sdk/src/permissions/ui.ts <-> packages/plugin-sdk/src/permissions/validate.ts",
-    "packages/testing/src/isolation-load/expectation-report.ts <-> packages/testing/src/isolation-load/expectation-run.ts"
+    "packages/plugin-sdk/src/permission-declarations.ts <-> packages/plugin-sdk/src/permissions.ts <-> packages/plugin-sdk/src/permissions/ui.ts <-> packages/plugin-sdk/src/permissions/validate.ts"
   ]
 }

@@ -1,6 +1,7 @@
 import { type Expression, type SqlBool, sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { type ConnectorAuth, type Credentials, connectorCredentialExists } from "./credentials.js";
+import { type ConnectorAuth, connectorCredentialExists } from "./credentials/types.js";
+import type { Credentials } from "./credentials.js";
 
 /**
  * The org-level input a connector's auth needs (plugin pages spec §5.2.1): `client`, the OAuth

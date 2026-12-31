@@ -25,8 +25,13 @@ import { devicesQuery } from "../lib/query/devices";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { HOME_PATH } from "../lib/routes";
-import { activeIdFrom } from "./shell/conversations";
 import { useDeviceName } from "./use-device-name";
+
+/** Extracts the active conversation id from a `/chat/<id>` pathname. */
+export function activeIdFrom(pathname: string): string | undefined {
+  const m = /^\/chat\/([^/]+)/.exec(pathname);
+  return m?.[1] === undefined ? undefined : decodeURIComponent(m[1]);
+}
 
 /** An agent as a conversation row draws it. */
 export type RowAgent = { id: string; name: string; avatar: AvatarValue };
