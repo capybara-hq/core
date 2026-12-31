@@ -13,6 +13,7 @@ import {
   type DebtSnapshot,
   snapshotDebt,
 } from "../../src/devices/debt-settlement.js";
+import { trackExec } from "../../src/devices/grant-exec.js";
 import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { OwnerLock } from "../../src/devices/owner-lock.js";
@@ -22,7 +23,7 @@ import { ceilingWritesOver } from "../helpers/identity.js";
 import { fixture, machineId, owner, tree } from "./grant-fixture.js";
 
 const replica = fixture(true);
-async function logout(keyLost = false) {
+async function logout(keyLost = false, commandStop = false) {
   const { db, tx, outbox, grant } = replica();
   const bootId = randomUUID();
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -51,6 +52,20 @@ VALUES (${randomUUID()},'o','a','d','one','one',0,'exec','input',${tag},'{"priva
 'device-local','1',${machineId},'instance',now(),now()+interval '1 minute',now()+interval '1 day','revoked',${randomUUID()})`.execute(
       db.db,
     );
+    if (commandStop) {
+      const command = await db
+        .selectFrom("sandbox_operation_intents")
+        .selectAll()
+        .where("org_id", "=", "o")
+        .where("tag", "=", tag)
+        .executeTakeFirstOrThrow();
+      await sql`INSERT INTO capybara.device_work_bindings
+        (id,org_id,device_id,account_id,instance_id,tag,required_scope,status,machine_id,epoch)
+        VALUES (${randomUUID()},'o','d','a','instance',${tag},'{}','started-or-unknown',${machineId},'test')`.execute(
+        db.db,
+      );
+      await trackExec(db.db, command, "stopping");
+    }
   });
   const ceilings = ceilingWritesOver({ db, txHost: tx });
   const dial = new DialInMachines(
@@ -333,4 +348,179 @@ it("rejects a stale retirement after exact proof without replacing the confirmed
         .where("action", "=", "device.old_work_retired")
         .execute(),
     ).toEqual([]);
+  }));
+
+async function commandSettled({ db, tag }: Awaited<ReturnType<typeof logout>>) {
+  const stop = await db
+    .selectFrom("device_provider_stop_evidence")
+    .select(["settled_at", "retired_at"])
+    .where("org_id", "=", "o")
+    .where("source_kind", "=", "operation")
+    .where("target_id", "=", tag)
+    .executeTakeFirstOrThrow();
+  expect(stop.retired_at).toBeNull();
+  return stop.settled_at !== null;
+}
+
+it.each(["exact", "reboot", "partial"])(
+  "settles only command stops covered by an original %s receipt",
+  (mode) =>
+    withOrgScope("o", async () => {
+      const f = await logout(false, true);
+      expect(await commandSettled(f)).toBe(false);
+      const s = await f.begin(mode === "reboot" ? randomUUID() : undefined);
+      const work =
+        mode === "partial" ? s.challenge.work.filter((w) => "tag" in w) : s.challenge.work;
+      expect(await f.commit(s, f.proof(s, work))).toBe(mode !== "partial");
+      expect(await f.ack()).toBe(true);
+      expect(await commandSettled(f)).toBe(true);
+      expect(await f.commit(s, f.proof(s, work))).toBe(false);
+      if (mode === "partial") {
+        expect(await f.replay()).toBeUndefined();
+        const remaining = await f.begin();
+        expect(remaining.challenge.work).not.toContainEqual({ tag: f.tag });
+        expect(await f.commit(remaining, f.proof(remaining))).toBe(true);
+      }
+      expect(await f.replay()).toMatchObject({ type: "debt.complete" });
+    }),
+);
+
+it("keeps an omitted command open and rolls back its journal with the stop receipt", () =>
+  withOrgScope("o", async () => {
+    const f = await logout(false, true);
+    const first = await f.begin();
+    expect(
+      await f.commit(
+        first,
+        f.proof(
+          first,
+          first.challenge.work.filter((w) => !("tag" in w)),
+        ),
+      ),
+    ).toBe(false);
+    expect(await f.ack()).toBe(false);
+    expect(await commandSettled(f)).toBe(false);
+    const s = await f.begin();
+    const rollback = new Error("discard proof");
+    await expect(
+      f.tx.run(async () => {
+        expect(await confirmDebt(f.db.db, s, f.proof(s))).toBe(true);
+        expect(await commandSettled(f)).toBe(true);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    expect(await commandSettled(f)).toBe(false);
+    expect(await f.ack()).toBe(false);
+  }));
+
+it("withholds a historical completion until the original enrollment proves the specific tag again", () =>
+  withOrgScope("o", async () => {
+    const f = await logout();
+    const first = await f.begin();
+    expect(await f.commit(first, f.proof(first))).toBe(true);
+    expect(await f.replay()).toBeDefined();
+    // Reproduce the state left by an older kernel that acknowledged the command only.
+    await sql`INSERT INTO capybara.device_provider_stop_evidence
+ (org_id,device_id,machine_id,epoch,source_kind,source_id,target_kind,target_id)
+ SELECT org_id,device_id,instance_machine_id,'test','operation',operation_id,'tag',tag
+ FROM capybara.sandbox_operation_intents WHERE org_id='o' AND tag=${f.tag}`.execute(f.db.db);
+    expect(await f.replay()).toBeUndefined();
+    const s = await f.begin();
+    expect(s.challenge.work).toEqual([{ tag: f.tag }]);
+    expect(
+      await f.commit(s, f.proof(s, s.challenge.work, generateKeyPairSync("ed25519").privateKey)),
+    ).toBe(false);
+    expect(await commandSettled(f)).toBe(false);
+    const fresh = await f.begin();
+    expect(await f.commit(fresh, f.proof(fresh))).toBe(true);
+    expect(await commandSettled(f)).toBe(true);
+    expect(await f.replay()).toBeDefined();
+  }));
+
+it("refuses a stale command proof after execution replacement", () =>
+  withOrgScope("o", async () => {
+    const f = await logout(false, true);
+    const s = await f.begin();
+    await sql`UPDATE capybara.sandbox_operation_intents SET execution_id=${randomUUID()} WHERE org_id='o' AND tag=${f.tag}`.execute(
+      f.db.db,
+    );
+    expect(await f.commit(s, f.proof(s))).toBe(false);
+    expect(await commandSettled(f)).toBe(false);
+    expect(await f.ack()).toBe(false);
+  }));
+
+it("never replays a completion or offers a historical tag from a different epoch", () =>
+  withOrgScope("o", async () => {
+    const f = await logout();
+    const first = await f.begin();
+    expect(await f.commit(first, f.proof(first))).toBe(true);
+    await sql`INSERT INTO capybara.device_provider_stop_evidence
+ (org_id,device_id,machine_id,epoch,source_kind,source_id,target_kind,target_id)
+ SELECT org_id,device_id,instance_machine_id,'wrong','operation',operation_id,'tag',tag
+ FROM capybara.sandbox_operation_intents WHERE org_id='o' AND tag=${f.tag}`.execute(f.db.db);
+    expect(await f.replay()).toBeUndefined();
+    expect(await f.offer()).toBeUndefined();
+    expect(await commandSettled(f)).toBe(false);
+  }));
+
+it("leaves the command and its stop untouched if the detached instance changes", () =>
+  withOrgScope("o", async () => {
+    const f = await logout(false, true);
+    const s = await f.begin();
+    await f.db
+      .updateTable("device_enrollment_debts")
+      .set({ instance_id: "another-instance" })
+      .where("org_id", "=", "o")
+      .where("tag", "=", f.tag)
+      .returning("id")
+      .executeTakeFirstOrThrow();
+    expect(await f.commit(s, f.proof(s))).toBe(false);
+    expect(await f.offer(randomUUID())).toBeUndefined();
+    expect(await f.ack()).toBe(false);
+    expect(await commandSettled(f)).toBe(false);
+  }));
+
+it.each([true, false])(
+  "keeps other actors in the debt set and never infers owner evidence (stop %s)",
+  (withStop) =>
+    withOrgScope("o", async () => {
+      const f = await logout(false, withStop);
+      await sql`UPDATE capybara.sandbox_operation_intents SET account_id='delegate' WHERE org_id='o' AND tag=${f.tag}`.execute(
+        f.db.db,
+      );
+      if (withStop) {
+        expect(await f.offer()).toBeUndefined();
+        expect(await commandSettled(f)).toBe(false);
+      } else {
+        const s = await f.begin();
+        expect(s.challenge.work).toContainEqual({ tag: f.tag });
+        expect(
+          await f.commit(
+            s,
+            f.proof(
+              s,
+              s.challenge.work.filter((w) => !("tag" in w)),
+            ),
+          ),
+        ).toBe(false);
+      }
+      expect(await f.ack()).toBe(false);
+      expect(await f.replay()).toBeUndefined();
+    }),
+);
+
+it("does not restore or complete an erased historical journal", () =>
+  withOrgScope("o", async () => {
+    const f = await logout(false, true);
+    await sql`UPDATE capybara.sandbox_operation_intents SET revoke_acknowledged=true WHERE org_id='o' AND tag=${f.tag}`.execute(
+      f.db.db,
+    );
+    const s = await f.begin();
+    await sql`DELETE FROM capybara.sandbox_operation_intents WHERE org_id='o' AND tag=${f.tag}`.execute(
+      f.db.db,
+    );
+    expect(await f.commit(s, f.proof(s))).toBe(false);
+    expect(await f.offer()).toBeUndefined();
+    expect(await f.replay()).toBeUndefined();
+    expect(await commandSettled(f)).toBe(false);
   }));

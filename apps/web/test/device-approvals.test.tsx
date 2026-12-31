@@ -1128,12 +1128,20 @@ it.each(["zh", "en"] as const)(
   },
 );
 
-it.each([true, false])(
-  "hydrates passive local recovery only for an active service grant (%s)",
-  async (active) => {
+it.each([
+  { active: true, oldWork: false, blocked: false },
+  { active: false, oldWork: false, blocked: false },
+  { active: true, oldWork: true, blocked: true },
+  { active: true, oldWork: true, blocked: false },
+])(
+  "hydrates passive local recovery for a service grant ($active) with old work ($oldWork) and blocked commands ($blocked)",
+  async ({ active, oldWork, blocked }) => {
+    const eligible = active && !oldWork;
     const device = `${BASE}/e1`;
     const browser = expectNoFirstPaintFetch();
-    const status = vi.fn(() => json(200, { state: "eligible", count: 3 }));
+    const status = vi.fn(() =>
+      json(200, blocked ? { state: "commandBlocked" } : { state: "eligible", count: 3 }),
+    );
     const { html, errors, unmount } = await hydrateRouteWithCache(
       "/devices/e1",
       {
@@ -1144,6 +1152,7 @@ it.each([true, false])(
         [`GET ${device}/machine-consents`]: () =>
           json(200, {
             ...machine,
+            retirementUnsupported: oldWork,
             consents: [
               {
                 kind: "service",
@@ -1169,9 +1178,10 @@ it.each([true, false])(
       expect(errors).toEqual([]);
       expect(status).toHaveBeenCalledTimes(active ? 1 : 0);
       expect(browser).toEqual([]);
-      expect(html.includes(E.restartPreparation.prepare)).toBe(active);
+      expect(html.includes(E.restartPreparation.prepare)).toBe(eligible);
+      expect(html.includes(E.restartFlow.commandBlocked)).toBe(blocked);
       expect(screen.queryByRole("button", { name: E.restartPreparation.prepare }) !== null).toBe(
-        active,
+        eligible,
       );
       expect(screen.queryByText(/Apple menu/)).toBeNull();
     } finally {

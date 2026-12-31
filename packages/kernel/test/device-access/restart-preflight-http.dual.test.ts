@@ -47,6 +47,33 @@ it("requires an interactive owner to prepare or abandon and never trusts a clien
       .createPersonal(owner.accountId, { name: "fixture" });
     const prepare = { method: "POST", url: `${url}/prepare`, payload: {} } as const;
     const status = () => req({ method: "GET", url });
+    const source = randomUUID();
+    await run(() =>
+      host.db.db
+        .insertInto("device_provider_stop_evidence")
+        .values({
+          org_id: owner.orgId,
+          device_id: owner.deviceId,
+          machine_id: route.machineId,
+          epoch: "test",
+          source_kind: "operation",
+          source_id: source,
+          target_kind: "tag",
+          target_id: randomUUID(),
+        })
+        .execute(),
+    );
+    expect((await status()).json()).toEqual({ state: "commandBlocked" });
+    expect((await admin({ method: "GET", url })).json()).toEqual({ state: "none" });
+    expect(target).not.toHaveBeenCalled();
+    await run(() =>
+      host.db.db
+        .updateTable("device_provider_stop_evidence")
+        .set({ settled_at: new Date() })
+        .where("org_id", "=", owner.orgId)
+        .where("source_id", "=", source)
+        .execute(),
+    );
     expect((await status()).json()).toEqual({ state: "eligible", count: 3 });
     expect((await admin({ method: "GET", url })).json()).toEqual({ state: "none" });
     expect(target).not.toHaveBeenCalled();

@@ -10,6 +10,7 @@ import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
+import { lockCommandStops, settleCommandStops } from "./debt-command-stops.js";
 import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
 
 type Origin = { orgId: string; deviceId: string; accountId: string; machineId: string };
@@ -30,6 +31,7 @@ async function origin(db: KernelSchemaDb, k: Origin) {
     .selectFrom("device_machines")
     .select([
       "boot_id",
+      sql<string | null>`consent->>'epoch'`.as("epoch"),
       "debt_key_unavailable",
       "debt_commitment",
       "debt_cursor",
@@ -45,7 +47,7 @@ async function origin(db: KernelSchemaDb, k: Origin) {
     .forUpdate()
     .executeTakeFirst();
 }
-async function lockedWork(db: KernelSchemaDb, k: Origin) {
+async function lockedWork(db: KernelSchemaDb, k: Origin, epoch: string | null) {
   const { orgId, deviceId, machineId, accountId } = k;
   // Preserve the host-before-journal order used when enrollment is withdrawn.
   // Mixed-origin tag lists are never acknowledged by a single machine.
@@ -69,9 +71,14 @@ async function lockedWork(db: KernelSchemaDb, k: Origin) {
     .selectFrom("sandbox_operation_intents as i")
     .select([
       "operation_id",
+      "account_id",
       "instance_id",
+      "instance_created_at",
+      "execution_id",
+      "provider",
+      "revoke_acknowledged",
       "tag",
-      sql<string>`jsonb_build_array(operation_id,tag,instance_id,instance_created_at,execution_id,method,updated_at)::text`.as(
+      sql<string>`jsonb_build_array(account_id,instance_machine_id,provider,provider_version,revoke_acknowledged,operation_id,tag,instance_id,instance_created_at,execution_id,method,updated_at)::text`.as(
         "snapshot",
       ),
     ])
@@ -80,7 +87,10 @@ async function lockedWork(db: KernelSchemaDb, k: Origin) {
     .where("instance_machine_id", "=", machineId)
     .where("legacy", "=", false)
     .where("state", "=", "revoked")
-    .where("revoke_acknowledged", "=", false)
+    .where(sql<boolean>`(NOT i.revoke_acknowledged OR EXISTS (
+    SELECT FROM capybara.device_provider_stop_evidence e WHERE e.org_id=i.org_id AND e.device_id=i.device_id
+     AND e.machine_id=i.instance_machine_id AND e.source_kind='operation' AND e.source_id=i.operation_id
+     AND e.settled_at IS NULL AND e.retired_at IS NULL))`)
     .where("owner_acknowledged_uncertain", "=", false)
     .where("method", "in", ["exec", "background"])
     .orderBy("operation_id")
@@ -112,7 +122,8 @@ async function lockedWork(db: KernelSchemaDb, k: Origin) {
   });
   for (const { tag } of commands) work.set(workKey({ tag }), { tag });
   for (const h of hosts) for (const tag of h.kill_tags ?? []) work.set(workKey({ tag }), { tag });
-  return { rows, commands, work, bindings, hosts };
+  const stops = await lockCommandStops(db, k, epoch, commands, rows);
+  return { rows, commands, work, bindings, hosts, stops };
 }
 type Locked = Awaited<ReturnType<typeof lockedWork>>;
 function digest(challenge: DebtChallenge, pin: string, set: Locked) {
@@ -120,6 +131,7 @@ function digest(challenge: DebtChallenge, pin: string, set: Locked) {
   for (const h of set.hosts) hash.update(h.snapshot);
   for (const row of set.commands) hash.update(row.snapshot);
   for (const row of set.rows) hash.update(row.snapshot);
+  if (set.stops?.length) hash.update(JSON.stringify(set.stops));
   return hash.digest("hex");
 }
 function page(c: DebtChallenge, set: Locked, cursor: string | null, maxBytes: number) {
@@ -178,7 +190,8 @@ export async function completedDebt(db: KernelSchemaDb, k: CompletionIdentity) {
   const attempt = m.debt_snapshot.split(":")[1];
   if (!attempt || terminalMarker(k, attempt, m.debt_commitment, m.boot_id) !== m.debt_snapshot)
     return;
-  if ((await lockedWork(db, k)).work.size) return;
+  const set = await lockedWork(db, k, m.epoch);
+  if (set.work.size || !set.stops || set.stops.length) return;
   return {
     type: "debt.complete" as const,
     attempt,
@@ -214,8 +227,8 @@ export async function snapshotDebt(
   // Key loss breaks local same-boot continuity even if the original key is restored.
   const sameBoot = currentBootId.toLowerCase() === m.boot_id.toLowerCase();
   if (sameBoot && m.debt_key_unavailable) return;
-  const set = await lockedWork(db, input);
-  if (!set.work.size || set.rows.some((r) => r.boot_id !== m.boot_id)) return;
+  const set = await lockedWork(db, input, m.epoch);
+  if (!set.stops || !set.work.size || set.rows.some((r) => r.boot_id !== m.boot_id)) return;
   const challenge: DebtChallenge = {
     type: "debt.settle",
     attempt,
@@ -267,7 +280,7 @@ export async function confirmDebt(
   const { orgId, deviceId, machineId, challenge } = s;
   const m = await origin(db, s);
   if (!m?.debt_commitment || m.debt_attempt !== challenge.attempt) return false;
-  const set = await lockedWork(db, s);
+  const set = await lockedWork(db, s, m.epoch);
   const consumed = await db
     .updateTable("device_machines")
     .set({ debt_attempt: null, debt_attempt_at: null, debt_snapshot: null })
@@ -279,6 +292,7 @@ export async function confirmDebt(
     .executeTakeFirstOrThrow();
   if (
     !consumed.numUpdatedRows ||
+    !set.stops ||
     !r.ok ||
     m.boot_id !== challenge.bootId ||
     (m.debt_key_unavailable &&
@@ -290,7 +304,9 @@ export async function confirmDebt(
     return false;
   const keys = new Set(r.mode === "reboot" ? set.work.keys() : r.work.map(workKey));
   const ids = set.bindings.filter((b) => keys.has(b.key)).map((b) => b.id);
-  const commands = set.commands.filter((row) => keys.has(workKey({ tag: row.tag })));
+  const commands = set.commands.filter(
+    (row) => !row.revoke_acknowledged && keys.has(workKey({ tag: row.tag })),
+  );
   if (commands.length) {
     const ops = commands.map((row) => row.operation_id);
     const result = await db
@@ -346,7 +362,11 @@ export async function confirmDebt(
       .executeTakeFirstOrThrow();
     if (result.numDeletedRows !== BigInt(ids.length)) throw Error("Debt bindings changed");
   }
-  const complete = keys.size === set.work.size;
+  const covered = set.stops
+    .filter((stop) => keys.has(workKey({ tag: stop.target_id })))
+    .map((stop) => stop.obligation_id);
+  await settleCommandStops(db, s, covered);
+  const complete = covered.length === set.stops.length && keys.size === set.work.size;
   // Reuse the consumed snapshot slot for a terminal marker. Only this verified
   // final transaction may create it, never owner retirement or an empty scan.
   if (complete)
@@ -379,6 +399,7 @@ export async function confirmDebt(
       mode: r.mode,
       bindings: ids.length,
       commands: commands.length,
+      commandStops: covered.length,
       complete,
     },
   });

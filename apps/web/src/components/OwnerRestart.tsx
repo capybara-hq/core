@@ -20,6 +20,7 @@ import { RestartRetry } from "./RestartRetry";
 import { RestartReviewDialog } from "./RestartReviewDialog";
 
 type Props = {
+  diagnosticOnly?: boolean;
   binding: string;
   orgId: string;
   deviceId: string;
@@ -50,6 +51,7 @@ export function OwnerRestart(props: Props) {
 }
 
 function Flow({
+  diagnosticOnly,
   binding,
   orgId,
   deviceId,
@@ -91,8 +93,10 @@ function Flow({
     retry: false,
     refetchInterval: ({ state: { data } }) => {
       if (
+        diagnosticOnly ||
         !data ||
         data.state === "none" ||
+        data.state === "commandBlocked" ||
         data.state === "unresolved" ||
         data.state === "eligible"
       )
@@ -100,7 +104,12 @@ function Flow({
       return 10000;
     },
   });
-  const progress = status.isSuccess ? status.data : undefined;
+  // With older work outstanding, even a cached eligible snapshot must
+  // never expose a preparation, review or automatic readiness request.
+  const progress =
+    status.isSuccess && (!diagnosticOnly || status.data.state === "commandBlocked")
+      ? status.data
+      : undefined;
   const snapshotId = progress && "snapshotId" in progress ? progress.snapshotId : undefined;
   // Observe the existing platform read only during an active recovery.
   // A reconnect never creates readiness or restores a previous review.
@@ -224,6 +233,7 @@ function Flow({
   }
   const serviceLabel = serviceName(service);
 
+  if (diagnosticOnly && !progress) return null;
   if (status.isError) {
     if (status.error.status === 403 || status.error.status === 404) return null;
     return (
@@ -236,6 +246,17 @@ function Flow({
     );
   }
   if (!progress || progress.state === "none") return null;
+  if (progress.state === "commandBlocked")
+    return (
+      <FormSection title={serviceLabel}>
+        <Stack gap={12}>
+          <Text variant="prose">{t("commandBlocked")}</Text>
+          <Button disabled={status.isFetching} onClick={() => void status.refetch()}>
+            {t("refresh")}
+          </Button>
+        </Stack>
+      </FormSection>
+    );
   const busy = write.isPending;
   const checking =
     progress.state === "observationRecorded" && !!snapshotId && confirming === snapshotId;
