@@ -115,13 +115,19 @@ describe("ProcessBlock head", () => {
       expect(screen.getByRole("status")).toBe(status);
       expect(head(container).getAttribute("aria-live")).not.toBe("polite");
       expect(status.textContent).toBe(expected);
-      rerender(view(state, true, 3));
+      rerender(view(state, true));
       expect(screen.getByRole("status")).toBe(status);
       expect(status.textContent).toBe(expected);
-      rerender(view("running"));
-      expect(status.textContent).toBe("");
+      rerender(view(state, true, 3));
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(head(container).getAttribute("aria-live")).toBe("off");
       rerender(view(state));
-      expect(status.textContent).toBe(expected);
+      expect(screen.queryByRole("status")).toBeNull();
+      rerender(view("running"));
+      const nextStatus = screen.getByRole("status");
+      expect(nextStatus.textContent).toBe("");
+      rerender(view(state));
+      expect(nextStatus.textContent).toBe(expected);
     },
   );
 

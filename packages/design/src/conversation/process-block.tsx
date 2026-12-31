@@ -359,13 +359,22 @@ function terminalLabels(
 }
 
 // Firefox and Orca can skip the live line when a disclosure button replaces it.
-// Mount an empty status during the run, then freeze its text at the transition.
-// A block first seen in history never needs an announcement.
+// Mount an empty status during the run and announce only the first terminal
+// summary. If it changes, retire the stale copy until the next run.
 function useCompletionAnnouncement(live: boolean, words: string[]) {
-  const [message, setMessage] = useState<string | null>(live ? "" : null);
-  if (live && message !== "") setMessage("");
-  if (!live && message === "") setMessage(words.filter(Boolean).join(" · "));
-  return message;
+  const [phase, setPhase] = useState<"history" | "live" | { message: string | null }>(
+    live ? "live" : "history",
+  );
+  if (live) {
+    if (phase !== "live") setPhase("live");
+  } else if (phase !== "history") {
+    const message = words.filter(Boolean).join(" · ");
+    if (phase === "live") setPhase({ message });
+    else if (phase.message !== null && phase.message !== message) setPhase({ message: null });
+  }
+  if (phase === "live") return { headLive: "polite", message: "" } as const;
+  if (phase === "history") return { headLive: "polite", message: null } as const;
+  return { headLive: "off", message: phase.message } as const;
 }
 
 export function ProcessBlock({
@@ -449,16 +458,12 @@ export function ProcessBlock({
 
   return (
     <div className="cb-process" data-part="process-block" data-state={state}>
-      <div
-        className="cb-process-head"
-        data-part="process-head"
-        aria-live={completion ? "off" : "polite"}
-      >
+      <div className="cb-process-head" data-part="process-head" aria-live={completion.headLive}>
         {line}
       </div>
-      {completion !== null && (
+      {completion.message !== null && (
         <span className="cb-sr-only" role="status">
-          {completion}
+          {completion.message}
         </span>
       )}
       {backgroundRunning !== undefined && backgroundRunning > 0 ? (
