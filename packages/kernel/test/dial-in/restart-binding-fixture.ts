@@ -23,7 +23,7 @@ export function restartSocket() {
     serving: false,
     closeReason: "offline" as const,
     lease: handle,
-    socket: { readyState: 1, OPEN: 1, send: (_text: string) => {} },
+    socket: { bufferedAmount: 0, readyState: 1, OPEN: 1, send: (_text: string) => {} },
     gw: { maxFrameBytes: () => cap },
     accepted: { plugin: "device-local", protocol },
     ownsLease: async () => true,
