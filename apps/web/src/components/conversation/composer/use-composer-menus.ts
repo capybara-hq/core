@@ -202,6 +202,21 @@ export type UseComposerMenusParams = {
   onPickProjectFiles: () => void;
 };
 
+function useMenuConnectors(
+  orgId: string,
+  agentId: string | undefined,
+  menu: MenuState | null,
+  addPanel: boolean,
+) {
+  const wantsConnectors =
+    menu !== null && (menu.kind !== "slash" || addPanel) && agentId !== undefined;
+  const mentionableQ = useQuery({
+    ...mentionableConnectorsQuery(orgId, agentId ?? ""),
+    enabled: wantsConnectors,
+  });
+  return { mentionableQ, connectorsLoading: wantsConnectors && mentionableQ.isLoading };
+}
+
 export function useComposerMenus(params: UseComposerMenusParams) {
   const {
     orgId,
@@ -368,12 +383,7 @@ export function useComposerMenus(params: UseComposerMenusParams) {
     enabled: menu?.kind === "slash",
   }).data?.connectors;
   const addPanel = menu !== null && !menu.trigger && menu.kind !== "plus";
-  const wantsConnectors =
-    menu !== null && (menu.kind !== "slash" || addPanel) && agentId !== undefined;
-  const mentionableQ = useQuery({
-    ...mentionableConnectorsQuery(orgId, agentId ?? ""),
-    enabled: wantsConnectors,
-  });
+  const { mentionableQ, connectorsLoading } = useMenuConnectors(orgId, agentId, menu, addPanel);
   const atQuery = menu?.kind === "at" ? query.trim() : "";
   const searched = useDebounced(atQuery, RESOURCE_SEARCH_DELAY_MS);
   const level = menu?.kind === "at" ? menu.level : undefined;
@@ -432,7 +442,7 @@ export function useComposerMenus(params: UseComposerMenusParams) {
     skills,
     prompts,
     mentionable: mentionableQ.data,
-    connectorsLoading: wantsConnectors && mentionableQ.isLoading,
+    connectorsLoading,
     resources: resourcesQ.data,
     filesData: filesQ.data?.files,
     filesFor,
