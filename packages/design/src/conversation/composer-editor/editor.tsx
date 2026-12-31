@@ -425,7 +425,8 @@ export const ComposerEditor: ForwardRefExoticComponent<
         namespace: "cap-composer",
         nodes: [TokenNode],
         theme: { paragraph: "cb-composer-editor-paragraph" },
-        editable: props.disabled !== true,
+        // A browser edit before Lexical attaches would be lost when it binds the draft.
+        editable: hydrated && props.disabled !== true,
         editorState: () => {
           $writeSegments(initial, false);
         },

@@ -63,6 +63,36 @@ function Harness({
   );
 }
 
+it("keeps the server editor read-only until it can handle input", async () => {
+  const view = (disabled: boolean) => (
+    <DesignProvider locale="en">
+      <Harness over={{ disabled }} />
+    </DesignProvider>
+  );
+  const container = document.createElement("div");
+  container.innerHTML = renderToString(view(false));
+  const input = container.querySelector('[data-part="composer-input"]');
+  expect(input?.getAttribute("contenteditable")).toBe("false");
+  expect(input?.getAttribute("aria-readonly")).toBe("true");
+  document.body.append(container);
+  const onRecoverableError = vi.fn();
+  let root: Root | undefined;
+  try {
+    await act(async () => {
+      root = hydrateRoot(container, view(false), { onRecoverableError });
+    });
+    expect(onRecoverableError).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-part="composer-input"]')).toBe(input);
+    expect(input?.getAttribute("contenteditable")).toBe("true");
+    expect(input?.hasAttribute("aria-readonly")).toBe(false);
+    await act(async () => root?.render(view(true)));
+    expect(input?.getAttribute("contenteditable")).toBe("false");
+  } finally {
+    act(() => root?.unmount());
+    container.remove();
+  }
+});
+
 it("hydrates a prefilled editor without a placeholder mismatch", async () => {
   const draft = "Help me invite a colleague.";
   const handle = createRef<ComposerEditorHandle>();
