@@ -212,7 +212,7 @@ export function callPreview(
 }
 
 /** Legacy text results have no contentTypes. Any reported types must be plain text only. */
-export function plainResult(p: Extract<ConversationEvent, { type: "tool_result" }>["payload"]) {
+export function plainTextResult(p: Extract<ConversationEvent, { type: "tool_result" }>["payload"]) {
   return (
     p.isError === false &&
     typeof p.content === "string" &&
@@ -221,9 +221,19 @@ export function plainResult(p: Extract<ConversationEvent, { type: "tool_result" 
     p.card === undefined &&
     !p.media?.length &&
     p.loadedTools === undefined &&
+    (p.contentTypes === undefined ||
+      (Array.isArray(p.contentTypes) &&
+        p.contentTypes.length === 1 &&
+        p.contentTypes[0] === "text"))
+  );
+}
+
+/** Only a successful command is eligible for automatic expansion. */
+export function plainResult(p: Extract<ConversationEvent, { type: "tool_result" }>["payload"]) {
+  return (
+    plainTextResult(p) &&
     (p.view === undefined ||
-      (p.view.kind === "command" && p.view.exitCode === 0 && p.view.timedOut === false)) &&
-    (p.contentTypes === undefined || (p.contentTypes.length === 1 && p.contentTypes[0] === "text"))
+      (p.view.kind === "command" && p.view.exitCode === 0 && p.view.timedOut === false))
   );
 }
 

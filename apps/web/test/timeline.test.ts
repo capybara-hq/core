@@ -3201,6 +3201,114 @@ it("keeps site approval metadata for the fallback card and reads its script sepa
   expect(approval?.item.input).toBeUndefined();
 });
 
+describe("Bash command output boundaries", () => {
+  const notice = "Device 📦\nShared directory /work";
+  const prefix = `${notice}\n\n`;
+  const body = "😀\r\nDevice ready\n\n[exit code: 0]\n[stderr]\nerror";
+  const start = prefix.length;
+  const end = start + body.length;
+  const content = `${prefix + body}\n[exit code: 0]`;
+  const view = { kind: "command", timedOut: false, exitCode: 0, preview: { start, end } };
+
+  function detail(
+    extra: Record<string, unknown>,
+    input = { command: "safe", run_in_background: false },
+    info = INFO,
+    name = "Bash",
+  ) {
+    return tools(
+      buildTimeline(
+        [
+          calls(1, [{ id: "x", name, input }]),
+          result(2, "x", name, { content, contentTypes: ["text"], view, ...extra }),
+        ],
+        [],
+        info,
+        "en",
+      ),
+    )[0]?.rows[0]?.row.detail;
+  }
+
+  it("keeps literal markers and stderr in the original UTF-16 range", () => {
+    expect(detail({})).toMatchObject({ output: content, commandOutput: { notice, body } });
+  });
+
+  it("accepts a repeat call without a notice and a nonzero exit", () => {
+    const output = `${body}\n[exit code: 17]`;
+    const result = detail({
+      content: output,
+      view: { ...view, exitCode: 17, preview: { start: 0, end: body.length } },
+    });
+    expect(result?.commandOutput).toEqual({ body });
+    expect(result?.output).toBe(output);
+  });
+
+  it.each([
+    undefined,
+    null,
+    { start: -1, end },
+    { start, end: Number.MAX_SAFE_INTEGER + 1 },
+    { start: start + 0.1, end },
+    { start, end: end + 0.1 },
+    { start: String(start), end },
+    { start, end: content.length + 1 },
+    { start: end, end: start },
+    { start: end, end },
+    { start: start - 1, end },
+    { start: start + 1, end },
+    { start, end: start + 1 },
+    { start, end: end - 1 },
+  ])("ignores missing or malformed offsets %j", (preview) => {
+    const result = detail({ view: { ...view, preview } });
+    expect(result?.commandOutput).toBeUndefined();
+    expect(result?.output).toBe(content);
+  });
+
+  it.each([
+    { content: `${content}\nextra` },
+    { content: content.replace("\n\n", "\n ") },
+    { content: content.replace(body, " ".repeat(body.length)) },
+    { content: content.replace(notice, " ".repeat(notice.length)) },
+    { view: { ...view, exitCode: 1 } },
+    { view: { ...view, exitCode: null } },
+    { view: { ...view, exitCode: "0" } },
+    { view: { ...view, timedOut: true } },
+    { view: { ...view, timedOut: undefined } },
+    { view: { ...view, kind: "other" } },
+    { outputId: "archive" },
+    { toolKey: "Other" },
+    { isError: true },
+    { review: { decision: "deny" } },
+    { contentTypes: ["text", "image"] },
+    { card: { plugin: "todo", view: "tasks-card" } },
+    { media: [{ attachmentId: "image" }] },
+    { loadedTools: ["Other"] },
+  ])("retains the full result for unsupported framing or state %j", (extra) => {
+    const result = detail(extra);
+    expect(result?.commandOutput).toBeUndefined();
+    expect(result?.output).toBe(extra.content ?? content);
+  });
+
+  it("requires a known foreground built-in Bash call", () => {
+    const bash = INFO.get("Bash");
+    if (!bash) throw new Error("Missing Bash fixture");
+    const extension = new Map<string, ToolInfo>([
+      ["Bash", { ...bash, source: { kind: "connector", id: "c", name: "Remote" } }],
+    ]);
+    const other = new Map([["Other", { ...bash, key: "Other" }]]);
+    const background = { command: "safe", run_in_background: true };
+    for (const result of [
+      detail({}, background),
+      detail({}, undefined, new Map()),
+      detail({}, undefined, extension),
+      detail({}, undefined, other, "Other"),
+    ]) {
+      expect(result?.output).toBe(content);
+      expect(result?.commandOutput).toBeUndefined();
+    }
+  });
+});
+
 describe("command preview classification", () => {
   const mapped = (extra: Record<string, unknown>) =>
     tools(
