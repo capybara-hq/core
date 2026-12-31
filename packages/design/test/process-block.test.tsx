@@ -131,6 +131,30 @@ describe("ProcessBlock head", () => {
     },
   );
 
+  it("keeps a closed block quiet until the run identifies its final block", () => {
+    const view = (
+      state: ProcessBlockProps["state"],
+      completion: "pending" | "silent" | "announce",
+    ) => (
+      <DesignProvider locale="en">
+        <ProcessBlock {...base({ state, completion })} />
+      </DesignProvider>
+    );
+    const { container, rerender } = render(view("running", "pending"));
+    const status = screen.getByRole("status");
+    rerender(view("finished", "pending"));
+    expect(status.textContent).toBe("");
+    expect(head(container).getAttribute("aria-live")).toBe("off");
+    rerender(view("finished", "announce"));
+    expect(status.textContent).toContain("Worked");
+    rerender(view("waiting", "pending"));
+    expect(head(container).getAttribute("aria-live")).toBe("polite");
+    rerender(view("failed", "silent"));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(head(container).getAttribute("aria-live")).toBe("off");
+    expect(screen.getByRole("button", { name: /Failed/ })).toBeTruthy();
+  });
+
   it("finished head in English and without pinned title, thoughts or errors", () => {
     const { container } = wrap(
       <ProcessBlock {...base({ summary: { thoughts: 0, tools: 2, errors: 0 } })} />,

@@ -221,6 +221,7 @@ export function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): Rea
   return (
     <ProcessBlock
       state={b.state}
+      completion={b.completion ?? "pending"}
       {...(label !== null ? { current: label } : {})}
       {...(announced !== null ? { announce: announced } : {})}
       {...(b.state === "waiting" ? { waiting: summary.waitingWords ?? t("process.waiting") } : {})}

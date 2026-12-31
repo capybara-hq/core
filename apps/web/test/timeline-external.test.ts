@@ -244,6 +244,10 @@ describe("process blocks of an external thread", () => {
       clock: null,
     });
     const idle = settleExternalBlocks(grouped(), "idle");
+    expect(idle.filter((e) => e.kind === "process").map((x) => x.completion)).toEqual([
+      "silent",
+      "announce",
+    ]);
     expect(idle.filter((e): e is ProcessEntry => e.kind === "process").map((x) => x.state)).toEqual(
       ["finished", "finished"],
     );

@@ -719,6 +719,37 @@ describe("the thread draws process blocks", () => {
     expect(line.getAttribute("aria-expanded")).toBe("false");
   });
 
+  it("only the final block announces the end of a split run", async () => {
+    const card = { plugin: "todo", view: "tasks-card" };
+    api([
+      userMsg(1, "go"),
+      runStarted(2),
+      step(3, 0, [bash("a", "ls")]),
+      result(4, "a", { card }),
+      step(5, 1, [bash("b", "pwd")]),
+      result(6, "b", { card }),
+      step(7, 2, [bash("c", "date")]),
+    ]);
+    await renderChatRoute();
+    await vi.waitFor(() => expect(processEntries()).toHaveLength(3));
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    act(() => es.emit("event", result(8, "c")));
+    act(() => es.emit("event", step(9, 3, [{ type: "text", text: "Done." }], "end_turn")));
+    act(() => es.emit("event", finished(10)));
+    const messages = processEntries().map((entry) => {
+      const head = entry.querySelector<HTMLElement>('[data-part="process-head"]');
+      if (!head) throw new Error("missing head");
+      expect(head.getAttribute("aria-live")).toBe("off");
+      expect(within(head).getByRole("button", { name: /Completed 1 tool call/ })).toBeTruthy();
+      return within(entry).queryByRole("status")?.textContent;
+    });
+    expect(messages).toEqual([
+      undefined,
+      undefined,
+      expect.stringContaining("Completed 1 tool call"),
+    ]);
+  });
+
   it("the head announces step changes, not rows", async () => {
     api([userMsg(1, "go"), runStarted(2), step(3, 0, [bash("t1", "ls")])]);
     await renderChatRoute();

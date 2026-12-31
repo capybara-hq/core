@@ -19,6 +19,9 @@ export type ProcessIcon = { name: IconName } | { src: string };
 
 export type ProcessBlockProps = {
   state: "running" | "waiting" | "finished" | "stopped" | "failed";
+  /** A split run can close blocks before its end. Keep their statuses empty until
+   * the final block can announce and the others fall silent. Defaults to announce. */
+  completion?: "pending" | "silent" | "announce";
   /** Running / waiting: the current step's label. */
   current?: ReactNode;
   /**
@@ -361,14 +364,20 @@ function terminalLabels(
 // Firefox and Orca can skip the live line when a disclosure button replaces it.
 // Mount an empty status during the run and announce only the first terminal
 // summary. If it changes, retire the stale copy until the next run.
-function useCompletionAnnouncement(live: boolean, words: string[]) {
+function useCompletionAnnouncement(
+  live: boolean,
+  completion: ProcessBlockProps["completion"],
+  words: string[],
+) {
   const [phase, setPhase] = useState<"history" | "live" | { message: string | null }>(
     live ? "live" : "history",
   );
   if (live) {
     if (phase !== "live") setPhase("live");
   } else if (phase !== "history") {
-    const message = words.filter(Boolean).join(" · ");
+    if (phase === "live" && completion === "pending")
+      return { headLive: "off", message: "" } as const;
+    const message = completion === "announce" ? words.filter(Boolean).join(" · ") : null;
     if (phase === "live") setPhase({ message });
     else if (phase.message !== null && phase.message !== message) setPhase({ message: null });
   }
@@ -379,6 +388,7 @@ function useCompletionAnnouncement(live: boolean, words: string[]) {
 
 export function ProcessBlock({
   state,
+  completion = "announce",
   current,
   announce,
   waiting,
@@ -426,7 +436,7 @@ export function ProcessBlock({
     ) : null;
 
   const { completedLabel, stateWord } = terminalLabels(state, completed, summary.tools, t);
-  const completion = useCompletionAnnouncement(live, [
+  const announcement = useCompletionAnnouncement(live, completion, [
     completedLabel,
     ...parts,
     summary.errors > 0 ? errorLabel : "",
@@ -458,12 +468,12 @@ export function ProcessBlock({
 
   return (
     <div className="cb-process" data-part="process-block" data-state={state}>
-      <div className="cb-process-head" data-part="process-head" aria-live={completion.headLive}>
+      <div className="cb-process-head" data-part="process-head" aria-live={announcement.headLive}>
         {line}
       </div>
-      {completion.message !== null && (
+      {announcement.message !== null && (
         <span className="cb-sr-only" role="status">
-          {completion.message}
+          {announcement.message}
         </span>
       )}
       {backgroundRunning !== undefined && backgroundRunning > 0 ? (

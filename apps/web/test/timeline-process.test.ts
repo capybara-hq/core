@@ -641,7 +641,7 @@ describe("groupProcess", () => {
     // a turn split by a sub-agent group and a queued message: each handoff ends its block where it
     // was made, the steps after it open a new block (#1231)
     const agent = (id: string) => ({ id, name: "Agent", input: { description: id, prompt: "p" } });
-    const split = build([
+    const splitEvents = [
       user(1, "set up"),
       runStarted(2),
       ev(3, "model_call", { step: 0, provider: "p", model: "m", request: req(1) }),
@@ -660,7 +660,8 @@ describe("groupProcess", () => {
         toolKey: "Bash",
         expiresAt: "x",
       }),
-    ]);
+    ];
+    const split = build(splitEvents);
     expect(kinds(split)).toEqual([
       "user",
       "process",
@@ -678,6 +679,9 @@ describe("groupProcess", () => {
       ["p2"],
     ]);
     expect(blocks(split).map((b) => b.state)).toEqual(["running", "running", "waiting"]);
+
+    const ended = build([...splitEvents, runFinished(13)]);
+    expect(blocks(ended).map((b) => b.completion)).toEqual(["silent", "silent", "announce"]);
 
     // the next turn's handoffs are a pending entry of their own
     const next = build([
