@@ -291,6 +291,7 @@ export function PackagePermissions({
         >
           <KeyValue
             keyWidth="12ch"
+            wrap
             rows={realms.map((r) => ({
               k: t(`realms.realm.${r.realm}`),
               v: <Text {...realmToneProps(r.mode)}>{t(`realms.mode.${r.mode}`)}</Text>,
@@ -315,10 +316,10 @@ export function PackagePermissions({
                   {t("toolDefaultScope")}
                 </Text>
               )}
-            {attention.length > 0 && <KeyValue keyWidth="12ch" rows={attention.map(row)} />}
+            {attention.length > 0 && <KeyValue keyWidth="12ch" wrap rows={attention.map(row)} />}
             {quiet.length > 0 && (
               <Disclosure summary={t("declared.quiet", { n: quietCount })}>
-                <KeyValue keyWidth="12ch" rows={quiet.map(row)} />
+                <KeyValue keyWidth="12ch" wrap rows={quiet.map(row)} />
               </Disclosure>
             )}
           </Stack>
