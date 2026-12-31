@@ -336,6 +336,7 @@ async function handlePostReadyFrame(
       conn.sessionReads.register(frame.body);
       return;
     }
+    if (frame.body.kind !== "ready" && conn.sessionReads?.receive(frame.body)) return;
     await conn.close(DEVICE_CLOSE.protocol, "Unexpected session read frame");
     return;
   }

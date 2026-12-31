@@ -81,6 +81,7 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { permit, sessionEcho, sessionRequest } from "./session-read-request.js";
 
 /**
  * The gateway holds the WebSocket connections of dial-in machines (device provider spec §5): the
@@ -504,6 +505,43 @@ describe("protocol 10 admission", () => {
       const hint = conn?.sessionReads?.snapshot();
       expect(hint?.ready).toMatchObject(ids);
       expect(await hint?.current()).toBe(true);
+      if (!hint || !conn) throw Error("Missing registration");
+      const request = sessionRequest(hint.ready, conn.identity);
+      const readFrame = c.frame();
+      const read = hint.read(request, permit());
+      const outbound = parseDialInKernelFrame(JSON.stringify(await readFrame), MAX_FRAME_BYTES);
+      expect(outbound).toEqual({
+        type: "local-session-read",
+        body: { ...request, remainingMs: expect.any(Number) },
+      });
+      const echo = sessionEcho(request);
+      const result = {
+        ...echo,
+        kind: "result",
+        observation: { state: "reported", source: "codex", controls: ["goal.read"] },
+      };
+      c.ws.send(JSON.stringify({ type: "local-session-read", body: result }));
+      const answer = await read;
+      expect(answer?.result).toEqual(result);
+      if (!answer) throw Error("Expected private reply");
+      const checkFrame = c.frame();
+      const check = answer.check();
+      expect(await checkFrame).toEqual({
+        type: "local-session-read",
+        body: {
+          ...request,
+          kind: "check",
+          revision: echo.revision,
+          remainingMs: expect.any(Number),
+        },
+      });
+      c.ws.send(
+        JSON.stringify({
+          type: "local-session-read",
+          body: { ...echo, kind: "checked", current: true },
+        }),
+      );
+      expect(await check).toBe(true);
       const text = JSON.stringify({
         type: "local-session-read",
         body: {

@@ -1,11 +1,13 @@
 import {
   type DialInKernelFrame,
   type LocalSessionReadReady,
+  type LocalSessionReadRequest,
   offersLocalSessionReadV1,
   parseLocalSessionReadReady,
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { helloConsent, isUuidV4 } from "./protocol.js";
+import { type ReadPermit, SessionReadExchange } from "./session-read-exchange.js";
 import type { ConnectionContext, HelloFrame } from "./types.js";
 
 type Socket = Pick<
@@ -27,7 +29,12 @@ type Socket = Pick<
   readonly lease: { readonly lost: AbortSignal } | undefined;
   readonly accepted: { plugin: string; protocol: string } | undefined;
   readonly gw: { maxFrameBytes(): number };
-  readonly socket: { readonly readyState: number; readonly OPEN: number };
+  readonly socket: {
+    readonly readyState: number;
+    readonly OPEN: number;
+    readonly bufferedAmount: number;
+    send(text: string): void;
+  };
 };
 type Ready = Extract<DialInKernelFrame, { type: "ready" }>;
 
@@ -36,6 +43,7 @@ function registrations(
   pin: Readonly<{ epoch: string; consentRevision: number; connectionId: string }>,
   live: () => boolean,
   ownsLease: () => Promise<boolean>,
+  exchange: SessionReadExchange,
 ) {
   const launches = new Set<string>();
   const connections = new Set<string>();
@@ -47,8 +55,10 @@ function registrations(
     return !retired;
   };
   return {
+    receive: exchange.receive.bind(exchange),
     register(value: LocalSessionReadReady) {
       active = undefined;
+      exchange.reset();
       const next = parseLocalSessionReadReady(value);
       if (
         !current() ||
@@ -68,19 +78,24 @@ function registrations(
       const ready = active;
       if (!ready || !current()) return;
       const matches = () => current() && active === ready;
+      async function confirmLease() {
+        if (!matches()) return false;
+        try {
+          if (await ownsLease()) return matches();
+        } catch {
+          // An uncertain lease cannot vouch for this connection again.
+        }
+        retired = true;
+        exchange.reset();
+        return false;
+      }
+      const source = { ready, current: confirmLease, live: matches };
       return Object.freeze({
         ...pin,
         ready,
-        async current() {
-          if (!matches()) return false;
-          try {
-            if (await ownsLease()) return matches();
-          } catch {
-            // An uncertain lease cannot vouch for this connection again.
-          }
-          retired = true;
-          return false;
-        },
+        current: confirmLease,
+        read: (request: LocalSessionReadRequest, permit: ReadPermit) =>
+          exchange.read(source, request, permit),
       });
     },
   };
@@ -145,6 +160,19 @@ export function captureSessionReadOffer(conn: Socket, hello: HelloFrame) {
     )
       return;
     used = true;
-    return registrations(pin, live, () => conn.ownsLease());
+    const exchange = new SessionReadExchange({
+      orgId,
+      accountId,
+      deviceId,
+      cap,
+      ended: conn.ended.signal,
+      lost: lease.lost,
+      write(text) {
+        if (!live() || socket.bufferedAmount !== 0) return false;
+        socket.send(text);
+        return true;
+      },
+    });
+    return registrations(pin, live, () => conn.ownsLease(), exchange);
   };
 }
