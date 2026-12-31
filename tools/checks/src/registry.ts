@@ -418,4 +418,13 @@ export const CHECKS: readonly CheckEntry[] = [
       "Forbids @ts-ignore/@ts-nocheck and focused test .only calls, and requires explanations on @ts-expect-error and biome-ignore directives.",
     inAll: true,
   },
+  {
+    name: "cycles",
+    cli: "cycles",
+    ciMode: "full",
+    reason: CHEAP,
+    description:
+      "Production source files introduce no new runtime circular imports; existing cycles shrink via cycles-baseline.json.",
+    inAll: true,
+  },
 ];
