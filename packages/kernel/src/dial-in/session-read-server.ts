@@ -1,12 +1,12 @@
 import { Inject, Injectable } from "@nestjs/common";
-import type { Redis } from "ioredis";
 import type WebSocket from "ws";
 import type { Keyring } from "../ctx/secrets.js";
 import { ExtensionPointServing } from "../extensions/point-serving.js";
 import { AccountsService } from "../identity/accounts.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
-import { KEYRING, REDIS } from "../infra/tokens.js";
+import { LockService } from "../infra/lock/lock.service.js";
+import { KEYRING } from "../infra/tokens.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import { untilAborted } from "../until-aborted.js";
 import { DialInGateway } from "./gateway.js";
@@ -19,7 +19,7 @@ export class SessionReadServer implements ReadEndpoint {
   private stopped = false;
   constructor(
     @Inject(KEYRING) private readonly ring: Keyring,
-    @Inject(REDIS) private readonly redis: Redis,
+    @Inject(LockService) private readonly locks: LockService,
     @Inject(DialInGateway) private readonly gateway: DialInGateway,
     @Inject(AccountsService) private readonly accounts: AccountsService,
     @Inject(KernelDb) private readonly db: KernelDb,
@@ -35,10 +35,10 @@ export class SessionReadServer implements ReadEndpoint {
       if (!admission || admission.remaining() <= 0) return;
       // A replay cannot create another pending challenge, even on a different replica.
       const claimed = await untilAborted(
-        this.redis.set(`capk:session-read-offer:${admission.id}`, "1", "PX", 5000, "NX"),
+        this.locks.lease(`capk:session-read-offer:${admission.id}`, "1", 5000),
         AbortSignal.timeout(admission.remaining()),
       );
-      if (claimed === "OK" && !this.stopped && admission.remaining() > 0) return admission;
+      if (claimed && !this.stopped && admission.remaining() > 0) return admission;
     } catch {
       return;
     }
