@@ -938,7 +938,7 @@ describe("groupProcess", () => {
     expect(kinds(failed)).toEqual(["user", "process", "run"]);
   });
 
-  it("a connect card stays outside, with its Connect, until the run ends", () => {
+  it("connection requests stay outside the process on every terminal outcome", () => {
     const connector = {
       id: "c9",
       name: "mcp__docs__read",
@@ -956,13 +956,18 @@ describe("groupProcess", () => {
     // the answer is in but the run goes on: the card still offers Connect, outside the block
     const going = build(head);
     expect(kinds(going)).toEqual(["user", "process", "connect", "prose"]);
-    expect(going[2]).toMatchObject({ kind: "connect", item: { closed: false } });
+
     expect(kinds(block(going).steps)).toEqual(["tools"]);
 
-    // the run ended: the card no longer offers Connect and folds into the rail
-    const ended = build([...head, runFinished(7)]);
-    expect(kinds(ended)).toEqual(["user", "process", "prose", "run"]);
-    expect(kinds(block(ended).steps)).toEqual(["tools", "decided"]);
+    for (const terminal of [
+      runFinished(7),
+      ev(7, "run_aborted", { reason: "stopped" }),
+      ev(7, "run_failed", { error: { code: "model.timeout", message: "timeout" } }),
+    ]) {
+      const ended = build([...head, terminal]);
+      expect(kinds(ended)).toEqual(["user", "process", "connect", "prose", "run"]);
+      expect(kinds(block(ended).steps)).toEqual(["tools"]);
+    }
   });
 
   it("a sub-agent's wait stays outside while it waits and folds once it ended", () => {
@@ -998,7 +1003,44 @@ describe("groupProcess", () => {
     expect(wait).toMatchObject({ kind: "subagent-wait", subagent: { id: "ch1" } });
     expect(wait !== undefined && "ended" in wait).toBe(false);
 
-    // the child finished (its approval decided, its work done): the wait is a rail row
+    // The child can request a connection more than once before a blocking approval.
+    const connect = (seq: number) =>
+      ev(seq, "subagent_waiting", {
+        subagentId: "ch1",
+        childRunId: "run-ch1",
+        kind: "connect",
+        toolKey: "mcp__docs__read",
+      });
+    const requests = [
+      ...head.slice(0, 4),
+      connect(5),
+      connect(6),
+      ev(7, "subagent_waiting", {
+        subagentId: "ch1",
+        childRunId: "run-ch1",
+        kind: "approval",
+        approvalId: "ap1",
+        toolKey: "Bash",
+      }),
+    ];
+    const endedChild = [
+      ...requests,
+      ev(8, "subagent_finished", {
+        subagentId: "ch1",
+        childRunId: "run-ch1",
+        status: "completed",
+        toolCalls: 3,
+        durationMs: 10,
+      }),
+      result(9, "k1", "Agent"),
+      runFinished(10),
+    ];
+    for (const events of [requests, endedChild]) {
+      const links = build(events).filter((e) => e.kind === "subagent-wait" && e.wait === "connect");
+      expect(links).toMatchObject([{ key: "e6" }]);
+    }
+
+    // The child's approval is a rail row once the child finishes.
     const ended = build([
       ...head,
       ev(6, "subagent_finished", {
@@ -1171,4 +1213,49 @@ describe("rail sections by task list item (#924)", () => {
     // the earlier block sees the run's latest list too: its Read section is done
     expect(block(out, 0).taskLists.latest?.cardKey).toBe("t2");
   });
+});
+
+describe("background sign-in prompts", () => {
+  const prompt = (seq: number, id: string, task: string) => [
+    calls(seq, [{ id, name: "TaskOutput", input: { task_id: task } }]),
+    ev(seq + 1, "device_code", { callId: id, url: "https://github.com/login/device", code: id }),
+    result(seq + 2, id, "TaskOutput"),
+  ];
+  const events = [
+    runStarted(1),
+    ...prompt(2, "first", "login"),
+    ...prompt(5, "other", "docs"),
+    ...prompt(8, "latest", "login"),
+    runFinished(11),
+  ];
+  const visible = (entries: ThreadEntry[]) =>
+    entries.flatMap((e) => (e.kind === "device-code" ? [e.code] : []));
+
+  it("keeps only the latest code per task after a run", () => {
+    expect(visible(build(events))).toEqual(["other", "latest"]);
+  });
+
+  it("uses live task status without treating an unconfirmed stop as final", () => {
+    const entries = buildTimeline(events, [], INFO, "en", {
+      backgroundTasks: new Map([
+        ["login", { status: "stopped", exitCode: null, lostReason: null }],
+        ["docs", { status: "lost", exitCode: null, lostReason: "stop_unconfirmed" }],
+      ]),
+    });
+    expect(visible(groupProcess(entries))).toEqual(["other"]);
+  });
+});
+
+it("does not prompt a different viewer to sign in on the starter's device", () => {
+  const log = [
+    ev(1, "run_started", { triggerAccountId: "other", model: { provider: "test", model: "m" } }),
+    calls(2, [bash("login")]),
+    ev(3, "device_code", {
+      callId: "login",
+      url: "https://github.com/login/device",
+      code: "ABCD-1234",
+    }),
+  ];
+  const entries = buildTimeline(log, [], INFO, "en", { whoWaits: () => "Another member" });
+  expect(kinds(entries)).not.toContain("device-code");
 });

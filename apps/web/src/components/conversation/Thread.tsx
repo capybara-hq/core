@@ -130,6 +130,11 @@ export function Thread({
     [entries],
   );
   const sizes = useOutputSizes(orgId, conversationId, archived);
+  // Never suggest retrying a request from an earlier turn.
+  const lastConnection = useMemo(() => {
+    const last = entries.findLast((e) => e.kind === "user" || e.kind === "connect");
+    return last?.kind === "connect" ? last.key : undefined;
+  }, [entries]);
   const lastFailed = useMemo(() => {
     for (let i = entries.length - 1; i >= 0; i--) {
       const e = entries[i];
@@ -186,6 +191,7 @@ export function Thread({
       setBlockUi,
       retried,
       onImageError,
+      lastConnection,
       lastFailed,
       paths,
       filePaths,
@@ -220,6 +226,7 @@ export function Thread({
       setBlockUi,
       retried,
       onImageError,
+      lastConnection,
       lastFailed,
       paths,
       filePaths,
@@ -465,7 +472,13 @@ function EntryNode({
         />
       );
     case "connect":
-      return <ConnectCard orgId={orgId} item={e.item} />;
+      return (
+        <ConnectCard
+          orgId={orgId}
+          item={e.item}
+          allowRetry={c.has.retry && e.key === c.lastConnection}
+        />
+      );
     case "external-request":
       return <ExternalRequestCard orgId={orgId} conversationId={conversationId} item={e.item} />;
     case "external-notice":

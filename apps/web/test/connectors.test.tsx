@@ -6,6 +6,7 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import ConnectorDetailPage from "../src/app/(app)/connectors/[connectorId]/page";
 import { navigateBrowser } from "../src/lib/browser";
+import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
 import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api";
 import { cardMenuLabels, findCard, footControls, MORE, openCardMenu } from "./support/cards";
@@ -601,7 +602,9 @@ describe("/connectors: a card per connector and per template of a plugin on in t
     expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/connect"))).toBe(true);
     cleanup();
     connected = true;
-    await renderRouteWithCache("/connectors", lastStubRoutes(), { me: MEMBER });
+    const { client } = await renderRouteWithCache("/connectors", lastStubRoutes(), { me: MEMBER });
+    const menu = keys.org("o1").mentionableConnectors("agent1");
+    client.setQueryData(menu, []);
     const again = await cardOf("Slack");
     expect(within(again).getByText(en.connections.connected)).toBeTruthy();
     expect(footControls(again)).toEqual([en.connectors.cards.permissions, MORE.en]);
@@ -620,6 +623,7 @@ describe("/connectors: a card per connector and per template of a plugin on in t
       "DELETE /api/v1/orgs/o1/connectors/c-slack/credentials/me",
       "GET /api/v1/orgs/o1/connectors/c-slack",
     ]);
+    expect(client.getQueryState(menu)?.isInvalidated).toBe(true);
     expect(await within(again).findByText(en.connections.missing)).toBeTruthy();
     expect(footControls(again)).toEqual([en.connections.oauthConnect]);
   });

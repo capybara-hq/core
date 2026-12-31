@@ -23,11 +23,9 @@ import type { DividerData, TimelineEntry, TimelineSubagent, TimelineTool } from 
  *   the run's last block also its working time. While the run goes, its latest block carries the
  *   run's working clock (`clock`, from the caller's `runStats`), so the head counts from the run's
  *   start; earlier blocks of the run carry none (they show no time).
- * - An undecided approval, question or connect, a device code and a sub-agent's wait stand outside,
- *   right after the block (the block is `waiting` while one is undecided); once decided an
- *   approval or question is a `decided` step at its place in the rail, a connect once its run
- *   ended (until then it still offers Connect), a device code once its call ended (the code was
- *   used or expired), a sub-agent's wait once it ended (`ended`, set by the timeline).
+ * - Pending actions stand outside the process block. Approvals and questions fold on
+ *   resolution. Connection actions and child transcript links survive the end of a run.
+ *   They do not pause work. Device codes follow the lifetime of the login operation.
  * - An `event` entry ends the block at its place (the block keeps its live or waiting state while
  *   the run goes on) and stands after the block's blocking cards; adjacent handoffs and reveals
  *   (no step between them) merge into one `pending` entry there. The next step opens a new block.
@@ -51,7 +49,7 @@ export type ProcessStep =
   | { kind: "decided"; key: string; entry: Folded };
 
 /** The blocking cards that fold into the rail once over (spec §4, #926). */
-type Folded = Entry<"approval" | "question" | "connect" | "device-code" | "subagent-wait">;
+type Folded = Entry<"approval" | "question" | "device-code" | "subagent-wait">;
 
 export type ProcessEntry = {
   kind: "process";
@@ -96,10 +94,11 @@ export type ThreadEntry =
   | PendingEntry;
 
 /**
- * How the thread places an entry (spec §4), decided by one property: does the run wait for it?
+ * How the thread places each entry (spec §4).
  * - `rail`: a step of the work (thinking, narration, tool calls, process cards, network facts, a
  *   synchronous sub-agent, fallback and compaction notes): inside the open block.
- * - `waits`: the run waits for a person (approval, question, connect, device code, sub-agent
+ * - `action`: a connection request or background login remains accessible beside the block without pausing it.
+ * - `waits`: the run waits for a person (approval, question, device code, sub-agent
  *   wait): right after its block, folding into the rail once decided. The run takes no step
  *   meanwhile, so log order holds.
  * - `event`: the run goes on without waiting (files, output cards, handoffs, reveals): it ends the
@@ -109,7 +108,7 @@ export type ThreadEntry =
  * - `message`: a thread message or notice (person, answer, system, run end, sub-agent group):
  *   ends the block and stands at its place.
  */
-export type EntryClass = "rail" | "waits" | "event" | "state" | "message";
+export type EntryClass = "action" | "rail" | "waits" | "event" | "state" | "message";
 
 /** A card's class by its `placement`: a third-party card is time-ordered by default. */
 export const CARD_CLASS: Record<Entry<"card">["placement"], EntryClass> = {
@@ -154,10 +153,13 @@ export function classOf(e: TimelineEntry): EntryClass {
       return CARD_CLASS[e.placement];
     case "approval":
     case "question":
-    case "connect":
-    case "device-code":
-    case "subagent-wait":
       return "waits";
+    case "device-code":
+      return e.taskId === undefined ? "waits" : "action";
+    case "connect":
+      return "action";
+    case "subagent-wait":
+      return e.wait === "connect" ? "action" : "waits";
     case "files":
     case "handoff":
     case "reveal":
@@ -181,8 +183,8 @@ export function classOf(e: TimelineEntry): EntryClass {
 /** The going run's working clock, as `runStats` reads it from the log. */
 export type RunClockState = { runId: string | null; workedMs: number; resumedAt: number | null };
 
-/** The cards that wait for a person: outside the block, right after it. */
-type Blocking = Folded;
+/** Actions and blocking requests both appear immediately after their block. */
+type Blocking = Folded | Entry<"connect">;
 
 interface OpenBlock {
   block: ProcessEntry;
@@ -210,34 +212,23 @@ function stepKeyOf(e: TimelineEntry): string | null {
 /** The tool rows of a block's steps. */
 const toolsOf = (b: ProcessEntry) => b.steps.flatMap((s) => (s.kind === "tools" ? s.rows : []));
 
-/** Whether an approval, question or connect has been decided (a connect: its call went on). */
-function decided(e: Entry<"approval" | "question" | "connect">, b: ProcessEntry | null): boolean {
-  if (e.kind === "approval") return e.item.decided !== null;
-  if (e.kind === "question") return e.item.answered !== null;
-  const call = b === null ? undefined : toolsOf(b).find((t) => t.callId === e.item.callId);
-  return call !== undefined && call.row.waiting !== "connect";
+function decided(e: Entry<"approval" | "question">): boolean {
+  return e.kind === "approval" ? e.item.decided !== null : e.item.answered !== null;
 }
 
-/**
- * Whether a blocking card folds into the rail as a `decided` step: an approval or question once
- * decided; a connect only once its run ended. A connect's call goes on without waiting for the
- * person (its result says the connector is not connected), so while the run goes on the card
- * still offers Connect and stays outside: folded into a block that closes at the answer, its
- * button would vanish under the person's hand.
- */
+/** A connection request is independent of both call completion and run termination. */
 function folds(e: Folded, b: ProcessEntry | null): boolean {
   switch (e.kind) {
-    case "connect":
-      return e.item.closed;
     case "device-code": {
-      // the code was used or expired: its call ended (a call not in the block stays outside)
+      if (e.taskId !== undefined) return e.taskEnded === true;
+      // Foreground login runs in the call itself.
       const call = b === null ? undefined : toolsOf(b).find((t) => t.callId === e.callId);
       return call !== undefined && !isLive(call.row.status);
     }
     case "subagent-wait":
       return e.ended === true;
     default:
-      return decided(e, b);
+      return decided(e);
   }
 }
 
@@ -265,9 +256,9 @@ const isLive = (status: TimelineTool["row"]["status"]) =>
 function waits(o: OpenBlock): boolean {
   const rows = toolsOf(o.block);
   for (const c of o.blocking) {
-    if (c.kind === "approval" || c.kind === "question" || c.kind === "connect") {
-      if (!decided(c, o.block)) return true;
-    } else if (c.kind === "device-code") {
+    if (c.kind === "approval" || c.kind === "question") {
+      if (!decided(c)) return true;
+    } else if (c.kind === "device-code" && c.taskId === undefined) {
       const call = rows.find((t) => t.callId === c.callId);
       if (call !== undefined && isLive(call.row.status)) return true;
     }
@@ -477,9 +468,11 @@ function foldTimelineEntry(ctx: GroupContext, e: TimelineEntry): void {
       else if (e.placement === "pinned") pinCard(ctx, e);
       else pushEventEntry(ctx, e);
       return;
+    case "connect":
+      pushOutside(ctx, e);
+      return;
     case "approval":
     case "question":
-    case "connect":
     case "device-code":
     case "subagent-wait":
       if (ctx.open !== null && folds(e, ctx.open.block)) {

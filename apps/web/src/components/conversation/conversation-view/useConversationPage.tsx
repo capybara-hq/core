@@ -10,7 +10,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { type ReactNode, type RefObject, useRef } from "react";
+import type { ReactNode, RefObject } from "react";
 import { type Agent, avatarValue } from "../../../lib/agents";
 import { targetAvatar } from "../../../lib/conversation-targets";
 import type { ExternalConversationView } from "../../../lib/conversations";
@@ -320,6 +320,7 @@ function buildConversationPageProps(opts: {
 export function useConversationPage(
   orgId: string,
   conversationId: string,
+  composer: RefObject<ComposerControl | null>,
 ): { page: ConversationPageProps; dialogs: ReactNode } {
   const t = useTranslations("chat");
   const ts = useTranslations("subagents");
@@ -331,7 +332,6 @@ export function useConversationPage(
   const agents = useQuery({ ...agentsQ, retryOnMount: retryOnMountOf(agentsQ.queryKey) }).data
     ?.agents;
   const agent = agents?.find((a) => a.id === conv.conversation?.agentId);
-  const composer = useRef<ComposerControl>(null);
   const quickActions = agent?.profile.quickActions ?? [];
   // The title bar path `<org name> / <agent> /` before the title (spec §3.5).
   // A local agent's conversation (external, no agent) names its target instead.

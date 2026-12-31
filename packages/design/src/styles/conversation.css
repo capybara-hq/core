@@ -1493,6 +1493,7 @@ button.cb-tool-toggle:focus-visible {
 }
 .cb-hcard-row {
   flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
 }
 .cb-hcard-head {
@@ -1705,7 +1706,8 @@ button.cb-tool-toggle:focus-visible {
   gap: var(--cb-space-2);
 }
 .cb-hcard-text {
-  flex: 1;
+  flex: 1 1 12ch;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 .cb-connect-initial {

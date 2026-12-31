@@ -136,6 +136,7 @@ export type EntryContext = {
   retried: ReadonlySet<string>;
   onImageError(id: string): void;
   lastFailed: string | null;
+  lastConnection: string | undefined;
   paths: ReadonlySet<string>;
   filePaths: ReadonlyMap<string, string> | undefined;
   selectedFile: string | undefined;

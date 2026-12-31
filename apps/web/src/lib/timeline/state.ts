@@ -182,6 +182,12 @@ export class TimelineBuilderState {
     return id === undefined ? undefined : { kind: "account", accountId: id };
   }
 
+  /** Suppress another person's connection requests before deduplicating this viewer's cards. */
+  connectionForViewer(runId: string | null): boolean {
+    const starter = this.starterOf(runId);
+    return starter === undefined || this.live.whoWaits?.(starter) === undefined;
+  }
+
   /** Places the held interjections with a seq up to `upTo` (taken in there). */
   placeHeld(upTo: number): void {
     let n = 0;

@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { navigateBrowser } from "../src/lib/browser";
+import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
 import {
   backspaceComposer,
@@ -30,11 +32,12 @@ import { stubWindowWidth } from "./support/width";
  * of what can be added or used, `/` lists skills and commands, `@` lists the agent's connectors,
  * the library's files and the sender's conversations, a connector's → opens its resources; one
  * menu anchored to the composer whose query is the text after the trigger, never the command
- * palette. Every pick is an inline token.
+ * palette. A first connection starts from the menu before a token is available.
  */
 
 const params = { conversationId: "c1" };
 const search = new URLSearchParams();
+vi.mock("../src/lib/browser", () => ({ navigateBrowser: vi.fn() }));
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
   useParams: () => params,
@@ -255,6 +258,118 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   FakeEventSource.instances = [];
+});
+
+describe("connector discovery", () => {
+  it("refreshes the menu after a connector change and allows a mention once tools become available", async () => {
+    let toolCount = 0;
+    api({
+      [`GET ${MENTIONABLE_URL}`]: () =>
+        json(200, {
+          connectors: [mentionable({ id: "k1", name: "Docs", toolCount, resources: false })],
+        }),
+    });
+    const { client } = await renderChatRoute();
+    await screen.findByText("hi");
+    const user = userEvent.setup();
+    const plus = screen.getByRole("button", { name: "Attach files" });
+    await user.click(plus);
+    await within(await menu()).findByText(en.chat.composerMenu.noConnectorTools);
+    await user.click(plus);
+    toolCount = 1;
+    await client.invalidateQueries({ queryKey: keys.org("o1").connectors() });
+    await user.click(plus);
+    const el = await menu();
+    const docs = await within(el).findByRole("option", { name: /^Docs/ });
+    await vi.waitFor(() => expect(docs.getAttribute("aria-disabled")).not.toBe("true"));
+    await user.click(docs);
+    expect(token("Connector: Docs")).not.toBeNull();
+  });
+
+  it("lets a person keep their draft and cancel first connection", async () => {
+    const calls = api({
+      [`GET ${MENTIONABLE_URL}`]: () =>
+        json(200, {
+          connectors: [
+            mentionable({
+              id: "k1",
+              name: "Docs",
+              toolCount: 0,
+              credential: "missing",
+              resources: false,
+            }),
+          ],
+        }),
+    });
+    await renderChatRoute();
+    await screen.findByText("hi");
+    const user = userEvent.setup();
+    pasteComposer("keep this");
+    await user.click(screen.getByRole("button", { name: "Attach files" }));
+    await user.click(await screen.findByRole("option", { name: /^Docs/ }));
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(draftText()).toBe("keep this");
+    expect(calls.some((c) => c.url.includes("/connectors/k1"))).toBe(false);
+  });
+
+  it.each(["+", "@"])(
+    "%s starts first connection without inserting an unusable token",
+    async (trigger) => {
+      const authorizationUrl = "https://login.example.com/authorize";
+      vi.mocked(navigateBrowser).mockReset();
+      const calls = api({
+        [`GET ${MENTIONABLE_URL}`]: () =>
+          json(200, {
+            connectors: [
+              mentionable({
+                id: "k1",
+                name: "Docs",
+                toolCount: 0,
+                credential: "missing",
+                resources: false,
+              }),
+              mentionable({
+                id: "k2",
+                name: "CRM",
+                slug: "crm",
+                toolCount: 0,
+                credential: "connected",
+                resources: false,
+              }),
+            ],
+          }),
+        [`GET ${ORG}/connectors/k1`]: () =>
+          json(200, {
+            connector: connector({ id: "k1", name: "Docs", auth: { type: "oauth_code" } }),
+          }),
+        [`POST ${ORG}/connectors/k1/connect`]: () => json(200, { authorizationUrl }),
+      });
+      await renderChatRoute();
+      await screen.findByText("hi");
+      const user = userEvent.setup();
+      if (trigger === "+") await user.click(screen.getByRole("button", { name: "Attach files" }));
+      else typeComposer("read @");
+      const el = await menu();
+      const docs = await within(el).findByRole("option", { name: /^Docs/ });
+      expect(docs.querySelector('[data-part="composer-menu-drill"]')).toBeNull();
+      const crm = within(el).getByRole("option", { name: /^CRM/ });
+      expect(crm.getAttribute("aria-disabled")).toBe("true");
+      expect(crm.textContent).toContain(en.chat.composerMenu.noConnectorTools);
+      if (trigger === "+") await user.click(docs);
+      else {
+        pressComposer("Enter");
+        const confirm = await screen.findByRole("button", { name: "Continue to connect" });
+        expect(navigateBrowser).not.toHaveBeenCalled();
+        expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+        await user.click(confirm);
+      }
+      await vi.waitFor(() => expect(navigateBrowser).toHaveBeenCalledWith(authorizationUrl));
+      expect(composerTokens()).toHaveLength(0);
+      expect(draftText()).toBe(trigger === "+" ? "" : "read @");
+      expect(resourceReads(calls)).toEqual([]);
+      noMenu();
+    },
+  );
 });
 
 describe("the + menu", () => {

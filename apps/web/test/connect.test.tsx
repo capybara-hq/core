@@ -10,7 +10,7 @@ import { bodyOf, json, lastStubRoutes, noContent, stubApi } from "./support/api"
 import { findCard, footControls, MORE, openCardMenu } from "./support/cards";
 import { resetNavigation, router, useSearchParams } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
-import { pageElement, renderPage } from "./support/render";
+import { ME, pageElement, renderPage } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("../src/lib/browser", () => ({ navigateBrowser: vi.fn() }));
@@ -40,7 +40,7 @@ const item = {
   callId: "c",
   connectorId: "app1",
   connectorName: "Docs",
-  closed: false,
+  requestId: "c1/1",
 };
 
 beforeEach(() => {
@@ -71,7 +71,36 @@ describe("parseConnectResult", () => {
   });
 });
 
-describe("ConnectCard：OAuth 连接器", () => {
+describe("ConnectCard for OAuth connectors", () => {
+  it("does not offer a disabled connector even when a credential remains", async () => {
+    stubApi({
+      "GET /api/v1/orgs/o1/connectors/app1": () =>
+        json(200, { connector: { ...oauthApp("connected"), status: "disabled" } }),
+    });
+    renderPage(<ConnectCard orgId="o1" item={item} />);
+    expect(await screen.findByText("Docs is unavailable.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+  });
+
+  it("dismissal survives remount only for this viewer and request", async () => {
+    stubApi({
+      "GET /api/v1/orgs/o1/connectors/app1": () => json(200, { connector: oauthApp("missing") }),
+    });
+    const user = userEvent.setup();
+    const card = <ConnectCard orgId="o1" item={{ ...item, requestId: "c1/9" }} />;
+    renderPage(card);
+    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    cleanup();
+    renderPage(card);
+    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    cleanup();
+    renderPage(card, { me: { ...ME, account: { ...ME.account, id: "a2" } } });
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+    cleanup();
+    renderPage(<ConnectCard orgId="o1" item={item} />);
+    expect(await screen.findByRole("button", { name: "Connect" })).toBeTruthy();
+  });
   it.each(LOCALES)(
     "「连接」以当前页为 returnTo 调 connect，再整页跳到授权地址（%s）",
     async (locale) => {
@@ -84,7 +113,7 @@ describe("ConnectCard：OAuth 连接器", () => {
       renderPage(<ConnectCard orgId="o1" item={item} />, { locale });
       await userEvent
         .setup()
-        .click(screen.getByRole("button", { name: msgs[locale].connect.action }));
+        .click(await screen.findByRole("button", { name: msgs[locale].connect.action }));
       await vi.waitFor(() => expect(navigateBrowser).toHaveBeenCalledWith(AUTH_URL));
       expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
         returnTo: `/${locale}/chat/c1`,
@@ -100,7 +129,7 @@ describe("ConnectCard：OAuth 连接器", () => {
         json(200, { authorizationUrl: "javascript:alert(1)" }),
     });
     renderPage(<ConnectCard orgId="o1" item={item} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: en.connect.action }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.connect.action }));
     expect(await screen.findByText(en.connect.result.unknown)).toBeTruthy();
     expect(navigateBrowser).not.toHaveBeenCalled();
   });
@@ -112,7 +141,7 @@ describe("ConnectCard：OAuth 连接器", () => {
         json(404, { error: { code: "connector.not_found", message: "x" } }),
     });
     renderPage(<ConnectCard orgId="o1" item={item} />);
-    await userEvent.setup().click(screen.getByRole("button", { name: en.connect.action }));
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.connect.action }));
     await vi.waitFor(() => expect(screen.getByRole("status")).toBeTruthy());
     expect(navigateBrowser).not.toHaveBeenCalled();
   });

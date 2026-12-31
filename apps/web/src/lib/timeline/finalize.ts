@@ -150,30 +150,35 @@ function finalizeSingleSubagentLive(
 }
 
 function finalizeSubagentWaits(state: TimelineBuilderState): void {
-  // A sub-agent's wait is over once a later wait of the same root-level child replaced it, or its
-  // row (after the live pass above) no longer waits; a connection only once the child ended (its
-  // call goes on without waiting, so the row runs while the line still offers to open it). A
-  // child the log never dispatched stays open.
+  // Only approvals and questions participate in wait replacement.
   for (const [top, waits] of state.subagentWaits) {
     const s = state.subagentRows.get(top);
     waits.forEach((w, i) => {
-      const over =
-        s !== undefined && (w.wait === "connect" ? s.finished : s.sub.row.status !== "waiting");
-      if (i < waits.length - 1 || over) w.ended = true;
+      if (i < waits.length - 1 || (s !== undefined && s.sub.row.status !== "waiting"))
+        w.ended = true;
     });
   }
 }
 
+function connectionTarget(entry: TimelineEntry): string | undefined {
+  if (entry.kind === "connect") return `connector:${entry.item.connectorId}`;
+  // The parent event names a transcript, not an individual connector. One link opens all
+  // its requests, including those from separate tools or later runs of that child.
+  if (entry.kind === "subagent-wait" && entry.wait === "connect")
+    return `child:${entry.subagent.id}`;
+  return undefined;
+}
+
 function dedupeConnectCards(out: readonly TimelineEntry[]): TimelineEntry[] {
-  // One connect card per connector: each tool that hits a missing connection asks again, so only
-  // the latest card of a connector stays (it is the live one; the earlier ones are its repeats).
-  const lastConnect = new Map<string, string>();
+  const latest = new Map<string, string>();
   for (const entry of out) {
-    if (entry.kind === "connect") lastConnect.set(entry.item.connectorId, entry.key);
+    const target = connectionTarget(entry);
+    if (target !== undefined) latest.set(target, entry.key);
   }
-  return out.filter(
-    (entry) => entry.kind !== "connect" || lastConnect.get(entry.item.connectorId) === entry.key,
-  );
+  return out.filter((entry) => {
+    const target = connectionTarget(entry);
+    return target === undefined || latest.get(target) === entry.key;
+  });
 }
 
 function buildGroupImages(
@@ -246,6 +251,28 @@ function attachGroupExtras(state: TimelineBuilderState, shown: TimelineEntry[]):
   return withExtras;
 }
 
+/** Keep the newest prompt for each login task. A read can succeed while login is pending. */
+function settleDeviceCodes(state: TimelineBuilderState, entries: TimelineEntry[]): TimelineEntry[] {
+  if (state.groupDeviceCodes.size === 0) return entries;
+  const latest = new Map<string, string>();
+  const ended = new Set<string>();
+  for (const e of entries) {
+    if (e.kind === "background" && e.status !== "end_unknown") ended.add(e.taskId);
+    if (e.kind === "device-code" && e.taskId !== undefined) latest.set(e.taskId, e.key);
+  }
+  return entries.filter((e) => {
+    if (e.kind !== "device-code" || e.taskId === undefined) return true;
+    if (latest.get(e.taskId) !== e.key) return false;
+    const task = state.live.backgroundTasks?.get(e.taskId);
+    if (
+      ended.has(e.taskId) ||
+      (task && task.status !== "running" && task.lostReason !== "stop_unconfirmed")
+    )
+      e.taskEnded = true;
+    return true;
+  });
+}
+
 export function finalizeTimeline(state: TimelineBuilderState): TimelineEntry[] {
   finalizePendingInterjections(state);
   finalizeForkWaits(state);
@@ -254,5 +281,5 @@ export function finalizeTimeline(state: TimelineBuilderState): TimelineEntry[] {
   for (const [id, s] of state.subagentRows) finalizeSingleSubagentLive(state, id, s);
   finalizeSubagentWaits(state);
   const shown = dedupeConnectCards(state.out);
-  return attachGroupExtras(state, shown);
+  return settleDeviceCodes(state, attachGroupExtras(state, shown));
 }

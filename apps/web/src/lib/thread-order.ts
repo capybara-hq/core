@@ -2,8 +2,8 @@ import type { ThreadEntry } from "./process";
 
 /**
  * The thread's ordering invariant (process blocks spec §4, issue #1231): the web thread draws the
- * conversation in log order, except that a `waits` card (the run takes no step meanwhile) stands
- * after its block and `state` entries (pinned cards) are pinned or trail. Concretely, read in
+ * conversation in log order, except that `waits` and `action` cards stand after their block,
+ * and `state` entries (pinned cards) are pinned or trail. Concretely, read in
  * display order:
  *
  * - an `event` entry (files, an output card, a handoff, a reveal) comes after the call that made

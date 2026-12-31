@@ -6,7 +6,6 @@ import type { ReactNode } from "react";
 import type { ProcessStep } from "../../../lib/process";
 import { isCallKey, type TimelineSubagent, type TimelineTool } from "../../../lib/timeline";
 import { ApprovalCard } from "../../ApprovalCard";
-import { ConnectCard } from "../../ConnectCard";
 import { DeviceCodeCard } from "../../DeviceCodeCard";
 import { QuestionCard } from "../../QuestionCard";
 import { NetworkFacts } from "../NetworkFacts";
@@ -60,7 +59,7 @@ export function SubagentStep({ row, c }: { row: TimelineSubagent; c: EntryContex
 }
 
 /**
- * A decided approval, question or connect in the rail: the card's one-line decided form; a used or
+ * A decided approval or question in the rail uses its summary. A used or
  * expired device code and an ended sub-agent wait likewise (#926).
  */
 export function DecidedStep({
@@ -75,14 +74,12 @@ export function DecidedStep({
 }): ReactNode {
   const { questionPanel, onOpenAgent, onOpenSubagent } = c.cb.current;
   switch (e.kind) {
-    case "device-code":
+    case "device-code": {
+      const foreground = call?.row.status === "done" ? "used" : "expired";
       return (
-        <DeviceCodeCard
-          url={e.url}
-          code={e.code}
-          ended={call?.row.status === "done" ? "used" : "expired"}
-        />
+        <DeviceCodeCard url={e.url} code={e.code} ended={e.taskEnded ? "ended" : foreground} />
       );
+    }
     case "subagent-wait": {
       const open = e.deep ? onOpenAgent && ((id: string) => onOpenAgent(id, true)) : onOpenSubagent;
       return (
@@ -106,8 +103,6 @@ export function DecidedStep({
           {...(questionPanel !== undefined ? { panel: questionPanel } : {})}
         />
       );
-    case "connect":
-      return <ConnectCard orgId={c.orgId} item={e.item} />;
   }
 }
 

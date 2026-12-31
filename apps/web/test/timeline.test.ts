@@ -1977,6 +1977,38 @@ describe("calls that wait for a person (design §6.16.9)", () => {
     expect(done?.waiting).toBeUndefined();
   });
 
+  it("another starter's connection cannot hide the viewer's previous request", () => {
+    const events = [
+      ev(
+        1,
+        "run_started",
+        { triggerAccountId: "a1", model: { provider: "test", model: "m" } },
+        "run1",
+      ),
+      ev(2, "connection_required", { appId: "k1", appName: "Slack", callId: "mine" }, "run1"),
+      ev(
+        3,
+        "run_started",
+        { triggerAccountId: "a2", model: { provider: "test", model: "m" } },
+        "run2",
+      ),
+      ev(4, "connection_required", { appId: "k1", appName: "Slack", callId: "theirs" }, "run2"),
+      ev(
+        5,
+        "subagent_waiting",
+        { subagentId: "ch1", childRunId: "rc", kind: "connect", toolKey: "mcp__gh__read" },
+        "run2",
+      ),
+    ];
+    const out = buildTimeline(events, [], new Map(), "en", {
+      whoWaits: (w) =>
+        w.kind === "account" && w.accountId === "a1" ? undefined : "Another member",
+    });
+    expect(out.filter((e) => e.kind === "connect" || e.kind === "subagent-wait")).toMatchObject([
+      { kind: "connect", item: { callId: "mine" } },
+    ]);
+  });
+
   it("one connect card per connector: only the latest of its repeats stays", () => {
     const events = [
       calls(1, [
@@ -2281,15 +2313,16 @@ describe("waits of nested sub-agents (agent map spec §7)", () => {
     return g?.kind === "subagents" ? g.rows[0]?.row : undefined;
   };
 
-  it("a deep agent's wait marks its root-level row waiting and names the waiting agent", () => {
+  it("a deep connection request names the agent without marking its running parent blocked", () => {
     const out = buildTimeline(events, [], new Map(), "en", {
       agentName: (id) => (id === "gc1" ? "Read the changelog" : undefined),
-      // the list says the root's child itself runs: its descendant's wait still shows
+      // The descendant's connection link remains visible while the parent continues.
       views: new Map([
         ["ch1", { status: "running", pendingApprovalIds: [], pendingQuestionIds: [] }],
       ]),
     });
-    expect(rowOf(out)).toMatchObject({ id: "ch1", status: "waiting", waiting: "connect" });
+    expect(rowOf(out)).toMatchObject({ id: "ch1", status: "running" });
+    expect(rowOf(out)).not.toHaveProperty("waiting");
     expect(out.at(-1)).toMatchObject({
       kind: "subagent-wait",
       subagent: { id: "gc1", name: "Read the changelog" },

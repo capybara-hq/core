@@ -2108,6 +2108,7 @@
       "title": "Sign in to GitHub",
       "body": "Open GitHub and enter this one-time code to finish signing in. The sign-in runs inside this device; the token never leaves it.",
       "codeLabel": "One-time code",
+      "ended": "Sign-in task ended",
       "used": "Used",
       "expired": "Expired"
     },
@@ -2380,6 +2381,11 @@
       "connectorsGroup": "Connectors",
       "drill": "Browse {name} resources",
       "resourcesHead": "{name} · Resources",
+      "connectTitle": "Connect {name}?",
+      "connectDraftWarning": "Connecting may take you away from this page and discard your unsent message and attachments.",
+      "connectContinue": "Continue to connect",
+      "startConnection": "Connect your account to discover tools",
+      "noConnectorTools": "No tools available. Ask an org admin to refresh or enable tools.",
       "connectYourAccount": "Connect your account first",
       "oneSkill": "One skill per message",
       "noAtMatch": "No matching connectors, files or conversations",
@@ -3116,8 +3122,13 @@
     "description": "Connect your {connector} account before the agent can use it.",
     "reconnectDescription": "Reconnect your {connector} account to approve its current destination.",
     "action": "Connect",
-    "ended": "{connector} was not connected when this ran. Connect it, then ask the agent again.",
-    "reconnectEnded": "{connector} needs to be reconnected. Reconnect it in Connections, then ask the agent again.",
+    "reconnect": "Reconnect",
+    "prepareRetry": "Prepare retry",
+    "followUp": "Please retry my previous request using {connector}.",
+    "keepDraft": "Finish your current draft before preparing a retry.",
+    "dismiss": "Dismiss",
+    "connected": "Credentials saved for {connector}. If access fails, reconnect.",
+    "unavailable": "{connector} is unavailable.",
     "result": {
       "connected": "Connector connected. Ask the agent to try again.",
       "unknown": "Could not complete the connection. Please try again.",
@@ -7848,7 +7859,7 @@
       "label": "Status"
     },
     "askedBy": "Asked by sub-agent {name}",
-    "connect": "Sub-agent {name} needs a connection. Open it to connect.",
+    "connect": "Sub-agent {name} requested a connection.",
     "questionElsewhere": "Sub-agent {name} is waiting for an answer from someone else.",
     "view": {
       "title": "Sub-agent",
@@ -7858,8 +7869,7 @@
     },
     "contextTotal": "{n} tokens incl. sub-agents",
     "background": "Background tasks",
-    "startingGrant": "Running work keeps the permissions it started with; a permission change applies to new operations. Revoked device or organization access can still stop it.",
-    "connectEnded": "Sub-agent {name} no longer waits for a connection."
+    "startingGrant": "Running work keeps the permissions it started with; a permission change applies to new operations. Revoked device or organization access can still stop it."
   },
   "background": {
     "inBackground": "In background",

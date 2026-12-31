@@ -2108,6 +2108,7 @@
       "title": "登录 GitHub",
       "body": "打开 GitHub 并输入下面的一次性代码，完成登录。登录在设备内进行，令牌不会离开设备。",
       "codeLabel": "一次性代码",
+      "ended": "登录任务已结束",
       "used": "已使用",
       "expired": "已失效"
     },
@@ -2368,6 +2369,11 @@
       "connectorsGroup": "连接器",
       "drill": "查看 {name} 的资源",
       "resourcesHead": "{name} · 资源",
+      "connectTitle": "连接 {name}？",
+      "connectDraftWarning": "连接时可能会离开此页面，尚未发送的消息和附件可能会丢失。",
+      "connectContinue": "继续连接",
+      "startConnection": "连接账号以获取工具列表",
+      "noConnectorTools": "暂无可用工具，请联系组织管理员刷新或启用工具。",
       "connectYourAccount": "需要连接你的账号",
       "oneSkill": "一条消息只能使用一个技能",
       "noAtMatch": "没有匹配的连接器、文件或会话",
@@ -3104,8 +3110,13 @@
     "description": "智能体使用 {connector} 前，需要先连接你的账号。",
     "reconnectDescription": "请重新连接 {connector} 账号，确认当前的访问目标。",
     "action": "连接",
-    "ended": "这次运行时 {connector} 尚未连接。连接后让智能体重试。",
-    "reconnectEnded": "{connector} 需要重新连接。请在连接管理中重新连接，再让智能体重试。",
+    "reconnect": "重新连接",
+    "prepareRetry": "填写重试消息",
+    "followUp": "请用 {connector} 重试我上一个请求。",
+    "keepDraft": "请先处理当前草稿，再填写重试消息。",
+    "dismiss": "忽略",
+    "connected": "已保存 {connector} 的授权信息。若仍无法访问，请重新连接。",
+    "unavailable": "{connector} 暂不可用。",
     "result": {
       "connected": "连接器已连接，请让智能体重试。",
       "unknown": "无法完成该连接器的授权，请重试。",
@@ -7836,7 +7847,7 @@
       "label": "状态"
     },
     "askedBy": "由子智能体 {name} 提问",
-    "connect": "子智能体 {name} 需要连接，打开它进行连接。",
+    "connect": "子智能体 {name} 发起了连接请求。",
     "questionElsewhere": "子智能体 {name} 正在等待他人回答。",
     "view": {
       "title": "子智能体",
@@ -7846,8 +7857,7 @@
     },
     "contextTotal": "{n} token（含子智能体）",
     "background": "后台任务",
-    "startingGrant": "运行中的工作保留开始时的权限，权限更改只对新的操作生效；撤销设备或组织的访问仍可能使其停止。",
-    "connectEnded": "子智能体 {name} 的连接请求已结束。"
+    "startingGrant": "运行中的工作保留开始时的权限，权限更改只对新的操作生效；撤销设备或组织的访问仍可能使其停止。"
   },
   "background": {
     "inBackground": "后台运行",

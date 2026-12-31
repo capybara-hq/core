@@ -273,6 +273,48 @@ describe("mentionable connectors", () => {
     expect((await list(a)).map((c) => c.id)).toEqual([shown]);
   });
 
+  it("offers connection before first discovery without granting a mention", async () => {
+    const auth = {
+      type: "oauth_code",
+      ownership: "personal",
+      discovery: "mcp",
+      client: "dcr",
+    } as const;
+    const id = await connector({ auth, credential: undefined });
+    const hidden = await connector({ name: "Off", slug: "off", auth, credential: undefined });
+    const a = await agent({
+      disabledTools: [{ kind: "connector", connectorId: hidden, tools: "all" }],
+    });
+    const before = mcp.requests.length;
+    expect(await list(a)).toEqual([
+      expect.objectContaining({
+        id,
+        state: "ready",
+        credential: "missing",
+        toolCount: 0,
+        resources: false,
+      }),
+    ]);
+    await expect(
+      withOrgScope(orgId, () =>
+        k.app
+          .get(MentionableConnectorsService)
+          .resolveForMessage(orgId, { disabledTools: [] }, { source: "web" }, [id]),
+      ),
+    ).rejects.toMatchObject({
+      code: "conversation.connector_unavailable",
+      details: [{ connectorId: id, reason: "not_offered" }],
+    });
+    expect(mcp.requests.length).toBe(before);
+    const response = await req({
+      method: "PUT",
+      url: `/api/v1/orgs/${orgId}/extensions/fake-connector`,
+      payload: { enabled: false },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(await list(a)).toEqual([]);
+  });
+
   it("credential missing for a personal OAuth connector not connected", async () => {
     const id = await connector(
       {

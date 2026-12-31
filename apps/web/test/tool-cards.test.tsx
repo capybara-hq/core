@@ -905,17 +905,23 @@ describe("ConnectCard (design ConnectBlock)", () => {
       stubApi({
         "GET /api/v1/orgs/o1/connectors/app2": () =>
           json(200, {
-            connector: { id: "app2", auth: { type: "bearer", ownership: "personal" } },
+            connector: {
+              id: "app2",
+              auth: { type: "bearer", ownership: "personal" },
+              credential: { ownership: "personal", status: "missing" },
+            },
           }),
       });
       renderPage(
         <ConnectCard
           orgId="o1"
-          item={{ callId: "c", connectorId: "app2", connectorName: "GitHub", closed: false }}
+          item={{ callId: "c", connectorId: "app2", connectorName: "GitHub", requestId: "c1/1" }}
         />,
         { locale },
       );
-      expect(screen.getByText(m.connect.description.replace("{connector}", "GitHub"))).toBeTruthy();
+      expect(
+        await screen.findByText(m.connect.description.replace("{connector}", "GitHub")),
+      ).toBeTruthy();
       await userEvent
         .setup()
         .click(screen.getByRole("button", { name: locale === "zh" ? "连接" : "Connect" }));
@@ -925,16 +931,29 @@ describe("ConnectCard (design ConnectBlock)", () => {
     },
   );
 
-  it("after the run ended only the explanation stays", () => {
+  it("stored credentials keep the reconnect option available", async () => {
+    stubApi({
+      "GET /api/v1/orgs/o1/connectors/app2": () =>
+        json(200, {
+          connector: {
+            id: "app2",
+            status: "active",
+            auth: { type: "bearer", ownership: "personal" },
+            credential: { ownership: "personal", status: "connected" },
+          },
+        }),
+    });
     renderPage(
       <ConnectCard
         orgId="o1"
-        item={{ callId: "c", connectorId: "app2", connectorName: "GitHub", closed: true }}
+        item={{ callId: "c", connectorId: "app2", connectorName: "GitHub", requestId: "c1/2" }}
       />,
       { locale: "en" },
     );
-    expect(screen.getByText(en.connect.ended.replace("{connector}", "GitHub"))).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Connect" })).toBeNull();
+    expect(
+      await screen.findByText("Credentials saved for GitHub. If access fails, reconnect."),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeTruthy();
   });
 });
 

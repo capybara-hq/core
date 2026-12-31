@@ -194,6 +194,7 @@ export type UseComposerMenusParams = {
   errorMessage: (e: unknown) => string;
   loadSkills: (fresh?: boolean) => Promise<InvocableSkill[]>;
   onSelectSkill: (sk: InvocableSkill) => void;
+  onConnect: MenuBuildersContext["onConnect"];
   onCompact: (() => Promise<void>) | undefined;
   runCompact: (from: ComposerSegment[]) => Promise<void>;
   dismissSuggestion: () => void;
@@ -447,6 +448,10 @@ export function useComposerMenus(params: UseComposerMenusParams) {
     onSelectSkill,
     onPickPrompt: pickPrompt,
     onInsertToken: insert,
+    onConnect: (connector) => {
+      closeMenu();
+      params.onConnect(connector);
+    },
     onCloseMenu: closeMenu,
     onOpenPanel: openPanel,
     onDrillInto: drillInto,

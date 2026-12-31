@@ -10,8 +10,10 @@ import {
   type ComposerSelection,
   type ComposerTokenData,
   type ComposerUsage,
+  ConfirmDialog,
   FileDrop,
   isTouchPointer,
+  Text,
   useToast,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
@@ -34,6 +36,7 @@ import type { InvocableSkill } from "../../lib/skills";
 import type { PromptSuggestion } from "../../lib/stream";
 import { acceptAttribute } from "../../lib/uploads";
 import { useErrorMessage } from "../../lib/use-error-message";
+import { useConnectConnector } from "../ConnectCard";
 import { useRunStateValue } from "../client-ext/run-state";
 import { ExtensionSlot } from "../extension-ui/ExtensionSlot";
 import { useDraftFiles } from "../use-draft-files";
@@ -251,6 +254,10 @@ export function ComposerBar({
   };
 
   const [menu, setMenu] = useState<MenuState | null>(null);
+  const { connect } = useConnectConnector(orgId);
+  const [confirmConnection, setConfirmConnection] = useState<{ id: string; name: string } | null>(
+    null,
+  );
   const [argsFor, setArgsFor] = useState<ConnectorPrompt | null>(null);
   // Results from a previous scope cannot insert text into the current draft.
   const projectKey = JSON.stringify([binding?.deviceId, binding?.name, binding?.path]);
@@ -265,6 +272,7 @@ export function ComposerBar({
     setPickingFiles(false);
     setMenu(null);
     setArgsFor(null);
+    setConfirmConnection(null);
   }
 
   /** The draft's skill token (at most one counts), and the skill it names as listed. */
@@ -350,17 +358,25 @@ export function ComposerBar({
     if (!isTouchPointer()) focusText();
   };
 
-  useImperativeHandle(
-    control,
-    () => ({
-      fill(next: string) {
-        // a fill (a quick action) is an edit: the suggestion goes for this run; the draft it
-        // replaced is one undo step in the editor
-        dismissSuggestion();
-        editor.current?.replace([next]);
-        // on a touch device the text is only placed, never focused (focus would pop the keyboard
-        // for a tap on a quick action)
-        if (!isTouchPointer()) focusText();
+  useImperativeHandle(control, () => {
+    const hasDraft = () => files.length > 0 || segmentsNow.current.some((s) => s !== "");
+    // Quick actions and follow-ups are undoable edits. Avoid opening the touch keyboard.
+    function fill(next: string) {
+      dismissSuggestion();
+      editor.current?.replace([next]);
+      if (!isTouchPointer()) focusText();
+    }
+    return {
+      fill,
+      confirmIfDraft(id: string, name: string) {
+        if (!hasDraft()) return false;
+        setConfirmConnection({ id, name });
+        return true;
+      },
+      prepareFollowUp(text: string) {
+        if (!editor.current || hasDraft()) return false;
+        fill(text);
+        return true;
       },
       focus() {
         focusText();
@@ -374,9 +390,8 @@ export function ComposerBar({
           inline.size,
         );
       },
-    }),
-    [focusText, dismissSuggestion, addLibrary],
-  );
+    };
+  }, [focusText, dismissSuggestion, addLibrary, files.length]);
 
   const {
     addPanel,
@@ -412,6 +427,16 @@ export function ComposerBar({
     errorMessage,
     loadSkills,
     onSelectSkill: setPickedSkill,
+    onConnect: (connector) => {
+      // Browser OAuth and the personal credential page both leave this in-memory draft.
+      const trigger = menu?.trigger ? `@${menu.q}` : "";
+      const draft = segmentsNow.current;
+      if (files.length > 0 || draft.some(isToken) || draft.join("").trim() !== trigger) {
+        setConfirmConnection(connector);
+        return;
+      }
+      void connect(connector.id);
+    },
     onCompact,
     runCompact,
     dismissSuggestion,
@@ -591,6 +616,22 @@ export function ComposerBar({
           }}
         />
       ) : null}
+      {confirmConnection && (
+        <ConfirmDialog
+          open
+          danger
+          title={t("composerMenu.connectTitle", { name: confirmConnection.name })}
+          description={<Text variant="prose">{t("composerMenu.connectDraftWarning")}</Text>}
+          confirmLabel={t("composerMenu.connectContinue")}
+          onOpenChange={(open) => {
+            if (!open) setConfirmConnection(null);
+          }}
+          onConfirm={async () => {
+            await connect(confirmConnection.id);
+            setConfirmConnection(null);
+          }}
+        />
+      )}
       <PromptArgsDialog
         prompt={argsFor}
         args={args}

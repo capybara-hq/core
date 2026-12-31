@@ -12,11 +12,11 @@ import { type ResolvedTool, ToolRegistry } from "./registry.js";
 import { READ_RESOURCE } from "./resources.js";
 
 /**
- * One row of the composer's `@` menu (composer inline tokens spec §4): a connector of the org the
- * agent can be pointed at. `icon` is the connector's kernel icon URL
+ * One connector in the composer's + and @ menus (composer inline tokens spec §4).
+ * `icon` is the connector's kernel icon URL
  * (`/api/v1/orgs/:orgId/connectors/:id/icon?v=…`), null when it shows none; `credential` is the
  * viewer's own credential state for a personal-credential connector, `none` otherwise;
- * `toolCount` counts the agent's offered tools of it (0 for `needs_config`); `resources` says
+ * `toolCount` counts offered tools. Zero means setup or discovery only. `resources` says
  * whether the agent is offered its `read_resource` tool.
  */
 export interface MentionableConnector {
@@ -58,9 +58,9 @@ export function connectorToolsFor(
 }
 
 /**
- * The connectors an agent can be told to use from the web input box: the org's live, active
- * connectors of which the agent is offered at least one tool (`ToolRegistry.forAgent`, source
- * `web`), plus the `needs_config` ones the agent does not switch off as a whole (shown disabled).
+ * The org's active connectors of enabled kinds, excluding those the agent switches off.
+ * A personal connector may need its first connection before it can list tools. Discovery
+ * does not authorize a mention: resolveForMessage still requires an offered tool.
  * Reads only the database and the credential store's key presence: no connector session is opened.
  */
 @Injectable()
@@ -111,33 +111,25 @@ export class MentionableConnectorsService {
       .orderBy("id")
       .execute();
     if (rows.length === 0) return { connectors: [] };
-    const setups = await connectorSetups(
-      this.credentials,
-      orgId,
-      rows.map((r) => ({ id: r.id, auth: r.auth as unknown as ConnectorAuth })),
+    const [setups, kinds] = await Promise.all([
+      connectorSetups(
+        this.credentials,
+        orgId,
+        rows.map((r) => ({ id: r.id, auth: r.auth as unknown as ConnectorAuth })),
+      ),
+      this.registry.connectorKindsFor(orgId),
+    ]);
+    const availableKinds = new Set(kinds.map(({ kind }) => kind));
+    const switchedOff = new Set(
+      disabled.flatMap((d) => (d.kind === "connector" && d.tools === "all" ? [d.connectorId] : [])),
     );
-    const availableKinds = new Set(
-      [...setups.values()].includes("needs_config")
-        ? (await this.registry.connectorKindsFor(orgId)).map(({ kind }) => kind)
-        : [],
-    );
-    const shown = rows.flatMap((r) => {
-      const state = setups.get(r.id) ?? "needs_config";
-      const offered = connectorToolsFor(tools, r.id);
-      if (state === "ready" && offered.length === 0) return [];
-      // Show a connector that needs configuration only if its extension and the agent would
-      // otherwise offer it in this organization.
-      if (
-        state === "needs_config" &&
-        (disabled.some(
-          (d) => d.kind === "connector" && d.connectorId === r.id && d.tools === "all",
-        ) ||
-          !availableKinds.has(r.connector))
-      ) {
-        return [];
-      }
-      return [{ row: r, state, offered }];
-    });
+    const shown = rows
+      .filter((row) => availableKinds.has(row.connector) && !switchedOff.has(row.id))
+      .map((row) => ({
+        row,
+        state: setups.get(row.id) ?? "needs_config",
+        offered: connectorToolsFor(tools, row.id),
+      }));
     if (shown.length === 0) return { connectors: [] };
     const scope = orgIconScope(org);
     const templateIds = shown.flatMap((s) =>

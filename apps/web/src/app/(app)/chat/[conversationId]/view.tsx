@@ -1,6 +1,9 @@
 "use client";
 
 import { ConversationPage } from "@capybara-hq/design";
+import { useRef } from "react";
+import { ConnectionComposer } from "../../../../components/ConnectCard";
+import type { ComposerControl } from "../../../../components/conversation/ComposerBar";
 import { useConversationPage } from "../../../../components/conversation/ConversationView";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { InitialPasswordContinuation } from "../../../../components/InitialPasswordReveal";
@@ -44,10 +47,13 @@ function Conversation({ orgId, conversationId }: { orgId: string; conversationId
 }
 
 function Loaded({ orgId, conversationId }: { orgId: string; conversationId: string }) {
-  const { page, dialogs } = useConversationPage(orgId, conversationId);
+  const composer = useRef<ComposerControl>(null);
+  const { page, dialogs } = useConversationPage(orgId, conversationId, composer);
   return (
     <>
-      <ConversationPage {...page} />
+      <ConnectionComposer.Provider value={composer}>
+        <ConversationPage {...page} />
+      </ConnectionComposer.Provider>
       {dialogs}
     </>
   );

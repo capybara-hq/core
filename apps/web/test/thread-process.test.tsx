@@ -818,20 +818,32 @@ describe("the thread draws process blocks", () => {
     expect(prose.contains(theBlock())).toBe(false);
   });
 
-  it("a connect card keeps its Connect while the run goes on past the answer", async () => {
-    api([
-      userMsg(1, "read my docs"),
-      runStarted(2),
-      step(3, 0, [{ type: "tool_call", id: "c9", name: "mcp__docs__read", input: {} }]),
-      ev(4, "connection_required", { callId: "c9", appId: "app1", appName: "Docs" }),
-      ev(5, "tool_result", {
-        step: 0,
-        callId: "c9",
-        toolKey: "mcp__docs__read",
-        content: "not connected",
-        isError: true,
-      }),
-    ]);
+  it("a connection request remains actionable when the run ends", async () => {
+    api(
+      [
+        userMsg(1, "read my docs"),
+        runStarted(2),
+        step(3, 0, [{ type: "tool_call", id: "c9", name: "mcp__docs__read", input: {} }]),
+        ev(4, "connection_required", { callId: "c9", appId: "app1", appName: "Docs" }),
+        ev(5, "tool_result", {
+          step: 0,
+          callId: "c9",
+          toolKey: "mcp__docs__read",
+          content: "not connected",
+          isError: true,
+        }),
+      ],
+      {
+        [`GET ${ORG}/connectors/app1`]: () =>
+          json(200, {
+            connector: {
+              status: "active",
+              auth: { type: "oauth_code", ownership: "personal" },
+              credential: { ownership: "personal", status: "missing" },
+            },
+          }),
+      },
+    );
     await renderChatRoute();
     const button = () =>
       within(document.querySelector('[data-role="connect"]') as HTMLElement).getByRole("button", {
@@ -847,9 +859,54 @@ describe("the thread draws process blocks", () => {
     expect(button()).toBe(before);
     expect(theBlock().contains(before)).toBe(false);
     expect(entries()).toEqual(["user", "process", "connect", "prose"]);
-    // the run ends: the card folds into the block and offers Connect no more
     act(() => es.emit("event", finished(7)));
-    await vi.waitFor(() => expect(entries()).toEqual(["user", "process", "prose", "run"]));
+    await vi.waitFor(() =>
+      expect(entries()).toEqual(["user", "process", "connect", "prose", "run"]),
+    );
+    expect(button()).toBe(before);
+    expect(theBlock().contains(before)).toBe(false);
+  });
+
+  it("prepares a retry for review without sending or overwriting the draft", async () => {
+    const requests = api(
+      [
+        userMsg(1, "find my profile"),
+        runStarted(2),
+        step(3, 0, [{ type: "tool_call", id: "read", name: "mcp__docs__read", input: {} }]),
+        ev(4, "connection_required", { callId: "read", appId: "app1", appName: "Docs" }),
+        result(5, "read", { toolKey: "mcp__docs__read", content: "not connected", isError: true }),
+        finished(6),
+      ],
+      {
+        [`GET ${ORG}/connectors/app1`]: () =>
+          json(200, {
+            connector: {
+              status: "active",
+              auth: { type: "oauth_code", ownership: "personal" },
+              credential: { ownership: "personal", status: "connected" },
+            },
+          }),
+      },
+    );
+    await renderChatRoute();
+    const retry = await screen.findByRole("button", { name: "Prepare retry" });
+    const user = userEvent.setup();
+    await user.click(retry);
+    const input = screen.getByLabelText(en.chat.inputLabel, { selector: "[contenteditable]" });
+    expect(input.textContent).toContain("Please retry my previous request");
+    await user.paste(" with care");
+    const edited = input.textContent;
+    expect(edited).toContain("with care");
+    await user.click(retry);
+    expect(input.textContent).toBe(edited);
+    await user.click(screen.getByRole("button", { name: "Reconnect" }));
+    expect(await screen.findByText(en.chat.composerMenu.connectDraftWarning)).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(input.textContent).toBe(edited);
+    expect(requests.some((r) => r.url.endsWith("/app1/connect"))).toBe(false);
+    expect(requests.filter((r) => r.method === "POST" && r.url.endsWith("/messages"))).toHaveLength(
+      0,
+    );
   });
 
   it("the rail is sectioned by todo item; a done item's section starts closed", async () => {
@@ -930,6 +987,43 @@ describe("the thread draws process blocks", () => {
     expect(list.lastElementChild?.getAttribute("data-part")).toBe("rail-spacer");
     expect(within(block).getByText("echo 0")).toBeTruthy();
     expect(within(block).queryByText(`echo ${n - 1}`)).toBeNull();
+  });
+
+  it("keeps a background sign-in code after TaskOutput and the run finish until its task ends", async () => {
+    const task = (taskId: string, seq: number) =>
+      ev(seq, "background_task_finished", {
+        taskId,
+        description: "Sign in",
+        status: "completed",
+        exitCode: 0,
+      });
+    api([
+      userMsg(1, "log in"),
+      runStarted(2),
+      step(3, 0, [
+        { type: "tool_call", id: "read", name: "TaskOutput", input: { task_id: "login" } },
+      ]),
+      ev(4, "device_code", {
+        callId: "read",
+        url: "https://github.com/login/device",
+        code: "AB12-CD34",
+      }),
+      result(5, "read", { toolKey: "TaskOutput" }),
+      finished(6),
+      task("other", 7),
+    ]);
+    await renderChatRoute();
+    expect(entries()).toContain("device-code");
+    expect(screen.getByText("AB12-CD34")).toBeTruthy();
+    const es = FakeEventSource.instances.at(-1);
+    if (!es) throw new Error("no stream");
+    act(() => es.emit("event", task("login", 8)));
+    await vi.waitFor(() => expect(entries()).not.toContain("device-code"));
+    expect(screen.queryByText("AB12-CD34")).toBeNull();
+    await userEvent.setup().click(within(theBlock()).getByRole("button", { expanded: false }));
+    expect(theBlock().querySelector('[data-role="device-code"]')?.getAttribute("data-state")).toBe(
+      "ended",
+    );
   });
 
   it("a device code stands outside while its call runs and folds into the rail once used", async () => {

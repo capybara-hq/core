@@ -428,6 +428,7 @@ export function applyDeviceCode(
   e: Extract<ConversationEvent, { type: "device_code" }>,
   key: string,
 ): void {
+  if (!state.connectionForViewer(e.runId)) return;
   const entry: Extract<TimelineEntry, { kind: "device-code" }> = {
     kind: "device-code",
     key: `${key}:device-code`,
@@ -438,6 +439,10 @@ export function applyDeviceCode(
   const c = state.calls.get(callKey(e.runId, e.payload.callId));
   if (c) {
     c.tool.preview = "manual";
+    if (c.tool.toolKey === "TaskOutput") {
+      const taskId = asRecord(c.tool.input).task_id;
+      if (typeof taskId === "string") entry.taskId = taskId;
+    }
     pushGroupEntry(state.groupDeviceCodes, c.group, entry);
   } else state.out.push(entry);
 }
