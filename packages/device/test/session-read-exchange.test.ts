@@ -31,7 +31,8 @@ function harness() {
     retire,
   });
   const controller = new AbortController();
-  const request = (value: unknown, signal = controller.signal) => lane.request(value, signal);
+  const request = (value: unknown, signal = controller.signal) =>
+    lane.request(value, signal).then((answer) => answer?.reply);
   return { lane, request, controller, current, write, retire, sent };
 }
 function open() {

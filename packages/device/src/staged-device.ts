@@ -50,6 +50,7 @@ import { LocalObservationBroker } from "./services/local-observation.js";
 import { macServiceLauncher } from "./services/mac-launcher.js";
 import { Placements } from "./services/placements.js";
 import { restartSweep } from "./services/restart-journal.js";
+import { LocalSessionReadBroker } from "./services/session-read-broker.js";
 import {
   ServiceSupervisor,
   serviceCodeRoot,
@@ -59,6 +60,7 @@ import {
   serviceRoot,
 } from "./services/supervisor.js";
 import { type StagedHello, StagedSessionStates } from "./staged-session.js";
+import type { SessionReadOptions } from "./staged-session-read.js";
 import { type Credential, deviceWorkspace, readCredential, removeOldFormatFiles } from "./state.js";
 import { PROGRAM_VERSION } from "./version.js";
 
@@ -79,6 +81,8 @@ export interface StagedDeviceOptions {
   cred: Credential;
   /** Internal opt-in for a known compatible daemon. Never inferred from login or wire data. */
   localObservationDigest?: string;
+  /** Explicit process build pin and local transport bound. Never a wire or login flag. */
+  sessionRead?: { daemonDigest: string; transitMs: number };
   /** This connection's state directory (`~/.capybara/device/connections/<deviceId>`). */
   stateDir: string;
   /** The owner's home (default: the user's), for the fixed rules and the hello. */
@@ -135,6 +139,7 @@ export interface StagedDevice {
   readonly containment?: HostContainment;
   readonly debtKeys?: DebtKeys;
   readonly localObservation?: LocalObservationBroker;
+  readonly sessionReads?: SessionReadOptions;
   /** The owner's consent on this machine for this connection (`ceiling.json`). */
   readonly consent: ConsentStore;
   /** The machine's fixed rules now (the deny list includes the other connections' directories). */
@@ -444,6 +449,21 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     hostServices && cred.protocol === 10 && digest && HOST_DIGEST_RE.test(digest)
       ? new LocalObservationBroker(digest)
       : undefined;
+  const pin = o.sessionRead;
+  const sessionReads =
+    hostServices &&
+    cred.protocol === 10 &&
+    pin &&
+    HOST_DIGEST_RE.test(pin.daemonDigest) &&
+    Number.isSafeInteger(pin.transitMs) &&
+    pin.transitMs > 0 &&
+    pin.transitMs < 5000
+      ? {
+          broker: new LocalSessionReadBroker(pin.daemonDigest),
+          transitMs: pin.transitMs,
+          consent: () => consent.read(),
+        }
+      : undefined;
   const hostRecordDir = join(stateDir, HOST_RECORD_DIR);
   // what a previous run of this program left running (it died without stopping them) is killed
   // now, before anything starts; the sweep reads macOS's process table. While it cannot, host
@@ -492,6 +512,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     // host services depend only on the consent's hostServices switch
     hostConsent: new HostConsent(consent),
     ...(localObservation && { localObservation }),
+    ...(sessionReads && { localSessionRead: sessionReads.broker }),
     restartInitialized: () => startupObserved && platform === "darwin" && cred.protocol === 10,
     verifyHostExit: (service) => sweep(service).catch(() => false),
     installCache,
@@ -629,6 +650,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     owner,
     services,
     debtKeys,
+    ...(sessionReads && { sessionReads }),
     ...(localObservation && { localObservation }),
     containment,
     consent,

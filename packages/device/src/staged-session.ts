@@ -21,6 +21,7 @@ import { ServiceUploads } from "./services/uploads.js";
 import { StagedObservation, type StagedObservationBroker } from "./staged-observation.js";
 import { StagedRestart } from "./staged-restart.js";
 import {
+  activeReductions,
   type HandshakeState,
   handleDebtSettle,
   handleLegacySettle,
@@ -45,6 +46,7 @@ import {
   StagedSessionStates,
   stagedSessionIdentity,
 } from "./staged-session/state.js";
+import { type SessionReadOptions, StagedSessionRead } from "./staged-session-read.js";
 import type { Credential } from "./state.js";
 
 export {
@@ -98,6 +100,7 @@ export function serveStagedSession(
   debtKeys?: DebtKeys,
   observations?: StagedObservationBroker,
   restartPlatform?: NodeJS.Platform,
+  sessionReads?: SessionReadOptions,
 ): StagedSession {
   if (!state || state.discarded)
     throw new Error("Serve the session with the current credential's session state");
@@ -131,6 +134,19 @@ export function serveStagedSession(
     () => state.current === deliverHere && !state.draining && !state.discarded,
     launches.signal,
   );
+  const reads = new StagedSessionRead(
+    socket,
+    debt?.readEnrollment,
+    sessionReads,
+    () =>
+      state.current === deliverHere &&
+      state.launches === launches &&
+      !state.draining &&
+      !state.discarded &&
+      !state.settling &&
+      activeReductions(state).length === 0,
+    launches.signal,
+  );
   const restart = new StagedRestart(
     socket,
     debt,
@@ -143,7 +159,10 @@ export function serveStagedSession(
   const limit = () => handshake.ready?.maxFrameBytes ?? cap;
   /** Sends an event body once the connection is ready; false when it is not or does not fit. */
   const sendEvent = (body: StagedEvent | ServiceNetworkAccess): boolean => {
-    if ("type" in body && body.type === "consent") restart.consent(body.consent);
+    if ("type" in body && body.type === "consent") {
+      restart.consent(body.consent);
+      reads.consent(body.consent);
+    }
     if (handshake.ready === undefined || socket.readyState !== socket.OPEN) return false;
     if (
       "type" in body &&
@@ -267,7 +286,7 @@ export function serveStagedSession(
   const onReady = (
     envelope: Extract<ReturnType<typeof parseDialInKernelFrame>, { type: "ready" }>,
   ) => {
-    if (envelope.localSessionReadV1) throw Error("Session reads not negotiated");
+    reads.validate(envelope);
     if (state.settling || (handshake.challenged && !handshake.verified))
       throw Error("Settlement incomplete");
     // the effective capacity is at most what this program announced
@@ -297,9 +316,9 @@ export function serveStagedSession(
       if (p.expires > now) deliverHere(p.res);
     }
     observation.ready(envelope.localObservationV1 === true, handshake.ready.maxFrameBytes);
+    reads.ready(envelope);
   };
   const onEnvelope = (envelope: ReturnType<typeof parseDialInKernelFrame>) => {
-    if (envelope.type === "local-session-read") throw Error("Session reads not negotiated");
     if (envelope.type === "debt.settle") {
       handleDebtSettle(envelope, dispatchCtx);
       return;
@@ -325,6 +344,7 @@ export function serveStagedSession(
     }
     if (envelope.type === "stop") {
       restart.close();
+      reads.close();
       // a session served without the machine lifecycle (tests) has nothing to stop
       machine?.kernelStop?.(envelope.reason);
       return;
@@ -354,6 +374,8 @@ export function serveStagedSession(
         observation.binary(data, limit(), handshake.ready?.binary === true, streams);
         return;
       }
+      const started = performance.now();
+      const wall = Date.now();
       const text = data.toString();
       let frame: ReturnType<typeof parseDialInKernelFrame>;
       try {
@@ -362,7 +384,8 @@ export function serveStagedSession(
         if (restart.receive(text)) return;
         throw error;
       }
-      onEnvelope(frame);
+      if (frame.type === "local-session-read") reads.receive(frame.body, started, wall);
+      else onEnvelope(frame);
     } catch (error) {
       fail(error);
     }
@@ -385,7 +408,7 @@ export function serveStagedSession(
   });
   try {
     const base = observation.hello(hello);
-    send(state.draining || state.settling ? base : restart.hello(base));
+    send(state.draining || state.settling ? base : reads.hello(restart.hello(base)));
   } catch (error) {
     fail(error);
   }
