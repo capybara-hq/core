@@ -2219,6 +2219,7 @@
       "description": "A few steps are left before you can start a conversation.",
       "model": {
         "description": "Deploy and configure at least one model service so agents can answer.",
+        "readyDescription": "Your organization has a model ready to use.",
         "askAdmin": "No model is available yet. Super admins deploy and configure model services under Admin → Models.",
         "action": "Set up",
         "waiting": "Waiting for a super admin",

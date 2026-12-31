@@ -257,6 +257,7 @@ function modelStepDescription(
   problem: string | null,
   t: ReturnType<typeof useTranslations>,
 ): string {
+  if (readiness.modelProvider === "ready") return t("chat.setup.model.readyDescription");
   if (problem !== null) return noModelsDescription(readiness, modelConfigViewer(me), problem, t);
   // The platform offers a provider the org can switch on or configure: that is the org admins'
   // work (Settings → Models), never the super admins' deployment work.

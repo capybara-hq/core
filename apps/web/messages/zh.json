@@ -2219,6 +2219,7 @@
       "description": "还差几步才能开始对话。",
       "model": {
         "description": "至少部署并配置一个模型服务，智能体才能回答。",
+        "readyDescription": "组织已有可用模型。",
         "askAdmin": "还没有可用的模型。模型服务由超级管理员在「管理 → 模型」里部署和配置。",
         "action": "去配置",
         "waiting": "等待超级管理员配置",
