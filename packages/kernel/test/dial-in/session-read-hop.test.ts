@@ -263,3 +263,52 @@ it("drops an in-flight result on cancellation without sending a cancellation fra
     expect(f.check).not.toHaveBeenCalled();
   });
 });
+
+it.each([50, 500])(
+  "preserves a caller transit requirement of %i ms and the gateway floor",
+  async (transitMs) => {
+    const f = fixture();
+    f.guard.transitMs = transitMs;
+    const offer = prepareReadHop(f.ring, f.address, f.slot, f.sessionId, f.guard);
+    const admission = acceptReadHop(f.ring, f.address, offer?.header);
+    if (!offer || !admission) throw Error("missing admission");
+    await pair(f, async (client, server) => {
+      const done = serveReadHop(server, admission, f.open);
+      const h = await offer.connect(client);
+      h?.close();
+      await done;
+      expect(f.open).toHaveBeenCalledWith(
+        f.slot,
+        f.sessionId,
+        expect.objectContaining({ transitMs: Math.max(100, transitMs) }),
+      );
+    });
+  },
+);
+
+it("cannot forward a short budget that would exhaust the device transit bound", async () => {
+  const f = fixture();
+  f.guard.transitMs = 500;
+  let left = 5000;
+  f.guard.remaining = () => left;
+  const offer = prepareReadHop(f.ring, f.address, f.slot, f.sessionId, f.guard);
+  const admission = acceptReadHop(f.ring, f.address, offer?.header);
+  if (!offer || !admission) throw Error("missing admission");
+  await pair(f, async (client, server) => {
+    const done = serveReadHop(server, admission, f.open);
+    const h = await offer.connect(client);
+    if (!h) throw Error("missing route");
+    left = 300;
+    expect(await h.dispatch(f.key)).toBeUndefined();
+    await done;
+    expect(f.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+it("refuses invalid device transit bounds before creating the offer", () => {
+  const f = fixture();
+  for (const transitMs of [0, -1, 0.5, NaN, Infinity, 5000, 5001]) {
+    f.guard.transitMs = transitMs;
+    expect(prepareReadHop(f.ring, f.address, f.slot, f.sessionId, f.guard)).toBeUndefined();
+  }
+});

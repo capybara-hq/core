@@ -35,6 +35,7 @@ type Open = (
 ) => Promise<Holder | undefined>;
 const opening = z.strictObject({
   sessionId: uuid,
+  transitMs: z.number().int().positive().lt(5000),
   slot: z.strictObject({
     orgId: uuid,
     deviceId: uuid,
@@ -87,6 +88,7 @@ function handle(
   channel: ReadChannel,
   slot: LocalReadSlot,
   route: LocalReadRoute,
+  deviceTransit: number,
   valid: () => Promise<boolean>,
 ) {
   let used = false;
@@ -99,6 +101,7 @@ function handle(
       let retained = false;
       try {
         if (!uuid.safeParse(key).success || !(await valid())) return;
+        if (channel.remaining() <= deviceTransit + READ_HOP_TRANSIT_MS) return;
         channel.send("dispatch", key);
         const result = parseLocalSessionReadReply(await channel.receive("result"));
         if (
@@ -132,7 +135,11 @@ export function prepareReadHop(
   caller: ReadPermit,
 ) {
   try {
-    const { slot } = opening.parse({ slot: reservation, sessionId });
+    const { slot, transitMs } = opening.parse({
+      slot: reservation,
+      sessionId,
+      transitMs: caller.transitMs,
+    });
     const start = performance.now();
     const wall = Date.now();
     const remaining = readBudget(
@@ -141,7 +148,9 @@ export function prepareReadHop(
       wall,
       caller.remaining.bind(caller),
     );
-    if (caller.signal.aborted || caller.check() !== true) return;
+    const deviceTransit = Math.max(READ_HOP_TRANSIT_MS, transitMs);
+    const canForward = () => remaining() > deviceTransit + READ_HOP_TRANSIT_MS;
+    if (caller.signal.aborted || caller.check() !== true || !canForward()) return;
     const { header, id } = issueOffer(ring, address, remaining);
     let used = false;
     return Object.freeze({
@@ -161,10 +170,10 @@ export function prepareReadHop(
         try {
           channel.setChallenge(await channel.receive("challenge"));
           if (!(await valid())) throw Error("Unavailable");
-          channel.send("open", { slot, sessionId });
+          channel.send("open", { slot, sessionId, transitMs });
           const route = routeOf(await channel.receive("route"));
           if (!(await valid())) throw Error("Unavailable");
-          return handle(channel, slot, route, valid);
+          return handle(channel, slot, route, deviceTransit, valid);
         } catch {
           channel.close();
           return;
@@ -205,7 +214,7 @@ export async function serveReadHop(socket: WebSocket, admission: Admission, open
     const challenge = randomUUID();
     channel.send("challenge", challenge);
     channel.setChallenge(challenge);
-    const { slot, sessionId } = opening.parse(await channel.receive("open"));
+    const { slot, sessionId, transitMs } = opening.parse(await channel.receive("open"));
     // Only a verified open envelope can select the gateway's org scope.
     // Keep it across dispatch and the final check, outside any transaction.
     if (currentScope() || currentStore() || !channel.live()) throw Error("Unavailable");
@@ -214,7 +223,7 @@ export async function serveReadHop(socket: WebSocket, admission: Admission, open
         open(slot, sessionId, {
           signal: channel.signal,
           remaining: channel.remaining,
-          transitMs: READ_HOP_TRANSIT_MS,
+          transitMs: Math.max(READ_HOP_TRANSIT_MS, transitMs),
           check: channel.live,
           confirm: async () => channel.live(),
         }),
