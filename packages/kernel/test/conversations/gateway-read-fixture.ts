@@ -96,13 +96,21 @@ export function gatewayBinding(who: LocalOwner) {
   return { binding, route };
 }
 
+function barrier() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 export async function withBlockedSlot(
   slot: LocalReadSlot,
   run: (fn: (db: KernelDb) => Promise<void>) => Promise<void>,
   check: () => Promise<void>,
 ) {
-  const release = Promise.withResolvers<void>();
-  const held = Promise.withResolvers<void>();
+  const release = barrier();
+  const held = barrier();
   const blocker = run(async (db) => {
     await db
       .selectFrom("conversation_local_read_slots")

@@ -719,6 +719,7 @@ it.each(["abort", "binding", "registration", "clock"])(
   async (reason) => {
     const f = await preparedGateway();
     const now = Date.now;
+    const clock = vi.spyOn(Date, "now");
     let confirmed = false;
     try {
       f.guard.confirm = async () => {
@@ -731,14 +732,14 @@ it.each(["abort", "binding", "registration", "clock"])(
             launchId: randomUUID(),
             readConnectionId: randomUUID(),
           });
-        if (reason === "clock") vi.spyOn(Date, "now").mockImplementation(() => now() + 6000);
+        if (reason === "clock") clock.mockImplementation(() => now() + 6000);
         return true;
       };
       expect(await f.dispatch()).toBeUndefined();
       expect(f.frames).toHaveLength(0);
       expect(confirmed).toBe(true);
     } finally {
-      if (vi.isMockFunction(Date.now)) Date.now.mockRestore();
+      clock.mockRestore();
       f.live.mockRestore();
       f.recheck.mockRestore();
     }

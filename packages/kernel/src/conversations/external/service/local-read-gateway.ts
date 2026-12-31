@@ -127,7 +127,7 @@ export function captureLocalReadGateway(
       reservation: LocalReadSlot,
       key: string,
       remainingMs: number,
-      policy: ReadPermit,
+      policy: Omit<ReadPermit, "remaining">,
     ) {
       const start = performance.now();
       const wall = Date.now();
@@ -170,6 +170,7 @@ export function captureLocalReadGateway(
         const reply = await source.read(request, {
           signal: life.signal,
           transitMs,
+          remaining,
           check: live,
           async confirm(abort) {
             return (

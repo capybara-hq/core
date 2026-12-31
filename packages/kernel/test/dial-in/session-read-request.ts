@@ -52,6 +52,7 @@ export function permit(): ReadPermit & { control: AbortController } {
     control,
     signal: control.signal,
     transitMs: 50,
+    remaining: () => 5000,
     confirm: async () => true,
     check: () => true,
   };
