@@ -5,21 +5,11 @@ import { type Finding, isParseError, type Node, parseFile } from "./source.js";
 export const CYCLES_BASELINE = "tools/checks/cycles-baseline.json";
 
 const SCAN_ROOTS = ["packages", "apps", "plugins", "tools"] as const;
-const SKIP_DIRS = new Set([
-  "node_modules",
-  "dist",
-  ".next",
-  "out",
-  "coverage",
-  "fixtures",
-  "test",
-  "tests",
-  "e2e",
-  "visual",
-  "reference",
-]);
+const ALWAYS_SKIP_DIRS = new Set(["node_modules", "dist", ".next", "out", "coverage"]);
+const PACKAGE_SKIP_DIRS = new Set(["fixtures", "test", "tests", "e2e", "visual", "reference"]);
 const SOURCE_EXT_RE = /\.(?:ts|tsx|mts|cts)$/;
 const STRIP_EXT_RE = /\.(?:js|jsx|mjs|cjs|ts|tsx|mts|cts)$/;
+const WEB_PREFIX = "apps/web/";
 
 export interface CyclesBaseline {
   cycles: string[];
@@ -36,11 +26,12 @@ function isProductionSource(name: string): boolean {
   return true;
 }
 
-function walkDir(dir: string, root: string, out: string[]): void {
+function walkDir(dir: string, root: string, inSrc: boolean, out: string[]): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name)) continue;
-      walkDir(join(dir, entry.name), root, out);
+      if (ALWAYS_SKIP_DIRS.has(entry.name)) continue;
+      if (!inSrc && PACKAGE_SKIP_DIRS.has(entry.name)) continue;
+      walkDir(join(dir, entry.name), root, inSrc || entry.name === "src", out);
       continue;
     }
     if (entry.isFile() && isProductionSource(entry.name)) {
@@ -53,42 +44,35 @@ function listProductionFiles(root: string): string[] {
   const files: string[] = [];
   for (const top of SCAN_ROOTS) {
     const dir = join(root, top);
-    if (existsSync(dir)) walkDir(dir, root, files);
+    if (existsSync(dir)) walkDir(dir, root, false, files);
   }
   return files.sort();
 }
 
-function hasRuntimeSpecifier(specifiers: unknown, kindKey: "importKind" | "exportKind"): boolean {
-  if (!Array.isArray(specifiers) || specifiers.length === 0) return true;
-  return specifiers.some(
-    (s) =>
-      typeof s === "object" && s !== null && (s as Record<string, unknown>)[kindKey] !== "type",
-  );
+function isTrackableSpecifier(fromRel: string, spec: string): boolean {
+  if (spec.startsWith(".")) return true;
+  return fromRel.startsWith(WEB_PREFIX) && spec.startsWith("@/");
 }
 
-function runtimeSourceFromStmt(stmt: Node): string | null {
+function runtimeSourceFromStmt(fromRel: string, stmt: Node): string | null {
+  // Under verbatimModuleSyntax, only statement-level `import type` / `export type` declarations
+  // are erased; `import { type X } from "./b"` still emits a runtime side-effect import.
   if (stmt.type === "ImportDeclaration") {
-    if (stmt.importKind === "type" || !hasRuntimeSpecifier(stmt.specifiers, "importKind")) {
-      return null;
-    }
+    if (stmt.importKind === "type") return null;
   } else if (stmt.type === "ExportNamedDeclaration") {
-    if (
-      stmt.exportKind === "type" ||
-      !stmt.source ||
-      !hasRuntimeSpecifier(stmt.specifiers, "exportKind")
-    ) {
-      return null;
-    }
+    if (stmt.exportKind === "type" || !stmt.source) return null;
   } else if (stmt.type === "ExportAllDeclaration") {
     if (stmt.exportKind === "type") return null;
   } else {
     return null;
   }
   const source = stmt.source as { value?: unknown } | undefined;
-  return typeof source?.value === "string" && source.value.startsWith(".") ? source.value : null;
+  return typeof source?.value === "string" && isTrackableSpecifier(fromRel, source.value)
+    ? source.value
+    : null;
 }
 
-function runtimeRelativeSpecifiers(absPath: string, src: string): string[] {
+function runtimeSpecifiers(fromRel: string, absPath: string, src: string): string[] {
   const parsed = parseFile(absPath, src);
   if (isParseError(parsed)) return [];
   const body = parsed.program.body as Node[] | undefined;
@@ -96,18 +80,21 @@ function runtimeRelativeSpecifiers(absPath: string, src: string): string[] {
 
   const specs: string[] = [];
   for (const stmt of body) {
-    const spec = runtimeSourceFromStmt(stmt);
+    const spec = runtimeSourceFromStmt(fromRel, stmt);
     if (spec !== null) specs.push(spec);
   }
   return specs;
 }
 
-function resolveRelativeTarget(
+function resolveImportTarget(
   fromRel: string,
   spec: string,
   fileSet: ReadonlySet<string>,
 ): string | null {
-  const normalized = posix.normalize(posix.join(posix.dirname(fromRel), spec));
+  const normalized =
+    fromRel.startsWith(WEB_PREFIX) && spec.startsWith("@/")
+      ? posix.normalize(posix.join(`${WEB_PREFIX}src`, spec.slice(2)))
+      : posix.normalize(posix.join(posix.dirname(fromRel), spec));
   const stem = normalized.replace(STRIP_EXT_RE, "").replace(/\/+$/, "");
   const candidates = [
     normalized,
@@ -187,8 +174,8 @@ export function scanRuntimeCycles(root: string): string[] {
     const abs = join(root, rel);
     const src = readFileSync(abs, "utf8");
     const deps = new Set<string>();
-    for (const spec of runtimeRelativeSpecifiers(abs, src)) {
-      const target = resolveRelativeTarget(rel, spec, fileSet);
+    for (const spec of runtimeSpecifiers(rel, abs, src)) {
+      const target = resolveImportTarget(rel, spec, fileSet);
       if (target && target !== rel) deps.add(target);
     }
     adj.set(rel, [...deps].sort());
@@ -227,8 +214,9 @@ export function writeCyclesBaseline(root: string): number {
 }
 
 /**
- * Checks production source files for runtime circular imports (excluding type-only imports).
- * Existing cycles are grandfathered in `tools/checks/cycles-baseline.json` as a shrinking ratchet.
+ * Checks production source files for static runtime circular imports (excluding statement-level
+ * `import type` / `export type` and dynamic `import()`). Existing cycles are grandfathered in
+ * `tools/checks/cycles-baseline.json` as a shrinking ratchet.
  */
 export function checkCycles(root: string): Finding[] {
   const findings: Finding[] = [];
