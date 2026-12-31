@@ -1295,6 +1295,15 @@ describe("the conversation page (ConversationPage)", () => {
   });
 
   describe("pending message focus", () => {
+    const rejectedDescription = `${en.chat.deliveryRejected} ${en.errors.forbidden}`;
+
+    function retryDescribedBy(description: string) {
+      const retry = screen.getByRole("button", { name: "Retry", description });
+      const alert = retry.closest("[data-pending]")?.querySelector('[role="alert"]');
+      expect(retry.getAttribute("aria-describedby")).toBe(alert?.id);
+      return retry;
+    }
+
     async function unconfirmed() {
       let id = "";
       let reply!: (response: Response) => void;
@@ -1340,12 +1349,13 @@ describe("the conversation page (ConversationPage)", () => {
 
     it("returns to Retry after rejection and to the composer after dismissal", async () => {
       const { user, reject } = await unconfirmed();
+      expect(document.activeElement).toBe(retryDescribedBy(en.chat.deliveryUnknown));
       await user.keyboard("{Enter}");
       reject();
       const dismiss = await screen.findByRole("button", { name: "Dismiss failed message" });
       expect(screen.queryByText(en.chat.status.sending)).toBeNull();
       expect(screen.getByText(en.errors.forbidden).closest('[role="alert"]')).toBeTruthy();
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry" }));
+      expect(document.activeElement).toBe(retryDescribedBy(rejectedDescription));
       await user.tab();
       expect(document.activeElement).toBe(dismiss);
       await user.keyboard(" ");
@@ -1385,6 +1395,8 @@ describe("the conversation page (ConversationPage)", () => {
       reject();
       await screen.findByRole("button", { name: "Dismiss failed message" });
       expect(document.activeElement).toBe(other);
+      expect(retryDescribedBy(rejectedDescription)).not.toBe(other);
+      expect(retryDescribedBy(en.chat.deliveryUnknown)).toBe(other);
     });
 
     it.each(["held", "dragged away"])(

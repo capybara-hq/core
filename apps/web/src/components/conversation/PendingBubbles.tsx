@@ -19,6 +19,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -104,6 +105,8 @@ export function PendingBubbles({
   composer?: RefObject<ComposerControl | null>;
 }) {
   const t = useTranslations();
+  const prefix = useId();
+  const alertId = (p: PendingSend) => `${prefix}-delivery-${encodeURIComponent(p.clientMessageId)}`;
   const removedFocus = useRef(false);
   const focused = useRef<HTMLElement | null>(null);
   // Pointer focus precedes click, which a drag may cancel entirely. A press also
@@ -193,17 +196,18 @@ export function PendingBubbles({
           />
           {p.retry && (
             <Stack direction="row" align="center" gap={8} wrap>
-              <div role="alert">
+              <div role="alert" id={alertId(p)}>
                 <Stack direction="row" gap={8} wrap>
                   <Text variant="small" tone="warn">
                     {p.rejected ? t("chat.deliveryRejected") : t("chat.deliveryUnknown")}
-                  </Text>
+                  </Text>{" "}
                   {p.rejected && <Text variant="small">{p.rejected.reason}</Text>}
                 </Stack>
               </div>
               <Button
                 variant="ghost"
                 density="dense"
+                aria-describedby={alertId(p)}
                 ref={focusRetry}
                 onFocus={rememberAction}
                 onClickCapture={prepareAction}
