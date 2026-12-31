@@ -23,6 +23,7 @@ import type { DialInMachines, MachineIdentity } from "../machines.js";
 import type { ObservationController } from "../observation-connection.js";
 import type { DialInStreams } from "../streams.js";
 import type { RestartChannel } from "./restart-dispatch.js";
+import type { SessionReadLane } from "./session-read-binding.js";
 
 /** What the device connection route learns before the upgrade: who connects and what it speaks. */
 export type DialInAdmission =
@@ -114,6 +115,7 @@ export interface GatewayHost {
 
 /** Live per-connection adapter passed into gateway submodules (no circular imports). */
 export interface ConnectionContext {
+  sessionReads?: SessionReadLane | undefined;
   restartIngress?: { pending: number; tail: Promise<void> };
   restart?: RestartChannel | undefined;
   readonly gw: GatewayHost;

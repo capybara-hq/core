@@ -35,6 +35,7 @@ import {
   TOUCH_EVERY_MS,
 } from "./protocol.js";
 import type { RestartChannel } from "./restart-dispatch.js";
+import type { SessionReadLane } from "./session-read-binding.js";
 import type {
   CloseReason,
   ConnectionContext,
@@ -101,6 +102,7 @@ export class DeviceConnection implements ConnectionHandle, ConnectionContext {
   binaryStreamData = false;
   /** The program run the hello named (`programRunId`), published with the capacity. */
   programRunId: string | undefined;
+  sessionReads: SessionReadLane | undefined;
   restart: RestartChannel | undefined;
   ready = false;
   observations: ObservationController | undefined;

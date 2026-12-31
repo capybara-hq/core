@@ -474,13 +474,68 @@ describe("protocol 10 admission", () => {
       f.cleanup();
     }
   });
-  it("rejects unsolicited session read replies before provider or reply dispatch", async () => {
+  it("accepts private registration but refuses unsolicited results on the negotiated lane", async () => {
+    const f = await fixture("device-local");
+    const welcome = vi.spyOn(DeviceConnection.prototype, "welcome");
+    const store = vi.spyOn(DeviceConnection.prototype, "store");
+    try {
+      const c = await f.dial({ ...body, features: ["hostServices", "localSessionReadV1"] });
+      const ready = await c.frame();
+      expect(ready).toMatchObject({ type: "ready", localSessionReadV1: true });
+      expect(ready).not.toHaveProperty("localObservationV1");
+      const ids = {
+        placementId: randomUUID(),
+        launchId: randomUUID(),
+        readConnectionId: randomUUID(),
+      };
+      c.ws.send(
+        JSON.stringify({
+          type: "local-session-read",
+          body: { ...ids, kind: "ready", digest: `sha256:${"a".repeat(64)}` },
+        }),
+      );
+      const pong = new Promise<void>((resolve) => c.ws.once("pong", () => resolve()));
+      c.ws.ping();
+      expect(await Promise.race([pong.then(() => true), c.closed.then(() => false)])).toBe(true);
+      const conn = welcome.mock.contexts.find(
+        (c): c is DeviceConnection =>
+          c instanceof DeviceConnection && c.connectionId === ready.connectionId,
+      );
+      const hint = conn?.sessionReads?.snapshot();
+      expect(hint?.ready).toMatchObject(ids);
+      expect(await hint?.current()).toBe(true);
+      const text = JSON.stringify({
+        type: "local-session-read",
+        body: {
+          ...ids,
+          kind: "checked",
+          requestId: randomUUID(),
+          treeId: randomUUID(),
+          turnId: null,
+          method: "readLocalGoal",
+          revision: randomUUID(),
+          current: true,
+        },
+      });
+      expect(parseDialInMachineFrame(text, MAX_FRAME_BYTES).type).toBe("local-session-read");
+      c.ws.send(text);
+      expect(await c.closed).toBe(4400);
+      expect(store).not.toHaveBeenCalled();
+      expect(f.onFrame).not.toHaveBeenCalled();
+    } finally {
+      welcome.mockRestore();
+      store.mockRestore();
+      f.cleanup();
+    }
+  });
+
+  it("rejects session read registrations without a local read offer", async () => {
     const f = await fixture("device-local");
     const store = vi.spyOn(DeviceConnection.prototype, "store");
     try {
       const c = await f.dial({
         ...body,
-        features: ["hostServices", "localObservationV1", "localSessionReadV1"],
+        features: ["hostServices", "localObservationV1"],
       });
       const ready = await c.frame();
       expect(ready).toMatchObject({ type: "ready", localObservationV1: true });

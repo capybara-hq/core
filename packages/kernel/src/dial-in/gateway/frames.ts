@@ -332,7 +332,11 @@ async function handlePostReadyFrame(
     return;
   }
   if (frame.type === "local-session-read") {
-    await conn.close(DEVICE_CLOSE.protocol, "Session reads not negotiated");
+    if (conn.sessionReads && frame.body.kind === "ready") {
+      conn.sessionReads.register(frame.body);
+      return;
+    }
+    await conn.close(DEVICE_CLOSE.protocol, "Unexpected session read frame");
     return;
   }
   // stream frames go to this socket's stream table, never through shared state
