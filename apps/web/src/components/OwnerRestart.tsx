@@ -211,17 +211,8 @@ function Flow({
   }
   const serviceLabel = serviceName(service);
 
-  if (status.isError) {
-    if (status.error.status === 403 || status.error.status === 404) return null;
-    return (
-      <FormSection title={serviceLabel} id="restart-unavailable">
-        <Stack gap={12}>
-          <Text tone="warn">{t("failed")}</Text>
-          <Button onClick={() => void refresh()}>{t("refresh")}</Button>
-        </Stack>
-      </FormSection>
-    );
-  }
+  if (status.isError)
+    return <Unavailable code={status.error.status} serviceLabel={serviceLabel} refresh={refresh} />;
   if (!progress || progress.state === "none") return null;
   if (progress.state === "commandBlocked")
     return <CommandNotice status={status} serviceLabel={serviceLabel} />;
@@ -391,6 +382,28 @@ function CommandNotice({
         <Button disabled={status.isFetching} onClick={() => void status.refetch()}>
           {t("refresh")}
         </Button>
+      </Stack>
+    </FormSection>
+  );
+}
+
+function Unavailable({
+  code,
+  serviceLabel,
+  refresh,
+}: {
+  code: number;
+  serviceLabel: string;
+  refresh: () => Promise<void>;
+}) {
+  const t = useTranslations("devices.restartFlow");
+
+  if (code === 403 || code === 404) return null;
+  return (
+    <FormSection title={serviceLabel} id="restart-unavailable">
+      <Stack gap={12}>
+        <Text tone="warn">{t("failed")}</Text>
+        <Button onClick={() => void refresh()}>{t("refresh")}</Button>
       </Stack>
     </FormSection>
   );
