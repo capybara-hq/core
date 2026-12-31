@@ -741,7 +741,12 @@ describe("the thread draws process blocks", () => {
       if (!head) throw new Error("missing head");
       expect(head.getAttribute("aria-live")).toBe("off");
       expect(within(head).getByRole("button", { name: /Completed 1 tool call/ })).toBeTruthy();
-      return within(entry).queryByRole("status")?.textContent;
+      const region = entry.querySelector('[data-part="process-completion"]');
+      if (!region) return undefined;
+      expect(region.getAttribute("aria-live")).toBe("polite");
+      expect(region.getAttribute("aria-atomic")).toBe("true");
+      expect(region.getAttribute("role")).toBeNull();
+      return region.textContent;
     });
     expect(messages).toEqual([
       undefined,

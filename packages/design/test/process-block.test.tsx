@@ -49,6 +49,8 @@ const base = (over: Partial<ProcessBlockProps> = {}): ProcessBlockProps => ({
 
 const head = (c: HTMLElement) => c.querySelector('[data-part="process-head"]') as HTMLElement;
 
+const completionRegion = (c: HTMLElement) => c.querySelector('[data-part="process-completion"]');
+
 describe("ProcessBlock head", () => {
   it("finished head", async () => {
     const onToggle = vi.fn();
@@ -84,7 +86,7 @@ describe("ProcessBlock head", () => {
     ["failed", "en", 2, "Worked · 2 tools · 2 calls returned an error · Failed"],
     ["stopped", "zh", 1, "已处理 · 2 个工具 · 1 个调用返回了错误 · 已停止"],
   ] as const)(
-    "announces %s once through an already mounted status",
+    "announces %s once through an already mounted live region",
     (state, locale, errors, expected) => {
       const view = (phase: ProcessBlockProps["state"], open = false, tools = 2) => (
         <DesignProvider locale={locale}>
@@ -99,35 +101,38 @@ describe("ProcessBlock head", () => {
         </DesignProvider>
       );
       const { container, rerender } = render(view(state));
-      expect(screen.queryByRole("status")).toBeNull();
+      expect(completionRegion(container)).toBeNull();
       expect(screen.getByRole("button").getAttribute("aria-live")).toBe("off");
       rerender(view("running"));
-      const status = screen.getByRole("status");
-      expect(status.classList.contains("cb-sr-only")).toBe(true);
-      expect(status.textContent).toBe("");
+      const status = completionRegion(container);
+      expect(status?.getAttribute("aria-live")).toBe("polite");
+      expect(status?.getAttribute("aria-atomic")).toBe("true");
+      expect(status?.getAttribute("role")).toBeNull();
+      expect(status?.classList.contains("cb-sr-only")).toBe(true);
+      expect(status?.textContent).toBe("");
       expect(
         head(container).querySelector('[data-part="process-time"]')?.getAttribute("aria-hidden"),
       ).toBe("true");
       rerender(view("waiting"));
       expect(head(container).getAttribute("aria-live")).toBe("polite");
-      expect(status.textContent).toBe("");
+      expect(status?.textContent).toBe("");
       rerender(view(state));
-      expect(screen.getByRole("status")).toBe(status);
+      expect(completionRegion(container)).toBe(status);
       expect(head(container).getAttribute("aria-live")).not.toBe("polite");
-      expect(status.textContent).toBe(expected);
+      expect(status?.textContent).toBe(expected);
       rerender(view(state, true));
-      expect(screen.getByRole("status")).toBe(status);
-      expect(status.textContent).toBe(expected);
+      expect(completionRegion(container)).toBe(status);
+      expect(status?.textContent).toBe(expected);
       rerender(view(state, true, 3));
-      expect(screen.queryByRole("status")).toBeNull();
+      expect(completionRegion(container)).toBeNull();
       expect(head(container).getAttribute("aria-live")).toBe("off");
       rerender(view(state));
-      expect(screen.queryByRole("status")).toBeNull();
+      expect(completionRegion(container)).toBeNull();
       rerender(view("running"));
-      const nextStatus = screen.getByRole("status");
-      expect(nextStatus.textContent).toBe("");
+      const nextStatus = completionRegion(container);
+      expect(nextStatus?.textContent).toBe("");
       rerender(view(state));
-      expect(nextStatus.textContent).toBe(expected);
+      expect(nextStatus?.textContent).toBe(expected);
     },
   );
 
@@ -141,16 +146,16 @@ describe("ProcessBlock head", () => {
       </DesignProvider>
     );
     const { container, rerender } = render(view("running", "pending"));
-    const status = screen.getByRole("status");
+    const status = completionRegion(container);
     rerender(view("finished", "pending"));
-    expect(status.textContent).toBe("");
+    expect(status?.textContent).toBe("");
     expect(head(container).getAttribute("aria-live")).toBe("off");
     rerender(view("finished", "announce"));
-    expect(status.textContent).toContain("Worked");
+    expect(status?.textContent).toContain("Worked");
     rerender(view("waiting", "pending"));
     expect(head(container).getAttribute("aria-live")).toBe("polite");
     rerender(view("failed", "silent"));
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(completionRegion(container)).toBeNull();
     expect(head(container).getAttribute("aria-live")).toBe("off");
     expect(screen.getByRole("button", { name: /Failed/ })).toBeTruthy();
   });

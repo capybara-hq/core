@@ -362,7 +362,8 @@ function terminalLabels(
 }
 
 // Firefox and Orca can skip the live line when a disclosure button replaces it.
-// Mount an empty status during the run and announce only the first terminal
+// Orca can coalesce simultaneous status changes across blocks, so use a
+// polite, atomic live region without role="status". Announce only the first terminal
 // summary. If it changes, retire the stale copy until the next run.
 function useCompletionAnnouncement(
   live: boolean,
@@ -472,7 +473,12 @@ export function ProcessBlock({
         {line}
       </div>
       {announcement.message !== null && (
-        <span className="cb-sr-only" role="status">
+        <span
+          className="cb-sr-only"
+          data-part="process-completion"
+          aria-live="polite"
+          aria-atomic="true"
+        >
           {announcement.message}
         </span>
       )}
