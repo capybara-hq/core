@@ -74,6 +74,21 @@ function focusTarget(
   );
 }
 
+// Register before the portal's children. When a resize makes both layers compact in one
+// commit, a hook in Dialog itself would run after a nested Select and take the first Back.
+function DialogHistory({
+  open,
+  onOpenChange,
+  closeBlocked = false,
+}: Pick<DialogProps, "open" | "onOpenChange" | "closeBlocked">) {
+  useOverlayHistory(
+    open,
+    () => onOpenChange(false),
+    () => closeBlocked,
+  );
+  return null;
+}
+
 /** Keep a single focus trap and the caller's form mounted across width changes. */
 export function Dialog({
   open,
@@ -93,11 +108,6 @@ export function Dialog({
   const focusReturn = useFocusReturn();
   const contentRef = useRef<HTMLDivElement>(null);
   const t = useDesignT();
-  useOverlayHistory(
-    compact && open,
-    () => onOpenChange(false),
-    () => closeBlocked,
-  );
   const footerRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   return (
@@ -107,6 +117,11 @@ export function Dialog({
         if (next || !closeBlocked) onOpenChange(next);
       }}
     >
+      <DialogHistory
+        open={compact && open}
+        onOpenChange={onOpenChange}
+        closeBlocked={closeBlocked}
+      />
       <RD.Portal>
         <RD.Overlay className="cb-scrim" />
         <RD.Content
