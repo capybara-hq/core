@@ -31,7 +31,9 @@ import {
   openOf,
   storeResultImage,
   surfaceConnectInRoot,
+  viewForContent,
   viewOf,
+  withoutPreview,
   writeToolResult,
 } from "./presentation.js";
 import { admittedOutsideSandbox, ownDeviceReport } from "./recovery.js";
@@ -230,7 +232,9 @@ async function renderAndPrepareOutput(
     outcome.kind === "result" && (tool.source.kind !== "connector" || tool.source.resources)
       ? displayOf(runtime.deps, outcome.result, tool.key)
       : undefined;
-  const view = isBuiltinResult ? viewOf(runtime.deps, outcome.result, tool.key) : undefined;
+  const view = isBuiltinResult
+    ? viewOf(runtime.deps, outcome.result, tool.key, rendered.text)
+    : undefined;
   const card =
     outcome.kind === "result" && tool.source.kind === "plugin"
       ? cardOf(runtime.deps, outcome.result, tool.source.plugin, tool.key)
@@ -303,7 +307,7 @@ function buildKeptResult(prepared: PreparedOutput, review: ReviewRecord | undefi
     ...(spilled.outputId !== undefined && { outputId: spilled.outputId }),
     ...(rendered.contentTypes.length > 0 && { contentTypes: rendered.contentTypes }),
     ...(display !== undefined && { display }),
-    ...(view !== undefined && { view }),
+    ...(view !== undefined && { view: withoutPreview(view) }),
     ...(media !== undefined && { media }),
     ...(review !== undefined && { review }),
     ...(loginCode !== undefined && { loginCode }),
@@ -607,7 +611,9 @@ export async function finalizeCallOutcome(
       ...(loadedTools.length > 0 && { loadedTools }),
       ...(media !== undefined && { media }),
       ...(display !== undefined && { display }),
-      ...(view !== undefined && { view }),
+      ...(view !== undefined && {
+        view: viewForContent(view, rendered.text, content, spilled.outputId),
+      }),
       ...(card !== undefined && { card }),
       ...(review !== undefined && { review }),
     },

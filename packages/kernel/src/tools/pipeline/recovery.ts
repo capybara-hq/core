@@ -8,6 +8,7 @@ import { BASH_SPILL_CHARS, type BashInput, recoveredBashResult } from "../builti
 import { SCOPE_DENIED_TOOL_TEXT } from "../builtins/sandbox/common.js";
 import { spillIfLarge } from "../outputs.js";
 import { unavailableText } from "./messages.js";
+import { viewForContent } from "./presentation.js";
 import type { PipelineRuntime, ServiceBlocked, ToolCall, ToolStepContext } from "./types.js";
 
 /**
@@ -70,12 +71,13 @@ export async function recoverBash(
         bashRunId: ctx.runId,
       }),
   );
+  const content = spilled.content + result.deferredHint;
   return {
     ...spilled,
-    content: spilled.content + result.deferredHint,
+    content,
     isError: result.isError,
     contentTypes: ["text"],
-    view: result.view,
+    view: viewForContent(result.view, result.text, content, spilled.outputId),
     display: result.display,
   };
 }

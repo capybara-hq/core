@@ -94,6 +94,16 @@ const bashTool: ResolvedTool = {
 /** The code the fake command printed (`gh auth login --web`'s shape). */
 const CODE = { url: "https://github.com/login/device", code: "1A2B-C3D4" };
 
+const commandView = { kind: "command" as const, exitCode: 1, timedOut: false };
+
+// Feed valid offsets to the pipeline so the tests exercise invalidation after formatting.
+function commandOutput(body: string) {
+  return {
+    content: [{ type: "text" as const, text: `${body}\n[exit code: 1]` }],
+    view: { ...commandView, preview: { start: 0, end: body.length } },
+  };
+}
+
 let calls = 0;
 /** What the fake builtin returns; the tests vary the loginCode / networkReport fields. */
 let resultOf: () => BuiltinResult;
@@ -266,7 +276,7 @@ describe("the device code under retries and waits", () => {
 
   it("a public block writes one device code before the result without waiting for a grant", async () => {
     resultOf = () => ({
-      content: [{ type: "text", text: "Login" }],
+      ...commandOutput("Login"),
       loginCode: CODE,
       networkReport: {
         deviceId,
@@ -283,7 +293,10 @@ describe("the device code under retries and waits", () => {
     expect(events.findIndex((e) => e.type === "device_code")).toBeLessThan(
       events.findIndex((e) => e.type === "tool_result"),
     );
-    expect(JSON.stringify(ofType(events, "tool_result")[0]?.payload)).not.toContain("loginCode");
+    const payload = ofType(events, "tool_result")[0]?.payload;
+    expect(JSON.stringify(payload)).not.toContain("loginCode");
+    expect(payload?.content).toContain("Login\n[exit code: 1]\n\n[network]");
+    expect(payload?.view).toStrictEqual(commandView);
     expect(calls).toBe(1);
   });
 
@@ -309,7 +322,7 @@ describe("the device code under retries and waits", () => {
       })
       .execute();
     resultOf = () => ({
-      content: [{ type: "text", text: "! First copy your one-time code: 1A2B-C3D4" }],
+      ...commandOutput("! First copy your one-time code: 1A2B-C3D4"),
       loginCode: CODE,
       networkReport: {
         deviceId,
@@ -332,9 +345,10 @@ describe("the device code under retries and waits", () => {
       .where("kind", "=", "network")
       .executeTakeFirstOrThrow();
     // the kept result carries the device code so the resumed write can show it
-    const kept = ask.detail as { result?: { loginCode?: unknown } } | null;
+    const kept = ask.detail as { result?: { loginCode?: unknown; view?: unknown } } | null;
     expect(ask.detail).toMatchObject({ class: "private", deviceId });
     expect(kept?.result?.loginCode).toEqual(CODE);
+    expect(kept?.result?.view).toStrictEqual(commandView);
     await sql`UPDATE capybara.approvals SET status = 'approved', scope = 'once',
       decided_by = ${seed.accountId}, decided_at = now() WHERE id = ${ask.id}`.execute(raw);
 
@@ -347,6 +361,7 @@ describe("the device code under retries and waits", () => {
     expect(after.findIndex((e) => e.type === "device_code")).toBeLessThan(
       after.findIndex((e) => e.type === "tool_result"),
     );
+    expect(result?.payload.view).toStrictEqual(commandView);
     expect(result?.payload).not.toHaveProperty("loginCode");
     expect(JSON.stringify(result?.payload)).not.toContain("loginCode");
   });

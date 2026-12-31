@@ -63,7 +63,7 @@ export const keptExtras = (kept: NetworkAskDetail["result"] | undefined) => ({
   ...(kept?.outputId !== undefined && { outputId: kept.outputId }),
   ...(kept?.contentTypes !== undefined && { contentTypes: kept.contentTypes }),
   ...(kept?.display !== undefined && { display: kept.display }),
-  ...(kept?.view !== undefined && { view: kept.view }),
+  ...(kept?.view !== undefined && { view: withoutPreview(kept.view) }),
   ...(kept?.media !== undefined && { media: kept.media }),
 });
 
@@ -279,6 +279,26 @@ export function openOf(
   };
 }
 
+/** An approval can replace, clip or annotate the result when it settles. */
+export function withoutPreview(view: ToolView): ToolView {
+  if (view.kind !== "command" || !view.preview) return view;
+  const { preview: _preview, ...base } = view;
+  return base;
+}
+
+/** Check after all pipeline notes and spills. EventLog replaces NUL on serialization. */
+export function viewForContent(
+  view: ToolView,
+  assembled: string,
+  content: string,
+  outputId: string | undefined,
+): ToolView {
+  if (view.kind !== "command" || !view.preview) return view;
+  return outputId === undefined && assembled === content && !content.includes("\0")
+    ? view
+    : withoutPreview(view);
+}
+
 /**
  * A builtin's structured view (`tool_result.view`, display only): checked against
  * {@link ToolViewSchema}; an invalid one is dropped with a warning and the result is written as usual.
@@ -287,6 +307,7 @@ export function viewOf(
   deps: Pick<PipelineDeps, "log">,
   result: unknown,
   toolKey: string,
+  rendered: string,
 ): ToolView | undefined {
   const v = (result as { view?: unknown } | null)?.view;
   if (v === undefined) return undefined;
@@ -295,7 +316,20 @@ export function viewOf(
     deps.log.warn("builtin tool returned an invalid view; dropped", { toolKey });
     return undefined;
   }
-  return parsed.data;
+  const view = parsed.data;
+  if (view.kind !== "command" || !view.preview) return view;
+  // Only foreground Bash returns the single text block the offsets describe.
+  const blocks = (result as { content?: unknown }).content;
+  if (
+    toolKey !== "Bash" ||
+    !Array.isArray(blocks) ||
+    blocks.length !== 1 ||
+    blocks[0]?.type !== "text" ||
+    blocks[0].text !== rendered
+  ) {
+    return withoutPreview(view);
+  }
+  return view;
 }
 
 /**
