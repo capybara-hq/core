@@ -1,5 +1,18 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.285
+
+### Patch Changes
+
+- e45dca3: Keep composer menus inside the visible chat area and reserve connector rows while the first list loads.
+- 245ff1a: Settle command stops only with matching original enrollment evidence and explain outstanding command stops to the device owner.
+- f2557cf: Wrap stopped run details beside the stop icon so the full status stays readable in narrow conversations.
+- Updated dependencies [245ff1a]
+- Updated dependencies [41f5075]
+- Updated dependencies [307502d]
+- Updated dependencies [2a26e56]
+  - @capybara-hq/kernel@0.1.0-rc.246
+
 ## 0.1.0-rc.284
 
 ### Patch Changes
