@@ -1,6 +1,8 @@
 import { RULES } from "./expectation.js";
 import type { ExpectationReport } from "./expectation-run.js";
-import { TAIL_KINDS } from "./expectation-run.js";
+
+/** The kinds with a tail row (the lane start rows judge a lane start sample, not a call). */
+export const TAIL_KINDS = ["warm", "cold", "first-delta"] as const;
 
 const ms = (value: number | null | undefined) =>
   value === null || value === undefined ? "n/a" : `${value.toFixed(3)} ms`;

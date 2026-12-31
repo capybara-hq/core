@@ -44,16 +44,13 @@ import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, locationConversationPath } from "../../lib/routes";
 import { useMobileShell } from "../../lib/shell";
 import { isVisibleReturn, onForeground } from "../../lib/sse";
-import { useConversationRowActions, useConversationRows } from "../conversation-rows";
+import { activeIdFrom, useConversationRowActions, useConversationRows } from "../conversation-rows";
 import { useDeviceName } from "../use-device-name";
 import { useLocationPages } from "./location-pages";
 import { useLocalActivity, useLocalStartReviews } from "./use-local-activity";
 
 /** The conversation id of a `/chat/<id>` route. */
-export function activeIdFrom(pathname: string): string | undefined {
-  const m = /^\/chat\/([^/]+)/.exec(pathname);
-  return m?.[1] === undefined ? undefined : decodeURIComponent(m[1]);
-}
+export { activeIdFrom };
 
 /** The view the list shows: the live or the archived list, narrowed by the kernel's search. */
 type View = { archived: boolean; q: string; state: SidebarFilter["state"] };

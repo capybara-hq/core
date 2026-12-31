@@ -7,45 +7,16 @@ import { replaceAddress } from "./address";
 import { navigateBrowser } from "./browser";
 import { type ConnectorAuth, connectConnector } from "./connectors";
 import { useExternalAuth } from "./external-auth";
-import { handoffRequest, isHttpUrl, useBrowserHandoff } from "./handoff";
+import {
+  type ConnectResult,
+  handoffRequest,
+  isHttpUrl,
+  parseConnectResult,
+  useBrowserHandoff,
+} from "./handoff";
 import { useErrorMessage } from "./use-error-message";
 
-/** 内核回调页放在回跳 URL `oauth_error` 里的原因码（界面只显示自己的译文，不回显任何服务器文本）。 */
-const OAUTH_ERROR_CODES = new Set([
-  "state_invalid",
-  "session_mismatch",
-  "access_denied",
-  "provider_error",
-  "token_exchange_failed",
-  "issuer_mismatch",
-  "connector_unavailable",
-]);
-
-export type ConnectResult = { kind: "connected" } | { kind: "error"; code: string };
-
-const RESULT_PARAMS = ["connected", "oauth_error"] as const;
-
-/**
- * 读取 OAuth 回跳带回的结果（`connected=<connectorId>` 或 `oauth_error=<code>`），并给出去掉这些参数后的查询串。
- * 错误码不在已知集合里按 `unknown` 处理。
- */
-export function parseConnectResult(search: string): {
-  result: ConnectResult | null;
-  cleanedSearch: string;
-} {
-  const params = new URLSearchParams(search);
-  const error = params.get("oauth_error");
-  const connected = params.get("connected");
-  let result: ConnectResult | null = null;
-  if (error !== null) {
-    result = { kind: "error", code: OAUTH_ERROR_CODES.has(error) ? error : "unknown" };
-  } else if (connected !== null) {
-    result = { kind: "connected" };
-  }
-  for (const k of RESULT_PARAMS) params.delete(k);
-  const rest = params.toString();
-  return { result, cleanedSearch: rest === "" ? "" : `?${rest}` };
-}
+export { type ConnectResult, parseConnectResult };
 
 /** 授权结束后回到的站内路径：当前页（带语言前缀），不含上一次的结果参数与锚点。 */
 export function currentReturnPath(): string {

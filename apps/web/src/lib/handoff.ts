@@ -3,9 +3,45 @@
 import { useMemo } from "react";
 import { apiFetch } from "./api";
 import { safeReturnTo } from "./auth-sources";
-import { parseConnectResult } from "./connect";
 import { parseLinkError } from "./identities";
 import { useOpenExternalCapability } from "./shell";
+
+/** Error codes placed on the callback URL's `oauth_error` parameter (the UI renders its own copy). */
+const OAUTH_ERROR_CODES = new Set([
+  "state_invalid",
+  "session_mismatch",
+  "access_denied",
+  "provider_error",
+  "token_exchange_failed",
+  "issuer_mismatch",
+  "connector_unavailable",
+]);
+
+export type ConnectResult = { kind: "connected" } | { kind: "error"; code: string };
+
+const RESULT_PARAMS = ["connected", "oauth_error"] as const;
+
+/**
+ * Parses the OAuth callback result (`connected=<connectorId>` or `oauth_error=<code>`) and returns
+ * the query string without those parameters. Unknown error codes map to `unknown`.
+ */
+export function parseConnectResult(search: string): {
+  result: ConnectResult | null;
+  cleanedSearch: string;
+} {
+  const params = new URLSearchParams(search);
+  const error = params.get("oauth_error");
+  const connected = params.get("connected");
+  let result: ConnectResult | null = null;
+  if (error !== null) {
+    result = { kind: "error", code: OAUTH_ERROR_CODES.has(error) ? error : "unknown" };
+  } else if (connected !== null) {
+    result = { kind: "connected" };
+  }
+  for (const k of RESULT_PARAMS) params.delete(k);
+  const rest = params.toString();
+  return { result, cleanedSearch: rest === "" ? "" : `?${rest}` };
+}
 
 /**
  * A shell's browser handoff (spec 2026-11-28-shell-external-authorization-design.md): in a native

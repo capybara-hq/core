@@ -25,6 +25,7 @@ import {
   type WindowValidity,
   withPath,
 } from "./expectation.js";
+import { TAIL_KINDS } from "./expectation-report.js";
 import type { Budgets } from "./profile.js";
 import type { BudgetResult } from "./report.js";
 import { summarize } from "./stats.js";
@@ -351,9 +352,6 @@ export function tailTable(
     });
 }
 
-/** The kinds with a tail row (the lane start rows judge a lane start sample, not a call). */
-export const TAIL_KINDS = ["warm", "cold", "first-delta"] as const;
-
 /**
  * A traced call the child sent no frame coding report for: a lane started before tracing began
  * misses the decode of its first traced call (coordinator ruling on #2287). Its decomposition would
@@ -610,4 +608,4 @@ export function judgeExpectationWindow(input: {
   return { budgets, window: { ...input.window, pathStages, tails, rows }, flips };
 }
 
-export { renderExpectations } from "./expectation-report.js";
+export { renderExpectations, TAIL_KINDS } from "./expectation-report.js";
