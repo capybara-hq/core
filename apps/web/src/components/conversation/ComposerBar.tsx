@@ -368,6 +368,14 @@ export function ComposerBar({
         // for a tap on a quick action)
         if (!isTouchPointer()) focusText();
       },
+      prepareFollowUp(text: string) {
+        if (!editor.current || files.length || segmentsNow.current.some((s) => s !== ""))
+          return false;
+        dismissSuggestion();
+        editor.current.replace([text]);
+        if (!isTouchPointer()) focusText();
+        return true;
+      },
       focus() {
         focusText();
       },
@@ -381,7 +389,7 @@ export function ComposerBar({
         );
       },
     }),
-    [focusText, dismissSuggestion, addLibrary],
+    [focusText, dismissSuggestion, addLibrary, files.length],
   );
 
   const {

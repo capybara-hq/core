@@ -462,6 +462,8 @@ export type ComposerControl = {
    * would pop up). The draft it replaced is one undo step.
    */
   fill(text: string): void;
+  /** A follow-up always needs review. Preserve existing text, tokens and attachments. */
+  prepareFollowUp(text: string): boolean;
   /** Focuses the input (a new conversation's agent was picked). */
   focus(): void;
   /** Adds existing library references to the ready attachment strip. */

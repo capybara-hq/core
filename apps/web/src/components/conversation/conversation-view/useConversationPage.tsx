@@ -216,7 +216,7 @@ function ConversationThread({
           // a sub-agent conversation's trajectory is gated on the parent's agent: no link
           trajectory: !conv.conversation?.parentConversationId && !isExternal,
         }}
-        {...(tl.active ? {} : { onRetry })}
+        {...(tl.active ? {} : { onRetry, followUpComposer: composer })}
         {...(slotThread ?? {})}
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}

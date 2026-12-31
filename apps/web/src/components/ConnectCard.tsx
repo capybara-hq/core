@@ -1,6 +1,6 @@
 "use client";
 
-import { ConnectBlock, Text, useToast } from "@capybara-hq/design";
+import { Button, ConnectBlock, Stack, Text, useToast } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
@@ -70,7 +70,16 @@ export function useConnectionDismissal(orgId: string, requestId: string) {
 }
 
 /** The latest connection request stays actionable independently of the run's state. */
-export function ConnectCard({ orgId, item }: { orgId: string; item: ConnectItem }) {
+export function ConnectCard({
+  orgId,
+  item,
+  onPrepare,
+}: {
+  orgId: string;
+  item: ConnectItem;
+  onPrepare?(text: string): boolean;
+}) {
+  const toast = useToast();
   const t = useTranslations("connect");
   const { connect, busy } = useConnectConnector(orgId);
   const { dismissed, dismiss } = useConnectionDismissal(orgId, item.requestId);
@@ -95,9 +104,22 @@ export function ConnectCard({ orgId, item }: { orgId: string; item: ConnectItem 
   return (
     <div data-role="connect" data-connector-id={item.connectorId}>
       {unavailable || connected ? (
-        <Text variant="small" tone="muted">
-          {t(unavailable ? "unavailable" : "connected", label)}
-        </Text>
+        <Stack direction="row" gap={8} align="center" wrap>
+          <Text variant="small" tone="muted">
+            {t(unavailable ? "unavailable" : "connected", label)}
+          </Text>
+          {!unavailable && onPrepare && (
+            <Button
+              variant="ghost"
+              density="dense"
+              onClick={() => {
+                if (!onPrepare(t("followUp", label))) toast.error(t("keepDraft"));
+              }}
+            >
+              {t("prepareRetry")}
+            </Button>
+          )}
+        </Stack>
       ) : (
         <ConnectBlock
           service={item.connectorName}

@@ -867,6 +867,43 @@ describe("the thread draws process blocks", () => {
     expect(theBlock().contains(before)).toBe(false);
   });
 
+  it("prepares a retry for review without sending or overwriting the draft", async () => {
+    const requests = api(
+      [
+        userMsg(1, "find my profile"),
+        runStarted(2),
+        step(3, 0, [{ type: "tool_call", id: "read", name: "mcp__docs__read", input: {} }]),
+        ev(4, "connection_required", { callId: "read", appId: "app1", appName: "Docs" }),
+        result(5, "read", { toolKey: "mcp__docs__read", content: "not connected", isError: true }),
+        finished(6),
+      ],
+      {
+        [`GET ${ORG}/connectors/app1`]: () =>
+          json(200, {
+            connector: {
+              status: "active",
+              auth: { type: "oauth_code", ownership: "personal" },
+              credential: { ownership: "personal", status: "connected" },
+            },
+          }),
+      },
+    );
+    await renderChatRoute();
+    const retry = await screen.findByRole("button", { name: "Prepare retry" });
+    const user = userEvent.setup();
+    await user.click(retry);
+    const input = screen.getByLabelText(en.chat.inputLabel, { selector: "[contenteditable]" });
+    expect(input.textContent).toContain("Please retry my previous request");
+    await user.paste(" with care");
+    const edited = input.textContent;
+    expect(edited).toContain("with care");
+    await user.click(retry);
+    expect(input.textContent).toBe(edited);
+    expect(requests.filter((r) => r.method === "POST" && r.url.endsWith("/messages"))).toHaveLength(
+      0,
+    );
+  });
+
   it("the rail is sectioned by todo item; a done item's section starts closed", async () => {
     api([
       userMsg(1, "plan it"),
