@@ -44,7 +44,7 @@ export interface PrunedItem {
 export interface SkippedItem {
   path: string;
   branch: string;
-  reason: "locked" | "dirty" | "unmerged" | "current";
+  reason: "locked" | "dirty" | "unmerged" | "fresh" | "current";
 }
 
 export interface PruneResult {
@@ -415,36 +415,51 @@ function defaultMergedPrLookup(root: string): ReadonlyMap<string, ReadonlySet<st
   return parseMergedPrJson(r.stdout ?? "");
 }
 
-function isWorktreeMerged(
-  root: string,
-  baseRef: string,
-  mainTree: string,
-  mainCommits: Set<string>,
-  mergedPrHeads: ReadonlyMap<string, ReadonlySet<string>> | null,
-  branch: string,
-  head: string,
-): boolean {
-  if (mainCommits.has(head)) return true;
-  if (mergedPrHeads !== null && branch !== "(detached)" && mergedPrHeads.get(branch)?.has(head)) {
-    return true;
-  }
-  const mt = spawnSync("git", ["merge-tree", "--write-tree", baseRef, head], {
+interface PruneContext {
+  root: string;
+  baseRef: string;
+  mainTree: string;
+  /** Every commit reachable from main. */
+  mainCommits: Set<string>;
+  /** The commits main itself pointed at (its first-parent history). */
+  mainLine: Set<string>;
+  mergedPrHeads: ReadonlyMap<string, ReadonlySet<string>> | null;
+  callerCwd: string;
+}
+
+/** True when the branch still points at the commit it was created from (one reflog entry). */
+function neverMoved(root: string, branch: string): boolean {
+  const r = spawnSync("git", ["reflog", "show", "--format=%H", `refs/heads/${branch}`, "--"], {
     cwd: root,
     encoding: "utf8",
   });
-  return mt.status === 0 && (mt.stdout ?? "").trim() === mainTree;
+  return r.status === 0 && (r.stdout ?? "").trim().split("\n").filter(Boolean).length === 1;
+}
+
+/**
+ * Merged, unmerged, or fresh: a branch without commits of its own is also contained in main, but
+ * nothing says its work is done; another session may have created it a moment ago.
+ */
+function mergeState(
+  ctx: PruneContext,
+  branch: string,
+  head: string,
+): "merged" | "unmerged" | "fresh" {
+  if (branch !== "(detached)" && ctx.mergedPrHeads?.get(branch)?.has(head)) return "merged";
+  if (ctx.mainLine.has(head)) return "fresh";
+  if (ctx.mainCommits.has(head)) {
+    return branch !== "(detached)" && neverMoved(ctx.root, branch) ? "fresh" : "merged";
+  }
+  const mt = spawnSync("git", ["merge-tree", "--write-tree", ctx.baseRef, head], {
+    cwd: ctx.root,
+    encoding: "utf8",
+  });
+  return mt.status === 0 && (mt.stdout ?? "").trim() === ctx.mainTree ? "merged" : "unmerged";
 }
 
 function classifyWorktreeEntry(
   entry: WorktreeEntry,
-  ctx: {
-    root: string;
-    baseRef: string;
-    mainTree: string;
-    mainCommits: Set<string>;
-    mergedPrHeads: ReadonlyMap<string, ReadonlySet<string>> | null;
-    callerCwd: string;
-  },
+  ctx: PruneContext,
 ): { kind: "pruned"; item: PrunedItem } | { kind: "skipped"; item: SkippedItem } {
   const branch = entry.branch ? entry.branch.replace(/^refs\/heads\//, "") : "(detached)";
   if (isInsideWorktree(ctx.callerCwd, entry.path, tryRealpath(entry.path))) {
@@ -461,18 +476,9 @@ function classifyWorktreeEntry(
   if (status.status !== 0 || (status.stdout ?? "").trim() !== "") {
     return { kind: "skipped", item: { path: entry.path, branch, reason: "dirty" } };
   }
-  if (
-    !isWorktreeMerged(
-      ctx.root,
-      ctx.baseRef,
-      ctx.mainTree,
-      ctx.mainCommits,
-      ctx.mergedPrHeads,
-      branch,
-      entry.head,
-    )
-  ) {
-    return { kind: "skipped", item: { path: entry.path, branch, reason: "unmerged" } };
+  const state = mergeState(ctx, branch, entry.head);
+  if (state !== "merged") {
+    return { kind: "skipped", item: { path: entry.path, branch, reason: state } };
   }
   return { kind: "pruned", item: { path: entry.path, branch, head: entry.head.slice(0, 9) } };
 }
@@ -527,18 +533,17 @@ export function cmdPrune(argv: string[], opts: RunOptions = {}): PruneResult {
   }
 
   const mainTree = git(["rev-parse", `${baseRef}^{tree}`], root);
-  const mainCommits = new Set(
-    git(["rev-list", baseRef], root, 64 * 1024 * 1024)
-      .split("\n")
-      .filter(Boolean),
-  );
+  const revList = (...args: string[]) =>
+    new Set(git(["rev-list", ...args, baseRef], root, 64 * 1024 * 1024).split("\n"));
+  const mainCommits = revList();
+  const mainLine = revList("--first-parent");
   const mergedPrHeads = mergedPrs ? (opts.mergedPrLookup ?? defaultMergedPrLookup)(root) : null;
 
   const dirs = managedDirs(root);
   const callerCwd = tryRealpath(resolve(opts.cwd ?? process.cwd()));
   const pruned: PrunedItem[] = [];
   const skipped: SkippedItem[] = [];
-  const ctx = { root, baseRef, mainTree, mainCommits, mergedPrHeads, callerCwd };
+  const ctx = { root, baseRef, mainTree, mainCommits, mainLine, mergedPrHeads, callerCwd };
 
   for (const entry of listWorktrees(root).slice(1)) {
     if (!isManagedPath(entry.path, dirs) || !existsSync(entry.path)) continue;

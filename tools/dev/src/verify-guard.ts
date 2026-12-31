@@ -32,7 +32,6 @@ export interface VerifyLockOptions {
   isPidAlive?: (pid: number) => boolean;
   sleep?: (ms: number) => void;
   now?: () => number;
-  registerSignals?: boolean;
 }
 
 export interface VerifyLockHandle {
@@ -178,6 +177,29 @@ function tryCreateLock(lockPath: string, payload: string): boolean {
   }
 }
 
+/**
+ * Removes a stale lock. Only one process reclaims at a time, and it judges the lock again once it
+ * is alone: the lock seen before may since have been reclaimed and taken by another process.
+ */
+function reclaimStaleLock(
+  lockPath: string,
+  isStale: () => boolean,
+  nowMs: number,
+  staleGraceMs: number,
+): boolean {
+  const reclaimPath = `${lockPath}.reclaim`;
+  if (!tryCreateLock(reclaimPath, "")) {
+    // Held for an instant only; an old one was left by a process that died while reclaiming.
+    if (isLockStale(reclaimPath, null, () => false, nowMs, staleGraceMs)) tryUnlink(reclaimPath);
+    return false;
+  }
+  try {
+    return isStale() && tryUnlink(lockPath);
+  } finally {
+    tryUnlink(reclaimPath);
+  }
+}
+
 function formatHolderDetail(holder: LockHolder | null): string {
   if (holder === null) return "another pnpm verify";
   return `another pnpm verify (pid ${holder.pid} in ${holder.cwd})`;
@@ -185,7 +207,9 @@ function formatHolderDetail(holder: LockHolder | null): string {
 
 /**
  * Acquires a cooperative cross-worktree lock so heavy local `pnpm verify` runs serialize on one
- * machine. Stale locks from dead processes are automatically reclaimed.
+ * machine. Stale locks from dead processes are automatically reclaimed, so there is no signal
+ * handler: one would never run while a step blocks in `spawnSync`, and it would turn off the
+ * default that ends the process on Ctrl-C.
  */
 export function acquireVerifyLock(opts: VerifyLockOptions): VerifyLockHandle {
   const pid = opts.pid ?? process.pid;
@@ -196,7 +220,6 @@ export function acquireVerifyLock(opts: VerifyLockOptions): VerifyLockHandle {
   const sleep = opts.sleep ?? defaultSleep;
   const now = opts.now ?? Date.now;
   const say = opts.say ?? (() => {});
-  const registerSignals = opts.registerSignals ?? true;
 
   const payload = JSON.stringify({
     pid,
@@ -210,16 +233,13 @@ export function acquireVerifyLock(opts: VerifyLockOptions): VerifyLockHandle {
 
   while (true) {
     if (tryCreateLock(opts.lockPath, payload)) {
-      return createLockHandle(opts.lockPath, pid, waited, registerSignals);
+      return createLockHandle(opts.lockPath, pid, waited);
     }
 
     const holder = readLockHolder(opts.lockPath);
-    if (
-      isLockStale(opts.lockPath, holder, isPidAlive, now(), staleGraceMs) &&
-      tryUnlink(opts.lockPath)
-    ) {
-      continue;
-    }
+    const isStale = () =>
+      isLockStale(opts.lockPath, readLockHolder(opts.lockPath), isPidAlive, now(), staleGraceMs);
+    if (isStale() && reclaimStaleLock(opts.lockPath, isStale, now(), staleGraceMs)) continue;
 
     if (now() - startedWait >= waitTimeoutMs) {
       say(
@@ -238,36 +258,15 @@ export function acquireVerifyLock(opts: VerifyLockOptions): VerifyLockHandle {
   }
 }
 
-function createLockHandle(
-  lockPath: string,
-  pid: number,
-  waited: boolean,
-  registerSignals: boolean,
-): VerifyLockHandle {
+function createLockHandle(lockPath: string, pid: number, waited: boolean): VerifyLockHandle {
   let released = false;
   const release = () => {
     if (released) return;
     released = true;
-    if (registerSignals) {
-      process.off("SIGINT", onSigInt);
-      process.off("SIGTERM", onSigTerm);
-    }
     const current = readLockHolder(lockPath);
     if (current !== null && current.pid === pid) {
       tryUnlink(lockPath);
     }
   };
-  const onSigInt = () => {
-    release();
-    process.exit(130);
-  };
-  const onSigTerm = () => {
-    release();
-    process.exit(143);
-  };
-  if (registerSignals) {
-    process.once("SIGINT", onSigInt);
-    process.once("SIGTERM", onSigTerm);
-  }
   return { acquired: true, waited, release };
 }
