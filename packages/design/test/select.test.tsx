@@ -428,32 +428,41 @@ describe(`Select: a long list (more than ${MENU_FILTER_THRESHOLD} options)`, () 
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
-  it("IME composition owns Enter; Space on a focused option picks it", async () => {
-    const onChange = vi.fn();
-    zh(<Controlled options={MANY} initial="m30" onChange={onChange} />);
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("combobox", { name: "模型" }));
-    const list = await screen.findByRole("listbox");
-    const filter = within(list).getByRole("textbox", { name: "筛选" });
-    await vi.waitFor(() => expect(document.activeElement).toBe(filter));
-    fireEvent.keyDown(filter, { key: "Enter", isComposing: true });
-    expect(onChange).not.toHaveBeenCalled();
-    await user.keyboard("model-3{ArrowDown}");
-    const first = optionOf(list, "m3");
-    expect(document.activeElement).toBe(first);
-    expect(fireEvent.keyDown(first, { key: "ArrowDown", isComposing: true })).toBe(true);
-    expect(document.activeElement).toBe(first);
-    expect(fireEvent.keyDown(first, { key: "ArrowUp", shiftKey: true })).toBe(true);
-    expect(document.activeElement).toBe(first);
-    fireEvent.keyDown(first, { key: "ArrowUp" });
-    expect(document.activeElement).toBe(filter);
-    await user.keyboard("{ArrowDown}{ArrowDown}");
-    expect(document.activeElement?.textContent).toBe("model-30");
-    await user.keyboard(" ");
-    // m30 is the current value: picking it again changes nothing, but the list closes
-    expect(onChange).not.toHaveBeenCalled();
-    expect(screen.queryByRole("listbox")).toBeNull();
-  });
+  it.each([{ isComposing: true }, { isComposing: false, keyCode: 229 }])(
+    "leaves filter and option keys to the IME with %o",
+    async (ime) => {
+      const onChange = vi.fn();
+      zh(<Controlled options={MANY} initial="m30" onChange={onChange} />);
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("combobox", { name: "模型" }));
+      const list = await screen.findByRole("listbox");
+      const filter = within(list).getByRole("textbox", { name: "筛选" });
+      await vi.waitFor(() => expect(document.activeElement).toBe(filter));
+      for (const key of ["Tab", "ArrowDown", "Enter"]) {
+        expect(fireEvent.keyDown(filter, { key, ...ime })).toBe(true);
+        expect(document.activeElement).toBe(filter);
+      }
+      expect(onChange).not.toHaveBeenCalled();
+      await user.keyboard("model-3{ArrowDown}");
+      const first = optionOf(list, "m3");
+      expect(document.activeElement).toBe(first);
+      for (const key of ["ArrowDown", "Backspace", "Enter", "Tab"]) {
+        expect(fireEvent.keyDown(first, { key, ...ime })).toBe(true);
+        expect(document.activeElement).toBe(first);
+      }
+      expect(onChange).not.toHaveBeenCalled();
+      expect(fireEvent.keyDown(first, { key: "ArrowUp", shiftKey: true })).toBe(true);
+      expect(document.activeElement).toBe(first);
+      fireEvent.keyDown(first, { key: "ArrowUp" });
+      expect(document.activeElement).toBe(filter);
+      await user.keyboard("{ArrowDown}{ArrowDown}");
+      expect(document.activeElement?.textContent).toBe("model-30");
+      await user.keyboard(" ");
+      // m30 is the current value: picking it again changes nothing, but the list closes
+      expect(onChange).not.toHaveBeenCalled();
+      expect(screen.queryByRole("listbox")).toBeNull();
+    },
+  );
 });
 
 describe("Select in a form", () => {

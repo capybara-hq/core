@@ -677,21 +677,24 @@ describe("the filter of a long picker menu", () => {
     expect(document.activeElement).toBe(filter);
   });
 
-  it("an IME composition's Enter neither picks nor closes", async () => {
-    const onPick = vi.fn();
-    const user = userEvent.setup();
-    wrap(<Picker {...filterable(onPick)} />);
-    await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
-    const filter = await screen.findByRole("textbox", { name: "筛选" });
-    await vi.waitFor(() => expect(document.activeElement).toBe(filter));
-    fireEvent.keyDown(filter, { key: "Enter", isComposing: true });
-    fireEvent.keyDown(filter, { key: "ArrowDown", isComposing: true });
-    expect(onPick).not.toHaveBeenCalled();
-    expect(screen.queryByRole("menu")).not.toBeNull();
-    expect(document.activeElement).toBe(filter);
-    fireEvent.keyDown(filter, { key: "Enter" });
-    expect(onPick).toHaveBeenCalledWith("p1/model-1");
-  });
+  it.each([{ isComposing: true }, { isComposing: false, keyCode: 229 }])(
+    "keeps the filter focused during IME input with %o",
+    async (ime) => {
+      const onPick = vi.fn();
+      const user = userEvent.setup();
+      wrap(<Picker {...filterable(onPick)} />);
+      await user.click(screen.getByRole("button", { name: "切换模型: model-80" }));
+      const filter = await screen.findByRole("textbox", { name: "筛选" });
+      await vi.waitFor(() => expect(document.activeElement).toBe(filter));
+      expect(fireEvent.keyDown(filter, { key: "Enter", ...ime })).toBe(true);
+      expect(fireEvent.keyDown(filter, { key: "ArrowDown", ...ime })).toBe(true);
+      expect(onPick).not.toHaveBeenCalled();
+      expect(screen.queryByRole("menu")).not.toBeNull();
+      expect(document.activeElement).toBe(filter);
+      fireEvent.keyDown(filter, { key: "Enter" });
+      expect(onPick).toHaveBeenCalledWith("p1/model-1");
+    },
+  );
 });
 
 describe("the quick actions menu with 100 items", () => {
