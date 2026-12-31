@@ -1,5 +1,18 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.88
+
+### Patch Changes
+
+- a96abac: Show and announce Sending during message submission and Pending after receipt until a cloud conversation run starts. Keep the editor available and show a disabled spinner in place of Send until Stop applies.
+- 1ba4053: Keep device notices above complete foreground Bash output and show the generated exit code in the footer. Count only command output when folding long results and preserve the full text for copying.
+- 021353a: Wrap long actions in narrow audit logs and show the full timestamp beside the actor above the target.
+- 8ce155f: Show enabled connectors in the composer before their first tool discovery. Keep unresolved connection requests accessible after replies and show background sign-in codes until their task ends.
+- 305bc9f: Keep keyboard focus in list and settings filters when the window changes width. Closing a filter sheet on resize no longer reopens it when the window narrows again.
+- 38bd2b2: Keep keyboard focus in the capacity and connector tool filters when the window changes width.
+- 8c8d95d: Show the full description of each optional setup step on narrow screens, including what connecting an account or device allows.
+- 08d3753: Keep keyboard focus on list filters as the window changes size and return it to the visible Filter button or inline checkbox when the filter sheet closes.
+
 ## 0.2.0-rc.87
 
 ### Patch Changes

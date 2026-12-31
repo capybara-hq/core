@@ -1,5 +1,18 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.151
+
+### Patch Changes
+
+- Updated dependencies [1ba4053]
+- Updated dependencies [8ce155f]
+- Updated dependencies [312bdec]
+- Updated dependencies [dd890d6]
+- Updated dependencies [9184f28]
+- Updated dependencies [62f0e55]
+  - @capybara-hq/kernel@0.1.0-rc.244
+  - @capybara-hq/plugin-tools@0.1.0-rc.50
+
 ## 0.1.0-rc.150
 
 ### Patch Changes

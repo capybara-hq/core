@@ -1,5 +1,14 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.86
+
+### Patch Changes
+
+- 4bc6a0e: Rebind a supervised session read channel to a fresh connection only after the daemon confirms the new identity.
+- b44de79: Reserve an independent, opt-in socket for reading an existing local session after supervised host registration.
+- 7bc42f5: Prepare a bounded private exchange for command and goal reads on an existing local session. This does not enable the transport or start a service.
+- 8b2a751: Negotiate read-only access to an existing local session on a pinned device connection and discard responses after consent, identity or connection changes.
+
 ## 0.1.0-rc.85
 
 ### Patch Changes
