@@ -1,6 +1,6 @@
 import { summarizeTools } from "@capybara-hq/design";
 import { describe, expect, it } from "vitest";
-import type { CommandAsk, ConversationEvent, ToolInfo } from "../src/lib/conversations";
+import type { CommandAsk, ConversationEvent, ToolInfo, ToolView } from "../src/lib/conversations";
 import {
   awaitingRun,
   buildEventTimeline,
@@ -3214,6 +3214,18 @@ describe("command preview classification", () => {
         "en",
       ),
     )[0]?.rows[0];
+  it("preserves the full command result with or without display offsets", () => {
+    const output = "raw\r\n😀";
+    const content = `${output}\n[exit code: 0]`;
+    const command = { kind: "command", timedOut: false, exitCode: 0 } as const;
+    const views: ToolView[] = [command, { ...command, preview: { start: 0, end: output.length } }];
+    for (const view of views) {
+      const call = mapped({ contentTypes: ["text"], content, view });
+      expect(call?.preview).toBe("command");
+      expect(call?.row.detail?.output).toBe(content);
+    }
+  });
+
   it.each([
     { contentTypes: ["text"] },
     { contentTypes: ["text"], view: { kind: "command", timedOut: false, exitCode: 0 } },
