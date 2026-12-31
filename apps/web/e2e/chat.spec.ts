@@ -227,9 +227,16 @@ async function runBash(page: Page, command: string, description: string, turn: n
   return group;
 }
 
-test("Bash folds only the body on first use and reuse, copying the original result", async ({
-  page,
-}) => {
+// A new conversation can reuse an existing device. These seq fixtures always start at 1,
+// so the event (including an archive preview) must start with the numbers or a startup notice.
+function sequencePrefix(raw: string): string {
+  if (raw.startsWith("1\n2\n3\n")) return "";
+  const match = /^(Device started [^\n]+working directory is [^\n]+\n\n)1\n2\n3\n/.exec(raw);
+  if (!match?.[1]) throw new Error("Unexpected sequence prefix");
+  return match[1];
+}
+
+test("Bash folds only the body and copies the original result", async ({ page }) => {
   await signIn(page);
   const org = await currentOrg(page);
   const agent = await createAgent(page, org, "Bash previews");
@@ -257,17 +264,14 @@ test("Bash folds only the body on first use and reuse, copying the original resu
     const events = await eventsOf(page, org, id);
     const raw = events.filter((e) => e.type === "tool_result").at(-1)?.payload.content;
     if (typeof raw !== "string") throw new Error("Missing Bash result");
-    const suffix = `${body}\n[exit code: 0]`;
-    if (turn === 1) {
-      expect(raw).toMatch(/^Device started .*working directory/);
-      expect(raw.endsWith(`\n\n${suffix}`)).toBe(true);
-      await expect(
-        group.getByText(raw.slice(0, -suffix.length - 2), { exact: true }),
-      ).toBeVisible();
+    const prefix = sequencePrefix(raw);
+    expect(raw).toBe(`${prefix}${body}\n[exit code: 0]`);
+    if (prefix) {
+      await expect(group.getByText(prefix.slice(0, -2), { exact: true })).toBeVisible();
     } else {
-      expect(raw).toBe(suffix);
       await expect(group).not.toContainText("Device started");
     }
+    copied = "";
     await group.getByRole("button", { name: designZh("tool.copyOutput") }).click();
     await expect.poll(() => copied).toBe(raw);
     await fold.press("Enter");
@@ -302,9 +306,7 @@ test("Bash retains the partial copy warning and retries the full archive", async
   const events = await eventsOf(page, org, id);
   const raw = events.find((e) => e.type === "tool_result")?.payload.content;
   if (typeof raw !== "string") throw new Error("Missing archive preview");
-  const notice = raw.split("\n\n1\n")[0];
-  expect(notice).toMatch(/^Device started .*working directory/);
-  expect(await text.textContent()).toBe(`${notice}\n\n${body}\n[exit code: 0]`);
+  expect(await text.textContent()).toBe(`${sequencePrefix(raw)}${body}\n[exit code: 0]`);
   await expect(panel.locator('[data-part="preview-note"]')).toHaveCount(0);
 });
 
