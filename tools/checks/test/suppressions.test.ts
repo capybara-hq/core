@@ -100,4 +100,35 @@ describe("checkSuppressions", () => {
       [8, "test-only-forbidden"],
     ]);
   });
+
+  it("forbids { only: true } options, test.extend().only, tagged-template it.only.each, and support files", () => {
+    const dir = makeFixture({
+      "packages/demo/test/gaps.test.ts": [
+        "const myTest = test.extend({ x: 1 });",
+        "const subTest = myTest.extend({ y: 2 });",
+        "it('option focus', { only: true }, () => {});",
+        "describe('suite option', { only: true }, () => {});",
+        "myTest.only('extended focus', () => {});",
+        "subTest.concurrent.only('chained extended', () => {});",
+        "myTest('extended option', { only: true }, () => {});",
+        "it.only.each`a\n1`('tagged template', () => {});",
+        "it('option false is fine', { only: false }, () => {});",
+      ].join("\n"),
+      "packages/demo/test/helpers/shared-cases.ts": [
+        "export function registerCases() {",
+        "  it.only('focused in helper', () => {});",
+        "}",
+      ].join("\n"),
+    });
+    const findings = checkSuppressions(dir);
+    expect(findings.map((f) => [f.file, f.line, f.rule])).toEqual([
+      ["packages/demo/test/gaps.test.ts", 3, "test-only-forbidden"],
+      ["packages/demo/test/gaps.test.ts", 4, "test-only-forbidden"],
+      ["packages/demo/test/gaps.test.ts", 5, "test-only-forbidden"],
+      ["packages/demo/test/gaps.test.ts", 6, "test-only-forbidden"],
+      ["packages/demo/test/gaps.test.ts", 7, "test-only-forbidden"],
+      ["packages/demo/test/gaps.test.ts", 8, "test-only-forbidden"],
+      ["packages/demo/test/helpers/shared-cases.ts", 2, "test-only-forbidden"],
+    ]);
+  });
 });

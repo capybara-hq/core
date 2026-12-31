@@ -22,16 +22,21 @@ const SKIP_DIRS = new Set([
 ]);
 const SOURCE_EXT_RE = /\.(?:ts|tsx|mts|cts)$/;
 const TEST_FILE_RE = /\.(?:test|spec)\.(?:ts|tsx|mts|cts)$/;
+const TEST_DIR_RE = /(?:^|\/)(?:test|tests|__tests__|e2e|visual)\//;
 const SUPPRESSION_HINT_RE = /@ts-ignore|@ts-nocheck|@ts-expect-error|biome-ignore/;
 const TEST_ONLY_HINT_RE =
-  /(?:\?\.|\.)\s*only\b|\[\s*["'`]only["'`]\s*\]|\b(?:fit|fdescribe)\s*(?:\?\.)?\s*\(/;
+  /(?:\?\.|\.)\s*only\b|\[\s*["'`]only["'`]\s*\]|(?:["']only["']|\bonly)\s*:\s*true\b|\b(?:fit|fdescribe)\s*(?:\?\.)?\s*\(/;
 
-const FOCUSED_SUITE_OBJECTS = new Set(["describe", "it", "test", "suite"]);
+const BASE_SUITE_OBJECTS = ["describe", "it", "test", "suite"] as const;
 const FOCUSED_CALLEES = new Set(["fit", "fdescribe"]);
 const MIN_REASON_LENGTH = 3;
 
 function toPosix(p: string): string {
   return sep === "/" ? p : p.split(sep).join("/");
+}
+
+function isTestFile(rel: string): boolean {
+  return TEST_FILE_RE.test(rel) || TEST_DIR_RE.test(rel);
 }
 
 function walkDir(dir: string, root: string, out: string[]): void {
@@ -127,52 +132,125 @@ function memberPropertyName(member: Node): string | null {
   return prop.type === "Identifier" ? (prop.name as string) : null;
 }
 
-/**
- * Resolves focused Vitest/Jest calls, including chained modifiers such as
- * `it.concurrent.only(...)`, `it.each([...]).only(...)`, and `it.only.each([...])(...)`.
- */
-function focusedTestLabel(calleeNode: Node): string | null {
+function inspectCalleeChain(calleeNode: Node): { rootName: string | null; hasOnly: boolean } {
   let cur = unwrapChain(calleeNode);
-  if (cur.type === "Identifier" && FOCUSED_CALLEES.has(cur.name as string)) {
-    return `${cur.name as string}()`;
-  }
-
   let hasOnly = false;
   while (true) {
     cur = unwrapChain(cur);
     if (cur.type === "MemberExpression") {
       if (memberPropertyName(cur) === "only") hasOnly = true;
       const obj = cur.object as Node | undefined;
-      if (!obj) return null;
+      if (!obj) return { rootName: null, hasOnly };
       cur = obj;
       continue;
     }
-    // Allow chained helper calls like `it.each(cases).only(...)` or `it.only.each(cases)(...)`.
     if (cur.type === "CallExpression") {
       const inner = cur.callee as Node | undefined;
-      if (!inner) return null;
+      if (!inner) return { rootName: null, hasOnly };
       cur = inner;
+      continue;
+    }
+    if (cur.type === "TaggedTemplateExpression") {
+      const tag = cur.tag as Node | undefined;
+      if (!tag) return { rootName: null, hasOnly };
+      cur = tag;
       continue;
     }
     break;
   }
+  return { rootName: cur.type === "Identifier" ? (cur.name as string) : null, hasOnly };
+}
 
-  if (hasOnly && cur.type === "Identifier" && FOCUSED_SUITE_OBJECTS.has(cur.name as string)) {
-    return `${cur.name as string}.only()`;
+function collectExtendedTestObjects(program: Node): Set<string> {
+  const known = new Set<string>(BASE_SUITE_OBJECTS);
+  const decls: Array<{ name: string; init: Node }> = [];
+  walk(program, (node) => {
+    if (node.type !== "VariableDeclarator") return;
+    const id = node.id as Node | undefined;
+    const init = node.init as Node | undefined;
+    if (id?.type === "Identifier" && typeof id.name === "string" && init) {
+      decls.push({ name: id.name, init });
+    }
+  });
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const decl of decls) {
+      if (known.has(decl.name)) continue;
+      const init = unwrapChain(decl.init);
+      if (init.type !== "CallExpression") continue;
+      const callee = init.callee as Node | undefined;
+      if (!callee) continue;
+      const unwrapped = unwrapChain(callee);
+      if (unwrapped.type !== "MemberExpression" || memberPropertyName(unwrapped) !== "extend") {
+        continue;
+      }
+      const { rootName } = inspectCalleeChain(unwrapped);
+      if (rootName && known.has(rootName)) {
+        known.add(decl.name);
+        changed = true;
+      }
+    }
+  }
+  return known;
+}
+
+function propertyKeyName(prop: Node): string | undefined {
+  const key = prop.key as Node | undefined;
+  if (!key) return undefined;
+  if (prop.computed) return stringValue(key);
+  if (key.type === "Identifier") return key.name as string;
+  return stringValue(key);
+}
+
+function hasOnlyTrueOption(args: unknown): boolean {
+  if (!Array.isArray(args)) return false;
+  for (const arg of args) {
+    if (!arg || typeof arg !== "object" || (arg as Node).type !== "ObjectExpression") continue;
+    const props = (arg as Node).properties;
+    if (!Array.isArray(props)) continue;
+    for (const prop of props) {
+      if (!prop || typeof prop !== "object" || (prop as Node).type !== "Property") continue;
+      const value = (prop as Node).value as Node | undefined;
+      if (
+        propertyKeyName(prop as Node) === "only" &&
+        value?.type === "Literal" &&
+        value.value === true
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function focusedCallLabel(node: Node, suiteObjects: ReadonlySet<string>): string | null {
+  const callee = node.callee as Node | undefined;
+  if (!callee) return null;
+  const unwrapped = unwrapChain(callee);
+  if (unwrapped.type === "Identifier" && FOCUSED_CALLEES.has(unwrapped.name as string)) {
+    return `${unwrapped.name as string}()`;
+  }
+  const { rootName, hasOnly } = inspectCalleeChain(unwrapped);
+  if (!rootName || !suiteObjects.has(rootName)) return null;
+  if (hasOnly) {
+    return unwrapped.type === "CallExpression" ? null : `${rootName}.only()`;
+  }
+  if (unwrapped.type === "MemberExpression" && memberPropertyName(unwrapped) === "extend") {
+    return null;
+  }
+  if (hasOnlyTrueOption(node.arguments)) {
+    return `${rootName}(..., { only: true })`;
   }
   return null;
 }
 
 function checkTestOnlyCalls(file: string, parsed: ParsedFile, out: Finding[]): void {
+  const suiteObjects = collectExtendedTestObjects(parsed.program);
   walk(parsed.program, (node) => {
     if (node.type !== "CallExpression") return;
-    // Avoid double-reporting inner `it.only.each(cases)` when the outer call also wraps it:
-    // report only when the callee itself directly accesses `.only` or is `fit`/`fdescribe`,
-    // or when `.only` is on a modifier chain ending in a call (like `it.only.each(cases)(...)`).
-    const callee = node.callee as Node | undefined;
-    if (!callee) return;
-    if (callee.type === "CallExpression") return;
-    const label = focusedTestLabel(callee);
+    const label = focusedCallLabel(node, suiteObjects);
     if (!label) return;
     out.push({
       file,
@@ -193,7 +271,7 @@ export function checkSuppressions(root: string): Finding[] {
     const abs = join(root, rel);
     const src = readFileSync(abs, "utf8");
     const checkComments = SUPPRESSION_HINT_RE.test(src);
-    const checkTests = TEST_FILE_RE.test(rel) && TEST_ONLY_HINT_RE.test(src);
+    const checkTests = isTestFile(rel) && TEST_ONLY_HINT_RE.test(src);
     if (!checkComments && !checkTests) continue;
     const parsed = parseFile(abs, src);
     if (isParseError(parsed)) continue;

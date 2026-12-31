@@ -36,23 +36,58 @@ describe("checkCycles", () => {
     expect(findings[0]?.message).toContain("packages/demo/src/a.ts <-> packages/demo/src/b.ts");
   });
 
-  it("ignores type-only imports and exports", () => {
+  it("ignores statement-level import type and export type declarations", () => {
     const dir = makeFixture({
       "packages/demo/src/a.ts": [
         'import type { B } from "./b.js";',
-        'import { type B2 } from "./b.js";',
-        "export type A = { b?: B; b2?: B2 };",
+        "export type A = { b?: B };",
         "export const a = 1;",
       ].join("\n"),
       "packages/demo/src/b.ts": [
         'import { a } from "./a.js";',
         'export type { A } from "./a.js";',
         "export type B = number;",
-        "export type B2 = string;",
         "export const b = a + 1;",
       ].join("\n"),
     });
     expect(checkCycles(dir)).toEqual([]);
+  });
+
+  it("treats import { type X } as a runtime edge under verbatimModuleSyntax", () => {
+    const dir = makeFixture({
+      "packages/demo/src/a.ts":
+        'import { type B } from "./b.js"; export const a = 1; export type A = B;',
+      "packages/demo/src/b.ts":
+        'import { a } from "./a.js"; export type B = number; export const b = a + 1;',
+    });
+    const findings = checkCycles(dir);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.rule).toBe("circular-import");
+    expect(findings[0]?.message).toContain("packages/demo/src/a.ts <-> packages/demo/src/b.ts");
+  });
+
+  it("resolves @/ alias imports in apps/web", () => {
+    const dir = makeFixture({
+      "apps/web/src/lib/a.ts": 'import { b } from "@/lib/b"; export const a = () => b();',
+      "apps/web/src/lib/b.ts": 'import { a } from "@/lib/a"; export const b = () => a();',
+    });
+    const findings = checkCycles(dir);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.rule).toBe("circular-import");
+    expect(findings[0]?.message).toContain("apps/web/src/lib/a.ts <-> apps/web/src/lib/b.ts");
+  });
+
+  it("scans production subdirectories named like skipped package dirs such as src/reference/", () => {
+    const dir = makeFixture({
+      "packages/demo/src/reference/a.ts": 'import { b } from "./b.js"; export const a = () => b();',
+      "packages/demo/src/reference/b.ts": 'import { a } from "./a.js"; export const b = () => a();',
+    });
+    const findings = checkCycles(dir);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.rule).toBe("circular-import");
+    expect(findings[0]?.message).toContain(
+      "packages/demo/src/reference/a.ts <-> packages/demo/src/reference/b.ts",
+    );
   });
 
   it("grandfathers baselined cycles and flags stale entries when a cycle is broken", () => {
