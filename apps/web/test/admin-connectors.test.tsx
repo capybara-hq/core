@@ -382,6 +382,46 @@ describe("/admin/connectors/[id]", () => {
     });
   });
 
+  it("keeps keyboard focus in the tool filter sheet and shows fallback names once", async () => {
+    stubWindowWidth(390);
+    const user = userEvent.setup();
+    await open("/admin/connectors/c1?q=absent-tool");
+    const trigger = await screen.findByRole("button", { name: "Filters" });
+    await user.click(trigger);
+    const sheet = await screen.findByRole("dialog", { name: "Filters" });
+    const clear = within(sheet).getByRole("button", { name: en.common.paging.clearFilters });
+    clear.focus();
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(
+      within(sheet).getByRole("combobox", { name: C.detail.toolsTable.status }),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    const table = await screen.findByRole("table", { name: C.detail.sections.tools });
+    expect(within(table).getAllByText("create")).toHaveLength(1);
+    expect(within(table).getByText("search")).toBeTruthy();
+  });
+
+  it.each([0, 1])(
+    "returns keyboard focus to tool search after clearing with button %i",
+    async (index) => {
+      const user = userEvent.setup();
+      await open("/admin/connectors/c1?q=absent-tool");
+      await screen.findByText(C.detail.toolsTable.noMatch);
+      const clear = screen.getAllByRole("button", { name: en.common.paging.clearFilters })[index];
+      if (!clear) throw new Error("Missing clear action");
+      clear.focus();
+      // jsdom does not track keyboard modality for :focus-visible.
+      const matches = clear.matches.bind(clear);
+      vi.spyOn(clear, "matches").mockImplementation((selector) =>
+        selector === ":focus-visible" ? true : matches(selector),
+      );
+      await user.keyboard("{Enter}");
+      expect(screen.getByText("Search issues")).toBeTruthy();
+      expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    },
+  );
+
   it("loads a shared page and filters by tool name, identifier, status and policy", async () => {
     const tools = Array.from({ length: 44 }, (_, i) => ({
       name: `identifier_${i + 1}`,

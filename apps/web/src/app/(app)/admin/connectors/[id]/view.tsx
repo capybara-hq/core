@@ -23,7 +23,7 @@ import {
   WideFilters,
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import { FormError } from "../../../../../components/form-error";
 import { NoAccess } from "../../../../../components/NoAccess";
@@ -260,6 +260,16 @@ function ConnectorTools({ tools }: { tools: Tool[] }) {
       (!filters.defaultPolicy || tool.defaultPolicy === filters.defaultPolicy) &&
       (tool.name.toLowerCase().includes(q) || tool.title?.toLowerCase().includes(q)),
   );
+  const searchId = useId();
+  function clearTools() {
+    // Both clear buttons disappear. Restore keyboard focus without opening a touch keyboard.
+    const active = document.activeElement;
+    const sheet = active?.closest('[role="dialog"]');
+    const keyboard = active?.matches(":focus-visible");
+    f.clear();
+    if (sheet) sheet.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+    else if (keyboard) document.getElementById(searchId)?.focus();
+  }
   const status = t("toolsTable.status");
   const policy = t("toolsTable.policy");
   const filterControls = (
@@ -288,7 +298,7 @@ function ConnectorTools({ tools }: { tools: Tool[] }) {
           })),
         ]}
       />
-      <ClearFilters show={f.any} onClear={f.clear} />
+      <ClearFilters show={f.any} onClear={clearTools} />
     </>
   );
   return (
@@ -299,6 +309,7 @@ function ConnectorTools({ tools }: { tools: Tool[] }) {
     >
       <Stack direction="row" align="center" wrap>
         <Input
+          id={searchId}
           type="search"
           aria-label={f.search.label}
           placeholder={f.search.label}
@@ -315,7 +326,7 @@ function ConnectorTools({ tools }: { tools: Tool[] }) {
           />
         </InlineFilterGroup>
       </Stack>
-      <ToolTable key={JSON.stringify(filters)} tools={shown} onClear={f.clear} />
+      <ToolTable key={JSON.stringify(filters)} tools={shown} onClear={clearTools} />
     </ContentSection>
   );
 }
@@ -327,13 +338,24 @@ function ToolTable({ tools, onClear }: { tools: Tool[]; onClear(): void }) {
     {
       key: "title",
       header: t("toolsTable.name"),
-      cell: (tool) => tool.title ?? tool.name,
+      cell: (tool) => tool.title?.trim() || tool.name,
       compact: "title",
     },
     {
       key: "name",
       header: t("toolsTable.identifier"),
       cell: (tool) => tool.name,
+      compact: "hidden",
+      tone: "muted",
+    },
+    {
+      key: "compactIdentifier",
+      header: t("toolsTable.identifier"),
+      cell: (tool) => {
+        const title = tool.title?.trim();
+        return title && title !== tool.name ? tool.name : null;
+      },
+      compactOnly: true,
       compact: "subtitle",
       tone: "muted",
     },
