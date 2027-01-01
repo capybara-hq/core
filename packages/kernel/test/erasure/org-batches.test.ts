@@ -141,6 +141,10 @@ it("erases the deleted org's directories and read positions with their conversat
     insert into capybara.conversations (id, org_id, account_id, kind, external) values
       ('rules-conv-a','rules-target','rules-alice','external','{}'),
       ('rules-conv-b','rules-survivor','rules-bob','external','{}');
+    insert into capybara.local_send_windows
+      (org_id,conversation_id,delivery_seq,message_seq,message_id,machine_id,epoch,expires_at) values
+      ('rules-target','rules-conv-a',2,3,'a','machine-a','one',now()),
+      ('rules-survivor','rules-conv-b',2,3,'b','machine-b','two',now());
     insert into capybara.local_stop_intents (org_id,conversation_id,message_seq,click_seq) values
       ('rules-target','rules-conv-a',1,2),('rules-survivor','rules-conv-b',1,3);
     insert into capybara.conversation_local_read_slots
@@ -184,7 +188,11 @@ it("erases the deleted org's directories and read positions with their conversat
       /^(device_private_hosts|conversation_)/,
     );
   });
-  for (const table of ["local_stop_intents", "conversation_local_read_slots"] as const) {
+  for (const table of [
+    "local_send_windows",
+    "local_stop_intents",
+    "conversation_local_read_slots",
+  ] as const) {
     expect(await db.selectFrom(table).select("conversation_id").execute()).toEqual([
       { conversation_id: "rules-conv-b" },
     ]);
