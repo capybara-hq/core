@@ -5187,7 +5187,29 @@ the reference, size tables, tolerances, acceptance lists or screenshot baselines
 edge. Standard rows are 30 px high with a 2 px gap. Use the system sans serif at 12, 13 and 14 px
 for interface text and reserve monospace for code. The corner radii are 8, 12 and 16 px. Reserve
 orange for work in progress, waiting for the user and the primary action requiring user approval.
-Keep touch targets at least 44 × 44 CSS px through the hit area without enlarging the visible control.
+
+**Touch.** Give every independent control at least 44 × 44 CSS px without changing its visible
+size or position. For instance the phone send button has a 44 × 44 target and the switch 52 × 44.
+A transparent extension is a direct child marked `data-hit`. The full row occupies the row pitch.
+Inline actions own their share of the row up to the midpoint between neighboring buttons. The row
+action excludes those regions, including the switch on a plugin row. Never overlap actions or
+let an action shrink below 24 × 24. These are the only dense exceptions, measured at 390 × 844.
+The sizes below are minimums for the corresponding page and part, including inter-row space.
+
+| Page | Part or action | Measured target in CSS px |
+|---|---|---|
+| `page-chat-narrow` | Task list `task-row` | 344 × 38 |
+| `page-chat-narrow-new` | Recent conversation `item-row` | 358 × 34 |
+| `page-chat-narrow-drawer` | `nav-item`, `conversation-row`, `group-label` | 303 × 32 before carving out inline actions |
+| Same drawer | Conversation menu | 44 × 32 |
+| Same drawer | Group menu and new conversation | 44 × 32 and 34 × 32 |
+| Same drawer | Bot new conversation without a count | 34 × 54 beside a 44 × 54 menu |
+| Same drawer | Bot menu and new conversation above a count | 44 × 27 and 34 × 27 |
+| Same drawer | Bot count `agent-toggle` | 78 × 27 |
+
+[Phone checks](../../apps/web/visual/page-targets.ts) measure each target, including scrolled
+items, and check browser hit ownership and intersections. Outside this list the 44 × 44 rule
+applies. Increasing dense spacing requires separate design approval.
 
 **Migration by page.** The existing rules, token values and size tables still govern the old appearance.
 Keep running §9.3 throughout the migration. As each page moves to V2, replace the following rules for
@@ -5201,7 +5223,11 @@ that page through the reviewed change process in §10.
 | §6.13, 256 px sidebar, 34 px rows and device grouping | The 272 px sidebar, 30 + 2 px rhythm and Bot, direct and project groups in the reference. |
 
 **Gate.** Each `page-<name>-<state>` block uses the same fictional fixtures as its real components
-at `/dev/ui/reference/page-<name>`. In [page-acceptance.ts](../../apps/web/visual/page-acceptance.ts)
+at `/dev/ui/whole/page-<name>-<state>`. Register the complete id in
+[whole-pages.ts](../../apps/web/src/dev/catalog/whole-pages.ts). Each page owns the viewport
+from (0, 0), including fixed overlays, with no catalog heading, padding or `RefBlock` styling.
+Keep these ids out of component states, `REFERENCE_COMPONENTS` and the legacy fidelity tables.
+In [page-acceptance.ts](../../apps/web/visual/page-acceptance.ts)
 each id must appear exactly once, either accepted or explicitly unimplemented. A missing, duplicate
 or stale entry fails CI. Moving a page requires review of the real page by someone other than its
 implementer and maintainer sign-off. Review both themes side by side (§9.6) and walk the interactions
@@ -5210,14 +5236,25 @@ before updating screenshot baselines (§9.7).
 [page-alignment.spec.ts](../../apps/web/visual/page-alignment.spec.ts) loads every reference twice in
 each theme at 1440 × 900 or 390 × 844 (`narrow` states). For every accepted id it also measures the
 live reference against its real catalog block. Match all `data-part` occurrences in document order.
-Missing, extra or reordered parts fail. Measure x, y, width, height, right edge and first text start
+Missing, extra or reordered parts fail. For hidden parts compare only whether both are hidden.
+For visible parts measure x, y, width, height, right edge and first text start
 relative to the block within ±1 CSS px. Compare computed font family, size, weight, line height,
-foreground and background colors and corner radius exactly. Diagnostics name the page, part,
-property and both values. The live comparison runs independently of the generated PNGs.
+foreground, background, underlying surface, borders, shadow and corner radius exactly. Also compare
+the tag, role, label, clipping, scrollability and center hit. Diagnostics name the page, part,
+property and both values. Repeat the comparison while hovering a conversation, a Bot and a
+section heading in `page-chat-running`.
+
+Independently compare all viewport pixels in the same browser run. The threshold is zero changed
+RGBA pixels. The ±1 CSS px allowance applies only to geometry diagnostics for layout rounding.
+A visible shift of even one pixel still fails. Only failures attach the two screenshots for review.
+This gate never reads or updates screenshot baselines.
 
 ## 10. Change process
 
-For V2, obtain maintainer approval before any reference change (§9.10). A difference found while
-implementing an approved page calls for a correction to the implementation.
+For V2, obtain maintainer approval before any reference change (§9.10). Submit reference and
+comparison rule or threshold changes in a separate PR from product implementation.
+`check:page-standards` enforces this separation. Shared fictional fixtures, the full-screen catalog
+route and registry, and moving reviewed ids between acceptance lists are exempt. Correct the
+implementation when it differs from an approved page.
 
 Adding or changing a component, template or token: change this spec first (the rule, the state list and the size table), change `tokens.json` and the reference set (`docs/design/reference/src`) to match, and get the spec diff reviewed → implement in `packages/design` with `data-part` attributes and the `/dev/ui` reference blocks with the same ids → `pnpm --filter @capybara-hq/web compare` and side-by-side acceptance (§9.6) → re-render the reference PNGs (`reference-update`) and the screenshot baselines (`visual-update`). Pages must not invent new patterns ad hoc.

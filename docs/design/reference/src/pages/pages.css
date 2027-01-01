@@ -1,5 +1,6 @@
 @import "./shell.css";
 @import "./conversation.css";
+@import "./touch.css";
 
 /* Workspace pages */
 .pgc {
@@ -630,11 +631,6 @@
   }
   .bar .seg.in button {
     padding: 0 8px;
-  }
-  .sw::after {
-    content: "";
-    position: absolute;
-    inset: -10px;
   }
 }
 /* Align headings, rows and card text. Keep switches and regular actions neutral. */

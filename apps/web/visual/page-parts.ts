@@ -21,6 +21,26 @@ export async function partBoxes(page: Page, id: string) {
       }
       return null;
     }
+    function background(el: Element) {
+      for (let layer: Element | null = el; layer; layer = layer.parentElement) {
+        const color = getComputedStyle(layer).backgroundColor;
+        if (color !== "rgba(0, 0, 0, 0)") return color;
+      }
+      return "transparent";
+    }
+    function overflow(el: Element, css: CSSStyleDeclaration) {
+      const x = el.scrollWidth > el.clientWidth;
+      const y = el.scrollHeight > el.clientHeight;
+      const clips = (value: string) => ["hidden", "clip"].includes(value);
+      const scrolls = (value: string) => ["auto", "scroll"].includes(value);
+      return {
+        truncated: (x && clips(css.overflowX)) || (y && clips(css.overflowY)),
+        scrollX: x && scrolls(css.overflowX),
+        scrollY: y && scrolls(css.overflowY),
+        overflowX: css.overflowX,
+        overflowY: css.overflowY,
+      };
+    }
     return [root, ...root.querySelectorAll("[data-part]")].map((el, index) => {
       const name = el === root ? "root" : el.getAttribute("data-part");
       if (!name)
@@ -29,11 +49,24 @@ export async function partBoxes(page: Page, id: string) {
       seen.set(name, n + 1);
       const box = el.getBoundingClientRect();
       const css = getComputedStyle(el);
+      const key = `${name}#${n}`;
+      if (!el.checkVisibility({ visibilityProperty: true, opacityProperty: true }))
+        return { key, hidden: true as const };
+      const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
       // Repeated rows can trade places without moving any boxes. Their first text or
       // accessible name identifies the fixture item independently of DOM occurrence.
       const text = el instanceof HTMLElement ? el.innerText.trim().split("\n")[0] : "";
       return {
-        key: `${name}#${n}`,
+        key,
+        hidden: false as const,
+        tag: el.localName,
+        role: el.getAttribute("role"),
+        covered: hit !== null && !el.contains(hit),
+        ...overflow(el, css),
+        surface: background(el),
+        borderColor: css.borderColor,
+        borderWidth: css.borderWidth,
+        boxShadow: css.boxShadow,
         index,
         label: text || el.getAttribute("aria-label") || "",
         x: box.left - origin.left,
@@ -69,6 +102,11 @@ export function compareParts(id: string, expected: Parts, actual: Parts) {
       differences.push(
         `${id} ${key} presence: expected ${left ? "present" : "missing"}, actual ${right ? "present" : "missing"}`,
       );
+      continue;
+    }
+    if (left.hidden || right.hidden) {
+      if (left.hidden !== right.hidden)
+        differences.push(`${id} ${key} hidden: expected ${left.hidden}, actual ${right.hidden}`);
       continue;
     }
     for (const prop of Object.keys(left) as (keyof typeof left)[]) {

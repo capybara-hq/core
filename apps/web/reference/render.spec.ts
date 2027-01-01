@@ -5,6 +5,7 @@ import * as fixtures from "../../../packages/design/src/fixtures/index";
 import { ICON_PATHS } from "../../../packages/design/src/icons/markup";
 
 import { PAGE_IDS, pageViewport } from "./pages";
+import { observeRender } from "./ready";
 
 // One PNG per [data-ref-block] per theme: docs/design/reference/<block id>-<theme>.png.
 const OUT = fileURLToPath(new URL("../../../docs/design/reference/", import.meta.url));
@@ -138,11 +139,13 @@ async function inject(page: Page) {
 }
 
 test("block ids are unique across pages and well-formed", async ({ page }) => {
+  const ready = observeRender(page);
   await inject(page);
   const owner = new Map<string, string>();
   for (const name of [...PAGES, ...PAGE_IDS.map((id) => `pages/${id}`)]) {
     await page.goto(`/${name}.html`);
     await expect(page.locator("body")).toHaveAttribute("data-ready", "1");
+    await ready();
     const ids = await page
       .locator("[data-ref-block]")
       .evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.refBlock ?? ""));
@@ -158,8 +161,7 @@ test("block ids are unique across pages and well-formed", async ({ page }) => {
 for (const name of PAGES) {
   for (const theme of THEMES) {
     test(`${name} (${theme})`, async ({ page }) => {
-      const errors: string[] = [];
-      page.on("pageerror", (e) => errors.push(e.message));
+      const ready = observeRender(page);
       const artwork: string[] = [];
       if (name === "template-conversation") {
         page.on("response", (response) => {
@@ -171,15 +173,13 @@ for (const name of PAGES) {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(`/${name}.html?theme=${theme}`);
       await expect(page.locator("body")).toHaveAttribute("data-ready", "1");
-      expect(errors).toEqual([]);
+      await ready();
       if (name === "template-conversation") {
         const shore = theme === "dark" ? "amber" : "afterglow";
         expect(artwork).toContain(`/design/styles/lake/${shore}.png`);
         expect(artwork).toContain("/design/styles/lake/orange.svg");
       }
-      await page.evaluate(async () => {
-        await document.fonts.ready;
-      });
+
       // Every face must be the real self-hosted font (a fallback would make the image worthless):
       // load both weights of each family and require the @font-face entries to be "loaded".
       for (const family of FAMILIES) {
@@ -212,11 +212,13 @@ for (const name of PAGES) {
 for (const id of PAGE_IDS) {
   for (const theme of THEMES) {
     test(`${id} (${theme})`, async ({ page }) => {
+      const ready = observeRender(page);
       await page.setViewportSize(pageViewport(id));
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(`/pages/${id}.html?theme=${theme}`);
       await expect(page.locator("body")).toHaveAttribute("data-ready", "1");
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await ready();
       await page.locator(`[data-ref-block="${id}"]`).screenshot({
         path: `${OUT}${id}-${theme}.png`,
         animations: "disabled",

@@ -11,9 +11,19 @@ export type Theme = (typeof THEMES)[number];
  * element `data-ref-forced="true"` (design spec §9.2). Chromium only.
  */
 export async function openReference(page: Page, component: string, theme: Theme, origin: string) {
+  const res = await openCatalogPath(page, `/dev/ui/reference/${component}`, theme, origin);
+  await forceStates(page);
+  return res;
+}
+
+export function openWholePage(page: Page, id: string, theme: Theme, origin: string) {
+  return openCatalogPath(page, `/dev/ui/whole/${id}`, theme, origin);
+}
+
+async function openCatalogPath(page: Page, path: string, theme: Theme, origin: string) {
   await page.context().addCookies([{ name: "cb-theme", value: theme, url: origin }]);
-  const res = await page.goto(`/dev/ui/reference/${component}`);
-  if (!res?.ok()) throw new Error(`/dev/ui/reference/${component} answered ${res?.status()}`);
+  const res = await page.goto(path);
+  if (!res?.ok()) throw new Error(`${path} answered ${res?.status()}`);
   // Content a block draws later (`RefPending`: the chart images are made on a canvas, then handed
   // out as blob URLs) must be there before states are forced or anything is measured: under load
   // the image block was still empty and its force selector matched nothing.
@@ -21,7 +31,6 @@ export async function openReference(page: Page, component: string, theme: Theme,
   // compact top bar (CSS picks one).
   await waitForCatalogReady(page);
   await page.evaluate(() => document.fonts.ready);
-  await forceStates(page);
   return res;
 }
 

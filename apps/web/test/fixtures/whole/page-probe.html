@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<link rel="stylesheet" href="/design/styles/tokens.css">
+<style>
+  body { margin: 0 }
+  main { width: 100vw; height: 100dvh; background: var(--cb-sidebar); color: var(--cb-ink); font: 13px/20px sans-serif }
+  aside { width: 272px; height: 100%; background: var(--cb-panel) }
+  button { position: fixed; bottom: 16px; right: 16px; width: 80px; height: 44px; border: 0;
+    border-radius: 8px; font: inherit; background: var(--cb-ink); color: var(--cb-bg) }
+</style>
+<body>
+<main data-ref-block="page-test-probe"><aside data-part="sidebar"><header data-part="title-bar">会话</header></aside><div data-part="optional" hidden></div><section data-part="panel"><button type="button" data-part="send">发送</button></section></main>
+<script>
+  document.documentElement.dataset.theme = new URLSearchParams(location.search).get("theme");
+  document.body.dataset.ready = "1";
+</script>
+</body>
+</html>

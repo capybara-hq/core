@@ -33,6 +33,9 @@ function resolvePath(pathname) {
     return undefined;
   }
   if (decoded.includes("\0") || decoded.split("/").includes("..")) return undefined;
+  if (decoded === "/pages/page-test-probe.html") {
+    return join(root, "apps/web/test/fixtures/whole/page-probe.html");
+  }
   for (const [prefix, dir] of MOUNTS) {
     if (!decoded.startsWith(prefix)) continue;
     const rel = decoded.slice(prefix.length) || "index.html";

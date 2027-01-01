@@ -45,7 +45,7 @@ const SET = {
         fr(
           "主题",
           "",
-          `<span data-part="segmented" class="seg in"><button class="${S.theme === "dark" ? "on" : ""}" data-a="settheme:dark">深色</button><button class="${S.theme === "light" ? "on" : ""}" data-a="settheme:light">浅色</button></span>`,
+          `<span data-part="segmented" class="seg in"><button data-part="segment" class="${S.theme === "dark" ? "on" : ""}" data-a="settheme:dark">深色</button><button data-part="segment" class="${S.theme === "light" ? "on" : ""}" data-a="settheme:light">浅色</button></span>`,
         ) +
           fr("语言", "", sel("lang", "简体中文")) +
           fr("首页湖景", "只在新会话页出现", sw("lake", "首页湖景")) +
@@ -206,7 +206,7 @@ const PG = {
   },
   artd() {
     const a = ART[S.id];
-    return `<article data-part="document" class="doc"><h1>${a[0]}</h1><p class="t3">${a[2]}写于${a[4]} · <button class="lk" data-a="go:${a[3]}">看是哪次对话做的</button></p>${
+    return `<article data-part="document" class="doc"><h1 data-part="heading">${a[0]}</h1><p class="t3">${a[2]}写于${a[4]} · <button data-part="link" class="lk" data-a="go:${a[3]}">看是哪次对话做的</button></p>${
       a[1] === "表格"
         ? `<div class="tbl log"><div class="th"><span>渠道</span><span>笔数</span><span class="hide">金额</span><span>差额</span></div>${[
             ["渠道甲", "9,412", "¥ 1,204,331"],
@@ -220,7 +220,7 @@ const PG = {
             .join("")}</div>`
         : a[1] === "网页"
           ? `<div class="pv wb big"><i style="height:78%"></i><i style="height:41%"></i><i style="height:64%"></i><i style="height:22%"></i></div><p>首屏从 2.9 秒降到 1.4 秒，优惠券晚 0.3 秒补上。</p>`
-          : `<h2>变了什么</h2><p>同一个退款单只会成功一次。超时后再请求，直接返回第一次的结果。</p><h2>怎么调用</h2><p>带上 <code>Idempotency-Key</code>，线下退款用退款单号。</p><pre>POST /refunds\nIdempotency-Key: refund_example_0001</pre><h2>重试</h2><p>收到 409 说明上一次还没结束，等 2 秒再查。</p>`
+          : `<h2 data-part="heading">变了什么</h2><p>同一个退款单只会成功一次。超时后再请求，直接返回第一次的结果。</p><h2 data-part="heading">怎么调用</h2><p>带上 <code>Idempotency-Key</code>，线下退款用退款单号。</p><pre data-part="code-block">POST /refunds\nIdempotency-Key: refund_example_0001</pre><h2 data-part="heading">重试</h2><p>收到 409 说明上一次还没结束，等 2 秒再查。</p>`
     }</article>`;
   },
   auto() {
@@ -347,16 +347,16 @@ const PG = {
   plugd() {
     const k = S.id,
       p = PLUG[k];
-    return `<div data-part="page-header" class="ph">${tile(p[0], "xl")}<div class="sp"><h1>${p[1]}</h1><p class="t3">${p[2]}</p></div>${sw("p_" + k, p[1])}</div>${sec("装上后能做", box(p[4].map((x) => `<div class="li">${i("check", "s")}${x}</div>`).join("")))}${sec("它会用到", box(p[5].map((x) => `<div class="li">${i("shield", "s")}${x}</div>`).join("")))}${sec("谁能用", box(fr("范围", "管理员决定", sel("pr_" + k, "全部成员"))))}`;
+    return `<div data-part="page-header" class="ph">${tile(p[0], "xl")}<div class="sp"><h1 data-part="heading">${p[1]}</h1><p class="t3">${p[2]}</p></div>${sw("p_" + k, p[1])}</div>${sec("装上后能做", box(p[4].map((x) => `<div class="li">${i("check", "s")}${x}</div>`).join("")))}${sec("它会用到", box(p[5].map((x) => `<div class="li">${i("shield", "s")}${x}</div>`).join("")))}${sec("谁能用", box(fr("范围", "管理员决定", sel("pr_" + k, "全部成员"))))}`;
   },
   set() {
     const c = S.id ?? "look";
-    return `<div class="sets"><nav aria-label="设置">${SETS.map((s) => (s.length === 1 ? `<div class="h2">${s[0]}</div>` : `<button data-part="settings-nav" class="sn ${c === s[0] ? "on" : ""}" data-a="open:set:${s[0]}">${i(s[2])}${s[1]}</button>`)).join("")}</nav><div class="sb">${SET[c]()}</div></div>`;
+    return `<div class="sets"><nav aria-label="设置">${SETS.map((s) => (s.length === 1 ? `<div data-part="section-title" class="h2">${s[0]}</div>` : `<button data-part="settings-nav" class="sn ${c === s[0] ? "on" : ""}" data-a="open:set:${s[0]}">${i(s[2])}${s[1]}</button>`)).join("")}</nav><div class="sb">${SET[c]()}</div></div>`;
   },
   botf() {
     const e = BOT[S.id],
       a = S.f.bav ?? e?.a ?? "capybara";
-    return `<div data-part="page-header" class="ph"><button class="avb" data-a="menu:avs" aria-label="换头像">${av(a, 64)}</button><div class="sp"><input data-part="input" class="nmi" data-f="bn" aria-label="名字" placeholder="给它起个名字" value="${S.f.bn ?? e?.n ?? ""}"><p class="t3">点头像可以换</p></div></div>${sec("负责什么", box(`<textarea data-part="textarea" class="ta" data-f="br" aria-label="负责什么" placeholder="它管什么、不管什么、做完怎么交给你">${S.f.br ?? e?.role ?? ""}</textarea>`))}${sec("能用什么", box(["local", "mem", "collab", "chat", "gh"].map((k) => fr(PLUG[k][1], PLUG[k][2], sw("b_" + k, PLUG[k][1]))).join("")))}${sec("在哪干活", box(fr("电脑", "不选也能聊天和用连接器", sel("bpc", "MacBook Pro")) + fr("项目", "", sel("bpj", "pay-core"))))}${sec("谁能用", box(fr("范围", "每个人和它的对话、记忆互相看不到", sel("bwho", "只有我")) + fr("主动找我", "有结果或要决定时才说话", sw("bpro", "主动找我"))))}<div class="fa"><button data-part="button" class="btn" data-a="go:${e ? S.id : "new"}">取消</button><button data-part="button" class="btn pri" data-a="mkbot">${e ? "保存" : "创建"}</button></div>`;
+    return `<div data-part="page-header" class="ph"><button data-part="avatar-button" class="avb" data-a="menu:avs" aria-label="换头像">${av(a, 64)}</button><div class="sp"><input data-part="input" class="nmi" data-f="bn" aria-label="名字" placeholder="给它起个名字" value="${S.f.bn ?? e?.n ?? ""}"><p class="t3">点头像可以换</p></div></div>${sec("负责什么", box(`<textarea data-part="textarea" class="ta" data-f="br" aria-label="负责什么" placeholder="它管什么、不管什么、做完怎么交给你">${S.f.br ?? e?.role ?? ""}</textarea>`))}${sec("能用什么", box(["local", "mem", "collab", "chat", "gh"].map((k) => fr(PLUG[k][1], PLUG[k][2], sw("b_" + k, PLUG[k][1]))).join("")))}${sec("在哪干活", box(fr("电脑", "不选也能聊天和用连接器", sel("bpc", "MacBook Pro")) + fr("项目", "", sel("bpj", "pay-core"))))}${sec("谁能用", box(fr("范围", "每个人和它的对话、记忆互相看不到", sel("bwho", "只有我")) + fr("主动找我", "有结果或要决定时才说话", sw("bpro", "主动找我"))))}<div class="fa"><button data-part="button" class="btn" data-a="go:${e ? S.id : "new"}">取消</button><button data-part="button" class="btn pri" data-a="mkbot">${e ? "保存" : "创建"}</button></div>`;
   },
 };
 const pgt = {

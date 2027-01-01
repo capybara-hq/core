@@ -690,17 +690,6 @@ kbd {
   .side .sec .acts {
     opacity: 1;
   }
-  .ib::after,
-  .btn::after,
-  .send::after {
-    content: "";
-    position: absolute;
-    inset: -6px;
-  }
-  .btn,
-  .send {
-    position: relative;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   * {

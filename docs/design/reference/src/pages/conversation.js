@@ -32,15 +32,15 @@ const bot = (k) => {
     o = S.open[k],
     n = k === "xiaoli" ? 5 : 0,
     st = bst(k);
-  return `<div data-part="agent-row" class="bot ${S.view === k ? "on" : ""} ${o ? "open" : ""}" role="button" tabindex="0" data-a="go:${k}" aria-label="${b.n}，${bln(k)}">${av(b.a, 38)}<div style="min-width:0"><div data-part="agent-name" class="nm cut">${b.n}</div><div data-part="agent-summary" class="ln cut ${st ? "hot" : ""}">${bln(k)}</div></div><div class="end"><span><span class="rest">${st && !(o && st === "run") ? mark(st) : st ? "" : (b.t ?? "")}</span>${acts(k, 1)}</span>${n ? `<button class="cnt" data-a="fold:${k}" aria-expanded="${!!o}" aria-label="${n} 个会话">${n}${i("chevron-right")}</button>` : "<span></span>"}</div></div>${n ? `<div class="tree ${o ? "open" : ""}"><div><div data-part="conversation-row" class="row sub ${S.view === k ? "live" : ""}" role="button" tabindex="0" data-a="go:${k}">${i("house")}<span data-part="label" class="lbl cut">主对话</span></div>${row("limits")}${row("codex")}${row("docs")}<div data-part="conversation-row" class="row sub" role="button" tabindex="0" data-a="go:${k}">${i("send")}<span data-part="label" class="lbl cut">提测给阿叶</span><span class="end">${mark(S.ti)}</span></div></div></div>` : ""}`;
+  return `<div data-part="agent-row" class="bot ${S.view === k ? "on" : ""} ${o ? "open" : ""}" role="button" tabindex="0" data-a="go:${k}" aria-label="${b.n}，${bln(k)}">${av(b.a, 38)}<div style="min-width:0"><div data-part="agent-name" class="nm cut">${b.n}</div><div data-part="agent-summary" class="ln cut ${st ? "hot" : ""}">${bln(k)}</div></div><div class="end"><span><span class="rest">${st && !(o && st === "run") ? mark(st) : st ? "" : (b.t ?? "")}</span>${acts(k, 1)}</span>${n ? `<button data-part="agent-toggle" class="cnt" data-a="fold:${k}" aria-expanded="${!!o}" aria-label="${n} 个会话">${n}${i("chevron-right")}</button>` : "<span></span>"}</div></div>${n ? `<div class="tree ${o ? "open" : ""}"><div><div data-part="conversation-row" class="row sub ${S.view === k ? "live" : ""}" role="button" tabindex="0" data-a="go:${k}">${i("house")}<span data-part="label" class="lbl cut">主对话</span></div>${row("limits")}${row("codex")}${row("docs")}<div data-part="conversation-row" class="row sub" role="button" tabindex="0" data-a="go:${k}">${i("send")}<span data-part="label" class="lbl cut">提测给阿叶</span><span class="end">${mark(S.ti)}</span></div></div></div>` : ""}`;
 };
 const nav = (ic, n, a, e = "") =>
   `<div data-part="nav-item" class="row nav ${S.view === a ? "on" : ""}" role="button" tabindex="0" data-a="go:${a}">${i(ic)}<span data-part="label" class="lbl">${n}</span><span class="end">${e}</span></div>`;
 const side = () => {
   const w = S.empty ? [] : waits();
   return `<aside data-part="sidebar" class="side"><div data-part="brand-row" class="top"><button data-part="organization" class="org" data-a="menu:org"><svg class="logo" viewBox="0 0 14 10" shape-rendering="crispEdges"><path d="${logo}"/></svg>示例组织${i("chevron-down", "s")}</button><span class="sp"></span>${ib("search", "dlg:search", "搜索 ⌘K")}${ib("panel-left", "side", "收起侧栏")}</div>
-${nav("square-pen", "新会话", "new", "⌘N")}${nav("layout-dashboard", "总览", "over", w.length ? `<span class="num">${w.length}</span>` : "")}${nav("layers", "产物", "art")}${nav("clock-3", "自动化", "auto")}${nav("blocks", "插件", "plug")}
-<div class="scroll">${S.pins.length ? `<div data-part="convlist-section-label" class="sec">置顶 <i>${S.pins.length}</i></div>${S.pins.map((k) => (BOT[k] ? bot(k) : row(k))).join("")}` : ""}<div data-part="convlist-section-label" class="sec">Bot ${S.empty ? "" : `<i>${Object.keys(BOT).length}</i>`}<span class="sp"></span><span class="acts">${ib("plus", "open:botf:new", "新建 Bot")}</span></div>${S.empty ? `<div data-part="agent-row" class="bot" role="button" tabindex="0" data-a="open:botf:new"><span class="slot">${i("plus")}</span><div><div data-part="agent-name" class="nm">新建 Bot</div><div data-part="agent-summary" class="ln">常驻的帮手，会记得你</div></div></div>` : Object.keys(BOT).map(bot).join("")}
+${nav("square-pen", "新会话", "new", "⌘N")}${nav("layout-dashboard", "总览", "over", w.length ? `<span data-part="nav-count" class="num">${w.length}</span>` : "")}${nav("layers", "产物", "art")}${nav("clock-3", "自动化", "auto")}${nav("blocks", "插件", "plug")}
+<div data-part="sidebar-scroll" class="scroll">${S.pins.length ? `<div data-part="convlist-section-label" class="sec">置顶 <i>${S.pins.length}</i></div>${S.pins.map((k) => (BOT[k] ? bot(k) : row(k))).join("")}` : ""}<div data-part="convlist-section-label" class="sec">Bot ${S.empty ? "" : `<i>${Object.keys(BOT).length}</i>`}<span class="sp"></span><span class="acts">${ib("plus", "open:botf:new", "新建 Bot")}</span></div>${S.empty ? `<div data-part="agent-row" class="bot" role="button" tabindex="0" data-a="open:botf:new"><span class="slot">${i("plus")}</span><div><div data-part="agent-name" class="nm">新建 Bot</div><div data-part="agent-summary" class="ln">常驻的帮手，会记得你</div></div></div>` : Object.keys(BOT).map(bot).join("")}
 <div data-part="convlist-section-label" class="sec">会话 ${S.empty ? "" : `<i>${["note", "build", "flag", "slow", "icon", ...S.chats].filter((k) => !S.gone[k]).length}</i>`}<span class="sp"></span><span class="acts">${ib("plus", "new:", "新会话")}</span></div>${S.empty ? `<p class="t3" style="padding:4px 16px">聊过的会出现在这里</p>` : `${folder("folder-dashed", "直接聊", "direct")}${S.chats.map(row).join("")}${row("note")}${folder("folder-git-2", "pay-core", "pay-core")}${row("build")}${row("flag")}${folder("folder-git-2", "pay-web", "pay-web")}${row("slow")}${row("icon")}`}</div>
 ${w.length && !w.some((x) => x[0] === S.view && w.length === 1) ? `<button data-part="pending" class="ask" data-a="go:${w[0][0]}">${dot}<b>${w.length} 件等你</b><span class="t3 cut">${w[0][1]}</span><span class="sp"></span><span class="t3">${i("chevron-right", "s")}</span></button>` : ""}
 <div data-part="account" class="foot"><button data-part="organization" class="org" data-a="menu:me" style="font-weight:400"><span class="me" style="margin-left:-3px">小</span>小舟</button><span class="sp"></span>${ib("monitor-smartphone", "menu:dev", "电脑")}${ib("settings", "open:set:look", "设置")}</div></aside>`;
@@ -68,7 +68,7 @@ const wr = (st, t, who, tm, v) =>
 const word = { run: "在做", wait: "等你", done: "完成", queue: "排队", no: "已停" };
 const TI = () =>
   S.ti === "wait"
-    ? `<div data-part="inline-card" class="card"><div class="hd">${dot}<b class="sp cut">提测给阿叶</b><span class="t3">先给你看一眼</span></div><div class="bd p" style="font-size:13px;line-height:22px">退款接口支持重复请求只退一次。<br><span class="t2">重点测：超时后重试、同一单并发两次、线下退款单。<br>版本 a41c9e2 · 42 项测试通过 · 文档已更新</span></div><div class="ft"><button data-part="button" class="btn" data-a="focus">改一下</button><button data-part="button" class="btn pri" data-a="ti">发给阿叶</button></div></div>`
+    ? `<div data-part="inline-card" class="card"><div class="hd">${dot}<b data-part="card-title" class="sp cut">提测给阿叶</b><span class="t3">先给你看一眼</span></div><div class="bd p" style="font-size:13px;line-height:22px">退款接口支持重复请求只退一次。<br><span class="t2">重点测：超时后重试、同一单并发两次、线下退款单。<br>版本 a41c9e2 · 42 项测试通过 · 文档已更新</span></div><div class="ft"><button data-part="button" class="btn" data-a="focus">改一下</button><button data-part="button" class="btn pri" data-a="ti">发给阿叶</button></div></div>`
     : S.ti === "done"
       ? P("已发给阿叶，也在群聊#pay-release 说了一声。有结论我告诉你。")
       : "";
@@ -86,7 +86,7 @@ const V = {
           "现在只按请求号去重，10 分钟就过期，超时后再重试还是会退两次。我改成存进数据库，同一个退款单只成功一次。",
         ) +
         P("代码交给你电脑上的 Codex，文档同时改：") +
-        `<div class="work">${wr(S.code, "退款接口加幂等", g("codex", S.code !== "done") + "<span>Codex</span>", S.code === "run" ? "6 分 12 秒" : word[S.code], "codex")}${wr(S.doc, "更新接口文档", g("cc", S.doc !== "done") + "<span>Claude Code</span>", S.doc === "run" ? "2 分 05 秒" : word[S.doc], "docs")}${wr(S.ti, "提测给阿叶", "<span>小栗</span>", S.ti === "queue" ? "测试通过后" : word[S.ti], "xiaoli")}</div>` +
+        `<div data-part="task-list" class="work">${wr(S.code, "退款接口加幂等", g("codex", S.code !== "done") + "<span>Codex</span>", S.code === "run" ? "6 分 12 秒" : word[S.code], "codex")}${wr(S.doc, "更新接口文档", g("cc", S.doc !== "done") + "<span>Claude Code</span>", S.doc === "run" ? "2 分 05 秒" : word[S.doc], "docs")}${wr(S.ti, "提测给阿叶", "<span>小栗</span>", S.ti === "queue" ? "测试通过后" : word[S.ti], "xiaoli")}</div>` +
         (allDone && S.ti !== "queue" ? P("两件都做完了，42 项测试通过。提测内容写好了：") : "") +
         TI() +
         (S.extra.xiaoli ?? ""),
@@ -122,7 +122,7 @@ const V = {
           "改好了：退款前先写一条幂等记录，写不进去就说明退过，直接返回上次的结果。接下来跑测试。",
         ) +
         (w
-          ? `<div data-part="inline-card" class="card"><div class="hd">${g("codex", 1)}<b class="sp cut">想运行一条命令</b><span class="risk">${i("triangle-alert", "s")}会清空测试库</span></div><div class="bd"><pre>${A1}${S.full ? "\n" + A2 : `<button class="fold-l" data-a="full">中间还有 5 行</button>`}${S.full ? "\n" : ""}${A3}</pre></div><div class="ft"><span class="t3 cut hide">MacBook Pro · pay-core</span><span class="sp"></span><button data-part="button" class="btn" data-a="deny">拒绝 <kbd class="hide">Esc</kbd></button>${S.full ? `<button data-part="button" class="btn pri" data-a="allow">允许一次 <kbd class="hide">⌘↵</kbd></button>` : `<button data-part="button" class="btn pri" data-a="full">看完整命令</button>`}</div></div>`
+          ? `<div data-part="inline-card" class="card"><div class="hd">${g("codex", 1)}<b data-part="card-title" class="sp cut">想运行一条命令</b><span class="risk">${i("triangle-alert", "s")}会清空测试库</span></div><div class="bd"><pre data-part="code-block">${A1}${S.full ? "\n" + A2 : `<button data-part="code-expand" class="fold-l" data-a="full">中间还有 5 行</button>`}${S.full ? "\n" : ""}${A3}</pre></div><div class="ft"><span class="t3 cut hide">MacBook Pro · pay-core</span><span class="sp"></span><button data-part="button" class="btn" data-a="deny">拒绝 <kbd class="hide">Esc</kbd></button>${S.full ? `<button data-part="button" class="btn pri" data-a="allow">允许一次 <kbd class="hide">⌘↵</kbd></button>` : `<button data-part="button" class="btn pri" data-a="full">看完整命令</button>`}</div></div>`
           : tool(
               "c2",
               S.code === "run"
@@ -206,7 +206,7 @@ const info = (k) => {
   const sec = (h, f, tm) => {
     const a = x ? L.filter((l) => f.includes(l[2])) : [];
     return a.length
-      ? `<div class="h2">${h}</div>${a.map((l) => r(l[2], l[1], tm, l[0])).join("")}`
+      ? `<div data-part="section-title" class="h2">${h}</div>${a.map((l) => r(l[2], l[1], tm, l[0])).join("")}`
       : "";
   };
   const body =
@@ -216,11 +216,11 @@ const info = (k) => {
           sec("在做", ["run"], "MacBook Pro") +
           sec("排队", ["queue"], "测试通过后") +
           sec("今天完成", ["done"], "刚刚") +
-          `<div class="h2">昨天</div>${r("done", "查清重复退款的 3 笔", "16:20", "limits")}`
-        : `<div class="h2">最近</div>${r("done", k === "recon" ? "核对昨天的账单" : "处理 2 条告警", "今天", k)}`
+          `<div data-part="section-title" class="h2">昨天</div>${r("done", "查清重复退款的 3 笔", "16:20", "limits")}`
+        : `<div data-part="section-title" class="h2">最近</div>${r("done", k === "recon" ? "核对昨天的账单" : "处理 2 条告警", "今天", k)}`
       : S.tab === "记忆"
-        ? `<div class="h2">只记和你有关的，别人看不到</div><div class="kv">提测前先给你看一眼，再发给测试。</div><div class="kv">pay-core 的改动先跑 refund 测试。</div><div class="kv">阿叶负责支付测试，用群聊找。</div>`
-        : `<div class="h2">它用得上的文件</div>${[
+        ? `<div data-part="section-title" class="h2">只记和你有关的，别人看不到</div><div class="kv">提测前先给你看一眼，再发给测试。</div><div class="kv">pay-core 的改动先跑 refund 测试。</div><div class="kv">阿叶负责支付测试，用群聊找。</div>`
+        : `<div data-part="section-title" class="h2">它用得上的文件</div>${[
             ["退款流程.md", "docs"],
             ["提测模板.md", "docs"],
           ]
@@ -229,14 +229,14 @@ const info = (k) => {
                 `<div data-part="item-row" class="rr">${i("file-text")}<span class="sp cut">${f[0]}</span></div>`,
             )
             .join("")}`;
-  return `<aside data-part="right-panel" class="info"><div class="who">${av(b.a, 64)}<b>${b.n}</b><span>${bst(k) ? mark(bst(k)) : ""}${bln(k)}</span><span>${b.role}</span></div><div data-part="segmented" class="seg">${["任务", "记忆", "文件"].map((t) => `<button class="${S.tab === t ? "on" : ""}" data-a="tab:${t}">${t}</button>`).join("")}</div>${body}</aside>`;
+  return `<aside data-part="right-panel" class="info"><div class="who">${av(b.a, 64)}<b>${b.n}</b><span>${bst(k) ? mark(bst(k)) : ""}${bln(k)}</span><span>${b.role}</span></div><div data-part="segmented" class="seg">${["任务", "记忆", "文件"].map((t) => `<button data-part="segment" class="${S.tab === t ? "on" : ""}" data-a="tab:${t}">${t}</button>`).join("")}</div>${body}</aside>`;
 };
 const home = () => {
   const none = S.dev === "不用电脑";
-  return `${S.on.lake ? `<div data-part="lake" class="lake"></div>` : ""}<div data-part="greeting" class="home"><h1>晚上好，小舟</h1>${comp({ home: 1, ph: S.who === "直接聊" ? "想做什么？" : `交给${S.who}…`, strip: `<button data-part="chip" class="chip" data-a="menu:who">${S.who === "直接聊" ? i("message-square", "s") : av(Object.values(BOT).find((b) => b.n === S.who).a, 14)}${S.who}</button><button data-part="chip" class="chip" data-a="menu:where">${i(none ? "circle-dashed" : "laptop", "s")}${S.dev}</button>${none ? "" : `<button data-part="chip" class="chip">${i("folder-git-2", "s")}${S.proj ?? "pay-core"}</button>`}` })}<div class="col"><div class="rec">${
+  return `${S.on.lake ? `<div data-part="lake" class="lake"></div>` : ""}<div data-part="greeting" class="home"><h1 data-part="heading">晚上好，小舟</h1>${comp({ home: 1, ph: S.who === "直接聊" ? "想做什么？" : `交给${S.who}…`, strip: `<button data-part="chip" class="chip" data-a="menu:who">${S.who === "直接聊" ? i("message-square", "s") : av(Object.values(BOT).find((b) => b.n === S.who).a, 14)}${S.who}</button><button data-part="chip" class="chip" data-a="menu:where">${i(none ? "circle-dashed" : "laptop", "s")}${S.dev}</button>${none ? "" : `<button data-part="chip" class="chip">${i("folder-git-2", "s")}${S.proj ?? "pay-core"}</button>`}` })}<div class="col"><div class="rec">${
     S.empty
       ? ""
-      : `<div class="h2">接着上次</div>${["codex", "icon", "build"]
+      : `<div data-part="section-title" class="h2">接着上次</div>${["codex", "icon", "build"]
           .map((v) => {
             const s = SES[v],
               st = s.st?.();
@@ -276,7 +276,7 @@ const ttl = () => {
       : "") +
     `<span data-part="title" class="ttl"><span class="cut">${n}</span></span>` +
     (T
-      ? `<span data-part="segmented" class="seg in">${T.map((t) => `<button class="${tab(v) === t ? "on" : ""}" data-a="f:t${v}:${t}">${t}</button>`).join("")}</span>`
+      ? `<span data-part="segmented" class="seg in">${T.map((t) => `<button data-part="segment" class="${tab(v) === t ? "on" : ""}" data-a="f:t${v}:${t}">${t}</button>`).join("")}</span>`
       : "")
   );
 };
@@ -293,6 +293,6 @@ const main = () => {
     const nu = (h.match(/class="u"/g) ?? []).length;
     c = `${nu > 1 ? `<div class="ticks">${"<i></i>".repeat(nu)}</div>` : ""}<div data-part="thread" class="thread"><div class="col">${h}${st}</div></div>${comp(o)}`;
   }
-  return `<div data-part="panel" class="main"><header data-part="title-bar" class="bar">${ib("panel-left", "side", "侧栏", "only")}${ttl()}<span class="sp"></span>${v === "xiaoli" ? `<button data-part="progress" class="ghost" data-a="panel" title="进度">${ring((n / 3) * 100)}<span class="hide">${n === 3 ? "都做完了" : S.ti === "wait" ? "提测给阿叶" : S.code === "done" ? "更新接口文档" : "退款接口加幂等"}</span><span class="t3">${n}/3</span></button>` : ""}${b ? ib("plus", "newin:" + v, "新对话") + ib("panel-right", "panel", "详情") : ""}${pright(v)}</header><div class="panel"><section class="conv">${c}</section>${b && S.panel ? info(v) : ""}</div></div>`;
+  return `<div data-part="panel" class="main"><header data-part="title-bar" class="bar">${ib("panel-left", "side", "侧栏", "only")}${ttl()}<span class="sp"></span>${v === "xiaoli" ? `<button data-part="progress" class="ghost" data-a="panel" title="进度">${ring((n / 3) * 100)}<span class="hide">${n === 3 ? "都做完了" : S.ti === "wait" ? "提测给阿叶" : S.code === "done" ? "更新接口文档" : "退款接口加幂等"}</span><span class="t3">${n}/3</span></button>` : ""}${b ? ib("plus", "newin:" + v, "新对话") + ib("panel-right", "panel", "详情") : ""}${pright(v)}</header><div data-part="panel-body" class="panel"><section class="conv">${c}</section>${b && S.panel ? info(v) : ""}</div></div>`;
 };
 export { side, main, P, U, V };

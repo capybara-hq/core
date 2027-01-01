@@ -32,9 +32,13 @@ All interactions are simulated and use no account or device service.
 
 Run `pnpm --filter @capybara-hq/web visual page-alignment` for both themes. The visual job
 starts its own reference server. Set `REFERENCE_PORT` to a free port if 3200 is in use.
-For example, the catalog counterpart of `page-chat-narrow-drawer` belongs to
-`/dev/ui/reference/page-chat`, with that exact block id. Its side-by-side command after the
-manual reference render is `COMPARE=page-chat pnpm --filter @capybara-hq/web compare`.
+The test compares live parts and viewport pixels in the same browser, without stored images.
+Register the real component by full id in [whole-pages.ts](../../../apps/web/src/dev/catalog/whole-pages.ts).
+For example, the drawer belongs at `/dev/ui/whole/page-chat-narrow-drawer`. Let its single
+`data-ref-block` own the viewport. Keep it out of the component state lists. Use `RefHydrating`
+for client content and mark transparent hit extensions with `data-hit` (§9.10).
+After the manual reference render, the side-by-side command is
+`COMPARE=page-chat-narrow-drawer pnpm --filter @capybara-hq/web compare`.
 The [acceptance list](../../../apps/web/visual/page-acceptance.ts) tracks each page separately.
 
 ## Rendering

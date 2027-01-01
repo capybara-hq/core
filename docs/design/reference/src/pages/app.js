@@ -40,11 +40,11 @@ const DL = {
   search: () =>
     `<div data-part="dialog" class="dlg pal" role="dialog" aria-label="搜索"><input data-part="search" class="pin" data-f="q" aria-label="搜索" placeholder="找会话、Bot 或页面" value="${S.q ?? ""}"><div class="pl">${pal()}</div></div>`,
   pc: () =>
-    `<div data-part="dialog" class="dlg" role="dialog" aria-label="连接电脑"><h2>连接一台电脑</h2><p class="t3">在那台电脑的终端里粘贴这一行，登录后自动出现在这里。</p><div data-part="command" class="cmd"><code class="cut">npx capybara-device connect</code>${ib("copy", "toast:已复制", "复制")}</div><div data-part="status" class="status">${wave}等它上线</div><div class="fa"><span class="t3 sp">先不连也能聊天</span><button data-part="button" class="btn" data-a="nodlg">稍后再说</button></div></div>`,
+    `<div data-part="dialog" class="dlg" role="dialog" aria-label="连接电脑"><h2 data-part="heading">连接一台电脑</h2><p class="t3">在那台电脑的终端里粘贴这一行，登录后自动出现在这里。</p><div data-part="command" class="cmd"><code class="cut">npx capybara-device connect</code>${ib("copy", "toast:已复制", "复制")}</div><div data-part="status" class="status">${wave}等它登录</div><div class="fa"><span class="t3 sp">先不连也能聊天</span><button data-part="button" class="btn" data-a="nodlg">稍后再说</button></div></div>`,
   ren: () =>
-    `<div data-part="dialog" class="dlg" role="dialog" aria-label="重命名"><h2>重命名</h2>${inp("ren", "名字", SES[S.id2]?.t)}<div class="fa"><button data-part="button" class="btn" data-a="nodlg">取消</button><button data-part="button" class="btn pri" data-a="doren">保存</button></div></div>`,
+    `<div data-part="dialog" class="dlg" role="dialog" aria-label="重命名"><h2 data-part="heading">重命名</h2>${inp("ren", "名字", SES[S.id2]?.t)}<div class="fa"><button data-part="button" class="btn" data-a="nodlg">取消</button><button data-part="button" class="btn pri" data-a="doren">保存</button></div></div>`,
   del: () =>
-    `<div data-part="dialog" class="dlg" role="dialog" aria-label="删除 Bot"><h2>删除${BOT[S.id2]?.n}？</h2><p class="t3">它的对话和记忆会一起删掉。已经交出去的文件不受影响。</p><div class="fa"><button data-part="button" class="btn" data-a="nodlg">取消</button><button data-part="button" class="btn dng" data-a="dodel">删除</button></div></div>`,
+    `<div data-part="dialog" class="dlg" role="dialog" aria-label="删除 Bot"><h2 data-part="heading">删除${BOT[S.id2]?.n}？</h2><p class="t3">它的对话和记忆会一起删掉。已经交出去的文件不受影响。</p><div class="fa"><button data-part="button" class="btn" data-a="nodlg">取消</button><button data-part="button" class="btn dng" data-a="dodel">删除</button></div></div>`,
 };
 // Rendering and interactions
 // Values typed into the reference stay text when a view is redrawn.
@@ -62,7 +62,22 @@ const draw = () => {
     fa = document.activeElement?.dataset?.a;
   document.documentElement.dataset.theme = S.theme;
   $("#app").innerHTML =
-    `<div class="app ${S.fold ? "fold" : ""} ${S.drawer ? "drawer" : ""}">${side()}<div class="scrim" data-a="side"></div>${main()}</div>${S.dlg ? `<div class="veil" data-a="nodlg"></div>${DL[S.dlg]()}` : ""}${S.toast ? `<div class="toast" role="status">${S.toast}${S.undo ? `<button class="lk" data-a="undo">撤销</button>` : ""}</div>` : ""}`;
+    `<div class="app ${S.fold ? "fold" : ""} ${S.drawer ? "drawer" : ""}">${side()}<div data-part="sidebar-drawer-scrim" class="scrim" data-a="side"></div>${main()}</div>${S.dlg ? `<div data-part="backdrop" class="veil" data-a="nodlg"></div>${DL[S.dlg]()}` : ""}${S.toast ? `<div class="toast" role="status">${S.toast}${S.undo ? `<button data-part="link" class="lk" data-a="undo">撤销</button>` : ""}</div>` : ""}`;
+  // Keep the visible boxes fixed. Only the explicit transparent child extends a target.
+  const targets = ".bar button,.top button,.foot button,.ctl button,.strip button,.ft button,.sets nav button,.side .acts button,.cnt,.ask,.tool,.fold-l,.sw,.selb,.side .row";
+  for (const control of document.querySelectorAll(targets)) {
+    const hit = document.createElement("span");
+    hit.dataset.hit = "";
+    // Give touch adjustment a clickable target at the actual tap point. Delegating
+    // only to document lets Chromium retarget edge taps to the adjacent row.
+    hit.addEventListener("click", (event) => {
+      event.stopPropagation();
+      handleClick(event);
+    });
+    hit.setAttribute("aria-hidden", "true");
+    if (control.matches(".chip,.row")) control.prepend(hit);
+    else control.append(hit);
+  }
   if (sc) $(".scroll").scrollTop = sc;
   const t = $(".thread");
   const vk = S.view + (PG[S.view] ? (S.id ?? "") : "");
@@ -114,7 +129,7 @@ const M = {
       .map((x) => mi("", x[0], "set:mode:" + x[0], S.mode === x[0] ? "on" : ""))
       .join(""),
   model: () =>
-    `<div class="mh">模型</div>${["Opus 5.6", "Sonnet 5.6", "6.3 Astra"].map((x) => mi("", x, "set:model:" + x, S.model === x ? "on" : "")).join("")}<hr><div class="mh">思考</div><div data-part="segmented" class="seg" style="margin:2px 4px 4px">${["低", "中", "高"].map((x) => `<button class="${S.effort === x ? "on" : ""}" data-a="set:effort:${x}">${x}</button>`).join("")}</div>`,
+    `<div class="mh">模型</div>${["Opus 5.6", "Sonnet 5.6", "6.3 Astra"].map((x) => mi("", x, "set:model:" + x, S.model === x ? "on" : "")).join("")}<hr><div class="mh">思考</div><div data-part="segmented" class="seg" style="margin:2px 4px 4px">${["低", "中", "高"].map((x) => `<button data-part="segment" class="${S.effort === x ? "on" : ""}" data-a="set:effort:${x}">${x}</button>`).join("")}</div>`,
   who: () =>
     mi("message-square", "直接聊", "set:who:直接聊", S.who === "直接聊" ? "on" : "") +
     "<hr>" +
@@ -474,11 +489,12 @@ const act = (a, el) => {
   )();
   draw();
 };
-document.addEventListener("click", (e) => {
+function handleClick(e) {
   const el = e.target.closest("[data-a]");
   if (!el) return close();
   act(el.dataset.a, el);
-});
+}
+document.addEventListener("click", handleClick);
 document.addEventListener("input", (e) => {
   const k = e.target.dataset?.f;
   if (k) {
