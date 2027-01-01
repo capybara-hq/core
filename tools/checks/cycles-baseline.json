@@ -1,5 +1,3 @@
 {
-  "cycles": [
-    "packages/kernel/src/db/pool.ts <-> packages/kernel/src/infra/database/run-write-fence.ts <-> packages/kernel/src/infra/database/scoped-dialect.ts <-> packages/kernel/src/infra/database/startup-activation-transaction.ts <-> packages/kernel/src/infra/database/transaction-host.ts"
-  ]
+  "cycles": []
 }
