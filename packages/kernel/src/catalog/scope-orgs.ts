@@ -3,8 +3,9 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { audit } from "../identity/audit.js";
 import { notifyItemShared } from "../inbox/org-notices.js";
 import type { HintPublisher } from "../invalidation/audiences.js";
-import { assertShareable, shareGate } from "./ownership.js";
+import { assertShareable } from "./ownership.js";
 import { addNamedPluginOrg } from "./scope-writer.js";
+import { shareGate } from "./share-gate.js";
 
 /**
  * Adds one org to a `named` item's list in the caller's transaction (the caller holds the item row

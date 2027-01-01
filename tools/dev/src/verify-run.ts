@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadWorkspace, planFromFiles, type Workspace } from "@capybara-hq/ci/affected";
+import { selectFastTests } from "./related-tests.ts";
 import { findUpstream, readRemotes } from "./remotes.ts";
 import { type Check, printReport } from "./report.ts";
 import {
@@ -42,7 +43,9 @@ function runVerifySteps(
       checks.push({ id: step.id, title: step.title, status: "skip", detail: step.note ?? "" });
       continue;
     }
-    say(`\n==> ${step.title}: ${step.cmd.join(" ")}`);
+    const label = step.label ?? step.cmd.join(" ");
+    say(`\n==> ${step.title}: ${label}`);
+    if (step.note) say(step.note);
     const [cmd, ...args] = step.cmd as [string, ...string[]];
     const r = spawnSync(cmd, args, {
       cwd: root,
@@ -60,7 +63,7 @@ function runVerifySteps(
       title: step.title,
       status: ok ? "pass" : "fail",
       detail: ok
-        ? `${step.cmd.join(" ")}${step.note ? ` (${step.note})` : ""}`
+        ? `${label}${step.note ? ` (${step.note})` : ""}`
         : `exit ${r.status ?? "signal"}${tail ? `\n${tail}` : ""}`,
     });
   }
@@ -97,11 +100,12 @@ function runFastVerify(opts: {
   root: string;
   env: NodeJS.ProcessEnv;
   full: boolean;
+  allTests: boolean;
   planOnly: boolean;
   json: boolean;
   say: (s: string) => void;
 }): number {
-  const { root, env, full, planOnly, json, say } = opts;
+  const { root, env, full, allTests, planOnly, json, say } = opts;
   // No fetch, no plan, no changeset warning; the base steps use the local upstream ref if any.
   if (full) say("--fast takes precedence over --full");
   const resolved = resolveFastBase(root, env);
@@ -109,7 +113,10 @@ function runFastVerify(opts: {
   if (resolved.base !== null) {
     say(`base: ${resolved.base.ref} (${resolved.base.sha}, not fetched)`);
   }
-  const steps = fastSteps(resolved.base);
+  const selection = allTests
+    ? { files: null, total: 0, reason: "--all-tests" }
+    : selectFastTests(root, resolved.base?.mergeBase ?? null);
+  const steps = fastSteps(resolved.base, selection);
   if (planOnly) {
     // A testing aid: the same step list, reported without spawning anything.
     const checks: Check[] = [
@@ -118,7 +125,7 @@ function runFastVerify(opts: {
         id: step.id,
         title: step.title,
         status: step.cmd === null ? ("skip" as const) : ("planned" as const),
-        detail: step.cmd?.join(" ") ?? step.note ?? "",
+        detail: [step.label ?? step.cmd?.join(" "), step.note].filter(Boolean).join("; "),
       })),
     ];
     if (json) return printReport(checks, true);
@@ -140,6 +147,7 @@ export function runVerifyCli(argv: string[], opts: VerifyCliOptions = {}): numbe
   const json = argv.includes("--json");
   const full = argv.includes("--full");
   const fast = argv.includes("--fast");
+  const allTests = argv.includes("--all-tests");
   const planOnly = argv.includes("--plan-only");
   const noLock =
     argv.includes("--no-lock") ||
@@ -165,7 +173,7 @@ export function runVerifyCli(argv: string[], opts: VerifyCliOptions = {}): numbe
       );
     }
     const runEnv = guarded.env;
-    if (fast) return runFastVerify({ root, env: runEnv, full, planOnly, json, say });
+    if (fast) return runFastVerify({ root, env: runEnv, full, allTests, planOnly, json, say });
     return runPlannedVerify({ root, env: runEnv, full, json, say });
   } finally {
     lock?.release();

@@ -2,6 +2,7 @@ import { chai, expect, it, vi } from "vitest";
 import { DeploymentProfileLease } from "../../src/extensions/deployment-profile.js";
 import { CleanupGuard, CleanupOwners } from "../../src/extensions/isolated/cleanup-guard.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { MultipartOwner } from "../../src/extensions/isolated/multipart-owner.js";
 import {
   StorageBinding,
   storageDiagnostics,
@@ -671,6 +672,80 @@ it.each([
       storageDiagnostics.unsubscribe(observe);
       codec.close();
       await binding.close();
+    }
+  },
+);
+
+it.each(["connect", "recheck", "register", "expired", "changed", "registered"] as const)(
+  "records %s as the last step of a Create before its dispatch",
+  async (step) => {
+    await using f = await fixture();
+    const events = new EventTarget();
+    const owners = new CleanupOwners(
+      f.stop.signal,
+      () => {},
+      () => 1,
+      () => ({ events, ready: Promise.resolve(), close: async () => {} }),
+    );
+    if (step === "connect") f.ports.clear();
+    const wall = Date.now.bind(Date);
+    using clock = vi.spyOn(Date, "now");
+    let skew = 0;
+    const reservation = new CleanupReservation(
+      async () => {},
+      async () => {},
+      null,
+      async () => {
+        if (step === "register") throw Error("refused");
+        // The evidence follows the later of two clocks, so each registration takes 150 ms.
+        if (step === "expired") {
+          skew += 150;
+          clock.mockImplementation(() => wall() + skew);
+        }
+        if (step === "changed") events.dispatchEvent(new Event("change"));
+      },
+      async () => {
+        if (step === "recheck") throw Error("refused");
+      },
+    );
+    const live = () => true;
+    const binding = { live, stop: () => {} };
+    const owner = new MultipartOwner(
+      owners,
+      reservation,
+      60000,
+      f.net,
+      config,
+      key,
+      binding,
+      undefined,
+    );
+    const seen: Record<string, unknown>[] = [];
+    const observe = (e: unknown) => seen.push(e as Record<string, unknown>);
+    storageDiagnostics.subscribe(observe);
+    try {
+      const creation = owner.create("text/plain");
+      if (step === "registered") await creation;
+      else await expect(creation).rejects.toThrow();
+      owner.cancel();
+      expect(await owners.drain(1000)).toBe(true);
+      const sent = step === "registered";
+      const completed = ["expired", "changed", "registered"].includes(step);
+      await vi.waitFor(() =>
+        expect(seen.filter((e) => e.phase === "terminal")).toEqual([
+          expect.objectContaining({
+            createStep: step,
+            createDispatched: sent,
+            reason: sent ? "abort_acknowledged" : "not_sent",
+            releaseConfirmed: true,
+            ...(completed && { registerMs: expect.any(Number) }),
+          }),
+        ]),
+      );
+      expect(f.requests.map((r) => r.method)).toEqual(sent ? ["POST", "DELETE"] : []);
+    } finally {
+      storageDiagnostics.unsubscribe(observe);
+      owner.cancel();
     }
   },
 );

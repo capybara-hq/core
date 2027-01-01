@@ -332,8 +332,9 @@ release and attestations. Ensure the package is public and grants Actions write 
 Ship `compose.extension-isolation.yaml` and the release's `extension-engine-proxy/haproxy.cfg`
 with the serving Compose files. Keep the proxy configuration in the `extension-engine-proxy/`
 subdirectory next to the Compose files. Use the `extension-isolation` profile on a host with a
-dedicated Linux Engine, cgroup v2, built-in seccomp, and user namespace remapping or rootless Docker
-with systemd. Pull the reviewed runtime digest on the dedicated Engine through its
+dedicated rootful Linux Engine, cgroup v2, built-in seccomp, and user namespace remapping
+(`userns-remap`; rootless sockets owned by a non-root UID are unsupported because the guard and
+peer probe require UID 0). Pull the reviewed runtime digest on the dedicated Engine through its
 operator endpoint and set the guard and serving roles to the image ID reported there. The
 guard mounts the dedicated Engine socket. Serve the kernel through the shipped private
 HTTP proxy, and keep image management on the operator endpoint. Pin the guard by the

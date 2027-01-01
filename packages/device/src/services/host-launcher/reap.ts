@@ -31,6 +31,8 @@ export interface HostLaunchState {
   releaseAttempted: boolean;
   released: boolean;
   quiesced: boolean;
+  /** Why the pre-stop observation failed; reported as the cause of an unconfirmed exit. */
+  observationError?: unknown;
 }
 
 /** Signals the whole group (it leads its own: pgid = its pid); false when none is left. */
@@ -156,8 +158,9 @@ async function freezeAndObserveLeader(
       stoppedLeader(observed, deadline, starts)
     )
       state.quiesced = child.kill("SIGKILL");
-  } catch {
+  } catch (error) {
     // Dispatch cleanup even on a failed observation or durable write.
+    state.observationError = error;
   } finally {
     if (frozen && !state.quiesced) {
       try {
@@ -239,7 +242,7 @@ export async function verifyAndConfirmHostExit(params: {
     state.releaseAttempted &&
     (!state.quiesced || child.signalCode !== "SIGKILL")
   )
-    throw Error("Host pre-stop observation unavailable");
+    throw Error("Host pre-stop observation unavailable", { cause: state.observationError });
   if (o.recordDir) {
     const persisted = JSON.parse(
       readFileSync(join(o.recordDir, `${req.name}.json`), "utf8"),

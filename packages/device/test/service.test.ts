@@ -409,6 +409,31 @@ printf '%s|%s|%s' '${tag}' "$$" "$*"
     expect(lines.join("\n")).toContain(`capybara-device service start -c ${id}`);
   });
 
+  it.each(["stop", "restart"] as const)(
+    "allows macOS service %s to take the managed shutdown budget",
+    async (action) => {
+      installPlist();
+      let elapsed = 0;
+      const run = (_cmd: string, args: string[]) => {
+        if (args[0] !== "print") return "";
+        if (elapsed < 18000) return "pid = 4000";
+        if (action === "stop") throw failed(113, "unloaded");
+        return "pid = 4001";
+      };
+      expect(
+        await serviceCommand(action, {
+          ...base(),
+          platform: "darwin",
+          run,
+          sleep: async (ms) => {
+            elapsed += ms;
+          },
+        }),
+      ).toBe(0);
+      expect(elapsed).toBe(18000);
+    },
+  );
+
   it("macOS restart reloads a loaded service, and bootstraps an unloaded one", async () => {
     installPlist();
     const launchctl = fakeLaunchctl({ loaded: true });

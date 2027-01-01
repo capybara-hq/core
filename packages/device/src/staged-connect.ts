@@ -229,7 +229,10 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
     halt();
     const sock = ws;
     if (sock && sock.readyState === WebSocket.OPEN) closeSocket(sock);
-    else endSession(end);
+    else {
+      if (sock?.readyState === WebSocket.CONNECTING) sock.terminate();
+      endSession(end);
+    }
   };
 
   /**
@@ -237,12 +240,25 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
    * Wait for both attempts even if the service stop outlives its cancellation signal.
    */
   let cancelling: Promise<void> | undefined;
-  const stopOwned = (): Promise<void> => {
+  const stopOwned = (exitSignal?: AbortSignal): Promise<void> => {
     state.draining = true;
+    if (exitSignal) {
+      state.exiting = true;
+      device.services.beginExit();
+    }
     state.launches?.abort();
+    // A preceding machine stop covered sandboxes only. Never replace its signal.
+    if (exitSignal && cancelling) {
+      return Promise.allSettled([cancelling, device.services.stopForExit(exitSignal)]).then(
+        () => {},
+      );
+    }
     cancelling ??= (async () => {
       try {
-        const stops = await device.cancelOwners(AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS));
+        const stops = await device.cancelOwners(
+          exitSignal ?? AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS),
+          !!exitSignal,
+        );
         const pending = unconfirmedStops(stops);
         if (pending.length > 0)
           err(
@@ -538,16 +554,18 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
     });
 
   function drain(): void {
-    if (draining) return;
+    if (draining || exitAfterStop) return;
     setState("draining");
     draining = true;
     // no new admission at once; ends when the requests and the owned work settled
     void drainStagedSession(state, device.drainTarget(), new AbortController().signal)
       .then(() => heldAnswersDelivered())
-      .then(() => finish({ exit: 0 }))
+      .then(() => {
+        if (!exitAfterStop) finish({ exit: 0 });
+      })
       .catch((error: unknown) => {
         err(`Drain failed: ${String(error)}`);
-        finish({ exit: 1 });
+        if (!exitAfterStop) finish({ exit: 1 });
       });
   }
   /**
@@ -569,9 +587,28 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   }
   function stop(): void {
     if (stopping || exitAfterStop) return;
+    if (settleOnly) {
+      // Nothing was launched here. End reporting at its deadline and let disposal
+      // recheck local evidence under the runtime lock.
+      state.exiting = true;
+      device.services.beginExit();
+      finish({ exit: 0 });
+      return;
+    }
     exitAfterStop = { exit: 0 };
-    // a stopped program leaves no work running: the owned operations are stopped exactly
-    void stopOwned().then(() => finish({ exit: 0 }));
+    // Share the ten seconds from the local signal across commands and services. Allow
+    // host process grace, then up to two seconds for final ACKs before socket close.
+    const deadline = AbortSignal.timeout(14_000);
+    void stopOwned(AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS)).then(async () => {
+      if (ws?.readyState === WebSocket.OPEN) {
+        const signal = AbortSignal.any([deadline, AbortSignal.timeout(2_000)]);
+        if (!(await device.services.flushHostEvents(signal)))
+          err(
+            "Host service events may still need acknowledgement. Kept events will retry on reconnect.",
+          );
+      }
+      finish({ exit: 0 });
+    });
   }
 
   return { done, drain, stop };

@@ -3,7 +3,8 @@ import { Logo } from "../display/index";
 import { Icon } from "../icons/icon";
 import { Text } from "../layout/index";
 import { useDesignT } from "../provider";
-import { Body, type PageHeaderProps } from "../shell/index";
+import { Body } from "../shell/body";
+import type { PageHeaderProps } from "../shell/page-header";
 import { TemplateFrame, TemplateHead } from "./frame";
 
 const CODE = { "404": "404", "403": "403", maintenance: "503", disabled: "—" } as const;

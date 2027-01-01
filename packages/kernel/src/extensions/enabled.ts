@@ -1,7 +1,7 @@
 import { type Expression, sql } from "kysely";
 import { orgUsable } from "../catalog/org-intent.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
-import { installedGrantsReachOrg } from "./approved-permissions.js";
+import { installedGrantsReachOrg } from "./approved-permissions/predicates.js";
 import { extensionSourcesQuery } from "./plugin-items.js";
 
 type Key = string | Expression<string>;

@@ -72,5 +72,15 @@ export function scopedSessions(dir: string): () => Promise<Rows> {
 }
 
 /** {@link sweepHostLeftovers} reading the process table only for the records' own services. */
-export const scopedSweepHostLeftovers: typeof sweepHostLeftovers = (dir, o = {}) =>
-  sweepHostLeftovers(dir, { sessions: scopedSessions(dir), ...o });
+export const scopedSweepHostLeftovers: typeof sweepHostLeftovers = (dir, o = {}) => {
+  // The token scan has its own process table, independent of the session snapshot.
+  const allowed = recordedPids(dir);
+  return sweepHostLeftovers(dir, {
+    sessions: scopedSessions(dir),
+    ...o,
+    kill(pid, signal) {
+      if (pid <= 1 || !allowed.has(pid)) throw Error("Unexpected pid outside the fixture");
+      return (o.kill ?? process.kill)(pid, signal);
+    },
+  });
+};

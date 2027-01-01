@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import * as fs from "node:fs";
 import { readdirSync, readFileSync } from "node:fs";
@@ -48,6 +48,7 @@ import {
 import { defaultInstallCacheRoot, type InstallCache } from "../src/services/install-cache.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import { Placements } from "../src/services/placements.js";
+import * as transport from "../src/services/supervisor/transport.js";
 import {
   HOST_SERVICE_START_TIMEOUT_MS,
   type ServiceLauncher,
@@ -887,9 +888,9 @@ it.runIf(process.platform === "darwin")(
     });
     // This host is a single detached process. Keep the actual token scan and both real PIDs.
     const sessions = () => macFixtureProcesses(pid);
-    expect(await sweepHostLeftovers(records, { sessions })).toEqual([pid]);
+    expect(await sweepHostLeftovers(records, { sessions, kill: killOnly(pid) })).toEqual([pid]);
     await gone;
-    expect(await sweepHostLeftovers(records, { sessions })).toEqual([]);
+    expect(await sweepHostLeftovers(records, { sessions, kill: killOnly(pid) })).toEqual([]);
     expect(readdirSync(records)).toEqual([]);
   },
 );
@@ -1013,8 +1014,16 @@ it("the per-connection consent file is outside every sandbox write root the devi
   expect(fixed.denyRead.some((d) => inside(consentFile, d))).toBe(true);
 });
 
-const TOKEN_A = "a".repeat(32);
-const TOKEN_B = "b".repeat(32);
+// Real token scans must never match another test worker or a static string on the host.
+const TOKEN_A = randomBytes(16).toString("hex");
+const TOKEN_B = randomBytes(16).toString("hex");
+
+function killOnly(fixturePid: number): typeof process.kill {
+  return (pid, signal) => {
+    if (pid !== fixturePid) throw Error("Unexpected process outside the fixture");
+    return process.kill(pid, signal);
+  };
+}
 
 /** The start time of `pid` as the process table reports it. */
 const startOf = (pid: number) =>
@@ -1141,9 +1150,9 @@ it.runIf(process.platform === "darwin")(
     const exited = new Promise((resolve) => leader.once("exit", resolve));
     process.kill(pid, "SIGKILL");
     await exited;
-    expect(await sweepHostLeftovers(records)).toEqual([gc]);
+    expect(await sweepHostLeftovers(records, { kill: killOnly(gc) })).toEqual([gc]);
     await untilGone(gc);
-    expect(await sweepHostLeftovers(records)).toEqual([]);
+    expect(await sweepHostLeftovers(records, { kill: killOnly(gc) })).toEqual([]);
     expect(readdirSync(records)).toEqual([]);
   },
 );
@@ -2511,3 +2520,69 @@ it("device stop progress fallback scope", async () => {
     expect(h.f.supervisor.status(name).state).toBe("running");
   expect(verifyHostExit).not.toHaveBeenCalled();
 });
+
+it.each(["failure", "deadline"])(
+  "fences 24 trees and bounds independent stop exchanges despite a %s",
+  async (mode) => {
+    const { supervisor, consent, deviceDir, host } = await fixture({ watch: false });
+    allow(consent);
+    await serveServiceOp(supervisor, hostEnsure(), signal());
+    const store = new Placements(deviceDir);
+    const trees = Array.from({ length: 24 }, (_, i) => ({
+      service: KEY,
+      placementId: "p",
+      treeId: String(i),
+    }));
+    for (const tree of trees) store.reserve(tree);
+    const ctl = new AbortController();
+    const slow = deferred();
+    const batch = deferred();
+    const send = transport.sendTreeStop;
+    const attempts: string[] = [];
+    let fenced: string[] | undefined;
+    const exchange = vi
+      .spyOn(transport, "sendTreeStop")
+      .mockImplementation(async (ctx, r, tree, s) => {
+        fenced ??= store.read(KEY)?.stopping;
+        attempts.push(tree.treeId);
+        await batch.promise;
+        if (tree.treeId === "0") await slow.promise;
+        if (tree.treeId === "1") throw Error("lost reply");
+        return send(ctx, r, tree, s);
+      });
+    const stop = () => supervisor.stopAll({ includeHost: true, signal: ctl.signal });
+    const stopped = Promise.allSettled([stop(), stop()]);
+    try {
+      await vi.waitFor(() => expect(attempts.length).toBeGreaterThan(0));
+      expect(attempts).toHaveLength(4);
+      expect(fenced).toEqual(trees.map((t) => t.treeId));
+      if (mode === "deadline") {
+        const hash = (id: string) => createHash("sha256").update(id).digest("hex");
+        const dir = join(deviceDir, "svc-host", KEY, ".cap-tree-stops", hash("p"));
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        await writeFile(join(dir, hash("23")), JSON.stringify(trees[23]), { mode: 0o600 });
+        ctl.abort();
+      }
+      batch.resolve();
+      if (mode === "failure") {
+        await vi.waitFor(() => expect(store.read(KEY)?.pending).toEqual(["0", "1"]));
+      }
+      expect(host.stopped).toBe(0);
+    } finally {
+      batch.resolve();
+      slow.resolve();
+      await stopped;
+      exchange.mockRestore();
+    }
+    expect((await stopped).some((r) => r.status === "rejected")).toBe(true);
+    expect(host.stopped).toBe(1);
+    expect(new Set(attempts).size).toBe(attempts.length);
+    if (mode === "deadline") {
+      expect(attempts).not.toContain("23");
+      expect(store.read(KEY)?.stopped).toEqual(["23"]);
+    }
+    const owed = mode === "deadline" ? trees.slice(0, 23) : trees.slice(1, 2);
+    expect(store.read(KEY)?.pending).toEqual(owed.map((t) => t.treeId));
+    for (const tree of owed) store.settled(tree);
+  },
+);

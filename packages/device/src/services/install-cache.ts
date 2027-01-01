@@ -19,7 +19,7 @@ import {
   DEVICE_SERVICE_INSTALL_KEY_RE,
   DEVICE_SERVICE_INSTALL_SEAL,
 } from "@capybara-hq/plugin-sdk";
-import { realDirectory } from "./supervisor.js";
+import { realDirectory } from "./supervisor/fs.js";
 
 // The machine-wide cache of device service installs (capybara-hq/plugins#311): what a service
 // installs once and then only runs (a browser of about 400 MB) is kept per OS user and scope (the

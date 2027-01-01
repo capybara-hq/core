@@ -30,6 +30,7 @@ import { serveServiceOp } from "../src/services/ops.js";
 import { Placements } from "../src/services/placements.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { macFixtureProcesses } from "./helpers/mac-fixture-processes.js";
+import { scopedSweepHostLeftovers } from "./helpers/scoped-sweep.js";
 
 const freeze = vi.hoisted(() => ({ path: "", fault: "", reads: 0 }));
 const lateHelper = vi.hoisted(() => ({ marker: "" }));
@@ -136,6 +137,7 @@ async function fixture(
   consent.set("hostServices", true);
   const ledger = new Placements(deviceDir);
   const lostObservation = vi.fn();
+  const leaders = new Set<number>();
   let sessions: ReturnType<typeof withdrawnSessions> | undefined;
   const open = () => {
     const supervisor = new ServiceSupervisor({
@@ -201,9 +203,13 @@ async function fixture(
             },
           }),
           loginEnv: async () => ({}),
-          ...(onSpawn && { onSpawn }),
+          onSpawn: (child) => {
+            if (child.pid) leaders.add(child.pid);
+            onSpawn?.(child);
+          },
           ...(failure === "withdraw" && {
             onSpawn: (child: ChildProcess) => {
+              if (child.pid) leaders.add(child.pid);
               // The gate never releases this entry, so it cannot spawn descendants.
               // Keep both real PIDs visible through restart without unrelated /proc churn.
               if (process.platform === "linux") {
@@ -217,6 +223,7 @@ async function fixture(
           }),
           ...(failure === "ambiguous" && {
             onSpawn: (c: ChildProcess) => {
+              if (c.pid) leaders.add(c.pid);
               onSpawn?.(c);
               const pipe = c.stdio[3] as Writable;
               const write = pipe.write.bind(pipe);
@@ -231,6 +238,10 @@ async function fixture(
         (
           await sweepHostLeftovers(records, {
             containment,
+            kill(pid, signal) {
+              if (!leaders.has(pid)) throw Error("Unexpected pid outside the fixture");
+              return process.kill(pid, signal);
+            },
             ...(service && { service }),
             ...(sessions && { sessions }),
             confirmExit: (name, token) => ledger.confirmExit(name, token),
@@ -422,6 +433,10 @@ it.runIf(process.platform === "linux")(
       "3 (user) S 1 9 9 0 -1 -1",
     ])
       expect(() => parseLinuxHostRow(3, stat)).toThrow();
+    // An entry the kernel is taking away counts as already gone, so a scan starts over.
+    expect(() => parseLinuxHostRow(3, "3 (user) X 0 -1 -1 0 -1 4194304 0")).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
   },
 );
 
@@ -441,8 +456,13 @@ it.runIf(process.platform === "linux")(
     const kill = vi.fn(() => true as const);
     const sweep = () => sweepHostLeftovers(records, { confirmExit, kill });
     try {
+      // Unrelated processes that exit under the scan only make it start over.
       denied.vanished = 8;
-      await expect(hostSessions()).rejects.toThrow();
+      expect((await hostSessions()).some((row) => row.pid === process.pid)).toBe(true);
+      expect(denied.vanished).toBe(0);
+      // Without one complete pass there is no snapshot.
+      denied.vanished = Number.POSITIVE_INFINITY;
+      await expect(hostSessions()).rejects.toThrow("ENOENT");
       denied.vanished = 0;
       for (const code of ["EACCES", "EPERM"]) {
         denied.code = code;
@@ -1008,3 +1028,19 @@ it.runIf(process.platform === "linux")(
     );
   },
 );
+
+it("never signals an unrelated pid matching a fixture token", async () => {
+  const { records } = await fixture();
+  const token = "ab".repeat(16);
+  recordHostProcess(records, KEY, { pid: 500, pgid: 500, startMs: 1, entry: "fixture", token });
+  const kill = vi.fn(() => true as const);
+  await scopedSweepHostLeftovers(records, {
+    sessions: () => [],
+    processes: () => [
+      { pid: 500, text: token },
+      { pid: 501, text: token },
+    ],
+    kill,
+  });
+  expect(kill.mock.calls).toEqual([[500, "SIGKILL"]]);
+});

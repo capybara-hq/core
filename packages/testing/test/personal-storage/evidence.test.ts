@@ -24,7 +24,7 @@ import {
   roleFailure,
   safeReport,
 } from "./diagnostics.ts";
-import { finalATiming, type MarkStage } from "./failure.js";
+import { finalATiming, type MarkStage, roleFailureEvidence } from "./failure.js";
 import { MultipartGates } from "./gates.js";
 import { checkTiming, RoleEvidence, readReport } from "./observations.ts";
 
@@ -368,8 +368,9 @@ it("holds the ID and abort replies independently on persistent downstream TLS", 
   await driveReplies(
     gw,
     async () => {
-      expect(delivered).toBe(true);
-      expect(gw.gates.waiting("pending")).toBe(true);
+      // The pending ID stays with the gateway until the known owner has confirmed.
+      expect(delivered).toBe(confirmed);
+      expect(gw.gates.waiting("pending")).toBe(confirmed);
       if (gw.gates.waiting("known")) expect(acknowledged).toBe(0);
       if (knownReceived && !confirmed) {
         expect(acknowledged).toBe(1);
@@ -442,6 +443,9 @@ const response = { http11: true, keepAliveSeconds: 70 };
 const terminal = {
   releaseConfirmed: true,
   createDispatched: true,
+  createStep: "registered",
+  registrations: 1,
+  registerMs: 12,
   httpStatus: 204,
   reason: "abort_acknowledged",
   idBound: true,
@@ -693,6 +697,23 @@ it.each([0, 2])("rejects %i pending begin failures", (count) => {
   expect(() => verifyOwners(a, b)).toThrow();
 });
 
+it("reports how far a Create that was never sent got", () => {
+  const { role, emit } = trace();
+  emit(7, "terminal", 115, {
+    ...terminal,
+    reason: "not_sent",
+    createDispatched: false,
+    createStep: "expired",
+    registrations: 3,
+    registerMs: 150,
+  });
+  expect(roleFailureEvidence("A", role.report())).toMatchObject({
+    known: {
+      terminal: { reason: "not_sent", createStep: "expired", registrations: 3, registerMs: 150 },
+    },
+  });
+});
+
 it("refuses a pending terminal while only the known reply is released", () => {
   const { a } = owners();
   expect(() => knownConfirmed(a)).toThrow();
@@ -850,7 +871,17 @@ it("preserves the failed gate before release and reports a missing pending DELET
   inspect.pending.active = 1;
   steps.inspect.mockResolvedValue(inspect);
   steps.gate.mockImplementation(async (stage) => {
-    await driveReplies(steps.gw, () => steps.read("A"), stage);
+    gates.pendingHeld = true;
+    await driveReplies(
+      steps.gw,
+      async () => {
+        const snapshot = structuredClone(a);
+        delete snapshot.uploads.pending?.terminal;
+        if (gates.waiting("known")) delete snapshot.uploads.known?.terminal;
+        return snapshot;
+      },
+      stage,
+    );
   });
   vi.useFakeTimers();
   const outcome = collectEvidence(steps).then(
@@ -868,8 +899,8 @@ it("preserves the failed gate before release and reports a missing pending DELET
   expect(failure).toContain("abort replies, gate, residue, terminal A, wire");
   const report = JSON.parse(failure.split("\n")[1]);
   expect(report.gate).toMatchObject({
-    stage: "wait for both DELETE replies",
-    knownHeld: true,
+    stage: "wait for pending DELETE reply",
+    knownHeld: false,
     pendingHeld: false,
   });
   expect(report.gate.known).toEqual({
@@ -960,7 +991,7 @@ it("distinguishes a claimed but unsent abort from a confirmed pending abort", as
   steps.read.mockImplementation(async (r) => (r === "A" ? a : b));
   steps.gate.mockImplementation(async (stage) => {
     stage("check pending Create", before);
-    stage("wait for both DELETE replies");
+    stage("wait for known DELETE reply");
     throw new Error("private");
   });
   const failure = await collectEvidence(steps).then(

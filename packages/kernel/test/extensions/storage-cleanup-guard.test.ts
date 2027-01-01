@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CleanupGuard, CleanupOwners } from "../../src/extensions/isolated/cleanup-guard.js";
-import { CleanupReservation } from "../../src/extensions/storage-cleanup-policy.js";
+import {
+  CleanupFenceError,
+  CleanupReservation,
+} from "../../src/extensions/storage-cleanup-policy.js";
 
 function gate() {
   let resolve!: () => void;
@@ -23,7 +26,9 @@ function fixture(limit = 2, release: () => Promise<void> = async () => {}) {
     () => ({ events: notice, ready: subscribe(), close: async () => {} }),
   );
   const verify = vi.fn(async (_claim: boolean) => {});
-  const reservation = new CleanupReservation(verify, release, null, async () => {});
+  const register = vi.fn(async () => {});
+  const recheck = vi.fn(async () => {});
+  const reservation = new CleanupReservation(verify, release, null, register, recheck);
   const guard = new CleanupGuard(
     owners,
     reservation,
@@ -35,6 +40,8 @@ function fixture(limit = 2, release: () => Promise<void> = async () => {}) {
     guard,
     owners,
     verify,
+    register,
+    recheck,
     notice,
     profile,
     subscribe,
@@ -335,3 +342,76 @@ it("does not regress a newer claim proof when an earlier refresh resolves late",
   f.guard.finish(true);
   nextRefresh.resolve();
 });
+
+const slow = (ms: number) => () => new Promise<void>((resolve) => setTimeout(resolve, ms));
+it("registers a Create again when only its evidence lapsed, after a new recheck", async () => {
+  const f = fixture();
+  await f.guard.start();
+  f.register.mockImplementationOnce(slow(150)).mockImplementationOnce(slow(100));
+  const checkSocket = vi.fn();
+  const sending = f.guard.before("POST", checkSocket);
+  await vi.advanceTimersByTimeAsync(250);
+  await sending;
+  expect(f.register).toHaveBeenCalledTimes(3);
+  expect(f.recheck).toHaveBeenCalledTimes(3);
+  expect(checkSocket).toHaveBeenCalledTimes(3);
+  expect(f.guard.createStep).toBe("registered");
+  // The evidence is the last registration's own 100 ms, not a longer one.
+  await vi.advanceTimersByTimeAsync(99);
+  expect(() => f.guard.ready("POST")).not.toThrow();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(() => f.guard.ready("POST")).toThrow();
+  f.guard.finish(true);
+});
+it("starts no registration once five seconds have passed since the first", async () => {
+  const f = fixture();
+  await f.guard.start();
+  f.register.mockImplementation(slow(150));
+  const sending = f.guard.before("POST").catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(4950);
+  expect(f.register).toHaveBeenCalledTimes(34);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(await sending).toBeInstanceOf(CleanupFenceError);
+  expect(f.register).toHaveBeenCalledTimes(34);
+  expect(f.guard.createStep).toBe("expired");
+  f.guard.finish(true);
+});
+it("starts no registration after a repeated recheck that outlasts the five seconds", async () => {
+  const f = fixture();
+  await f.guard.start();
+  f.register.mockImplementationOnce(slow(150));
+  f.recheck.mockResolvedValueOnce().mockImplementationOnce(slow(5000));
+  const sending = f.guard.before("POST").catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(5150);
+  expect(await sending).toBeInstanceOf(CleanupFenceError);
+  expect(f.register).toHaveBeenCalledTimes(1);
+  f.guard.finish(true);
+});
+it.each(["notice", "notice in recheck", "refusal", "recheck", "socket", "cancel"] as const)(
+  "does not register a Create again after a %s",
+  async (kind) => {
+    const f = fixture();
+    await f.guard.start();
+    const notify = () => f.notice.dispatchEvent(new Event("change"));
+    f.register.mockImplementationOnce(async () => {
+      await slow(150)();
+      if (kind === "notice") notify();
+      if (kind === "refusal") throw Error("refused");
+      if (kind === "cancel") f.guard.cancel();
+    });
+    f.recheck.mockResolvedValueOnce().mockImplementationOnce(async () => {
+      if (kind === "notice in recheck") notify();
+      if (kind === "recheck") throw Error("stale");
+    });
+    let checks = 0;
+    const sending = f.guard
+      .before("POST", () => {
+        if (kind === "socket" && ++checks > 1) throw Error("closed");
+      })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(await sending).toBeInstanceOf(Error);
+    expect(f.register).toHaveBeenCalledTimes(1);
+    f.guard.finish(true);
+  },
+);

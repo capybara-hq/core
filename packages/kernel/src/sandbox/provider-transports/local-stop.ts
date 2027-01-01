@@ -5,8 +5,8 @@ import type { DialInRelay } from "../../dial-in/relay.js";
 import type { DeviceTargets } from "../../dial-in/targets.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentScope } from "../../infra/database/org-scope.js";
+import { LOCAL_DEVICE_PROVIDER } from "../local-device-provider.js";
 import { verifiedTag } from "../operation-revoke.js";
-import { LOCAL_DEVICE_PROVIDER } from "../providers.js";
 import type { StopObligation } from "./contracts.js";
 
 export type LocalStopWait = <T>(pending: Promise<T>) => Promise<T>;

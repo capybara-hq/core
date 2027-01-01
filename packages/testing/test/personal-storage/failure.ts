@@ -1,5 +1,5 @@
 import type { Gateway } from "../storage-gateway.js";
-import type { Report } from "./observations.ts";
+import { createSteps, type Report } from "./observations.ts";
 
 const stages = [
   "prepare",
@@ -10,10 +10,12 @@ const stages = [
   "reject B",
   "release GET",
   "check pending Create",
-  "wait for both DELETE replies",
-  "check wire",
-  "check blocked owners",
+  "wait for known DELETE reply",
+  "check blocked known",
   "confirm known",
+  "wait for pending DELETE reply",
+  "check wire",
+  "check blocked pending",
   "release pending",
   "released",
 ] as const;
@@ -80,6 +82,9 @@ function operation(u: Report["uploads"]["known"], mark?: number) {
           reason: reasons.has(t.reason) ? t.reason : undefined,
           elapsedMs: ms(t.elapsedMs),
           createDispatched: flag(t.createDispatched),
+          createStep: createSteps.find((step) => step === t.createStep),
+          registrations: count(t.registrations),
+          registerMs: ms(t.registerMs),
           httpStatus: status(t.httpStatus),
           idBound: flag(t.idBound),
           claimed: flag(t.claimed),

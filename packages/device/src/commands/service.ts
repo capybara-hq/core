@@ -15,6 +15,7 @@ import { installLauncher } from "../service/launcher.js";
 import {
   confirmedUnloaded,
   defaultRunSystem,
+  LAUNCHD_EXIT_MS,
   launchdTarget,
   type ManagerState,
   managerState,
@@ -74,8 +75,8 @@ export function serviceEnv(env: Record<string, string | undefined>): Record<stri
 
 /** How often launchctl is asked whether the old service is gone. */
 export const SERVICE_POLL_MS = 200;
-/** How long install / uninstall wait for `launchctl bootout` to finish (it is asynchronous). */
-export const SERVICE_GONE_TIMEOUT_MS = 10_000;
+/** Asynchronous launchd shutdown plus time to observe the exit. */
+export const SERVICE_GONE_TIMEOUT_MS = LAUNCHD_EXIT_MS + 2_000;
 /** How long `service start|restart` wait for the program to be running. */
 export const SERVICE_UP_TIMEOUT_MS = 10_000;
 /** The waits before each retry of a `launchctl bootstrap` that failed with error 5. */
@@ -291,10 +292,14 @@ async function cameUp(
   sleep: (ms: number) => Promise<void>,
   previous: number | undefined,
 ): Promise<boolean> {
+  // systemctl already waited for the stop job. Only launchd may still be stopping
+  // the previous program while we poll for its replacement.
+  const shutdown =
+    deps.platform === "darwin" && previous !== undefined ? SERVICE_GONE_TIMEOUT_MS : 0;
   for (let waited = 0; ; waited += SERVICE_POLL_MS) {
     const pid = managerState(where(deps), run).pid;
     if (pid !== undefined && pid !== previous) return true;
-    if (waited >= SERVICE_UP_TIMEOUT_MS) return false;
+    if (waited >= shutdown + SERVICE_UP_TIMEOUT_MS) return false;
     await sleep(SERVICE_POLL_MS);
   }
 }

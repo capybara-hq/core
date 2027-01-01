@@ -161,6 +161,9 @@ export class ServiceSupervisor {
       ...(o.eventResendMs !== undefined && { resendMs: o.eventResendMs }),
     });
     this.ctx = {
+      assertAdmitting: () => {
+        if (this.exiting) throw new ServiceSpecError("Device services are shutting down");
+      },
       o: this.o,
       running: this.running,
       starting: this.starting,
@@ -391,6 +394,30 @@ export class ServiceSupervisor {
   private unwatchHostConsent(): void {
     this.consentWatch?.close();
     this.consentWatch = undefined;
+  }
+
+  private exiting = false;
+  private terminalStop?: Promise<void>;
+
+  /** Close admission synchronously, before any cancellation callbacks can enqueue work. */
+  beginExit(): void {
+    this.exiting = true;
+  }
+
+  assertStopped(): void {
+    if (this.running.size || this.startCtl.size || this.starting.size)
+      throw Error("Device services still running or starting");
+  }
+
+  /** Only for program exit. Disposal must observe the same result, including any failure. */
+  stopForExit(signal: AbortSignal): Promise<void> {
+    this.beginExit();
+    this.terminalStop ??= this.stopAll({ includeHost: true, signal });
+    return this.terminalStop;
+  }
+
+  flushHostEvents(signal: AbortSignal): Promise<boolean> {
+    return this.hostEvents.flush(signal);
   }
 
   stopAll(opts: { includeHost: boolean; signal?: AbortSignal }): Promise<void> {

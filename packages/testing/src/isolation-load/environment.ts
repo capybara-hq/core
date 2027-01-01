@@ -9,11 +9,12 @@ export { engineGet };
 
 /**
  * The isolation profile the harness needs, as the deploy guide's "Supervised third-party
- * extensions" describes it: Linux, a dedicated Docker Engine with user namespace remapping (or
- * rootless with the systemd cgroup driver) on cgroup v2 with the built-in seccomp profile, the
- * `capybara-extension-runtime` image built from this checkout (`docker build --target
- * extension-runtime -f docker/kernel.Dockerfile .`) loaded on that Engine, and a guard state
- * directory with `stage` and `binds` on one filesystem, traversable by the remapped sandbox user.
+ * extensions" describes it: Linux, a dedicated rootful Docker Engine with user namespace remapping
+ * (`userns-remap`, root-owned UID 0 socket; rootless Engines are unsupported) on cgroup v2 with
+ * the built-in seccomp profile, the `capybara-extension-runtime` image built from this checkout
+ * (`docker build --target extension-runtime -f docker/kernel.Dockerfile .`) loaded on that Engine,
+ * and a guard state directory with `stage` and `binds` on one filesystem, traversable by the
+ * remapped sandbox user.
  */
 export interface IsolationProfile {
   /** Unix socket of the dedicated Engine. The guard is the only client that launches on it. */
@@ -73,6 +74,13 @@ export async function probeIsolationProfile(
       reason: "the Engine guard refuses to run as root: run the harness as a user",
     };
   }
+  if (socket.uid !== 0) {
+    return {
+      ok: false,
+      reason:
+        "the dedicated Engine socket must be owned by root (UID 0); rootless sockets are unsupported",
+    };
+  }
   if (socket.gid === 0 || !process.getgroups?.().includes(socket.gid)) {
     return {
       ok: false,
@@ -95,10 +103,7 @@ export async function probeIsolationProfile(
     return { ok: false, reason: `the dedicated Engine is unreachable: ${String(error)}` };
   }
   const security = info.SecurityOptions ?? [];
-  const remapped =
-    security.some((option) => option.startsWith("name=userns")) ||
-    (security.some((option) => option.startsWith("name=rootless")) &&
-      info.CgroupDriver === "systemd");
+  const remapped = security.some((option) => option.startsWith("name=userns"));
   if (info.OSType !== "linux" || info.CgroupVersion !== "2") {
     return { ok: false, reason: "the dedicated Engine must run Linux containers on cgroup v2" };
   }
@@ -106,7 +111,7 @@ export async function probeIsolationProfile(
     return {
       ok: false,
       reason:
-        "the dedicated Engine needs user namespace remapping or rootless with systemd cgroups",
+        "the dedicated Engine needs a rootful daemon with user namespace remapping (name=userns); rootless Engines are unsupported",
     };
   }
   if (!security.some((option) => option.startsWith("name=seccomp"))) {
@@ -129,9 +134,12 @@ export function dockerUnavailable(): string | null {
 }
 
 /** prod's dedicated Engine socket, as `docker/isolation-host/setup.sh` installs it. */
-export const PROD_ENGINE_SOCKET = "/run/capybara-isolation-engine/engine.sock";
+export const PROD_ENGINE_SOCKET = "/run/capybara-isolation-engine/socket/engine.sock";
+/** Pre-#2410 dedicated Engine socket path, still refused so old deployments stay protected. */
+const LEGACY_PROD_ENGINE_SOCKET = "/run/capybara-isolation-engine/engine.sock";
 /** The deployment's own isolation settings (Compose environment, setup.sh's staged file). */
 const PROD_KEYS = {
+  engineSocketDir: "CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR",
   engineSocket: "CAPYBARA_EXTENSION_ENGINE_SOCKET",
   stateDirectory: "CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY",
 } as const;
@@ -160,6 +168,22 @@ async function canonical(path: string): Promise<string> {
  * - The Engine may run no container: a deployment's Engine serves its lanes. On a reference host
  *   (`strict`) it may hold no container at all, and `stage` and `binds` must be empty.
  */
+function forbiddenProductionSockets(
+  opts: { env?: NodeJS.ProcessEnv; prodEnv?: Record<string, string> } = {},
+): string[] {
+  const env = opts.env ?? process.env;
+  const prod = (key: "engineSocket" | "engineSocketDir") =>
+    [env[PROD_KEYS[key]], opts.prodEnv?.[PROD_KEYS[key]]].filter(
+      (value): value is string => typeof value === "string" && value !== "",
+    );
+  return [
+    PROD_ENGINE_SOCKET,
+    LEGACY_PROD_ENGINE_SOCKET,
+    ...prod("engineSocket"),
+    ...prod("engineSocketDir").map((dir) => join(dir, "engine.sock")),
+  ];
+}
+
 export async function productionProblem(
   profile: IsolationProfile,
   opts: { env?: NodeJS.ProcessEnv; prodEnv?: Record<string, string>; strict?: boolean } = {},
@@ -170,7 +194,7 @@ export async function productionProblem(
       (value): value is string => typeof value === "string" && value !== "",
     );
   const socket = await canonical(profile.engineSocket);
-  for (const forbidden of [PROD_ENGINE_SOCKET, ...prod("engineSocket")]) {
+  for (const forbidden of forbiddenProductionSockets(opts)) {
     if (socket === (await canonical(forbidden))) {
       return `${ISOLATION_ENV.engineSocket} is the deployment's own isolation Engine (${forbidden}): start a dedicated dockerd for the harness`;
     }
@@ -212,6 +236,7 @@ const DEFAULT_DOCKER_SOCKETS = ["/var/run/docker.sock", "/run/docker.sock"];
 export async function referenceHostProblem(
   env: NodeJS.ProcessEnv,
   isolationSocket?: string,
+  prodEnv?: Record<string, string>,
 ): Promise<string | undefined> {
   const shared = Object.keys(env).filter((key) => /^CAPYBARA_TEST_.*_URL$/.test(key));
   if (shared.length > 0) {
@@ -222,9 +247,11 @@ export async function referenceHostProblem(
     return "set DOCKER_HOST=unix://… to the dedicated dockerd for the test containers";
   }
   const path = await canonical(dockerHost.slice("unix://".length));
-  const forbidden = [...DEFAULT_DOCKER_SOCKETS, PROD_ENGINE_SOCKET, isolationSocket].filter(
-    (value): value is string => value !== undefined,
-  );
+  const forbidden = [
+    ...DEFAULT_DOCKER_SOCKETS,
+    ...forbiddenProductionSockets({ env, ...(prodEnv && { prodEnv }) }),
+    isolationSocket,
+  ].filter((value): value is string => value !== undefined);
   for (const other of forbidden) {
     if (path === (await canonical(other))) {
       return `DOCKER_HOST is ${other}: the test containers need a dedicated dockerd of their own`;

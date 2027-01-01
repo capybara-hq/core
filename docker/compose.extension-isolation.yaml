@@ -71,8 +71,9 @@ services:
         target: /var/lib/capybara-device-engine-key
         read_only: true
       - type: bind
-        source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET:?Set the dedicated Engine socket}
-        target: /run/extension-engine/engine.sock
+        source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR:?Set the dedicated Engine socket directory}
+        target: /run/extension-engine
+        read_only: true
         bind:
           create_host_path: false
       - type: bind

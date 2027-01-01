@@ -239,3 +239,37 @@ this plan.
   `packages/device/test/os-tests.json`.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 - The operation record is new; no reader for earlier drafts or files.
+
+### Amendment (2027-01-01, #2410): final host events
+
+On local stop, close admission and cancel commands and all services together under
+the existing ten-second signal. Keep the socket for final host events and their
+provider ACKs for at most two more seconds, capped at fourteen seconds from stop.
+The supervisor permanently rejects new connections, starts and replacements,
+including queued revival, while stop controls, existing stream closure and ACKs
+remain available. Disposal checks the same stop result and verifies that no
+service is running or starting before the run can be marked stopped. On managed
+SIGTERM a stuck program exits nonzero after 18 seconds on macOS or 85 on Linux
+for crash recovery. A managed restart with an open logout settles only and exits
+normally. Asynchronous launchd shutdown gets 20 seconds before the service command
+reports failure, separate from the 10 seconds for startup. A synchronous systemd
+job already waits for shutdown. No timeout supplies evidence. The CLI still waits
+five seconds for the foreground device.
+
+If numbered frames remain at pending logout, use the existing settle-only path,
+preserving service and sequence. Allow up to three seconds for events alone.
+Only warn about missing ACKs for outstanding events after connecting.
+Failure to deliver an event never blocks offline logout or relaxes either gate.
+
+### Amendment (2027-01-01, #2410): missing local proof
+
+Under runtime exclusion, fence and recheck pending trees of exited or never-launched placements
+without a launcher record using the existing unsent and exact-receipt rules. The
+cold reader remains read-only. If proof is still missing, identify the service and
+tree and retain the credential. Only suggest cancellation before give-up with
+a credential that has not been revoked. Report other pending events or debt
+first in one settle-only session of at most three seconds, then recheck the
+original gates. With no reports to send, return immediately. Unrelated read
+errors still block logout without changing the classification of a readable placement.
+A settle-only connection cannot produce local proof. Cancelling only reopens ordinary
+admission and neither clears debt nor guarantees reuse of the placement.

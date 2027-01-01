@@ -15,6 +15,8 @@ import {
   needsReconcile,
   operationOpen,
   type RunHandle,
+  receiptAdvice,
+  recoverLogoutReceipts,
 } from "../logout-confirmation.js";
 import { hasStores, inspectStores } from "../logout-evidence.js";
 import {
@@ -28,7 +30,9 @@ import { readOperations } from "../operations.js";
 import { type ProcessLookup, readRunningPid, removePid, writePid } from "../pid.js";
 import { hasLoginService } from "../service/installed.js";
 import { rotateServiceLog } from "../service/launchd.js";
-import { startedByServiceManager } from "../service/manager.js";
+import { LAUNCHD_EXIT_MS, SYSTEMD_EXIT_MS, startedByServiceManager } from "../service/manager.js";
+import { pendingHostEvents } from "../services/host-events.js";
+import { MissingStopReceipt } from "../services/supervisor/host.js";
 import { connectStaged, type Revocation, type StagedConnectOptions } from "../staged-connect.js";
 import type { StagedDevice } from "../staged-device.js";
 import {
@@ -51,7 +55,7 @@ export interface StartDeps {
   /** Where the login service would be installed, and on which platform (default: this machine). */
   service?: { home: string; platform: NodeJS.Platform };
   /** The process whose signals stop and drain the program. */
-  proc?: Pick<NodeJS.Process, "on" | "off" | "pid">;
+  proc?: Pick<NodeJS.Process, "on" | "off" | "pid"> & Partial<Pick<NodeJS.Process, "exit">>;
   kill?: typeof process.kill;
   ps?: ProcessLookup;
   /** The environment (default: process.env): tells whether the service manager started this. */
@@ -160,7 +164,7 @@ export async function start(deps: StartDeps): Promise<number> {
 async function registered(
   deps: StartDeps,
   cred: Credential,
-  proc: Pick<NodeJS.Process, "on" | "off" | "pid">,
+  proc: Pick<NodeJS.Process, "on" | "off" | "pid"> & Partial<Pick<NodeJS.Process, "exit">>,
   where: { home: string; platform: NodeJS.Platform },
   mutation: MutationHandle,
   runtime: RuntimeOwner,
@@ -268,7 +272,25 @@ async function registered(
   };
   const ticker = setInterval(tick, deps.tickMs ?? 2000);
   ticker.unref();
-  proc.on("SIGTERM", onStop);
+  const managed = startedByServiceManager(deps.env ?? process.env, cred.deviceId, proc.pid);
+  // The CLI never releases a live program's lock early. If a scan or a predecessor
+  // hangs, exit before the manager kills us. Recovery sees the unfinished run.
+  let deadline: NodeJS.Timeout | undefined;
+  const terminate = () => {
+    if (managed && !deadline) {
+      deadline = setTimeout(
+        () => {
+          err(
+            "Service shutdown deadline reached. Unconfirmed work requires recovery before logout.",
+          );
+          proc.exit?.(1);
+        },
+        where.platform === "darwin" ? LAUNCHD_EXIT_MS : SYSTEMD_EXIT_MS,
+      ).unref();
+    }
+    onStop();
+  };
+  proc.on("SIGTERM", terminate);
   proc.on("SIGINT", onStop);
   proc.on("SIGUSR2", onDrain);
   writePid(stateDir, proc.pid, PROGRAM_VERSION, PROGRAM_BIN_PATH);
@@ -285,7 +307,6 @@ async function registered(
   else publish = (s) => control.publish(s);
   // registered: logout may now take the mutation lock and ask this program to stop
   mutation.release();
-  const managed = startedByServiceManager(deps.env ?? process.env, cred.deviceId, proc.pid);
   try {
     const served = await serveStaged(
       deps,
@@ -320,7 +341,8 @@ async function registered(
     clearInterval(ticker);
     keepAwake.dispose();
     if (!("unavailable" in control)) await control.close();
-    proc.off("SIGTERM", onStop);
+    clearTimeout(deadline);
+    proc.off("SIGTERM", terminate);
     proc.off("SIGINT", onStop);
     proc.off("SIGUSR2", onDrain);
     removePid(stateDir, proc.pid);
@@ -352,41 +374,103 @@ async function disposeAndFinishRun(
   device: StagedDevice,
   run: RunHandle | undefined,
   err: (line: string) => void,
+  pendingLogout = false,
 ): Promise<void> {
   const failures: unknown[] = [];
   await device.dispose().catch((e: unknown) => {
     failures.push(e);
+    // A pending logout names the exact service and tree at its gate.
+    if (pendingLogout && run === undefined && e instanceof MissingStopReceipt) return;
     err(`Cleanup failed: ${(e as Error).message}`);
   });
   if (run !== undefined) await finishRun(run, failures);
 }
 
+/** The logout CLI has its own final gate. Direct start must explain a blocked logout here. */
+function localLogoutResult(
+  target: OwnershipTarget,
+  dir: string,
+  directError?: StartDeps["err"],
+  after?: { revoked: boolean },
+): Served | undefined {
+  const raw = readOperations(target.machineDir, target.deviceId);
+  if (typeof raw === "string" || raw.logout?.phase !== "pending") return;
+  const left = recoverLogoutReceipts(target);
+  const local = left.outstanding.filter((o) => o.receiptService);
+  if (local.length) {
+    const revoked = !!raw.logout.forget || after?.revoked;
+    if (
+      !after &&
+      !revoked &&
+      (pendingHostEvents(dir) || left.outstanding.some((o) => o.settleable))
+    )
+      return;
+    directError?.(
+      [
+        `The credential of ${target.deviceId} was kept.`,
+        ...local.map((o) => o.item),
+        revoked
+          ? "The deployment revoked this credential. Keep the local records and ask your administrator for help."
+          : receiptAdvice(target.deviceId),
+      ].join("\n"),
+    );
+    return { code: 1, open: true };
+  }
+  if (
+    !directError &&
+    !left.outstanding.length &&
+    !left.indeterminate.length &&
+    !pendingHostEvents(dir)
+  )
+    return { code: 0, open: true };
+}
+
+const EVENT_SETTLE_MS = 3000;
+
 function startSettleMonitor(
   conn: Connection,
   target: OwnershipTarget,
+  dir: string,
   isOnline: () => boolean,
   onSettled: () => void,
   tickMs: number | undefined,
   settleMs: number | undefined,
 ): () => void {
   let settled = false;
+  const { machineDir, deviceId } = target;
+  const raw = readOperations(machineDir, deviceId);
+  const pending = typeof raw !== "string" && raw.logout?.phase === "pending";
+  const events = pending && pendingHostEvents(dir);
+  const owed = pending ? inspectStores(machineDir, deviceId, raw).outstanding : [];
+  const brief = owed.some((o) => o.receiptService) || (events && !owed.some((o) => o.settleable));
+  const limit = settleMs ?? SETTLE_ONLY_MS;
+  let eventDeadline: NodeJS.Timeout | undefined;
   // ends once connected and the cold reader finds nothing a session clears, or at the deadline
-  const watch = setInterval(() => {
-    if (!isOnline() || settled) return;
-    const left = inspectStores(
-      target.machineDir,
-      target.deviceId,
-      readOperations(target.machineDir, target.deviceId),
-    );
-    if (left.outstanding.some((o) => o.settleable) || left.indeterminate.length > 0) return;
-    settled = true;
-    onSettled();
-    conn.drain();
-  }, tickMs ?? 2000);
+  const watch = setInterval(
+    () => {
+      if (!isOnline() || settled) return;
+      const left = inspectStores(
+        target.machineDir,
+        target.deviceId,
+        readOperations(target.machineDir, target.deviceId),
+      );
+      if (left.outstanding.some((o) => o.settleable) || left.indeterminate.length > 0) return;
+      if (events && pendingHostEvents(dir)) {
+        // Ordinary reports have their own deadline. Do not spend its remainder on events.
+        eventDeadline ??= setTimeout(() => conn.stop(), EVENT_SETTLE_MS).unref();
+        return;
+      }
+      settled = true;
+      onSettled();
+      conn.drain();
+    },
+    tickMs ?? (brief ? 100 : 2000),
+  );
   watch.unref();
-  const deadline = setTimeout(() => conn.stop(), settleMs ?? SETTLE_ONLY_MS);
+  const deadline = setTimeout(() => conn.stop(), brief ? Math.min(limit, EVENT_SETTLE_MS) : limit);
   deadline.unref();
   return () => {
+    clearTimeout(eventDeadline);
     clearInterval(watch);
     clearTimeout(deadline);
   };
@@ -454,6 +538,11 @@ async function serveStaged(
   // first is seen there, one that opens later finds the run and stops it
   const settleOnly = run === undefined;
   if (settleOnly) {
+    const result = localLogoutResult(ctx.target, cred.dir, deps.onRevoked ? undefined : err);
+    if (result) {
+      await disposeAndFinishRun(device, run, err, true);
+      return result;
+    }
     try {
       device.drainTarget?.().lifecycle.beginDrain();
     } catch {
@@ -461,6 +550,7 @@ async function serveStaged(
     }
   }
   let online = false;
+  let revoked = false;
   const conn = (deps.connectStaged ?? connectStaged)(device, {
     err,
     onState: (s) => {
@@ -472,7 +562,10 @@ async function serveStaged(
     // state (B-3)
     credential: () => readCredentialOrUndefined(stateDir),
     ...(settleOnly && { settleOnly: true }),
-    ...(deps.onRevoked && { onRevoked: deps.onRevoked }),
+    onRevoked: (why) => {
+      revoked = true;
+      deps.onRevoked?.(why);
+    },
   });
   signals.connected(conn);
   if (signals.drainRequested()) conn.drain();
@@ -483,6 +576,7 @@ async function serveStaged(
     stopMonitor = startSettleMonitor(
       conn,
       ctx.target,
+      cred.dir,
       () => online,
       () => {
         settled = true;
@@ -504,10 +598,32 @@ async function serveStaged(
     // login, an outdated program (426). The program ends, and every service it runs ends with it,
     // host services included, so nothing outside the sandbox outlives the program and the process
     // can exit (the kernel relies on it to settle a deleted device's owed host service stops).
-    await disposeAndFinishRun(device, run, err);
+    await disposeAndFinishRun(
+      device,
+      run,
+      err,
+      typeof previous !== "string" && previous.logout?.phase === "pending",
+    );
   }
   if (!settleOnly) return { code };
-  return { code, settleOnly: settled ? "settled" : "unsettled" };
+  return settlementOutcome(ctx.target, cred.dir, deps.onRevoked ? undefined : err, {
+    code,
+    revoked,
+    settled,
+  });
+}
+
+function settlementOutcome(
+  target: OwnershipTarget,
+  dir: string,
+  directError: StartDeps["err"] | undefined,
+  status: { code: number; revoked: boolean; settled: boolean },
+): Served {
+  if (directError) {
+    const blocked = localLogoutResult(target, dir, directError, status);
+    if (blocked) return blocked;
+  }
+  return { code: status.code, settleOnly: status.settled ? "settled" : "unsettled" };
 }
 
 /**
@@ -531,6 +647,7 @@ export async function settleConnection(
     return { code: 1 };
   }
   let revoked: Revocation | undefined;
+  let online = false;
   const served = await serveStaged(
     {
       ...deps,
@@ -545,9 +662,15 @@ export async function settleConnection(
       drainRequested: () => false,
       built: () => {},
       connected: () => {},
-      onState: () => {},
+      onState: (s) => {
+        if (s.connection === "online") online = true;
+      },
       onSettings: () => {},
     },
   );
+  if (online && !revoked && pendingHostEvents(cred.dir))
+    deps.err(
+      "Host service events remain unacknowledged. The deployment may not show the final task status.",
+    );
   return { code: served.code, ...(revoked !== undefined && { revoked }) };
 }

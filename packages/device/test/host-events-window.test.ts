@@ -39,6 +39,15 @@ async function seedBacklog(dir: string, name: string, count: number): Promise<vo
   await writeFile(join(dir, name, ".seq"), `${count}\n`);
 }
 
+it("does not warn on an empty queue without a sink or after the deadline", async () => {
+  const dir = await root();
+  const queue = events(dir);
+  expect(await queue.flush(new AbortController().signal)).toBe(true);
+  expect(await queue.flush(AbortSignal.abort())).toBe(true);
+  await seedBacklog(dir, A, 1);
+  expect(await events(dir).flush(AbortSignal.abort())).toBe(false);
+});
+
 /** No timer resends during a test: only acknowledgements move the window. */
 function events(dir: string): HostServiceEvents {
   const e = new HostServiceEvents(dir, undefined, { resendMs: 600_000 });

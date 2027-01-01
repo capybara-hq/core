@@ -15,6 +15,7 @@ import { linkSignals } from "../linked-signal.js";
 import { untilAborted } from "../until-aborted.js";
 import { DockerAllocations } from "./docker-allocations.js";
 import { E2bMaintenance } from "./e2b-maintenance.js";
+import { LOCAL_DEVICE_PROVIDER } from "./local-device-provider.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
 import { OPERATION_REVOKE, verifiedTag } from "./operation-revoke.js";
 import {
@@ -40,7 +41,7 @@ import {
   type LocalStopWait,
   sendLocalStop,
 } from "./provider-transports/local-stop.js";
-import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "./providers.js";
+import { DeviceProviders } from "./providers.js";
 
 export type { CommandStopBinding };
 export { verifiedDockerExit };

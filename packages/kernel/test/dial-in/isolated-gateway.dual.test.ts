@@ -125,6 +125,7 @@ import {
 import { nameOnlySpec } from "../../src/sandbox/device-services.js";
 import { installIsolatedDeviceCalls } from "../../src/sandbox/isolated-device-calls.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
+import { LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/local-device-provider.js";
 import { OPERATION_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
 import { SandboxOperationReconcileJob } from "../../src/sandbox/operation-reconcile.job.js";
 import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
@@ -134,7 +135,7 @@ import {
   ProviderEmergencyStop,
 } from "../../src/sandbox/provider-emergency-stop.js";
 import type { LocalGateway } from "../../src/sandbox/provider-transports/local.js";
-import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../../src/sandbox/providers.js";
+import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService, type StreamBinder } from "../../src/sandbox/sandbox.service.js";
 import { buildReplacement } from "../../src/sandbox/service-network-snapshot.js";
 import {

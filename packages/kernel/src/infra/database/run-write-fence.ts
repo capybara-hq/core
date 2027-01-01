@@ -1,6 +1,6 @@
 import type { KyselyPlugin, OperationNode } from "kysely";
 import { RawNode, SelectQueryNode } from "kysely";
-import { hasTransactionFence } from "./transaction-host.js";
+import { hasTransactionFence } from "./transaction-fence.js";
 
 /** A revoked execution must never write its own terminal failure. */
 export class ExecutionRevoked extends Error {
