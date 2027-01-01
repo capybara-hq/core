@@ -222,3 +222,26 @@ it("keeps a held modified Enter from confirming a dialog", () => {
     }),
   ).toBe(false);
 });
+
+it("does not take focus back from the next field during delayed menu dismissal", async () => {
+  const user = userEvent.setup();
+  render(
+    <DesignProvider locale="en">
+      <Menu trigger={<Button>Options</Button>} items={[{ label: "Edit", onSelect: vi.fn() }]} />
+      <input aria-label="Destination" />
+    </DesignProvider>,
+  );
+  await user.click(screen.getByText("Options"));
+  const item = screen.getByRole("menuitem");
+  item.focus();
+  vi.useFakeTimers();
+  try {
+    fireEvent.keyDown(item, { key: "Enter" });
+    const input = screen.getByRole("textbox");
+    input.focus();
+    vi.runOnlyPendingTimers();
+    expect(document.activeElement).toBe(input);
+  } finally {
+    vi.useRealTimers();
+  }
+});

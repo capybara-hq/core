@@ -94,7 +94,12 @@ export function useTriggerFallback(ref: RefObject<HTMLElement | null>, open?: bo
     restore(e: Event) {
       const range = position.current;
       position.current = null;
-      if (!range || e.defaultPrevented || document.activeElement !== document.body) return;
+      if (!range || e.defaultPrevented) return;
+      // Radix restores asynchronously. A subsequent action may already own focus.
+      if (document.activeElement !== document.body) {
+        e.preventDefault();
+        return;
+      }
       if (ref.current?.isConnected && !ref.current.matches(":disabled")) return;
       e.preventDefault();
       focusNear(range);
