@@ -12,6 +12,7 @@ import {
   type HostProcessRecord,
   type HostRow,
   type HostScanOptions,
+  LINUX_SCAN_RETRY_MS,
   type SweepProcess,
 } from "./records.js";
 
@@ -174,6 +175,10 @@ export function parseLinuxHostRow(pid: number, stat: string): HostRow | undefine
   const ppid = Number(fields[1]),
     pgid = Number(fields[2]),
     sid = Number(fields[3]);
+  // The kernel detaches an exiting process from its group and session just before its entry goes:
+  // the same as an entry that is already gone.
+  if (fields[2] === "-1" && fields[3] === "-1")
+    throw Object.assign(Error("Linux process is being released"), { code: "ESRCH" });
   if (
     !fields.slice(1, 4).every((v) => /^\d+$/.test(v)) ||
     ![ppid, pgid, sid].every(Number.isSafeInteger) ||
@@ -300,13 +305,17 @@ export async function hostSessions(o: HostScanOptions = {}): Promise<HostRow[]> 
   if (process.platform !== "linux") throw Error("Host session evidence unavailable");
   // A process can exit between readdir and stat. Discard the entire partial
   // snapshot so a child created during that interval is included on the next pass.
-  for (let attempt = 1; ; attempt++) {
+  const retryBy = Date.now() + LINUX_SCAN_RETRY_MS;
+  for (;;) {
     try {
       return linuxHostSessions();
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (attempt >= 4 || (code !== "ENOENT" && code !== "ESRCH")) throw error;
+      if ((code !== "ENOENT" && code !== "ESRCH") || Date.now() >= retryBy) throw error;
     }
+    // Let other work run between passes: each one reads all of /proc synchronously.
+    await new Promise((resolve) => setImmediate(resolve));
+    o.signal?.throwIfAborted();
   }
 }
 
