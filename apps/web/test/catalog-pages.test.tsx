@@ -3922,6 +3922,15 @@ describe("/admin/marketplace/sources: cards with a dialog", () => {
     await user.clear(screen.getByRole("searchbox", { name: s.search }));
     await user.type(screen.getByRole("searchbox", { name: s.search }), "nothing-here");
     expect(screen.getByText(s.noMatch)).toBeTruthy();
+    const clear = screen.getByRole("button", { name: s.clearSearch });
+    clear.focus();
+    const matches = clear.matches.bind(clear);
+    vi.spyOn(clear, "matches").mockImplementation((s) => s === ":focus-visible" || matches(s));
+    await userEvent.setup().keyboard("{Enter}");
+    const search = screen.getByRole("searchbox");
+    expect(document.activeElement).toBe(search);
+    expect((search as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("Acme")).toBeTruthy();
   });
 });
 
