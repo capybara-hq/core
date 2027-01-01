@@ -37,7 +37,7 @@ import { refreshUiViews } from "../../lib/query/ui";
 import { HOME_PATH } from "../../lib/routes";
 import type { Me } from "../../lib/session";
 import { isVisibleReturn, onForeground } from "../../lib/sse";
-import { useStopUnderWay } from "../../lib/stop";
+import { stopFeedback, useStopUnderWay } from "../../lib/stop";
 import {
   acceptCompaction,
   acceptSuggestion,
@@ -243,6 +243,7 @@ export type ConversationState = {
   running: boolean;
   waiting: boolean;
   stopping: boolean;
+  stopNotice: string | undefined;
   stop(): void;
   /** Sends (interjects while running). */
   send(m: MessageInput, source?: "composer" | "pending"): Promise<SendResult>;
@@ -651,7 +652,6 @@ export function useConversation(
     ],
   );
 
-  // Catch up from the cached end after a stop so a missed terminal releases the button.
   const localStop = external?.extension === "local-agents";
   const catchUp = useCallback(() => {
     if (localStop) invalidateLive(qc, keys.org(orgId).conversation(conversationId).row());
@@ -665,20 +665,17 @@ export function useConversation(
   const input = blocked ? undefined : events;
   const localStartReview = useDetailReview(orgId, conversationId, accountId, row, input);
   const { begin: beginStop, release: releaseStop } = stopState;
-  // A pending local stop is detail state and may have no log event.
   const abort = useAppMutation({
-    fn: () => abortRun(orgId, conversationId),
+    fn: (_token: symbol) => abortRun(orgId, conversationId),
     invalidates: () => (localStop ? [keys.org(orgId).conversation(conversationId).row()] : []),
-    onError: (e) => {
-      releaseStop();
-      if (e.code === "run.not_active") {
-        // Nothing runs: its terminal event arrives through the stream, or the log shown is stale
-        // (an event the stream missed): read what it lacks, so a stale Stop goes (AC5).
-        catchUp().catch((err: unknown) =>
-          console.warn("conversation: re-read after run.not_active failed", err),
-        );
+    onError: (e, token) => {
+      if (!stopState.isCurrent(token)) return;
+      if (deliveryUnknown(e) || e.code === "run.not_active") {
+        if (deliveryUnknown(e)) console.warn("conversation: stop unconfirmed", e.code, e);
+        void stopState.check(token);
         return;
       }
+      releaseStop();
       // The browser's own reason ("Failed to fetch", "Load failed") for diagnosis.
       console.warn("conversation: stop failed", e.code, e);
       setFailure(t("stopFailed", { reason: errorMessage(e) }));
@@ -686,8 +683,7 @@ export function useConversation(
   });
   const { mutate: mutateAbort } = abort;
   const stop = useCallback(() => {
-    beginStop();
-    mutateAbort(undefined);
+    beginStop(mutateAbort);
   }, [beginStop, mutateAbort]);
 
   const replaceConversation = useCallback(
@@ -787,7 +783,7 @@ export function useConversation(
     suggestion,
     running: state.running,
     waiting: state.waiting,
-    stopping: stopState.requested,
+    ...stopFeedback(stopState, row.data, accountId, t("external.stopUnconfirmed")),
     stop,
     send,
     merge,

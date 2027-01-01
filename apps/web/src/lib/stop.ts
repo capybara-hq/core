@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ConversationEvent } from "./conversations";
+import type { Conversation, ConversationEvent } from "./conversations";
 
 /**
  * How long a stop may stay under way without the run's end reaching the log: then the page reads
@@ -36,43 +36,70 @@ export function useStopUnderWay(
   scope: string,
   events: readonly ConversationEvent[],
   fallback: () => Promise<unknown>,
-): { requested: boolean; begin(): void; release(): void } {
+) {
   const ends = useMemo(() => runEnds(events), [events]);
-  /**
-   * The log's newest seq at the click: a run end past it came after the click (earlier pages
-   * loaded meanwhile hold only older ends). Null while no stop is under way.
-   */
-  const [endsAtClick, setEndsAtClick] = useState<number | null>(null);
-  const [stopScope, setStopScope] = useState(scope);
-  if (stopScope !== scope) {
-    // another conversation: its stop state starts empty (adjusted while rendering, no effect)
-    setStopScope(scope);
-    setEndsAtClick(null);
-  }
-  const endsNow = useRef(0);
-  endsNow.current = events.at(-1)?.seq ?? 0;
-  useEffect(() => {
-    if (endsAtClick !== null && ends > endsAtClick) setEndsAtClick(null);
-  }, [ends, endsAtClick]);
+  const [attempt, setAttempt] = useState<{
+    scope: string;
+    seq: number;
+    token: symbol;
+    unconfirmed: boolean;
+  }>();
+  const current = useRef<symbol | undefined>(undefined);
+  const seq = useRef(0);
+  seq.current = events.at(-1)?.seq ?? 0;
   const fallbackRef = useRef(fallback);
   fallbackRef.current = fallback;
+  const expired = attempt && (scope !== attempt.scope || ends > attempt.seq);
+  if (expired) {
+    current.current = undefined;
+    setAttempt(undefined);
+  }
+  const release = useCallback(() => {
+    current.current = undefined;
+    setAttempt(undefined);
+  }, []);
+  const check = useCallback(async (token: symbol) => {
+    if (current.current !== token) return;
+    await fallbackRef.current().catch(() => undefined);
+    if (current.current !== token) return;
+    current.current = undefined;
+    setAttempt((a) => (a?.token === token ? { ...a, unconfirmed: true } : a));
+  }, []);
   useEffect(() => {
-    if (endsAtClick === null) return;
-    let live = true;
-    const timer = setTimeout(() => {
-      void fallbackRef
-        .current()
-        .catch(() => undefined)
-        .finally(() => {
-          if (live) setEndsAtClick(null);
-        });
-    }, STOP_FALLBACK_MS);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [endsAtClick]);
-  const begin = useCallback(() => setEndsAtClick(endsNow.current), []);
-  const release = useCallback(() => setEndsAtClick(null), []);
-  return { requested: endsAtClick !== null, begin, release };
+    if (!attempt || attempt.unconfirmed) return;
+    const timer = setTimeout(() => void check(attempt.token), STOP_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [attempt, check]);
+  const begin = useCallback(
+    (submit?: (token: symbol) => void) => {
+      if (current.current) return;
+      const token = Symbol();
+      current.current = token;
+      setAttempt({ scope, seq: seq.current, token, unconfirmed: false });
+      submit?.(token);
+    },
+    [scope],
+  );
+  const isCurrent = useCallback((token: symbol) => current.current === token, []);
+  return {
+    requested: !!attempt && !attempt.unconfirmed,
+    unconfirmed: !!attempt?.unconfirmed,
+    begin,
+    release,
+    check,
+    isCurrent,
+  };
+}
+
+export function stopFeedback(
+  state: ReturnType<typeof useStopUnderWay>,
+  row: Conversation | undefined,
+  accountId: string | undefined,
+  unconfirmed: string,
+) {
+  return {
+    stopping:
+      state.requested || Boolean(accountId && row?.accountId === accountId && row.localStop),
+    stopNotice: state.unconfirmed ? unconfirmed : undefined,
+  };
 }

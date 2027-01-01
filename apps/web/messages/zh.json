@@ -2230,6 +2230,7 @@
     "panelExtensions": "扩展",
     "agentMapFailed": "智能体图加载失败。",
     "reconfirmMode": "请重新选择并确认本地智能体模式，然后再次发送消息。",
+    "stopRequested": "已请求停止，等待确认。",
     "stopFailed": "停止失败：{reason}",
     "fullOutput": "完整输出",
     "fileUploaded": "上传",

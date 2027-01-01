@@ -68,7 +68,7 @@ describe("useStopUnderWay", () => {
           settle = r;
         }),
     );
-    const { result } = mount(fallback);
+    const { result, rerender } = mount(fallback);
     act(() => result.current.begin());
     await act(async () => await vi.advanceTimersByTimeAsync(STOP_FALLBACK_MS - 1));
     expect(fallback).not.toHaveBeenCalled();
@@ -79,6 +79,9 @@ describe("useStopUnderWay", () => {
     expect(result.current.requested).toBe(true);
     await act(async () => settle());
     expect(result.current.requested).toBe(false);
+    expect(result.current.unconfirmed).toBe(true);
+    rerender({ events: [...running, aborted(3)] });
+    expect(result.current.unconfirmed).toBe(false);
     // no second re-read
     await act(async () => await vi.advanceTimersByTimeAsync(STOP_FALLBACK_MS * 2));
     expect(fallback).toHaveBeenCalledTimes(1);

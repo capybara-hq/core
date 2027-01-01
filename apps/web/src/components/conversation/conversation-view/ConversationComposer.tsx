@@ -40,6 +40,7 @@ export function ConversationComposer({
   permissionNotice,
   stop,
   stopping,
+  stopNotice,
   onSend,
   local,
   devicePicker,
@@ -73,6 +74,7 @@ export function ConversationComposer({
   permissionNotice: ReactNode;
   stop: () => void;
   stopping: boolean;
+  stopNotice: string | undefined;
   onSend: (m: ComposerMessage) => Promise<SendResult>;
   local: ReturnType<typeof useLocalMode>;
   devicePicker: PickerProps | undefined;
@@ -124,6 +126,7 @@ export function ConversationComposer({
         active={active}
         stop={stop}
         stopping={stopping}
+        stopNotice={stopNotice}
       />
       <ComposerBar
         orgId={orgId}
@@ -199,24 +202,32 @@ function StopNotice({
   uncertain,
   stop,
   stopping,
+  stopNotice,
 }: {
   conversation: Conversation | undefined;
   active: boolean;
   uncertain: boolean;
   stop: () => void;
   stopping: boolean;
+  stopNotice: string | undefined;
 }) {
   const t = useTranslations("chat");
   const session = useSession();
   const status =
     conversation?.accountId === session.me.account.id ? conversation?.localStop : undefined;
+  let notice = stopNotice;
+  if (stopping) notice = t("stopRequested");
+  if (status)
+    notice = status === "offline" ? t("external.send.stopOffline") : t("external.send.stopOnline");
   const showButton = !active && (uncertain || status);
   return (
     <>
-      {status && (
-        <Text variant="small" tone="muted">
-          {status === "offline" ? t("external.send.stopOffline") : t("external.send.stopOnline")}
-        </Text>
+      {notice && (
+        <div role="status">
+          <Text variant="small" tone="muted">
+            {notice}
+          </Text>
+        </div>
       )}
       {showButton && (
         <Button variant="secondary" onClick={stop} disabled={stopping}>

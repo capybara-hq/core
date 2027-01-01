@@ -435,11 +435,7 @@ describe("the conversation page (ConversationPage)", () => {
     });
     await renderChat("en");
     await userEvent.setup().click(await screen.findByRole("button", { name: en.chat.stop }));
-    expect(
-      await screen.findByText(
-        "Couldn't stop: Cannot reach the server. Check your network connection.",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText(en.chat.external.stopUnconfirmed)).toBeTruthy();
     expect(String(warn.mock.calls[0]?.[2])).toContain("Load failed");
     // the run still shows as running: Stop can be pressed again
     expect(screen.getByRole("button", { name: en.chat.stop })).toHaveProperty("disabled", false);
@@ -454,7 +450,7 @@ describe("the conversation page (ConversationPage)", () => {
     await renderChat("en");
     await userEvent.setup().click(await screen.findByRole("button", { name: en.chat.stop }));
     // the HTTP answer is in: the stop is still under way (disabled), not pressable again
-    await act(async () => await new Promise((r) => setTimeout(r, 20)));
+    expect(await screen.findByText(en.chat.stopRequested)).toBeTruthy();
     expect(screen.getByRole("button", { name: en.chat.stop })).toHaveProperty("disabled", true);
     act(() => {
       FakeEventSource.instances[0]?.emit(
@@ -3016,6 +3012,11 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         expect(
           screen.getByRole("button", { name: locale === "zh" ? zh.chat.stop : en.chat.stop }),
         ).toBeTruthy();
+        expect(
+          screen
+            .getByRole("button", { name: locale === "zh" ? zh.chat.stop : en.chat.stop })
+            .hasAttribute("disabled"),
+        ).toBe(true);
         if (localStop === "online")
           expect(screen.queryByText(/等待电脑上线|Waiting for your computer/)).toBeNull();
         cleanup();

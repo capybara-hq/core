@@ -539,6 +539,7 @@ export function useConversationPage(
         permissionNotice={permission.notice}
         stop={conv.stop}
         stopping={conv.stopping}
+        stopNotice={conv.stopNotice}
         onSend={actions.send}
         local={local}
         devicePicker={devicePicker}

@@ -1744,6 +1744,12 @@ States: `default`, `untitled`, `rename-menu`, `panel-active`, `overflow`, `long-
   - **Context meter** (`ContextMeter`, `composer-context-meter`). The ring has a `line` track and a `muted` arc bounded to 0–100. In forced colors, distinguish the thin track and thicker arc by weight. Outline the usage bars and fill them with system text color. Use `fail` when the host signals the compaction threshold or usage exceeds the window. Preserve the actual percentage in accessible text. Standalone meters remain read-only.
   - **Usage details** (`ComposerBox.usage`). Place the trigger before mode and send. Hover and focus preview usage. Activate to inspect the used and total counts when known, remaining account balances and optional localized reset times. Account windows never imply context. Zero balance is valid. Show a gauge for quota alone and omit the control without valid data. Show manual compaction only with context and a host action. Disable repeats until settlement, preserve the draft, and return focus on Escape.
   - Send: a `control.default` square icon button with `arrow-up` 16 on the `accent` ground, `on-accent` icon; disabled (no text and no files) it is the `selected` ground with a `faint` icon and no border (§6.1: an icon button never gains a border when disabled). While a run is going it becomes Stop (`square` 14, `selected` ground, `ink` icon, "停止" / "Stop").
+  - For 400 ms after Send changes to Stop or a layer is dismissed, ignore pointer activation
+    on Stop. Keep direct keyboard activation immediate and ignore held keys. The first deliberate
+    press needs no confirmation. Announce the request in a polite status and disable repeat stops
+    until a terminal event or an inconclusive re-read. A pending local stop survives refresh.
+    Only a recorded end can say Stopped. After 15 seconds or a lost response, read again and
+    report missing confirmation if still unresolved. Keep all feedback static.
   - In an existing idle cloud conversation, submitting or retrying a pending bubble shows one
     muted line below the messages, 正在发送 / Sending. The matching user message in the log changes
     it to 待处理 / Pending until the run starts or the 60-second wait expires. The page announces

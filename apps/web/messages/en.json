@@ -2230,6 +2230,7 @@
     "panelExtensions": "Extensions",
     "agentMapFailed": "The agent map could not be loaded.",
     "reconfirmMode": "Select the local agent mode again and confirm it, then resend your message.",
+    "stopRequested": "Stop requested. Waiting for confirmation.",
     "stopFailed": "Couldn't stop: {reason}",
     "fullOutput": "Full output",
     "fileUploaded": "Uploaded",
