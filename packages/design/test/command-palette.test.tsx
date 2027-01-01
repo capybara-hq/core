@@ -207,3 +207,23 @@ it("waits for a second Enter when a refresh removes the selected command", async
   fireEvent.keyDown(field, { key: "Enter" });
   expect(run).toHaveBeenCalledOnce();
 });
+
+it("accepts explicit navigation to the sole replacement command", () => {
+  const run = vi.fn();
+  const view = (ids: string[]) => (
+    <DesignProvider locale="en">
+      <CommandPalette
+        open
+        onOpenChange={noop}
+        groups={[{ label: "Group", items: ids.map((id) => ({ id, label: id, onSelect: run })) }]}
+      />
+    </DesignProvider>
+  );
+  const { rerender } = render(view(["Apple", "Pear"]));
+  const field = screen.getByRole("combobox");
+  rerender(view(["Pear"]));
+  expect(screen.getByRole("option", { selected: true }).textContent).toBe("Pear");
+  fireEvent.keyDown(field, { key: "ArrowDown" });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(run).toHaveBeenCalledOnce();
+});

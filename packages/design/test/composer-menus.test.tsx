@@ -452,7 +452,7 @@ describe("ComposerMenu (anchored)", () => {
 
   it("the pointer moves the active row", () => {
     wrap(<Harness groups={slashGroups()} />);
-    fireEvent.mouseMove(options()[3] as HTMLElement);
+    fireEvent.mouseMove(options()[3] as HTMLElement, { movementY: 12 });
     expect(active()?.textContent).toContain("compact");
   });
 
@@ -795,7 +795,7 @@ describe("ComposerMenu keyboard edges", () => {
     Element.prototype.scrollIntoView = scroll;
     try {
       wrap(<Harness groups={slashGroups()} />);
-      fireEvent.mouseMove(options()[3] as HTMLElement);
+      fireEvent.mouseMove(options()[3] as HTMLElement, { movementY: 12 });
       expect(active()?.textContent).toContain("compact");
       expect(scroll).not.toHaveBeenCalled();
       key("ArrowDown");
@@ -1461,7 +1461,7 @@ describe("ComposerMenu drill-in", () => {
       return <ComposerMenu {...props} controller={menu} referenceAnchored />;
     }
     const { rerender } = wrap(<H level={false} />);
-    fireEvent.mouseMove(screen.getAllByRole("option")[1] as HTMLElement);
+    fireEvent.mouseMove(screen.getAllByRole("option")[1] as HTMLElement, { movementY: 12 });
     expect(screen.getAllByRole("option")[1]?.getAttribute("aria-selected")).toBe("true");
     rerender(
       <DesignProvider locale="zh">
@@ -1636,6 +1636,17 @@ it("accepts the same active result after a temporary empty loading state", () =>
   key("ArrowDown");
   rerender(view(true));
   rerender(view(false));
+  key("Enter");
+  expect(picks["fix-issue"]).toHaveBeenCalledOnce();
+});
+
+it("ignores a pointer parked before the list opened", () => {
+  const picks: Picks = {};
+  fireEvent.mouseMove(document.body, { clientX: 31, clientY: 72 });
+  wrap(<Harness groups={slashGroups(picks)} />);
+  key("ArrowDown");
+  const first = options()[0] as HTMLElement;
+  fireEvent.mouseMove(first, { clientX: 31, clientY: 72, movementX: 0, movementY: 0 });
   key("Enter");
   expect(picks["fix-issue"]).toHaveBeenCalledOnce();
 });

@@ -1425,11 +1425,15 @@ The interaction rules are part of the spec and are covered by Playwright interac
 - **Menus and popovers** fade in place with a thin `line` edge. Long menus scroll within the available height on their opening side. Constrain each level to the available width and ellipsize long labels while retaining the full name. Dialogs use the same edge. **Other overlay motion** uses a 4px offset over `motion.overlay`; Esc closes the topmost overlay; focus is trapped while open and returned to the trigger after closing.
 - **One key per layer**. Escape dismisses one level, including a submenu, and returns to its opener.
   Keep a new focus destination if the action already moved focus. If the opener disappears, prefer
-  the next usable control nearby, then the previous one, without scrolling the page. A dangerous
+  the next usable control nearby, then the previous one. On touch, skip text entry fields and
+  focus the enclosing region if needed. Returning focus and popping an overlay history entry
+  preserve the current page scroll. A dangerous
   Dialog defaults to Cancel even when the caller omits the focus preference.
 - **Composition and activation**. Leave candidate keys to the IME, including key code 229 and the
   closing Enter or Escape delivered just after composition ends. Holding Enter cannot repeat a
-  button action, pick a result or send the draft. A new press still works immediately after release.
+  button action, pick a result or send the draft. Ordinary multiline fields still repeat newlines.
+  Holding Escape cannot dismiss the next layer or clear a table selection. A new press works
+  immediately after release.
 - **Menu input**. Keep focus or the active descendant on the item that Enter will run. A stationary
   pointer must not undo keyboard navigation. Tapping a row chooses that row. For search results,
   keep the active identity across background updates to the same query. If it disappears, show the

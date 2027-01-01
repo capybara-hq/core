@@ -584,3 +584,10 @@ describe("responsive guards (spec §5.3, §7)", () => {
     });
   });
 });
+
+it("requires overlayKeys on namespace and named Radix content imports", () => {
+  expect(run("overlay-keys").map((f) => [f.rule, f.line])).toEqual([
+    ["design-overlay-keys", 7],
+    ["design-overlay-keys", 8],
+  ]);
+});

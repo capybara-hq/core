@@ -1,5 +1,6 @@
 import * as RD from "@radix-ui/react-dialog";
 import { type MouseEvent, type ReactNode, useRef } from "react";
+import { overlayKeys } from "../../controls/activation";
 import { IconButton } from "../../controls/index";
 import { Icon } from "../../icons/icon";
 import { useDragDismiss } from "../../overlays/drag";
@@ -30,6 +31,7 @@ export function DrawerLayer({ onClose, children }: { onClose(): void; children: 
     <div className="cb-sidebar-layer" data-drawer="true">
       <RD.Overlay className="cb-sidebar-scrim" data-part="sidebar-drawer-scrim" />
       <RD.Content
+        {...overlayKeys}
         ref={panel}
         className="cb-sidebar-sheet"
         data-part="sidebar-drawer"
@@ -44,7 +46,7 @@ export function DrawerLayer({ onClose, children }: { onClose(): void; children: 
           if (target?.closest('[data-part="drawer-toggle"], [data-part="top-row-drawer-toggle"]'))
             e.preventDefault();
         }}
-        onEscapeKeyDown={keepSidebarEdit}
+        onEscapeKeyDown={(e) => overlayKeys.onEscapeKeyDown(e, keepSidebarEdit)}
         onClick={(e: MouseEvent<HTMLElement>) => {
           if ((e.target as HTMLElement).closest("a[href]")) onClose();
         }}
@@ -77,6 +79,7 @@ export function SheetLayer({ p, onClose }: { p: SidebarProps; onClose(): void })
   return (
     <div className="cb-sidebar-layer" data-sheet="true">
       <RD.Content
+        {...overlayKeys}
         ref={panel}
         className="cb-sidebar-sheet"
         data-part="conversations-sheet"
@@ -90,7 +93,7 @@ export function SheetLayer({ p, onClose }: { p: SidebarProps; onClose(): void })
           if ((e.target as HTMLElement | null)?.closest('[data-part="conversations-button"]'))
             e.preventDefault();
         }}
-        onEscapeKeyDown={keepSidebarEdit}
+        onEscapeKeyDown={(e) => overlayKeys.onEscapeKeyDown(e, keepSidebarEdit)}
         onClick={(e: MouseEvent<HTMLElement>) => {
           if ((e.target as HTMLElement).closest("a[href]")) onClose();
         }}

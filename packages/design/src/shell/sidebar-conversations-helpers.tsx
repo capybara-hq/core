@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { activationKeys } from "../controls/activation";
 import { Button, Input } from "../controls/index";
 import { EmptyState } from "../display/empty-state";
 import { Segmented } from "../display/tabs";
@@ -130,13 +131,15 @@ export function ConversationsFilterBar({
     <div className="cb-sidebar-filter" data-part="filter">
       <Input
         density="dense"
+        {...activationKeys}
         aria-label={t("sidebar.filterQuery")}
         placeholder={t("sidebar.filterQuery")}
         prefix={<Icon name="search" size={14} />}
         value={filter.q}
         onChange={(e) => filter.onChange({ q: e.target.value, state: filter.state })}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+          if (e.key === "Escape") {
+            e.stopPropagation();
             e.preventDefault();
             onClose();
           }

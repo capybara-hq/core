@@ -8,6 +8,7 @@ import {
   useEffect,
   useRef,
 } from "react";
+import { useEscapeKey } from "../controls/activation";
 import { Button, IconButton } from "../controls/button";
 import { Select } from "../controls/select";
 import { Checkbox } from "../controls/toggles";
@@ -591,16 +592,7 @@ export function useScrollOnPageChange(
 }
 
 export function useEscapeClearSelection(hasSelection: boolean, clearSelection: () => void) {
-  const clearRef = useRef(clearSelection);
-  clearRef.current = clearSelection;
-  useEffect(() => {
-    if (!hasSelection) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) clearRef.current();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [hasSelection]);
+  useEscapeKey(hasSelection, clearSelection);
 }
 
 export function DataTablePanel<T>({

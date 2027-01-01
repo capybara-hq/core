@@ -240,6 +240,7 @@ function AnchoredContent({
 
   return (
     <RM.Content
+      {...overlayKeys}
       ref={ref}
       className="cb-cmenu"
       data-cap-part="menu"
@@ -362,7 +363,6 @@ export function ConvMenu({
     fallback.restore(e);
   };
   const shared = {
-    ...overlayKeys,
     "data-part": "menu",
     "data-compact-sheet": compactSheet ? "true" : undefined,
     "aria-label": label,
@@ -395,6 +395,7 @@ export function ConvMenu({
     />
   ) : (
     <RM.Content
+      {...overlayKeys}
       className="cb-cmenu"
       data-cap-part="menu"
       data-size={size === "default" ? undefined : size}

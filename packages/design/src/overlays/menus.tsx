@@ -105,6 +105,7 @@ export function Popover({
       <RP.Portal>
         <RP.Content
           onOpenAutoFocus={fallback.capture}
+          onInteractOutside={fallback.onInteractOutside}
           onCloseAutoFocus={fallback.restore}
           {...overlayKeys}
           className="cb-popover"
@@ -226,6 +227,7 @@ export function Menu({
           data-match-trigger={side === "right" ? undefined : "true"}
           {...(side ? { side } : {})}
           {...(label ? { "aria-label": label } : {})}
+          onInteractOutside={modal === false ? fallback.onInteractOutside : undefined}
           onCloseAutoFocus={(e) => {
             onCloseAutoFocus?.(e);
             fallback.restore(e);

@@ -739,3 +739,13 @@ it("keeps the focused field and send action visible when the device row no longe
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps the agent popover open on IME and repeat Escape", async () => {
+  const { container } = wrap(<AgentRow agents={AGENTS} selected="a1" onSelect={vi.fn()} />);
+  await userEvent.click(container.querySelector('[data-part="agent-more"]') as HTMLElement);
+  const field = screen.getByRole("combobox");
+  for (const init of [{ keyCode: 229 }, { repeat: true }]) {
+    fireEvent.keyDown(field, { key: "Escape", ...init });
+    expect(field.isConnected).toBe(true);
+  }
+});

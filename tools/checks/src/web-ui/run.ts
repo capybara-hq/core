@@ -25,6 +25,7 @@ import {
   charIconMessageFindings,
   formMethodFindings,
   olderKernelFindings,
+  overlayKeyFindings,
 } from "./common-rules.js";
 import { kernelReaders, routeTableFindings } from "./query.js";
 import { COLOR, colorFindings, listCssFiles, stripCssComments } from "./shared.js";
@@ -63,7 +64,7 @@ function checkDesign(designSrcDir: string): Finding[] {
     } else {
       if (file !== tokensTs) out.push(...colorFindings(p, rule, message));
       if (!isTest) {
-        out.push(...charIconFindings(p), ...formMethodFindings(p));
+        out.push(...charIconFindings(p), ...formMethodFindings(p), ...overlayKeyFindings(p));
         if (relative(designSrcDir, file) !== join("shell", "shell-environment.tsx")) {
           out.push(...shellAccessFindings(p));
         }

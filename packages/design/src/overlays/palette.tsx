@@ -318,6 +318,8 @@ function PaletteInput({
       value={query}
       onValueChange={setQuery}
       onKeyDown={(e) => {
+        // A navigation key confirms the replacement even when cmdk wraps to the same row.
+        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) replaced.current = false;
         if (e.key === "Enter" && replaced.current) {
           replaced.current = false;
           e.preventDefault();

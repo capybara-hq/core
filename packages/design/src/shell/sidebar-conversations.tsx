@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useNow, useTimeZone } from "../clock";
+import { activationKeys } from "../controls/activation";
 import { Button, IconButton, Input } from "../controls/index";
 import { Avatar, type AvatarValue } from "../display/avatar";
 import { daysAgo, formatDateTime, formatListTime } from "../display/date-time";
@@ -612,6 +613,7 @@ function RenameInput({
     <div ref={ref} className="cb-sidebar-rename" data-part="rename">
       <Input
         density="dense"
+        {...activationKeys}
         aria-label={t("sidebar.renameLabel")}
         value={value}
         invalid={invalid}
@@ -625,8 +627,6 @@ function RenameInput({
           setInvalid(false);
         }}
         onKeyDown={(e) => {
-          // An IME composition takes Enter and Escape for itself.
-          if (e.nativeEvent.isComposing) return;
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();

@@ -10,20 +10,27 @@ const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", 
 /** Whether the last input before now was a key press (not a pointer press). */
 let keyboardLast = false;
 let listening = false;
-let clicked: HTMLElement | null = null;
+let clicked: WeakRef<HTMLElement> | undefined;
 
 // WebKit leaves focus on the body when a pointer activates a button. Keep
-// that opener for the current click only, without focusing it on pointerdown.
+// that opener across an async open, until focus or a new interaction supersedes it.
 export function clickedOpener() {
-  return clicked?.isConnected ? clicked : null;
+  const opener = clicked?.deref();
+  clicked = undefined;
+  return opener?.isConnected ? opener : null;
 }
 
 function listen() {
   if (listening || typeof document === "undefined") return;
   listening = true;
+  const forget = () => {
+    clicked = undefined;
+  };
+  document.addEventListener("focusin", forget, true);
   document.addEventListener(
     "keydown",
     (e) => {
+      forget();
       if (!MODIFIERS.has(e.key)) keyboardLast = true;
     },
     true,
@@ -35,16 +42,14 @@ function listen() {
       if (!(event.target instanceof Element)) return;
       const button = event.target.closest<HTMLElement>('button, [role="button"]');
       if (!button) return;
-      clicked = button;
-      setTimeout(() => {
-        if (clicked === button) clicked = null;
-      }, 0);
+      clicked = new WeakRef(button);
     },
     true,
   );
   document.addEventListener(
     "pointerdown",
     () => {
+      forget();
       keyboardLast = false;
     },
     true,

@@ -1,4 +1,5 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+import { isTouchPointer } from "../shell/pointer";
 import { clickedOpener } from "./quiet-focus";
 
 // Menu items disappear when their action opens an overlay. Follow the labelled-by
@@ -37,14 +38,34 @@ function focusNear(position: Range) {
   const controls = scope.querySelectorAll<HTMLElement>(
     'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]',
   );
+  const touch = isTouchPointer();
   const previous: HTMLElement[] = [];
   for (const control of controls) {
     if (control.tabIndex < 0 || control.closest("[hidden], [inert], :disabled, [aria-hidden=true]"))
       continue;
+    if (
+      touch &&
+      control.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')
+    )
+      continue;
     if (position.comparePoint(control, 0) < 0) previous.push(control);
     else if (tryFocus(control)) return;
   }
-  previous.reverse().some(tryFocus);
+  if (previous.reverse().some(tryFocus) || !touch) return;
+  // All neighbours would summon the keyboard. Keep a reading position outside the tab order.
+  const region = parent.closest<HTMLElement>('main, [role="dialog"], [role="region"]') ?? parent;
+  if (region.closest('[contenteditable="true"], [inert], [hidden]')) return;
+  if (region.hasAttribute("tabindex")) {
+    tryFocus(region);
+    return;
+  }
+  // Removing tabindex immediately drops focus back to body in both WebKit and Chromium.
+  region.tabIndex = -1;
+  const release = () => {
+    if (region.getAttribute("tabindex") === "-1") region.removeAttribute("tabindex");
+  };
+  if (tryFocus(region)) region.addEventListener("blur", release, { once: true });
+  else release();
 }
 
 function tryFocus(el: HTMLElement) {
@@ -78,12 +99,14 @@ export function useFocusReturn(findNeighbour = true) {
   };
 }
 
-// Radix owns normal menu restoration, including Tab and outside presses.
-// Keep a position only for the case where the trigger itself is removed.
+// Tab and outside presses can choose a new destination. For a normal return,
+// override Radix's scrolling focus even when the trigger is still mounted.
 export function useTriggerFallback(ref: RefObject<HTMLElement | null>, open?: boolean) {
   const position = useRef<Range | null>(null);
+  const outside = useRef(false);
   const capture = useCallback(() => {
     if (!ref.current) return;
+    outside.current = false;
     const range = document.createRange();
     range.selectNode(ref.current);
     position.current = range;
@@ -93,17 +116,17 @@ export function useTriggerFallback(ref: RefObject<HTMLElement | null>, open?: bo
   }, [open, capture]);
   return {
     capture,
+    onInteractOutside(event: Event) {
+      if (!event.defaultPrevented) outside.current = true;
+    },
     restore(e: Event) {
       const range = position.current;
       position.current = null;
-      if (!range || e.defaultPrevented) return;
+      if (!range || e.defaultPrevented || outside.current) return;
       // Radix restores asynchronously. A subsequent action may already own focus.
-      if (document.activeElement !== document.body) {
-        e.preventDefault();
-        return;
-      }
-      if (ref.current?.isConnected && !ref.current.matches(":disabled")) return;
       e.preventDefault();
+      if (document.activeElement !== document.body) return;
+      if (ref.current?.isConnected && tryFocus(ref.current)) return;
       focusNear(range);
     },
   };

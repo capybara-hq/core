@@ -32,5 +32,7 @@ export function movedOverList(event: React.MouseEvent) {
   if (!list) return true;
   const previous = positions.get(list);
   positions.set(list, { x: event.clientX, y: event.clientY });
-  return previous?.x !== event.clientX || previous.y !== event.clientY;
+  // The list can open underneath the pointer before we have any coordinates.
+  if (!previous) return event.nativeEvent.movementX !== 0 || event.nativeEvent.movementY !== 0;
+  return previous.x !== event.clientX || previous.y !== event.clientY;
 }

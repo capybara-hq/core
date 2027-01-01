@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { overlayKeys } from "../controls/activation";
 import { Input } from "../controls/inputs";
 import { Avatar, type AvatarValue } from "../display/avatar";
 import { SkeletonBox, SkeletonText } from "../display/skeleton";
@@ -226,6 +227,7 @@ export function AgentRow({
       <RP.Anchor asChild>{row(<RP.Trigger asChild>{moreChip}</RP.Trigger>)}</RP.Anchor>
       <RP.Portal>
         <RP.Content
+          {...overlayKeys}
           className="cb-popover cb-agent-panel"
           data-part="agent-panel-pop"
           aria-label={t("agents.panel")}
