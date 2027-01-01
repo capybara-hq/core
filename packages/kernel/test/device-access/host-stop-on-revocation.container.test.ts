@@ -77,6 +77,7 @@ import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
 import {
   OUTBOX_DISPATCH_FAILS,
   OutboxDispatcher,
@@ -150,12 +151,7 @@ let orgId: string;
 let holdTitles = true;
 const open: FakeDialInMachine[] = [];
 
-beforeAll(async () => {
-  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
-  raw = createDb(pgc.url, 3);
-  db = legacyDbFor(raw);
-  redis = new Redis(rd.url);
-  bootstrap = await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
+async function bootReplicas() {
   const config = (roles: string[]) =>
     runConfig(
       { pg: pgc.url, redis: rd.url },
@@ -181,6 +177,15 @@ beforeAll(async () => {
   };
   b = await startKernel(config(["api", "worker", "gateway"]), boot);
   a = await startKernel(config(["api"]), boot);
+}
+
+beforeAll(async () => {
+  [pgc, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  raw = createDb(pgc.url, 3);
+  db = legacyDbFor(raw);
+  redis = new Redis(rd.url);
+  bootstrap = await bootstrapFixture([{ bytes: await fakeDialInPkg(), required: false }]);
+  await bootReplicas();
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
     .id;
   orgId = await createOrgWithProviders(b, await session(b, "owner"));
@@ -4325,4 +4330,365 @@ describe("offline follow-ups", () => {
       s.restore();
     }
   });
+  it("resumes once after five minutes from another replica", async () => {
+    const s = await offlineSession();
+    try {
+      const id = await s.send("follow up");
+      await s.redeliver(2, true);
+      expect(s.received).toHaveLength(1);
+      expect((await s.detail()).localSendWaits).toMatchObject([{ messageId: id }]);
+      await s.age(5);
+      await s.replay(2);
+      expect((await s.detail()).localSendWaits[0].remainingMs).toBeLessThanOrEqual(300000);
+      s.online();
+      await Promise.all([s.replay(2), s.redeliver(2)]);
+      await s.replay(2);
+      expect(s.received.map((r) => "messageId" in r.action && r.action.messageId)).toEqual([
+        s.messageId,
+        id,
+      ]);
+      expect(await s.delivered(2)).toBe(true);
+      expect(await s.cancel(id)).toBe("started");
+      expect((await s.events()).filter((e) => e.type === "external_user_message")).toHaveLength(2);
+    } finally {
+      s.restore();
+    }
+  });
+});
+
+describe("offline follow-ups: settlement", () => {
+  it("cancels a queued interrupt and skips it in order without sending Stop", async () => {
+    const s = await offlineSession();
+    try {
+      const [one, two, three] = [await s.send("one"), await s.send("two"), await s.send("three")];
+      for (const seq of [2, 3, 4]) await s.redeliver(seq);
+      expect(
+        (await s.detail()).localSendWaits.map((w: { messageId: string }) => w.messageId),
+      ).toEqual([one, two, three]);
+      expect(await s.cancel(two)).toBe("cancelled");
+      expect(await s.cancel(two)).toBe("cancelled");
+      expect(await s.delivered(1)).toBe(true);
+      s.online();
+      for (const seq of [4, 2, 3, 4, 3]) await s.redeliver(seq);
+      expect(s.received.map((r) => "messageId" in r.action && r.action.messageId)).toEqual([
+        s.messageId,
+        one,
+        three,
+      ]);
+      expect(await s.delivered(4)).toBe(true);
+      expect((await s.events()).filter((e) => e.type === "external_notice")).toEqual([
+        {
+          type: "external_notice",
+          payload: { noticeId: two, code: "local_send", outcome: "cancelled" },
+        },
+      ]);
+    } finally {
+      s.restore();
+    }
+  });
+
+  it.each([10, 20])("rejects late jobs and stale cancellation at minute %i", async (minutes) => {
+    const s = await offlineSession();
+    try {
+      const id = await s.send("too late");
+      await s.redeliver(2);
+      await s.age(minutes);
+      s.online();
+      const [result] = await Promise.all([s.cancel(id), s.replay(2), s.redeliver(2)]);
+      expect(result).toBe("expired");
+      await s.redeliver(2, true);
+      expect(s.received).toHaveLength(1);
+      expect(await s.delivered(2)).toBe(true);
+      expect((await s.events()).filter((e) => e.type === "external_notice")).toEqual([
+        {
+          type: "external_notice",
+          payload: { noticeId: id, code: "local_send", outcome: "expired" },
+        },
+      ]);
+    } finally {
+      s.restore();
+    }
+  });
+});
+
+describe("offline follow-ups: admission fences", () => {
+  it.each(["cancel", "expire", "claim"] as const)(
+    "serializes a delayed target when %s wins",
+    async (winner) => {
+      const s = await offlineSession();
+      const release = gate(),
+        entered = gate();
+      const admissions = a.app.get(LocalAdmissions);
+      const prepare = admissions.prepare.bind(admissions);
+      const spy = vi.spyOn(admissions, "prepare").mockImplementationOnce(async (...args) => {
+        const result = winner === "claim" ? await prepare(...args) : undefined;
+        entered.open();
+        await release.promise;
+        return result ?? prepare(...args);
+      });
+      try {
+        const id = await s.send("racing");
+        await s.redeliver(2);
+        s.online();
+        const pending = s.redeliver(2, true);
+        await Promise.race([
+          entered.promise,
+          pending.then(() => {
+            throw Error("No admission");
+          }),
+        ]);
+        if (winner === "expire") await s.age(10);
+        else expect(await s.cancel(id)).toBe(winner === "claim" ? "started" : "cancelled");
+        release.open();
+        await pending;
+        await s.replay(2);
+        expect(s.received).toHaveLength(winner === "claim" ? 2 : 1);
+        expect(await s.delivered(2)).toBe(true);
+        expect(
+          (await s.events()).filter((e) => e.type === "external_notice").map((e) => e.payload),
+        ).toEqual(
+          winner === "claim"
+            ? []
+            : [
+                {
+                  code: "local_send",
+                  noticeId: id,
+                  outcome: winner === "cancel" ? "cancelled" : "expired",
+                },
+              ],
+        );
+      } finally {
+        release.open();
+        spy.mockRestore();
+        s.restore();
+      }
+    },
+  );
+
+  it.each(["mode", "consent", "logout", "enrollment", "archive", "delete"] as const)(
+    "closes outstanding sends on %s",
+    async (action) => {
+      const s = await offlineSession();
+      try {
+        const id = await s.send("must never arrive");
+        await s.redeliver(2);
+        const { conversationId, deviceId } = s;
+        if (action === "mode")
+          await sql`UPDATE capybara.device_person_modes SET revoked_at=now(),revoked_reason='mode_change' WHERE org_id=${orgId} AND conversation_id=${conversationId}`.execute(
+            db,
+          );
+        if (action === "consent")
+          await sql`UPDATE capybara.device_owner_consents SET revoked_at=now(),revoked_reason='test' WHERE org_id=${orgId} AND device_id=${deviceId} AND kind='service'`.execute(
+            db,
+          );
+        if (action === "logout")
+          await sql`UPDATE capybara.devices SET logged_out_at=now() WHERE org_id=${orgId} AND id=${deviceId}`.execute(
+            db,
+          );
+        if (action === "enrollment")
+          await sql`UPDATE capybara.local_send_windows SET machine_id=${randomUUID()} WHERE org_id=${orgId} AND conversation_id=${conversationId}`.execute(
+            db,
+          );
+        if (action === "archive")
+          for (const archived of [true, false]) {
+            const r = await s.first({ method: "PATCH", url: s.path, payload: { archived } });
+            expect(r.statusCode, r.body).toBe(200);
+          }
+        if (action === "delete") {
+          const r = await s.first({ method: "DELETE", url: s.path });
+          expect(r.statusCode, r.body).toBeLessThan(300);
+        }
+        await s.replay(2);
+        s.online();
+        await s.redeliver(2);
+        expect(s.received).toHaveLength(1);
+        expect(
+          await db
+            .selectFrom("local_send_windows")
+            .selectAll()
+            .where("conversation_id", "=", conversationId)
+            .execute(),
+        ).toEqual([]);
+        const expected = {
+          mode: "unavailable",
+          consent: "unavailable",
+          logout: "signed_out",
+          enrollment: "unavailable",
+          archive: "archived",
+          delete: null,
+        }[action];
+        if (expected)
+          expect(
+            (await s.events()).filter((e) => e.type === "external_notice").map((e) => e.payload),
+          ).toEqual([{ code: "local_send", noticeId: id, outcome: expected }]);
+      } finally {
+        s.restore();
+      }
+    },
+  );
+
+  it("keeps lost acknowledgement uncertain even after expiry", async () => {
+    const s = await offlineSession();
+    const finish = vi.spyOn(a.app.get(LocalAdmissions), "finish").mockResolvedValueOnce(undefined);
+    try {
+      const id = await s.send("lost acknowledgement");
+      await s.redeliver(2);
+      s.online();
+      await s.redeliver(2);
+      expect(finish).toHaveBeenCalled();
+      expect(await s.cancel(id)).toBe("started");
+      await s.age(20);
+      await s.replay(2);
+      expect(await s.delivered(1)).toBe(true);
+      await sql`UPDATE capybara.device_host_decisions SET dispatched_at=clock_timestamp()-interval '20 minutes'
+        WHERE org_id=${orgId} AND conversation_id=${s.conversationId} AND turn_id=${id}`.execute(
+        db,
+      );
+      await s.replay(2);
+      expect(s.received).toHaveLength(2);
+      expect(await s.delivered(2)).toBe(true);
+      expect(
+        (await s.events()).filter((e) => e.type === "external_notice").map((e) => e.payload),
+      ).toEqual([{ code: "local_send", noticeId: id, outcome: "uncertain" }]);
+    } finally {
+      finish.mockRestore();
+      s.restore();
+    }
+  });
+
+  it("abandons a lost lease and tolerates duplicated stall jobs just before expiry", async () => {
+    const s = await offlineSession();
+    const lost = new AbortController();
+    const locks = a.app.get(LockService);
+    const acquire = locks.acquire.bind(locks);
+    const spy = vi.spyOn(locks, "acquire");
+    try {
+      await s.send("almost late");
+      await s.redeliver(2);
+      await s.age(9.9);
+      s.online();
+      spy.mockImplementationOnce(async (...args) => {
+        const lock = await acquire(...args);
+        if (!lock) throw Error("No lease");
+        lost.abort(new Error("lost lease"));
+        return { lost: lost.signal, release: () => lock.release() };
+      });
+      await expect(s.redeliver(2, true)).rejects.toThrow("lost lease");
+      expect(s.received).toHaveLength(1);
+      await sql`UPDATE capybara.conversation_events SET created_at=clock_timestamp()-interval '9 minutes'
+        WHERE org_id=${orgId} AND conversation_id=${s.conversationId} AND type='external_user_message'`.execute(
+        db,
+      );
+      await Promise.all([a, b].map((k) => k.app.get(ExternalConversationsService).resumeStalled()));
+      await Promise.all([s.replay(2), s.redeliver(2)]);
+      expect(s.received).toHaveLength(2);
+      expect(await s.delivered(2)).toBe(true);
+    } finally {
+      spy.mockRestore();
+      s.restore();
+    }
+  });
+
+  it("preserves a legacy target failure on disconnect after preflight and fences a losing drop", async () => {
+    const s = await offlineSession();
+    const provider = await withOrgScope(orgId, () =>
+      a.app
+        .get(ExtensionPointDefaults)
+        .providerOf<ConversationTarget>(orgId, "conversation-target", "local-agents"),
+    );
+    if (!provider) throw Error("Missing target");
+    const service = a.app.get(ExternalConversationsService);
+    const target = vi
+      .spyOn(provider.impl, "send")
+      .mockImplementationOnce(async ({ conversationId }) => {
+        await service.appendExternal(
+          "local-agents",
+          {
+            orgId,
+            conversationId,
+            events: [
+              { type: "external_turn", payload: { state: "failed", code: "target_unavailable" } },
+            ],
+          },
+          () => {},
+        );
+        await service.setExternalState(
+          "local-agents",
+          { orgId, conversationId, state: "idle" },
+          () => {},
+        );
+      });
+    try {
+      await s.send("rc.36");
+      await s.redeliver(2);
+      expect(target).not.toHaveBeenCalled();
+      s.online();
+      await s.redeliver(2);
+      expect(target).toHaveBeenCalledTimes(1);
+      const loser = await withOrgScope(orgId, () =>
+        b.app
+          .get(TransactionHost)
+          .run(() =>
+            dropDeliveryTx(
+              b.app.get(KernelDb),
+              b.app.get(EventLog),
+              b.app.get(OutboxService),
+              { orgId, conversationId: s.conversationId, seq: 2, call: "send" },
+              2,
+            ),
+          ),
+      );
+      expect(loser).toBeNull();
+      expect((await s.events()).filter((e) => e.type === "external_turn")).toHaveLength(2);
+      expect(s.received).toHaveLength(1);
+    } finally {
+      target.mockRestore();
+      s.restore();
+    }
+  });
+});
+
+it("offline follow-ups survive a gateway and worker restart and wake without a client retry", async () => {
+  const s = await localStart();
+  await approveExchange(s);
+  await s.machine.close();
+  await waitFor(
+    async () => !(await a.app.get(DialInRelay).online(s.deviceId)),
+    10000,
+    "offline lease",
+  );
+  const sent = await s.first({
+    method: "POST",
+    url: `${s.url}/${s.conversationId}/messages`,
+    payload: { text: "survive restart", clientMessageId: randomUUID() },
+  });
+  expect(sent.statusCode, sent.body).toBe(202);
+  const id = sent.json().event.payload.messageId;
+  const window = () =>
+    db
+      .selectFrom("local_send_windows")
+      .select(["state", "expires_at", "wake_at"])
+      .where("conversation_id", "=", s.conversationId)
+      .where("message_id", "=", id)
+      .executeTakeFirst();
+  const held = await waitFor(
+    async () => {
+      const row = await window();
+      return row?.state === "waiting" && row.wake_at ? row : null;
+    },
+    10000,
+    "durable hold",
+  );
+  await a.close();
+  await b.close();
+  await bootReplicas();
+  expect((await window())?.expires_at).toEqual(held.expires_at);
+  await waitFor(async () => b.app.get(DeviceProviders).forDevice("fake-dial-in") ?? null);
+  await s.reconnect();
+  await waitFor(() => s.delivered(2), 45000, "automatic delayed delivery");
+  expect(await window()).toBeUndefined();
+  expect(s.received.map((r) => "messageId" in r.action && r.action.messageId)).toEqual([
+    s.messageId,
+    id,
+  ]);
 });

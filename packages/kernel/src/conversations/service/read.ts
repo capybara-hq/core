@@ -177,6 +177,21 @@ export async function getWithOwnerTx(
     );
     const remainingMs = byId.get(conversationId);
     if (remainingMs) conversation.localStartReview = { remainingMs };
+    const waits = await host.db
+      .selectFrom("local_send_windows")
+      .select([
+        "message_id as messageId",
+        sql<number>`floor(extract(epoch FROM expires_at-clock_timestamp())*1000)::int`.as(
+          "remainingMs",
+        ),
+      ])
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("state", "=", "waiting")
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .orderBy("delivery_seq")
+      .execute();
+    if (waits.length) conversation.localSendWaits = waits;
   }
   return { ...conversation, owner };
 }

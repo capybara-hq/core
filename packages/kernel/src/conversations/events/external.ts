@@ -58,7 +58,24 @@ export const externalMessageEvent = ev(
 /** Viewer-only external notice. No model input or DriftReason. */
 export const externalNoticeEvent = ev(
   "external_notice",
-  z.object({ noticeId: externalId, code: z.enum(EXTERNAL_NOTICE_CODES) }).strict(),
+  z.union([
+    z.object({ noticeId: externalId, code: z.enum(EXTERNAL_NOTICE_CODES) }).strict(),
+    // Kernel-only. A follow-up result never ends the previous turn.
+    z
+      .object({
+        noticeId: externalId,
+        code: z.literal("local_send"),
+        outcome: z.enum([
+          "cancelled",
+          "expired",
+          "unavailable",
+          "archived",
+          "signed_out",
+          "uncertain",
+        ]),
+      })
+      .strict(),
+  ]),
 );
 
 /**

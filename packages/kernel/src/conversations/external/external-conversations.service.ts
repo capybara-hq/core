@@ -8,6 +8,7 @@ import { Inject, Injectable, Module } from "@nestjs/common";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { DevicesModule } from "../../devices/devices.module.js";
+import { DialInRelay } from "../../dial-in/relay.js";
 import { DialInRelayModule } from "../../dial-in/relay.module.js";
 import { DeviceTargets } from "../../dial-in/targets.js";
 import { ApiError } from "../../errors.js";
@@ -85,6 +86,7 @@ import {
   parseExternalEventBatch,
   setExternalStateTx,
 } from "./service/mirror.js";
+import { checkSendTx, sendDestination } from "./service/send-window.js";
 import {
   assertTextFits,
   DELIVERY_LOCK_TTL_MS,
@@ -167,6 +169,7 @@ export class ExternalConversationsService {
     /** The owner's inbox item for each request (spec call 8). */
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
+    @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "online">,
     @Inject(DeviceTargets) private readonly targetsByDevice: DeviceTargets,
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
     @Inject(InvalidationHints) private readonly hints: InvalidationHints,
@@ -393,6 +396,38 @@ export class ExternalConversationsService {
     );
   }
 
+  async cancelSend(orgId: string, conversationId: string, accountId: string, messageId: string) {
+    const owned = await writableExternal(this.db, this.points, orgId, conversationId, accountId);
+    if (owned.extension !== "local-agents")
+      throw new ApiError("conversation.not_found", "Conversation not found");
+    return this.checkSend(
+      { orgId, conversationId },
+      { deviceId: owned.deviceId, accountId, messageId },
+    );
+  }
+
+  @Transactional()
+  private async checkSend(
+    d: Parameters<typeof checkSendTx>[1],
+    input: Parameters<typeof checkSendTx>[2],
+  ) {
+    return checkSendTx(
+      { db: this.db, eventLog: this.eventLog, outbox: this.outbox, authority: this.authority },
+      d,
+      input,
+    );
+  }
+
+  private async holdSend(d: ExternalCallJobData, signal: AbortSignal, busy = false) {
+    const dest = await sendDestination(this.db, d);
+    if (!dest || dest.state === "claimed" || !d.seq) return false;
+    const deviceId = dest.device_id;
+    const online = deviceId !== null && (await this.relay.online(deviceId));
+    const serves = await this.points.serves(d.orgId, "conversation-target", "local-agents");
+    signal.throwIfAborted();
+    return (await this.checkSend(d, { deviceId, online, serves, busy, seq: d.seq })) !== "proceed";
+  }
+
   /** Stop (`POST …/abort` on an external conversation): `stop` owed. */
   async stop(orgId: string, conversationId: string, accountId: string): Promise<void> {
     await writableExternal(this.db, this.points, orgId, conversationId, accountId);
@@ -429,7 +464,11 @@ export class ExternalConversationsService {
       signal,
     });
     // another delivery of the conversation holds it: that one looks again once it releases it
-    if (!lock) return;
+    if (!lock) {
+      // A delayed wake may race another worker. Preserve the bounded wake chain.
+      await this.holdSend(d, signal, true);
+      return;
+    }
     // the processor's stop outlives this delivery: a linked signal, detached in the finally
     const delivery = linkSignals([signal, lock.lost]);
     try {
@@ -486,6 +525,8 @@ export class ExternalConversationsService {
     last: boolean,
     signal: AbortSignal,
   ): Promise<"held" | undefined> {
+    if (await this.holdSend(d, signal)) return "held";
+    signal.throwIfAborted();
     const prepared = await prepareDelivery(this.db, this.log, d);
     if (prepared.kind === "done") return;
     if (prepared.kind === "mark_delivered") {
@@ -524,11 +565,15 @@ export class ExternalConversationsService {
           "external call reaches no device as its owner: its rows changed",
           plan.fields,
         );
+      signal.throwIfAborted();
       await dispatchTargetCall(this.db, this.config, provider, d, plan, authority, signal);
     } catch (err) {
+      signal.throwIfAborted();
+      if (await this.holdSend(d, signal)) return "held";
       await handleDeliveryError(this.deliveryOutcomeDeps(), d, plan, err, last);
       return;
     }
+    signal.throwIfAborted();
     await finalizeDeliverySuccess(this.deliveryOutcomeDeps(), d, plan);
   }
 

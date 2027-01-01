@@ -420,6 +420,7 @@ export class LocalAdmissions {
     });
     const prepared = { id, bindingId, admission, revision: b?.revision ?? 1 };
     await bindTitleLaunch(this.db, conv.local_title_candidate, prepared, initialMode);
+    if (invocation.call === "send") publishConversationState(this.hints, accountId);
     return prepared;
   }
   async validate(w: Owner, service: string, placementId: string, p?: Prepared) {

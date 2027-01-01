@@ -19,6 +19,7 @@ import {
   precheckLocalMessage,
   stoppedTurnFinished,
 } from "./delivery-local.js";
+import { recordSendResult } from "./send-result.js";
 import {
   callTargetProvider,
   EXTERNAL_CALL_TIMEOUT_MS,
@@ -457,6 +458,13 @@ export async function markDeliveredTx(
     .where("external_delivered_seq", "=", String(seq - 1))
     .executeTakeFirst();
   if (Number(moved.numUpdatedRows) === 0) return false;
+  if (d.call === "send")
+    await db
+      .deleteFrom("local_send_windows")
+      .where("org_id", "=", d.orgId)
+      .where("conversation_id", "=", d.conversationId)
+      .where("delivery_seq", "=", String(seq))
+      .execute();
   if (await findUserMessage(db, d.orgId, d.conversationId, seq + 1))
     await outbox.add(
       externalCallJob(
@@ -465,6 +473,41 @@ export async function markDeliveredTx(
       ),
     );
   return true;
+}
+
+async function dropSend(
+  db: KernelDb,
+  eventLog: Pick<EventLog, "appendIn">,
+  outbox: Pick<OutboxService, "add">,
+  d: ExternalCallJobData,
+  seq: number,
+) {
+  const c = await db
+    .selectFrom("conversations")
+    .select("external_delivered_seq")
+    .where("org_id", "=", d.orgId)
+    .where("id", "=", d.conversationId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!c || Number(c.external_delivered_seq) !== seq - 1) return null;
+  const w = await db
+    .selectFrom("local_send_windows")
+    .select(["message_id", "state", sql<boolean>`expires_at<=clock_timestamp()`.as("expired")])
+    .where("org_id", "=", d.orgId)
+    .where("conversation_id", "=", d.conversationId)
+    .where("delivery_seq", "=", String(seq))
+    .forUpdate()
+    .executeTakeFirst();
+  const receipt = w && (await localReceipt(db, d, w.message_id));
+  if (receipt === "pending") return null;
+  if (!(await markDeliveredTx(db, outbox, d, seq))) return null;
+  if (receipt === "accepted" || receipt === "already_handled" || w?.state === "closed") return null;
+  await recordUndispatchedSend(db.db, d, { deliverySeq: seq });
+  if (w && receipt === "uncertain")
+    return recordSendResult(eventLog, d.conversationId, w.message_id, "uncertain");
+  if (w && !receipt && w.expired)
+    return recordSendResult(eventLog, d.conversationId, w.message_id, "expired");
+  return undefined;
 }
 
 /**
@@ -484,8 +527,10 @@ export async function dropDeliveryTx(
   seq: number,
 ): Promise<number | null> {
   const started = d.call !== "start";
-  if (d.call === "send" && (await markDeliveredTx(db, outbox, d, seq)))
-    await recordUndispatchedSend(db.db, d, { deliverySeq: seq });
+  if (d.call === "send") {
+    const result = await dropSend(db, eventLog, outbox, d, seq);
+    if (result !== undefined) return result;
+  }
   const row = await db
     .selectFrom("conversations")
     .select("id")
@@ -520,6 +565,7 @@ export async function dropDeliveryTx(
   const [event] = await eventLog.appendIn(d.conversationId, [
     {
       type: "external_turn",
+      ...(d.call === "send" && { idemKey: `send-drop:${seq}` }),
       payload: {
         state: "failed",
         code: started ? "target_unavailable" : "start_failed",

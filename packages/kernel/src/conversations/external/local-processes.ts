@@ -76,6 +76,9 @@ const turn = sql`
     SELECT input.seq,input.payload->>'messageId' AS turn_id
     FROM capybara.conversation_events input
     WHERE input.org_id=c.org_id AND input.conversation_id=c.id AND input.type='external_user_message'
+      AND NOT EXISTS (SELECT 1 FROM capybara.local_send_windows pending
+        WHERE pending.org_id=c.org_id AND pending.conversation_id=c.id
+          AND pending.message_seq=input.seq AND pending.state='waiting')
       AND NOT EXISTS (SELECT 1 FROM capybara.local_stop_intents dropped
         WHERE dropped.org_id=c.org_id AND dropped.conversation_id=c.id
           AND dropped.message_seq=input.seq AND dropped.undispatched)

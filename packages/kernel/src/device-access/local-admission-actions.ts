@@ -390,5 +390,46 @@ export async function prepareMessageAction(
       reject,
     );
   }
+  if (invocation.call === "send") await claimSendWindow(db, key, placement, req.messageId, reject);
   return { id, action, initialMode };
+}
+
+async function claimSendWindow(
+  db: KernelSchemaDb,
+  key: TreeKey,
+  placement: { machine_id: string; epoch: string },
+  messageId: string,
+  reject: () => Error,
+) {
+  const { orgId, conversationId } = key;
+  // Admission already holds the device, authority and conversation locks.
+  // Roll back the claim (including a safe reclaim) if its original window closed.
+  const w = await db
+    .selectFrom("local_send_windows")
+    .select(["state", "machine_id", "epoch", "delivery_seq"])
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("message_id", "=", messageId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (w) {
+    if (
+      w.state === "closed" ||
+      w.machine_id !== placement.machine_id ||
+      w.epoch !== placement.epoch
+    )
+      throw reject();
+    const updated = await db
+      .updateTable("local_send_windows")
+      .set({ state: "claimed" })
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("message_id", "=", messageId)
+      .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+      .where(sql<boolean>`EXISTS (SELECT 1 FROM capybara.conversations c WHERE c.org_id=${orgId}
+          AND c.id=${conversationId} AND c.external_delivered_seq+1=${w.delivery_seq})`)
+      .returning("message_id")
+      .executeTakeFirst();
+    if (!updated) throw reject();
+  }
 }

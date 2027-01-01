@@ -63,6 +63,8 @@ export function externalCallJob(
   d: ExternalCallJobData,
   suffix?:
     | "next"
+    | "expiry"
+    | `offline-${number}`
     | "tail"
     | `stall${number}`
     | `consent-${string}`
