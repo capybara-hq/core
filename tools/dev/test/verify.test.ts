@@ -13,10 +13,10 @@ import { join } from "node:path";
 import type { Plan, Workspace } from "@capybara-hq/ci/affected";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { maxWorkersFromEnv } from "../../../vitest.config.ts";
+import { changedFiles } from "../src/changed-files.ts";
 import { printReport } from "../src/report.ts";
 import {
   baseChecks,
-  changedFiles,
   changesetWarning,
   fastBaseCheck,
   fastSteps,
@@ -184,6 +184,18 @@ describe("verifySteps", () => {
       "docker",
       "device-os",
     ]);
+  });
+
+  it("--fast narrows the tests to a selection and says so", () => {
+    const unit = (files: string[] | null, reason: string) =>
+      fastSteps(null, { files, total: 9, reason }).find((s) => s.id === "unit");
+    const some = unit(["apps/web/test/a.test.tsx"], "why");
+    expect(some?.cmd?.slice(-2)).toEqual(["web", "apps/web/test/a.test.tsx"]);
+    expect(some?.label).toMatch(/--project web <1 files>$/);
+    expect(some?.note).toBe("1 of 9 test files: why; --all-tests runs them all");
+    const all = unit(null, "pnpm-lock.yaml can affect any test");
+    expect(all?.cmd?.at(-1)).toBe("web");
+    expect(all?.note).toBe("all: pnpm-lock.yaml can affect any test");
   });
 
   it("fastBaseCheck warns, never fails, when the local base is missing", () => {
@@ -373,7 +385,7 @@ describe("maxWorkersFromEnv", () => {
 describe("verify-cli --fast --plan-only", () => {
   const root = join(import.meta.dirname, "../../..");
   /** Runs the plan with a `git` first on PATH that logs every call; `hideRemotes` hides them all. */
-  const planWithShim = (hideRemotes: boolean) => {
+  const planWithShim = (hideRemotes: boolean, ...flags: string[]) => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "cap-verify-plan-")));
     try {
       // fetch always fails: the fast path must never call it
@@ -399,7 +411,7 @@ exec "${realGit}" "$@"
       });
       let status: number;
       try {
-        status = runVerifyCli(["--fast", "--plan-only", "--json"], {
+        status = runVerifyCli(["--fast", "--plan-only", "--json", ...flags], {
           root,
           env: {
             ...process.env,
@@ -437,13 +449,14 @@ exec "${realGit}" "$@"
       ["unit", "planned"],
     ]);
     expect(report.checks.at(-1)?.detail).toContain("--project kernel-unit --project tools");
+    expect(report.checks.at(-1)?.detail).toContain("all: no base to compare with");
     // No plan or diff header on stderr, and no fetch.
     expect(r.stderr).not.toMatch(/^(changed files|plan|local tests):/m);
     expect(calls).not.toMatch(/^fetch/m);
   });
 
   it("with the repository's own remotes: plans every step from local refs only, never fetching", () => {
-    const { r, calls } = planWithShim(false);
+    const { r, calls } = planWithShim(false, "--all-tests");
     expect(r.status).toBe(0);
     const report = JSON.parse(r.stdout) as Report;
     // the base is either found locally (steps planned) or missing (warned); never a failure
@@ -455,15 +468,38 @@ exec "${realGit}" "$@"
     expect(calls).not.toMatch(/^fetch/m);
   });
 
+  it("--all-tests runs every fast test", () => {
+    const { r } = planWithShim(false, "--all-tests");
+    const report = JSON.parse(r.stdout) as Report;
+    expect(report.checks.find((c) => c.id === "unit")?.detail).toMatch(/all: --all-tests$/);
+  });
+
+  it("selects tests when tsx runs it, as `pnpm verify` does", () => {
+    const r = spawnSync(
+      join(root, "node_modules/.bin/tsx"),
+      ["tools/dev/src/verify-cli.ts", "--fast", "--plan-only", "--json"],
+      { cwd: root, encoding: "utf8" },
+    );
+    const report = JSON.parse(r.stdout) as Report;
+    // a checkout without a local base runs them all; a failed selection is never the reason
+    expect(report.checks.find((c) => c.id === "unit")?.detail).toMatch(
+      / of \d+ test files: |all: no base to compare with$|can affect any test$/,
+    );
+  });
+
   it("runs when invoked directly via verify-cli.ts, including through a symlink", () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "cap-verify-entry-")));
     try {
       const link = join(dir, "verify-cli.ts");
       symlinkSync(join(root, "tools/dev/src/verify-cli.ts"), link);
-      const r = spawnSync(process.execPath, [link, "--fast", "--plan-only", "--json"], {
-        cwd: root,
-        encoding: "utf8",
-      });
+      const r = spawnSync(
+        process.execPath,
+        [link, "--fast", "--all-tests", "--plan-only", "--json"],
+        {
+          cwd: root,
+          encoding: "utf8",
+        },
+      );
       expect(r.status).toBe(0);
       const report = JSON.parse(r.stdout) as Report;
       expect(report.ok).toBe(true);

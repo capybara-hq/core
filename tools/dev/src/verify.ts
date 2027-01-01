@@ -1,33 +1,17 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Plan, planAll, planFromFiles, type Workspace } from "@capybara-hq/ci/affected";
+import { changedFiles } from "./changed-files.ts";
+import { FAST_TEST_PROJECTS, type TestSelection } from "./related-tests.ts";
 import type { Check } from "./report.ts";
 
-export type VerifyStep = { id: string; title: string; cmd: string[] | null; note?: string };
-
-function git(cwd: string, args: string[]): string[] {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
-  return r.stdout.split("\n").filter((l) => l !== "");
-}
-
-/**
- * Repo-relative files changed since `base`: the committed diff `base...HEAD` plus staged, unstaged
- * and untracked files (the working tree as it is). Deletions are included, as in CI.
- */
-export function changedFiles(cwd: string, base: string): string[] {
-  const out = new Set<string>();
-  for (const args of [
-    ["diff", "--name-only", `${base}...HEAD`],
-    ["diff", "--name-only", "--cached"],
-    ["diff", "--name-only"],
-    ["ls-files", "--others", "--exclude-standard"],
-  ]) {
-    for (const f of git(cwd, args)) out.add(f);
-  }
-  return [...out].sort();
-}
+export type VerifyStep = {
+  id: string;
+  title: string;
+  cmd: string[] | null;
+  note?: string /** Shown instead of a long `cmd`. */;
+  label?: string;
+};
 
 /**
  * The tests worth running locally when CI's plan runs everything: the plan of the diff without its
@@ -63,6 +47,8 @@ export type VerifyOptions = {
   fast?: boolean;
   /** With `fast`: the local upstream ref to compare with ({@link fastBaseCheck}). */
   fastBase?: FastBase | null;
+  /** With `fast`: the tests to run (default: every fast test). */
+  selection?: TestSelection;
   /** Run the full suite when the plan runs everything (`--full`). */
   full?: boolean;
   /** For a run-everything plan without `full`: the tests to run instead ({@link localTestPlan}). */
@@ -88,6 +74,24 @@ export type FastBase = { ref: string; sha: string; mergeBase: string };
 /** The fast steps that need {@link FastBase}: skipped (with a warning) when it is missing. */
 export const FAST_BASE_STEPS = ["english-comments", "commitlint", "applied-migrations"] as const;
 
+function unitStep({ files, total, reason }: TestSelection): VerifyStep {
+  const all = [
+    "pnpm",
+    "exec",
+    "vitest",
+    "run",
+    ...FAST_TEST_PROJECTS.flatMap((name) => ["--project", name]),
+  ];
+  const step = { id: "unit", title: "Unit tests" };
+  if (files === null) return { ...step, cmd: all, ...(reason ? { note: `all: ${reason}` } : {}) };
+  return {
+    ...step,
+    cmd: [...all, ...files],
+    label: `${all.join(" ")} <${files.length} files>`,
+    note: `${files.length} of ${total} test files: ${reason}; --all-tests runs them all`,
+  };
+}
+
 /**
  * The fast, advisory steps (`--fast`): no containers, no database and no fetch. Lint, typecheck,
  * the custom checks; the PR-only checks of CI's `ci` job against the local upstream ref when it
@@ -96,9 +100,13 @@ export const FAST_BASE_STEPS = ["english-comments", "commitlint", "applied-migra
  * main took meanwhile fails here); then the container-free tests: kernel unit, the internal tools
  * (`tools/*`: error copy, platform parity, workflow pins and the other repository-reading tests),
  * the jsdom projects design, plugin-client and web (design and web run in a vm pool, which keeps
- * them cheap enough for this step).
+ * them cheap enough for this step). `selection` narrows those tests to the ones the diff can
+ * affect (related-tests.ts).
  */
-export function fastSteps(base: FastBase | null = null): VerifyStep[] {
+export function fastSteps(
+  base: FastBase | null = null,
+  selection: TestSelection = { files: null, total: 0, reason: "" },
+): VerifyStep[] {
   const noBase = "no local upstream main to compare with (git fetch it; fast never fetches)";
   const withBase = (
     id: (typeof FAST_BASE_STEPS)[number],
@@ -129,26 +137,7 @@ export function fastSteps(base: FastBase | null = null): VerifyStep[] {
       "--base",
       b.sha,
     ]),
-    {
-      id: "unit",
-      title: "Unit tests",
-      cmd: [
-        "pnpm",
-        "exec",
-        "vitest",
-        "run",
-        "--project",
-        "kernel-unit",
-        "--project",
-        "tools",
-        "--project",
-        "design",
-        "--project",
-        "plugin-client",
-        "--project",
-        "web",
-      ],
-    },
+    unitStep(selection),
   ];
 }
 
@@ -204,7 +193,7 @@ export function fastBaseCheck(
 /** The local equivalent of CI's required jobs for this plan, in run order. */
 export function verifySteps(plan: Plan, base: string, opts: VerifyOptions = {}): VerifyStep[] {
   // A fast check is an advisory signal and ignores the plan: no containers, no database, no fetch.
-  if (opts.fast) return fastSteps(opts.fastBase ?? null);
+  if (opts.fast) return fastSteps(opts.fastBase ?? null, opts.selection);
   const steps: VerifyStep[] = checkSteps();
   // CI runs it in the ci job when bootstrap.json changed (or on a full run); it needs the network
   if (plan.bootstrapNetwork)
