@@ -814,6 +814,14 @@
   box-sizing: border-box;
   width: min(400px, 100%);
 }
+/* Provider names can exceed a compact card even when the page itself fits. */
+.cb-auth-card .cb-btn[data-density="prominent"] {
+  height: auto;
+  min-height: var(--cb-control-prominent);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: var(--cb-space-1);
+}
 .cb-auth-head {
   display: flex;
   flex-direction: column;

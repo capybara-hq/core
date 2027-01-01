@@ -96,13 +96,15 @@ it("fits a filter above a full row of matches at 594 by 100 without losing focus
 
 it("drops a transient left safe inset after rotation without another window resize", async () => {
   let notify = () => {};
+  let swap = () => {};
   vi.stubGlobal(
     "ResizeObserver",
     class {
       constructor(private callback: () => void) {}
       observe(target: Element, options?: ResizeObserverOptions) {
         if (target.matches(".cb-cmenu-insets") && options?.box === "border-box") {
-          notify = this.callback;
+          if (target.hasAttribute("data-inset-corner")) swap = this.callback;
+          else notify = this.callback;
         }
       }
       unobserve() {}
@@ -122,7 +124,11 @@ it("drops a transient left safe inset after rotation without another window resi
   });
   await waitFor(() => expect(value("left")).toBe("92px"));
   expect(value("width")).toBe("494px");
-  probe.style.paddingLeft = "0px";
+  probe.style.padding = "0px 84px 0px 0px";
+  act(() => swap());
+  await waitFor(() => expect(value("left")).toBe("8px"));
+  expect(value("width")).toBe("494px");
+  probe.style.paddingRight = "0px";
   act(() => notify());
   await waitFor(() => expect(value("left")).toBe("43px"));
   expect(value("width")).toBe("508px");

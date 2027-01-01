@@ -535,6 +535,10 @@ span.cb-title-btn {
   pointer-events: none;
   padding: var(--cb-inset-top) var(--cb-inset-right) var(--cb-inset-bottom) var(--cb-inset-left);
 }
+.cb-cmenu-insets[data-inset-corner] {
+  padding-right: 0;
+  padding-bottom: 0;
+}
 /* A composer toolbar menu (§6.16.3): anchored to its trigger, at least its width and at most
    min(320px, safe width − 16px); the height capped by layout.menu-max-height and Radix's live room on
    its side (it follows a resize, a zoom or a phone keyboard); the filter and the notes stay while
@@ -2882,6 +2886,13 @@ button.cb-property-row {
     overflow-x: auto;
     overflow-y: hidden;
     scrollbar-width: none;
+  }
+  [data-select-split] .cb-cmenu-group {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--cb-space-1);
+    height: 100%;
   }
   [data-select-split] .cb-cmenu-item {
     flex: 1 0 auto;

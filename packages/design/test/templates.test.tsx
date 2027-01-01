@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as design from "../src/index";
 import {
   AuthPage,
+  Button,
   ConversationPage,
   DesignProvider,
   DetailPage,
@@ -125,6 +126,30 @@ describe("页面模板根节点与页头", () => {
     expect(document.querySelectorAll(".cb-dither").length).toBe(2);
     expect(document.querySelector(".cb-logo")).toBeTruthy();
     expect(document.querySelector(".cb-pageheader")).toBeNull();
+  });
+
+  it("allows long sign-in provider names to wrap inside prominent auth buttons", () => {
+    const style = document.createElement("style");
+    style.textContent = ["controls", "templates"]
+      .map((file) =>
+        readFileSync(resolve(import.meta.dirname, `../src/styles/${file}.css`), "utf8"),
+      )
+      .join("\n");
+    document.head.append(style);
+    try {
+      const { container } = zh(
+        <AuthPage title="Sign in">
+          <Button density="prominent">Workspace single sign-on</Button>
+        </AuthPage>,
+      );
+      const action = container.querySelector(".cb-btn");
+      if (!action) throw new Error("Missing sign-in action");
+      expect(getComputedStyle(action).whiteSpace).toBe("normal");
+      expect(getComputedStyle(action).height).toBe("auto");
+      expect(getComputedStyle(action).overflowWrap).toBe("anywhere");
+    } finally {
+      style.remove();
+    }
   });
 
   it.each([

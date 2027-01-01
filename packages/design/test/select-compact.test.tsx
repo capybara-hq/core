@@ -212,6 +212,12 @@ describe("Select on compact", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("keeps grouped touch options in the horizontal split row", () => {
+    const rules = parseCss(css("conversation-page.css"));
+    const group = rules.find((r) => r.selector === "[data-select-split] .cb-cmenu-group");
+    expect(group?.decls).toMatchObject({ display: "flex", flex: "none", height: "100%" });
+  });
+
   it("arrow keys move the focused option in the group", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
