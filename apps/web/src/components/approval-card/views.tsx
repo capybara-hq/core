@@ -364,6 +364,7 @@ export function PendingSiteApproval({
               {choices.map((choice, i) => (
                 <Button
                   key={choice}
+                  data-approval-grant=""
                   variant={i === 0 ? "primary" : "default"}
                   disabled={busy}
                   onClick={() => onApprove(choice)}

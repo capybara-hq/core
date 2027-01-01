@@ -80,6 +80,7 @@ export function SecureInputApproval({
       </div>
       <div className="cb-hcard-actions">
         <Button
+          data-approval-grant=""
           variant="primary"
           disabled={busy || incomplete || si.submitDisabled === true}
           onClick={si.onSubmit}

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { ApprovalGuard } from "../conversation/hitl/approval-guard";
 import { EmptyState, type EmptyStateProps, SkeletonGroup, SkeletonText } from "../display/index";
 import { PullToRefresh } from "../display/pull-refresh";
 import { ListDetail, type ListDetailFact, ListDetailItem } from "../layout/list-detail";
@@ -70,6 +71,7 @@ type InboxPageProps = {
   aside?: ReactNode;
   /** The decision row, pinned at the bottom of the open item's pane. */
   actionRow?: ActionRowProps;
+  approvalId?: string | undefined;
   /**
    * Whether an item is open (spec §6.47). In the two-level stack (compact, or too narrow for the
    * 320 list beside a 360 detail) the list is the page until it is true; two panes always show
@@ -110,6 +112,7 @@ export function InboxPage({
   factsLabel,
   aside,
   actionRow,
+  approvalId,
   open = false,
   onBack,
   onRefresh,
@@ -129,6 +132,12 @@ export function InboxPage({
       </div>
     );
   }
+  const row = actionRow && (
+    <ActionRow
+      key={actionRow.primary.label}
+      {...(loading ? loadingActionRow(actionRow) : actionRow)}
+    />
+  );
   const detail = (
     <ListDetailItem
       title={loading ? undefined : title}
@@ -137,9 +146,13 @@ export function InboxPage({
       factsLabel={factsLabel}
       aside={renderInboxAside(loading, aside)}
       actions={
-        actionRow ? (
-          <ActionRow {...(loading ? loadingActionRow(actionRow) : actionRow)} />
-        ) : undefined
+        approvalId ? (
+          <ApprovalGuard inbox id={approvalId} pending={true}>
+            {row}
+          </ApprovalGuard>
+        ) : (
+          row
+        )
       }
     >
       {loading ? <LoadingCards count={1} /> : children}

@@ -2,6 +2,7 @@
 
 import {
   ApprovalBlock,
+  ApprovalGuard,
   type ApprovalState,
   QuestionBlock,
   type QuestionState,
@@ -108,7 +109,15 @@ function approvalResultLabel(
  * (`external_request_closed`, or 409 `conversation.request_closed` before its event arrives) has no
  * buttons and shows the reason reported by the local agent.
  */
-export function ExternalRequestCard({
+export function ExternalRequestCard(props: Parameters<typeof ExternalRequestCardContent>[0]) {
+  return (
+    <ApprovalGuard id={props.item.requestId} pending={!props.item.answered && !props.item.closed}>
+      <ExternalRequestCardContent {...props} />
+    </ApprovalGuard>
+  );
+}
+
+function ExternalRequestCardContent({
   orgId,
   conversationId,
   item,

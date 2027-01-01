@@ -3,6 +3,7 @@
 import {
   ApprovalBlock,
   type ApprovalBlockProps,
+  ApprovalGuard,
   type ApprovalState,
   type PersonLike,
   useTimeZone,
@@ -391,7 +392,15 @@ function ApprovalCardBody({
  * simplification §5.2) offers run-only access first, with explicit remember. A directory crossing
  * there lasts for the conversation, and the card says so.
  */
-export function ApprovalCard({
+export function ApprovalCard(props: Parameters<typeof ApprovalCardContent>[0]) {
+  return (
+    <ApprovalGuard id={props.item.approvalId} pending={props.item.decided === null}>
+      <ApprovalCardContent {...props} />
+    </ApprovalGuard>
+  );
+}
+
+function ApprovalCardContent({
   orgId,
   item,
   info,

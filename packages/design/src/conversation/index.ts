@@ -154,6 +154,7 @@ export {
   safeHttpUrl,
   WORKING_ROOT_MAX,
 } from "./hitl";
+export { ApprovalGuard } from "./hitl/approval-guard";
 export { ApprovalCode, type ApprovalText, useApprovalText } from "./hitl/approval-text";
 export { ImageViewer, type ImageViewerImage, type ImageViewerProps } from "./image-viewer";
 export {

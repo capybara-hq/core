@@ -1,4 +1,4 @@
-import { act, cleanup, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -6,10 +6,11 @@ import zh from "../messages/zh.json";
 import { ApprovalCard } from "../src/components/ApprovalCard";
 import type { Approval, CommandAskDetail } from "../src/lib/approvals";
 import type { CommandAsk } from "../src/lib/conversations";
+import { keys } from "../src/lib/query/keys";
 import type { ApprovalItem } from "../src/lib/timeline";
 import { bodyOf, json, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { renderPage } from "./support/render";
+import { pageElement, renderPage, testQueryClient } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -82,6 +83,31 @@ afterEach(() => {
 });
 
 describe("ApprovalCard: a command review ask (auto mode §5.4)", () => {
+  it("ties a press to the original card even after the replacement guard expires", async () => {
+    const client = testQueryClient();
+    for (const id of ["ap1", "ap2"])
+      client.setQueryData(keys.org("o1").approval(id), APPROVAL_COMMAND({ id }));
+    const calls = stubApi({});
+    const { rerender } = renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    const button = screen.getByRole("button", { name: "Allow once" });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      fireEvent.pointerDown(button);
+      rerender(
+        pageElement(<ApprovalCard orgId="o1" item={item({ approvalId: "ap2" })} />, { client }),
+      );
+      const next = screen.getByRole("button", { name: "Allow once" });
+      fireEvent.click(next);
+      vi.advanceTimersByTime(601);
+      fireEvent.pointerUp(next);
+      fireEvent.click(next, { detail: 1 });
+      await act(async () => {});
+      expect(calls).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("explains an unparsed command in the page language", async () => {
     const rule = "unsure.unparsed";
     stubApi({

@@ -2822,6 +2822,9 @@ button.cb-file-card:focus-visible {
 }
 
 /* The command an approval card asks about: the code font role (spec §6.16.11). */
+.cb-approval-guard {
+  display: contents;
+}
 .cb-hcard-command .cb-code-pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

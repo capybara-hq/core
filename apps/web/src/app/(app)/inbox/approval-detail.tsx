@@ -143,6 +143,7 @@ function approvalActionRow({
   if (firstSiteScope !== undefined) {
     const siteApprove = (choice: "once" | "session") => ({
       label: ta(`site.scope.${choice}`),
+      approvalGrant: true,
       onSelect: () => onDecide("approve", choice),
       loading: pending === "approve",
       disabled: pending !== undefined,
@@ -158,6 +159,7 @@ function approvalActionRow({
     secondary: deny,
     primary: {
       label: ta("approve"),
+      approvalGrant: true,
       onSelect: () => onDecide("approve"),
       loading: pending === "approve",
       disabled: pending !== undefined,
@@ -284,7 +286,7 @@ export function toolApprovalDetail({
 
   return {
     title: approvalTitle(approval, site, command, locale, ta),
-    status: approvalStatus(approval, final, ta),
+    status: <span role="status">{approvalStatus(approval, final, ta)}</span>,
     facts: approvalFacts(approval, command, lead, t, ta),
     // a person approval's one way to the conversation is the primary action
     aside:

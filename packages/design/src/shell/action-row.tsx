@@ -5,6 +5,7 @@ export type ButtonSpec = {
   label: string;
   onSelect(): void;
   shortcut?: string;
+  approvalGrant?: boolean;
   loading?: boolean;
   disabled?: boolean;
 };
@@ -35,6 +36,7 @@ export type ActionRowProps = {
 
 function optional(b: ButtonSpec) {
   return {
+    ...(b.approvalGrant ? { "data-approval-grant": "" } : {}),
     ...(b.shortcut !== undefined ? { shortcut: b.shortcut } : {}),
     ...(b.loading !== undefined ? { loading: b.loading } : {}),
     ...(b.disabled !== undefined ? { disabled: b.disabled } : {}),
