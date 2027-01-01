@@ -4,7 +4,7 @@ import { parseDeviceFrame, parseOpResult } from "@capybara-hq/plugin-sdk/device-
 import { z } from "zod";
 import { linkSignals } from "../../linked-signal.js";
 import { untilAborted } from "../../until-aborted.js";
-import { LOCAL_DEVICE_PROVIDER } from "../providers.js";
+import { LOCAL_DEVICE_PROVIDER } from "../local-device-provider.js";
 import type { StopTarget, StopTransport } from "./contracts.js";
 import {
   type LocalGateway,

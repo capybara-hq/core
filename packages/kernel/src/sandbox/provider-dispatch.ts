@@ -11,6 +11,7 @@ import { currentScope } from "../infra/database/org-scope.js";
 import { linkSignals } from "../linked-signal.js";
 import type { E2bMarkerSet } from "./e2b-markers.js";
 import type { SandboxLease, SandboxLeases } from "./leases.js";
+import { LOCAL_DEVICE_PROVIDER } from "./local-device-provider.js";
 import type { SandboxOperationIntents } from "./operation-intents.js";
 import type {
   CloudStopIdentity,
@@ -20,7 +21,6 @@ import type {
   LocalStopIdentity,
   ProcessIdentity,
 } from "./provider-transports/contracts.js";
-import { LOCAL_DEVICE_PROVIDER } from "./providers.js";
 import type { StreamBinding } from "./stream-binding.js";
 
 type Connection = Readonly<NonNullable<DeviceBinding["connection"]>>;

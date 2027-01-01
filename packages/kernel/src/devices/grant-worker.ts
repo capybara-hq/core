@@ -18,9 +18,10 @@ import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
+import { LOCAL_DEVICE_PROVIDER } from "../sandbox/local-device-provider.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ProviderEmergencyStop } from "../sandbox/provider-emergency-stop.js";
-import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "../sandbox/providers.js";
+import { DeviceProviders } from "../sandbox/providers.js";
 import {
   abandonedLaunch,
   type Binding,

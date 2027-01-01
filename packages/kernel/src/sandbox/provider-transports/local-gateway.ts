@@ -13,8 +13,8 @@ import {
   encodeDeviceBrokerError,
 } from "../../extensions/isolated/codecs/device-provider-errors.js";
 import { IsolatedRpcError } from "../../extensions/isolated/rpc-frame.js";
+import { LOCAL_DEVICE_PROVIDER } from "../local-device-provider.js";
 import type { BoundDeviceCall } from "../provider-dispatch.js";
-import { LOCAL_DEVICE_PROVIDER } from "../providers.js";
 import type { ProcessIdentity } from "./contracts.js";
 
 export interface LocalRoute {

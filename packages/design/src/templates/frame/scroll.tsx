@@ -8,7 +8,8 @@ import {
   useMemo,
   useState,
 } from "react";
-import { useCompactScroll, useRegisterScrolledTitle } from "../../shell/index";
+import { useCompactScroll } from "../../shell/compact-scroll";
+import { useRegisterScrolledTitle } from "../../shell/shell-page";
 import { assertSectionGroups } from "../section-layout";
 
 /** What a template's root gives the head inside it: where to report the title element. */

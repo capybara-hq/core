@@ -9,9 +9,9 @@
 
 import { boundedArray, controlRevision, strictRecord } from "./device-control-fields.js";
 import { DEVICE_DEFAULT_STATE_PATH, DEVICE_DENIED_SECRET_PATHS } from "./device-denied-paths.js";
-import { validateAllowHost, validateSandboxPathShape } from "./device-provider.js";
+import { validateSandboxPathShape } from "./device-provider/paths.js";
 import { publicSuffixWildcard } from "./host-rules.js";
-import { validatePrivateHost } from "./host-validation.js";
+import { validateAllowHost, validatePrivateHost } from "./host-validation.js";
 import {
   isSandboxHomeWriteDenied,
   isSandboxWriteDenied,

@@ -18,7 +18,10 @@ import {
   sentOutputCap,
 } from "../../runtime/context/fit.js";
 import { estimateTokens } from "../../runtime/context/tokens.js";
-import { type AssembleModelRequestInput, assembleModelRequest } from "../../runtime/model-call.js";
+import {
+  type AssembleModelRequestInput,
+  assembleModelRequest,
+} from "../../runtime/model-call/request.js";
 import { type CaseSnapshot, toEvents } from "../snapshot.js";
 import {
   recordedPermissionContextDrift,

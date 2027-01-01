@@ -4,7 +4,7 @@ import { type ConversationEvent, isAbsorbable } from "../../conversations/events
 import { ApiError } from "../../errors.js";
 import { reconstructFromInputs, reconstructInputs } from "../../evals/reconstruct.js";
 import type { CaseSnapshot } from "../../evals/snapshot.js";
-import { assembleModelRequest } from "../model-call.js";
+import { assembleModelRequest } from "../model-call/request.js";
 import type { MediaBytes, MediaInfo } from "./build.js";
 import { compactionRetryNote, SUMMARY_TASK_LINES } from "./compaction.js";
 import { calibrate, estimateTokens } from "./tokens.js";

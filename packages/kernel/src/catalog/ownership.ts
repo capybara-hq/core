@@ -18,20 +18,12 @@ import {
 } from "./component-state.js";
 import { orgUsable } from "./org-intent.js";
 import type { PluginScope } from "./scope.js";
+import { shareGate } from "./share-gate.js";
 
 /** Who owns an item or component: the platform, or one org (by id and name, deleted orgs too). */
 export type Owner = { kind: "platform" } | { kind: "org"; orgId: string; name: string };
 
 export const PLATFORM_OWNER: Owner = { kind: "platform" };
-
-/**
- * The share gate (P3-1): a platform item, or an org-owned one its owner made shareable. Closed:
- * the item is never shown, requestable or associable outside its owner (orgs already associated
- * keep it).
- */
-export function shareGate(row: { owner_org_id: string | null; shareable: boolean }): boolean {
-  return row.owner_org_id === null || row.shareable;
-}
 
 /** 409 `catalog.not_shareable` unless the row passes the {@link shareGate} (P3-16). */
 export function assertShareable(row: {

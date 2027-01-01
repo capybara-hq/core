@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { IconButton } from "../controls/index";
+import { IconButton } from "../controls/button";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
 import { useClassForm } from "../shell/class-forms";

@@ -17,7 +17,7 @@ import {
 } from "../catalog-items.js";
 import { refreshCatalogDependencyEdges } from "../dependency-edges.js";
 import { EFFECT_CANDIDATES_LOCK, oweEffectWork } from "../effect-work.js";
-import { assertNameFree, assertPackageFree, assertShareable, shareGate } from "../ownership.js";
+import { assertNameFree, assertPackageFree, assertShareable } from "../ownership.js";
 import { PlanStale, type PreparedSync } from "../platform-components.js";
 import { OFFICIAL_MARKETPLACE_ID, officialPublisherProofMode } from "../publisher-policy.js";
 import { hasImportRequests, resolveImportRequests } from "../request-rules.js";
@@ -25,6 +25,7 @@ import { assertNameNotReserved } from "../reserved-names.js";
 import type { PluginScope } from "../scope.js";
 import { addScopeOrg } from "../scope-orgs.js";
 import { writeScope } from "../scope-writer.js";
+import { shareGate } from "../share-gate.js";
 import {
   actionOf,
   assertCustomContent,
