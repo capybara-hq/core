@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { type ReactElement, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Card,
@@ -344,6 +344,28 @@ describe("LibraryPage compact", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(onChange).toHaveBeenCalledWith("");
     expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "搜索文件" }));
+  });
+
+  it("keeps a deep-linked search focused when cleared by typing, until explicitly closed", () => {
+    function LinkedLibrary() {
+      const [value, onChange] = useState("report");
+      const p = props();
+      return (
+        <LibraryPage
+          {...p}
+          header={{ ...p.header, search: { label: "搜索文件", value, onChange } }}
+        />
+      );
+    }
+    renderAtClass(390, <LinkedLibrary />);
+    const field = screen.getByRole("searchbox", { name: "搜索文件" });
+    expect(document.activeElement).not.toBe(field);
+    field.focus();
+    fireEvent.change(field, { target: { value: "" } });
+    expect(document.activeElement).toBe(field);
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "搜索文件" }));
   });
 
   it("an open file is its own screen: the head gives way, icon actions, the shell's back", () => {
