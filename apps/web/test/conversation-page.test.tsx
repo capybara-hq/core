@@ -1355,6 +1355,7 @@ describe("the conversation page (ConversationPage)", () => {
       const dismiss = await screen.findByRole("button", { name: "Dismiss failed message" });
       expect(screen.queryByText(en.chat.status.sending)).toBeNull();
       expect(screen.getByText(en.errors.forbidden).closest('[role="alert"]')).toBeTruthy();
+      expect(screen.getByText(en.errors.forbidden).getAttribute("data-pre")).toBe("true");
       expect(document.activeElement).toBe(retryDescribedBy(rejectedDescription));
       await user.tab();
       expect(document.activeElement).toBe(dismiss);
