@@ -8,9 +8,10 @@ conversation. Let the owner cancel individual waiting messages from any signed-i
 Retry a follow-up with exponential backoff only when a closed device receipt confirms
 it was not executed. Refresh delivery results when the event stream is disconnected.
 
-Show a stopped turn beside its own message without suggesting a potentially duplicate resend.
-Keep later tools in place when an earlier stop arrives late. Show historical stops without
-ending a newer task when the stopped turn is ambiguous.
+Show local stops beside their own messages when the turn ID is present. Without a turn ID,
+keep the stop in log order and mark running tools as cancelled. Do not suggest resending.
+Keep later tools in place when an earlier stop arrives late. Stop their timers and mark
+the affected blocks as stopped if the conversation goes idle or ends before the tools finish.
 Stop a running local turn before delivering queued messages, even when the send worker
 has yet to pick them up. If startup fails, report waiting messages as undelivered.
 Retry a pending stop on reconnect and show its status to the owner. A stop reply can

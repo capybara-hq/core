@@ -3218,11 +3218,18 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
           en.chat.status[state],
         );
         expect(container.textContent).not.toContain(en.chat.status.unknown);
-        expect(container.textContent).not.toContain(en.chat.status.stopped);
-        if (state === "running")
-          expect(
-            container.querySelector('[data-entry="process"]')?.getAttribute("data-state"),
-          ).toBe("running");
+        expect(container.querySelector('[data-entry="run"]')).toBeNull();
+        const block = container.querySelector('[data-entry="process"]');
+        if (state === "idle") {
+          expect(block?.getAttribute("data-state")).toBe("stopped");
+          expect(block?.getAttribute("data-tool-status")).toBe("cancelled");
+          expect(block?.querySelector('[data-part="process-state-word"]')?.textContent).toBe(
+            en.chat.status.stopped,
+          );
+        } else {
+          expect(container.textContent).not.toContain(en.chat.status.stopped);
+          expect(block?.getAttribute("data-state")).toBe(state);
+        }
         cleanup();
       }
     },
@@ -3620,7 +3627,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     },
   );
   it.each(["zh", "en"] as const)(
-    "leaves an ambiguous stop in place without stopping the active process in %s",
+    "settles a stop without a turn ID in log order in %s",
     async (locale) => {
       apiExternal("running", [
         log[0] as never,
@@ -3638,9 +3645,116 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         ),
       ).toEqual(["user", "user", "process", "run"]);
       const block = container.querySelector('[data-entry="process"]');
-      expect(block?.getAttribute("data-state")).toBe("running");
-      expect(block?.getAttribute("data-tool-status")).toBe("running");
+      expect(block?.getAttribute("data-state")).toBe("stopped");
+      expect(block?.getAttribute("data-tool-status")).toBe("cancelled");
       expect(container.textContent).not.toMatch(/重发|重新发送|resend|send it again/i);
+    },
+  );
+
+  const queuedBuild = [
+    ...log.slice(0, 1),
+    followUp,
+    x(3, "external_activity", { activityId: "build", title: "Build", status: "running" }),
+  ];
+  const stopFirst = (seq: number) =>
+    x(seq, "external_turn", { state: "failed", code: "stopped", treeId: "old", turnId: "u1" });
+  function expectStoppedBuild(container: HTMLElement) {
+    const block = container.querySelector('[data-entry="process"]');
+    expect(block?.getAttribute("data-state")).toBe("stopped");
+    expect(block?.getAttribute("data-tool-status")).toBe("cancelled");
+    expect(block?.querySelector('[data-part="process-state-word"]')?.textContent).toBe("已停止");
+    expect(block?.querySelector('[data-tool-step-status="cancelled"]')?.textContent).toContain(
+      "Build",
+    );
+    expect(block?.querySelector('[data-part="tool-time"]')).toBeNull();
+  }
+  it.each([
+    ["cancelled", 4, 5],
+    ["cancelled", 5, 4],
+    ["expired", 4, 5],
+    ["expired", 5, 4],
+  ] as const)(
+    "stops the idle tool clock after %s at %i and stop at %i",
+    async (outcome, resultSeq, stopSeq) => {
+      const result = x(resultSeq, "external_send_result", { messageId: "u2", outcome });
+      apiExternal("idle", [
+        ...queuedBuild,
+        ...[result, stopFirst(stopSeq)].sort((a, b) => a.seq - b.seq),
+      ]);
+      const { container } = await renderChat("zh");
+      await screen.findByText(outcome === "cancelled" ? "已取消发送" : /已过 10 分钟送达期限/);
+      expect(
+        Array.from(container.querySelectorAll("[data-entry]"), (row) =>
+          row.getAttribute("data-entry"),
+        ),
+      ).toEqual(["user", "run", "user", "process"]);
+      expectStoppedBuild(container);
+    },
+  );
+
+  it("stops a live tool clock on idle and restores the result when completion arrives later", async () => {
+    let state: "running" | "idle" = "running";
+    apiExternal(state, [...queuedBuild, stopFirst(4)], {
+      [`GET ${BASE}`]: () => json(200, external(state)),
+    });
+    const { container } = await renderChat("zh");
+    await screen.findByText("Next");
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    const block = () => container.querySelector('[data-entry="process"]');
+    expect(block()?.getAttribute("data-tool-status")).toBe("running");
+    expect(block()?.querySelector('[data-part="tool-time"]')).toBeTruthy();
+    state = "idle";
+    act(() => es.emit("changed", { what: "external_state" }));
+    await waitFor(() => expectStoppedBuild(container));
+    act(() =>
+      es.emit(
+        "event",
+        x(5, "external_activity", { activityId: "build", title: "Build", status: "done" }),
+      ),
+    );
+    await waitFor(() => expect(block()?.getAttribute("data-state")).toBe("finished"));
+    expect(block()?.getAttribute("data-tool-status")).toBe("done");
+    expect(block()?.querySelector('[data-part="process-state-word"]')).toBeNull();
+    expect(block()?.querySelector('[data-part="process-summary"]')?.textContent).toContain(
+      "已完成",
+    );
+  });
+
+  it.each([true, false])(
+    "keeps a later failure off a stopped block (later tool %s)",
+    async (withTool) => {
+      apiExternal("idle", [
+        ...log.slice(0, 1),
+        followUp,
+        x(3, "external_activity", { activityId: "a2", title: "Build", status: "done" }),
+        x(4, "external_turn", { state: "failed", code: "stopped" }),
+        x(5, "external_user_message", {
+          messageId: "u3",
+          deliverySeq: 3,
+          text: "Third",
+          interrupt: false,
+        }),
+        ...(withTool
+          ? [x(6, "external_activity", { activityId: "a3", title: "Test", status: "done" })]
+          : []),
+        x(withTool ? 7 : 6, "external_turn", {
+          turnId: "u3",
+          treeId: "new",
+          state: "failed",
+          code: "target_unavailable",
+        }),
+      ]);
+      const { container } = await renderChat("zh");
+      await screen.findByText("Third");
+      const blocks = container.querySelectorAll('[data-entry="process"]');
+      expect(blocks).toHaveLength(withTool ? 2 : 1);
+      expect(blocks[0]?.getAttribute("data-state")).toBe("stopped");
+      expect(blocks[0]?.getAttribute("data-tool-status")).toBe("done");
+      expect(blocks[0]?.querySelector('[data-part="process-state-word"]')?.textContent).toBe(
+        "已停止",
+      );
+      expect(blocks[0]?.textContent).not.toContain("失败");
+      if (withTool) expect(blocks[1]?.getAttribute("data-state")).toBe("failed");
     },
   );
 

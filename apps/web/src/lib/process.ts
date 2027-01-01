@@ -395,10 +395,6 @@ function foldRunEntry(ctx: GroupContext, e: Entry<"run">): void {
     ctx.open.block.runId ??= e.runId;
     closeOpenBlock(ctx, "ended");
   }
-  if (e.status === "stopped" && e.unattributed) {
-    ctx.out.push(e);
-    return;
-  }
   // every block of the run takes its end; the last one also its working time
   const mine = ctx.unsettled.filter((b) => b.runId === null || b.runId === e.runId);
   ctx.unsettled = [];

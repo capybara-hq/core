@@ -446,6 +446,13 @@ it.each(["running", "waiting", "idle", "ended", "unknown", "stopped", "failed"] 
     const tool = rows.find((r) => r.kind === "tools");
     if (display === "waiting" || display === "running")
       expect(tool?.rows[0]?.row.status).toBe("running");
+    if (display === "idle" || display === "ended") {
+      expect(tool?.rows[0]?.row.status).toBe("cancelled");
+      expect(settleExternalBlocks(groupProcess(rows), display).at(-1)).toMatchObject({
+        state: "stopped",
+        clock: null,
+      });
+    }
   },
 );
 
@@ -590,7 +597,7 @@ describe("local stop attribution", () => {
   });
 
   it.each([{ turnId: "a" }, { treeId: "tree" }, {}])(
-    "never applies an incomplete stop to subsequent work (%j)",
+    "moves a stop only with a turn ID (%j)",
     (ids) => {
       const rows = buildExternalTimeline(
         [
@@ -605,14 +612,16 @@ describe("local stop attribution", () => {
       const stopped = { kind: "run", key: "ext-turn:5", status: "stopped" };
       const next = [
         { kind: "user", text: "Second" },
-        { key: "ext-act:work", rows: [{ row: { status: "running" } }] },
+        { key: "ext-act:work", rows: [{ row: { status: ids.turnId ? "running" : "cancelled" } }] },
       ];
       expect(rows).toMatchObject([
         { kind: "user", text: "First" },
         ...(ids.turnId ? [stopped, ...next] : [...next, stopped]),
       ]);
       const thread = settleExternalBlocks(groupProcess(rows), "running");
-      expect(thread.find((row) => row.kind === "process")).toMatchObject({ state: "running" });
+      expect(thread.find((row) => row.kind === "process")).toMatchObject({
+        state: ids.turnId ? "running" : "stopped",
+      });
     },
   );
 });
@@ -664,6 +673,51 @@ describe("boundaries of a late local stop", () => {
   }
   const first = "ext-user:u1";
   const second = "ext-user:u2";
+  it("does not borrow a turn ID from an approval for the same tree", () => {
+    const request = ev(2, "external_request", {
+      requestId: "q1",
+      treeId: "old",
+      turnId: "u1",
+      title: "Allow?",
+      options,
+    });
+    expect(
+      trace([
+        u(1),
+        request,
+        u(2, 3),
+        tool(4, "a2"),
+        ev(5, "external_turn", { state: "failed", code: "stopped", treeId: "old" }),
+      ]),
+    ).toEqual([
+      first,
+      "ext-req:q1",
+      second,
+      ["ext-act:a2", "cancelled"],
+      ["ext-turn:5", "stopped"],
+    ]);
+  });
+  it.each(["idle", "ended"] as const)(
+    "only stops blocks with unfinished tools when %s",
+    (state) => {
+      const rows = buildExternalTimeline(
+        [
+          u(1),
+          tool(2, "a1", "done"),
+          msg(3, "m1", "Progress"),
+          tool(4, "a2"),
+          msg(5, "m2", "More"),
+          tool(6, "a3", "done"),
+        ],
+        "codex",
+        state,
+      );
+      const blocks = settleExternalBlocks(groupProcess(rows), state).filter(
+        (e) => e.kind === "process",
+      );
+      expect(blocks.map((b) => b.state)).toEqual(["finished", "stopped", "finished"]);
+    },
+  );
   it("does not cross a completed second turn and take the third tool", () => {
     expect(
       trace([u(1), u(2), tool(3, "a2", "done"), end(4, "u2"), u(3, 5), tool(6, "a3"), stop(7)]),
