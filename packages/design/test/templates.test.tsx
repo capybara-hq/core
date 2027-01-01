@@ -754,6 +754,58 @@ describe("其他模板行为", () => {
     expect(document.querySelector('.cb-body[data-layout="single"]')).toBeTruthy();
   });
 
+  it("returns focus to the settings control when its focused action row disappears", async () => {
+    const view = (dirty: boolean) => (
+      <DesignProvider locale="en">
+        <SettingsPage
+          header={header}
+          nav={[]}
+          activeNav="profile"
+          {...(dirty
+            ? {
+                actionRow: {
+                  cancel: { label: "Cancel", onSelect: () => {} },
+                  primary: { label: "Save", onSelect: () => {} },
+                },
+              }
+            : {})}
+        >
+          <input aria-label="Name" />
+          <input aria-label="Other" />
+        </SettingsPage>
+      </DesignProvider>
+    );
+    const { rerender } = render(view(true));
+    const name = screen.getByLabelText("Name");
+    name.focus();
+    screen.getByRole("button", { name: "Cancel" }).focus();
+    rerender(view(false));
+    expect(document.activeElement).toBe(name);
+    rerender(view(true));
+    screen.getByRole("button", { name: "Save" }).focus();
+    const other = screen.getByLabelText("Other");
+    other.focus();
+    rerender(view(false));
+    expect(document.activeElement).toBe(other);
+    rerender(view(true));
+    const save = screen.getByRole("button", { name: "Save" });
+    save.focus();
+    save.blur();
+    await Promise.resolve();
+    rerender(view(false));
+    expect(document.activeElement).toBe(document.body);
+
+    rerender(view(true));
+    name.focus();
+    const pending = screen.getByRole("button", { name: "Save" });
+    pending.focus();
+    pending.setAttribute("disabled", "");
+    pending.blur();
+    await Promise.resolve();
+    rerender(view(false));
+    expect(document.activeElement).toBe(name);
+  });
+
   it("SettingsPage 当前导航项 aria-current", () => {
     zh(
       <SettingsPage
