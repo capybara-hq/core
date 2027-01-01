@@ -1844,6 +1844,10 @@
   "skills": {
     "title": "技能",
     "listLabel": "组织技能",
+    "policy": {
+      "platform": "平台统一启用。",
+      "platformDefault": "所有组织默认启用。"
+    },
     "empty": "还没有技能。",
     "emptyHint": "技能是一组说明与文件，智能体在任务需要时加载。由组织管理员上传。",
     "version": "v{version}",

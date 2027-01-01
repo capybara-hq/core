@@ -1844,6 +1844,10 @@
   "skills": {
     "title": "Skills",
     "listLabel": "Organization skills",
+    "policy": {
+      "platform": "Required by the platform.",
+      "platformDefault": "On by default for all orgs."
+    },
     "empty": "No skills yet.",
     "emptyHint": "Skills are packages of instructions and files that agents load when a task needs them. Org admins upload them.",
     "version": "v{version}",
