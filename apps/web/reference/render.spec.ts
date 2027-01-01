@@ -4,6 +4,8 @@ import { expect, type Page, test } from "@playwright/test";
 import * as fixtures from "../../../packages/design/src/fixtures/index";
 import { ICON_PATHS } from "../../../packages/design/src/icons/markup";
 
+import { PAGE_IDS, pageViewport } from "./pages";
+
 // One PNG per [data-ref-block] per theme: docs/design/reference/<block id>-<theme>.png.
 const OUT = fileURLToPath(new URL("../../../docs/design/reference/", import.meta.url));
 const PAGES = [
@@ -138,7 +140,7 @@ async function inject(page: Page) {
 test("block ids are unique across pages and well-formed", async ({ page }) => {
   await inject(page);
   const owner = new Map<string, string>();
-  for (const name of PAGES) {
+  for (const name of [...PAGES, ...PAGE_IDS.map((id) => `pages/${id}`)]) {
     await page.goto(`/${name}.html`);
     await expect(page.locator("body")).toHaveAttribute("data-ready", "1");
     const ids = await page
@@ -202,6 +204,23 @@ for (const name of PAGES) {
           .nth(i)
           .screenshot({ path: `${OUT}${id}-${theme}.png`, animations: "disabled" });
       }
+    });
+  }
+}
+
+// Whole pages use the platform UI font. Keep the component font checks above independent.
+for (const id of PAGE_IDS) {
+  for (const theme of THEMES) {
+    test(`${id} (${theme})`, async ({ page }) => {
+      await page.setViewportSize(pageViewport(id));
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await page.goto(`/pages/${id}.html?theme=${theme}`);
+      await expect(page.locator("body")).toHaveAttribute("data-ready", "1");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.locator(`[data-ref-block="${id}"]`).screenshot({
+        path: `${OUT}${id}-${theme}.png`,
+        animations: "disabled",
+      });
     });
   }
 }

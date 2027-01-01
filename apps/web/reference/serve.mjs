@@ -1,10 +1,12 @@
 // Static, read-only server for the reference set (docs/design/reference/README.md), used by
 // playwright.reference.config.ts. Serves docs/design/reference/src/** at / and
-// packages/design/src/{styles,fonts}/** at /design/{styles,fonts}/; everything else is 404.
+// packages/design/src/{styles,fonts}/** at /design/{styles,fonts}/; also serves the in-memory page assets.
 import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, normalize, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { pageAssets } from "./page-assets.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const MOUNTS = [
@@ -41,8 +43,15 @@ function resolvePath(pathname) {
   return undefined;
 }
 
+const assets = await pageAssets();
 createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if (url.pathname === "/pages/assets.js" && (req.method === "GET" || req.method === "HEAD")) {
+    res
+      .writeHead(200, { "content-type": TYPES[".js"], "cache-control": "no-store" })
+      .end(req.method === "HEAD" ? undefined : assets);
+    return;
+  }
   const file =
     req.method === "GET" || req.method === "HEAD" ? resolvePath(url.pathname) : undefined;
   if (file === undefined || !(await stat(file).catch(() => null))?.isFile()) {

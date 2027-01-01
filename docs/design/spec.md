@@ -4,12 +4,14 @@
 > Visual reference: the **reference set** in `docs/design/reference/` (one PNG per component state, dark and light, rendered from `docs/design/reference/src/` with the real fonts, the generated tokens and the shared fixtures). The maintainer signed it off on 2026-10-26 (A) and 2026-10-27 (B, the conversation page); it replaces the design canvas as the visual source.
 > Visual regression: the `/dev/ui` catalog page and the screenshot baselines checked into the repo (`apps/web/visual/`, Linux version) guard against breakage once a change has been accepted against the reference set (§9).
 
-This document is the **only specification** for the web UI. The reference set and the screenshots illustrate this document; when they disagree, this document wins and the reference set is corrected (§10).
+This document is the **only specification** for the web UI. For V2, the approved [interactive pages](reference/src/pages) govern visual acceptance (§9.10).
+For the existing appearance, this document takes precedence over component illustrations and
+screenshots. Correct those references through §10 when they disagree.
 The implementation lives in `packages/design` (package name `@capybara-hq/design`); `apps/web` only consumes it. Rules that can be checked automatically are enforced by `pnpm check`, the measuring and state-coverage tests and the screenshot tests (see §9).
 
 Wording: **must** / **must not** are mandatory; **should** is the default practice, and deviations need a reason stated in review.
 
-**Stage 08 responsive Web update (list pages).** The following rules supersede the earlier
+**Stage 08 responsive Web update (existing list pages).** The following rules supersede the earlier
 compact list layout descriptions. Below 600 px, a non-chat Web page uses an in-flow path bar
 with navigation and places the primary action in the header. Desktop shell window controls
 and native navigation retain their own handling. Tabs keep their underline and scroll horizontally.
@@ -5127,7 +5129,7 @@ Playwright screenshots the `/dev/ui` catalog and compares against the baseline; 
 
 ### 9.8 CI placement and review
 
-- `pnpm check` (lint job, full on every PR) runs §9.1. The measuring, state-coverage and interaction specs run in the `visual` job, by diff: `apps/web/**`, `packages/design/**`, and `docs/design/{spec.md,tokens.json}` through `EXTRA_INPUTS`. `compare` is a local review tool, not CI.
+- `pnpm check` (lint job, full on every PR) runs §9.1. The measuring, state-coverage and interaction specs run in the `visual` job, by diff: `apps/web/**`, `packages/design/**`, `docs/design/{spec.md,tokens.json}` through `EXTRA_INPUTS`, and `docs/design/reference/src/**` directly. `compare` is a local review tool, not CI.
 - Every UI PR is checked against this spec for template choice, density steps, accent color usage, status encoding and ActionRow rules.
 
 ### 9.9 Route and plugin coverage
@@ -5173,6 +5175,49 @@ For each representative template run both themes and languages at the widths in 
 Include a real soft keyboard, desktop shells and assistive technology in the delivery report.
 Keep unavailable environments and untested variants open.
 
+### 9.10 V2 whole-page acceptance
+
+The approved interactive pages in [reference/src/pages](reference/src/pages) are the sole design
+source and the acceptance standard for the new appearance. This takes precedence over earlier
+guidance that prototypes only express intent. When the implementation differs, fix the implementation.
+A change to the design requires explicit maintainer approval first. Implementers must never change
+the reference, size tables, tolerances, acceptance lists or screenshot baselines to pass a check.
+
+**Visual order.** The desktop sidebar is 272 px wide. Text begins 16, 40 or 64 px from its left
+edge. Standard rows are 30 px high with a 2 px gap. Use the system sans serif at 12, 13 and 14 px
+for interface text and reserve monospace for code. The corner radii are 8, 12 and 16 px. Reserve
+orange for work in progress, waiting for the user and the primary action requiring user approval.
+Keep touch targets at least 44 × 44 CSS px through the hit area without enlarging the visible control.
+
+**Migration by page.** The existing rules, token values and size tables still govern the old appearance.
+Keep running §9.3 throughout the migration. As each page moves to V2, replace the following rules for
+that page through the reviewed change process in §10.
+
+| Existing rule | V2 replacement |
+|---|---|
+| §1 principles 1 and 4 and §2.2, monospace UI and figures | System sans serif, including labels and numbers. Only code uses monospace. |
+| §1 principle 3 and §2.3–2.5, accent roles, radii and enlarged touch controls | The three orange uses, corner scale and invisible touch area above. |
+| §4, shell layout, navigation and compact chrome | The desktop frame and phone drawer of the corresponding whole-page reference. |
+| §6.13, 256 px sidebar, 34 px rows and device grouping | The 272 px sidebar, 30 + 2 px rhythm and Bot, direct and project groups in the reference. |
+
+**Gate.** Each `page-<name>-<state>` block uses the same fictional fixtures as its real components
+at `/dev/ui/reference/page-<name>`. In [page-acceptance.ts](../../apps/web/visual/page-acceptance.ts)
+each id must appear exactly once, either accepted or explicitly unimplemented. A missing, duplicate
+or stale entry fails CI. Moving a page requires review of the real page by someone other than its
+implementer and maintainer sign-off. Review both themes side by side (§9.6) and walk the interactions
+before updating screenshot baselines (§9.7).
+
+[page-alignment.spec.ts](../../apps/web/visual/page-alignment.spec.ts) loads every reference twice in
+each theme at 1440 × 900 or 390 × 844 (`narrow` states). For every accepted id it also measures the
+live reference against its real catalog block. Match all `data-part` occurrences in document order.
+Missing, extra or reordered parts fail. Measure x, y, width, height, right edge and first text start
+relative to the block within ±1 CSS px. Compare computed font family, size, weight, line height,
+foreground and background colors and corner radius exactly. Diagnostics name the page, part,
+property and both values. The live comparison runs independently of the generated PNGs.
+
 ## 10. Change process
+
+For V2, obtain maintainer approval before any reference change (§9.10). A difference found while
+implementing an approved page calls for a correction to the implementation.
 
 Adding or changing a component, template or token: change this spec first (the rule, the state list and the size table), change `tokens.json` and the reference set (`docs/design/reference/src`) to match, and get the spec diff reviewed → implement in `packages/design` with `data-part` attributes and the `/dev/ui` reference blocks with the same ids → `pnpm --filter @capybara-hq/web compare` and side-by-side acceptance (§9.6) → re-render the reference PNGs (`reference-update`) and the screenshot baselines (`visual-update`). Pages must not invent new patterns ad hoc.
