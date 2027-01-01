@@ -742,7 +742,7 @@ export const OUTBOX_JOBS = {
   "external-stop": {
     queue: "cap-external-calls",
     idempotent:
-      "stopping a turn that is not running is a no-op for the target; the job id is per conversation and last seq",
+      "ordinary stops deduplicate by conversation and click sequence. Pending local stops use a transaction suffix and recheck the frozen boundary under the stop lock. Stopping an idle target is a no-op",
     processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
     opts: EXTERNAL_CALL_OPTS,
   },

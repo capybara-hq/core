@@ -31,6 +31,7 @@ import {
   EXTERNAL_CALL_JOBS,
   externalCallJob,
 } from "../../src/conversations/external/external-calls.js";
+import { ExternalCallsProcessor } from "../../src/conversations/external/external-calls.processor.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { localStartReviews } from "../../src/conversations/external/local-start-reviews.js";
 import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
@@ -5741,6 +5742,62 @@ describe("pending stop lifecycle", () => {
   });
 });
 describe("stop recovery regression", () => {
+  it.each(["terminal before click", "second click", "mixed inputs"])(
+    "keeps waiting inputs outside an idle stop after reconnect (%s)",
+    async (scenario) => {
+      const s = await stopSession();
+      await s.offline();
+      const id = await s.send("waiting");
+      await s.waiting();
+      if (scenario === "second click") {
+        await s.click();
+        expect(await s.stopState()).toBe("offline");
+        expect((await stopIntents(db, s.conversationId))[0]?.click_seq).toBe("2");
+      }
+      await s.firstTurn.append([s.firstTurn.terminal]);
+      expect(await s.stopState()).toBeUndefined();
+      if (scenario === "mixed inputs") {
+        // Non-interactive sends have no window even behind a waiting web input.
+        await withOrgScope(orgId, () =>
+          a.app.get(ExternalConversationsService).send(orgId, s.conversationId, s.accountId, {
+            text: "unwindowed",
+            interrupt: true,
+          }),
+        );
+        expect(await s.windows()).toHaveLength(1);
+      }
+
+      // Observe the real worker before clicking: a no-op is removed immediately.
+      const worker = b.app.get(ExternalCallsProcessor).worker;
+      const attempts: Job[] = [];
+      const record = (job?: Job) => {
+        if (
+          job?.data.call === "stop" &&
+          job.data.conversationId === s.conversationId &&
+          !job.data.stopDeviceId
+        )
+          attempts.push(job);
+      };
+      worker.on("completed", record).on("failed", record);
+      onTestFinished(() => {
+        worker.off("completed", record).off("failed", record);
+      });
+      await s.click(s.second);
+      const job = await waitFor(async () => attempts[0]);
+      expect.soft(job.id).toBe(`ext-stop-${s.conversationId}-2`);
+      expect.soft(await stopIntents(db, s.conversationId)).toEqual([]);
+      const delayed = await job.isDelayed();
+      if (delayed) await job.changeDelay(30000);
+      await s.reconnect();
+      const count = scenario === "mixed inputs" ? 3 : 2;
+      await waitFor(() => s.delivered(count));
+      expect(s.received).toHaveLength(count);
+      expect(s.received[1]?.action).toMatchObject({ messageId: id });
+      if (delayed) await job.promote();
+      await s.finished();
+      expect(s.stopTimes).toHaveLength(0);
+    },
+  );
   it.each([true, false])(
     "freezes before unclaimed inputs without windows (offline %s)",
     async (offline) => {

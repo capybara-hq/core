@@ -400,9 +400,9 @@ export async function answerInTx(
   return r.events[0] as ConversationEvent;
 }
 
-// Admission and Stop hold the same conversation lock. The first queued
-// input may not have a window yet. Move the click back only if it would
-// then target a claimed, unfinished turn. An idle click targets the new input.
+// Admission and Stop hold the same conversation lock. Protect all queued inputs
+// behind an unfinished turn. Otherwise only protect inputs from the first
+// waiting window onward: those messages have their own Cancel action.
 async function stopBoundary(
   db: KernelDb,
   orgId: string,
@@ -412,15 +412,18 @@ async function stopBoundary(
   const position = sql`candidate.boundary`;
   const {
     rows: [row],
-  } = await sql<{ boundary: string; active: boolean; tx: string }>`
-    SELECT boundary,pg_current_xact_id()::text AS tx,
+  } = await sql<{ boundary: string; wait_boundary: string; active: boolean; tx: string }>`
+    SELECT boundary,wait_boundary,pg_current_xact_id()::text AS tx,
       EXISTS (SELECT 1 FROM (${clickedMessage(orgId, conversationId, position)}) clicked
         JOIN capybara.device_host_decisions m ON m.org_id=${orgId} AND m.conversation_id=${conversationId}
           AND m.kind='message' AND m.turn_id=clicked.message_id)
       AND NOT ${stoppedTurnFinishedAt(orgId, conversationId, position)} AS active
     FROM (
-      SELECT coalesce(min(e.seq)-1,${live.lastSeq}) AS boundary
+      SELECT coalesce(min(e.seq)-1,${live.lastSeq}) AS boundary,
+        coalesce(min(w.message_seq) FILTER (WHERE w.state='waiting' OR (${refused})) - 1,${live.lastSeq}) AS wait_boundary
       FROM capybara.conversation_events e
+      LEFT JOIN capybara.local_send_windows w ON w.org_id=e.org_id AND w.conversation_id=e.conversation_id
+        AND w.message_id=e.payload->>'messageId'
       LEFT JOIN capybara.device_host_decisions m ON m.org_id=e.org_id AND m.conversation_id=e.conversation_id
         AND m.kind='message' AND m.turn_id=e.payload->>'messageId'
       WHERE e.org_id=${orgId} AND e.conversation_id=${conversationId} AND e.type='external_user_message'
@@ -430,7 +433,11 @@ async function stopBoundary(
           WHERE s.org_id=e.org_id AND s.conversation_id=e.conversation_id AND s.message_seq=e.seq AND s.undispatched)
     ) candidate`.execute(db.db);
   if (!row) throw new Error("Missing stop boundary");
-  return { seq: row.active ? Number(row.boundary) : live.lastSeq, active: row.active, tx: row.tx };
+  return {
+    seq: Number(row.active ? row.boundary : row.wait_boundary),
+    active: row.active,
+    tx: row.tx,
+  };
 }
 
 export async function stopInTx(
@@ -511,7 +518,6 @@ export async function stopInTx(
     }
     const boundary = await stopBoundary(db, orgId, conversationId, live);
     seq = boundary.seq;
-    suffix = `wake-${boundary.tx}`;
     // Prune only proven completions under the conversation lock. Stop may target a
     // queued interrupt before its admission exists, or be retried after another click.
     // A dropped message must stay excluded from delayed retries, even when
@@ -549,6 +555,7 @@ export async function stopInTx(
     `.execute(db.db);
     if (rows[0]?.pending_enrollment && live.device_id) {
       stopDeviceId = live.device_id;
+      suffix = `wake-${boundary.tx}`;
       if (seq < live.lastSeq)
         await openWindows(
           { db, outbox },
