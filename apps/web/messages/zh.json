@@ -7423,6 +7423,7 @@
         "scopeKey": "适用组织",
         "clientKey": "客户端代码",
         "clientValue": "{files} 个文件 · {kb} KB",
+        "pluginKey": "插件标识",
         "versionKey": "版本",
         "isolatedMark": "隔离",
         "serverUnverified": "无法核验服务端进程的当前状态。",

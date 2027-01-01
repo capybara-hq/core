@@ -426,7 +426,14 @@ describe("/plugins: the org's plugins as cards (#1766)", () => {
     await waitFor(() => expect(within(list).queryByText("notes")).toBeNull());
     expect(within(list).getByText("crm")).toBeTruthy();
     await user.type(search, "zzz");
-    await user.click(await screen.findByRole("button", { name: en.plugins.clearSearch }));
+    const clear = await screen.findByRole("button", { name: en.plugins.clearSearch });
+    clear.focus();
+    const matches = clear.matches.bind(clear);
+    vi.spyOn(clear, "matches").mockImplementation(
+      (selector) => selector === ":focus-visible" || matches(selector),
+    );
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(search);
     expect(
       within(await screen.findByRole("list", { name: en.plugins.title })).getByText("notes"),
     ).toBeTruthy();
@@ -6541,6 +6548,16 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     // plugin-20 to plugin-25 match: one page
     expect(within(list).getByText("plugin-20")).toBeTruthy();
     expect(within(list).queryByText("plugin-01")).toBeNull();
+    await user.type(screen.getByRole("searchbox"), "nomatch");
+    const clear = await screen.findByRole("button", { name: en.common.paging.clearFilters });
+    clear.focus();
+    const matches = clear.matches.bind(clear);
+    vi.spyOn(clear, "matches").mockImplementation(
+      (selector) => selector === ":focus-visible" || matches(selector),
+    );
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    expect(await screen.findByText("plugin-01")).toBeTruthy();
     window.history.replaceState(null, "", "/");
   });
 

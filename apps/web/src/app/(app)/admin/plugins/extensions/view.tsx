@@ -17,6 +17,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { ExtensionStatusMark } from "../../../../../components/AdminExtensionParts";
 import { useCapabilityLabel } from "../../../../../components/ExtensionTabs";
 import { NoAccess } from "../../../../../components/NoAccess";
+import { ClearFilters, restoreFilterFocus } from "../../../../../components/paged-table";
 import { usePagePath } from "../../../../../components/shell/path";
 import { useSearchParams } from "../../../../../i18n/navigation";
 import { replaceAddress } from "../../../../../lib/address";
@@ -99,6 +100,13 @@ function ExtensionRecords() {
   const rows = extensionInventory(extensionRows, packages, locale);
   const filtered = filterExtensionInventory(rows, { q: search, state, capability }, label);
   const paged = useClientPaging(filtered);
+  const filtering = search.trim() !== "" || state !== null || capability !== null;
+  const clear = () => {
+    restoreFilterFocus(t("search"));
+    const url = new URL(window.location.href);
+    for (const key of ["q", "state", "capability", "page"]) url.searchParams.delete(key);
+    replaceAddress(url.pathname + url.search + url.hash);
+  };
   const capabilities = [...new Set(rows.flatMap((row) => row.capabilities))].sort((a, b) =>
     label(a).localeCompare(label(b), locale),
   );
@@ -212,6 +220,7 @@ function ExtensionRecords() {
             value={capability ?? ""}
             onChange={(event) => changeFilter("capability", event.target.value)}
           />
+          <ClearFilters show={filtering} onClear={clear} />
         </>
       }
       filterCount={Number(state !== null) + Number(capability !== null)}
@@ -224,7 +233,8 @@ function ExtensionRecords() {
         paging={paged.paging}
         state={tableState}
         {...(retry === undefined ? {} : { error: { code: "unknown", onRetry: retry } })}
-        empty={{ title: rows.length === 0 ? t("empty") : t("noResults") }}
+        empty={{ title: t("empty") }}
+        {...(filtering && { noResults: { description: t("noResults"), onClear: clear } })}
       />
     </ListPage>
   );

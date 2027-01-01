@@ -7435,6 +7435,7 @@
         "scopeKey": "Offered to",
         "clientKey": "Client code",
         "clientValue": "{files, plural, one {# file} other {# files}} · {kb} KB",
+        "pluginKey": "Plugin ID",
         "versionKey": "Version",
         "isolatedMark": "Isolated",
         "serverUnverified": "The current server process status could not be verified.",

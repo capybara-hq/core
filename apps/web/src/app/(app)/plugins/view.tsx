@@ -9,6 +9,7 @@ import { NoAccess } from "../../../components/NoAccess";
 import { OrgPluginUploadDialog } from "../../../components/OrgPluginUploadDialog";
 import { useOrgCapabilityNav } from "../../../components/org-capabilities/navigation";
 import { useComponentsLabel } from "../../../components/PluginsHead";
+import { restoreFilterFocus } from "../../../components/paged-table";
 import { usePluginStatus } from "../../../components/plugins/PluginStatus";
 import { navLevelOf } from "../../../components/shell/nav";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
@@ -91,7 +92,10 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
         items={items}
         extensions={extensions.data?.extensions}
         search={search}
-        clearSearch={() => setSearch("")}
+        clearSearch={() => {
+          restoreFilterFocus(t("search"));
+          setSearch("");
+        }}
       />
       {upload}
     </>
