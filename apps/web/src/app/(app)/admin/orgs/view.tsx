@@ -8,6 +8,7 @@ import {
   Dialog,
   Field,
   Input,
+  KeyValue,
   ListPage,
   Stack,
   Subsection,
@@ -319,6 +320,7 @@ function LimitsDialog({
     >
       {/* The Dialog is the one box (spec §6.7): 运行, 沙箱, 子智能体 as titled regions */}
       <Stack gap={16}>
+        <KeyValue wrap rows={[{ k: tOrgs("columns.slug"), v: org.slug, mono: true }]} />
         <Text variant="prose" tone="muted">
           {t("emptyDefault")}
         </Text>

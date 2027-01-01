@@ -2116,6 +2116,8 @@ describe("/admin/orgs（ListPage）", () => {
     const dialog = await screen.findByRole("dialog", {
       name: fill(o.dialog.title, { name: "Acme" }),
     });
+    expect(within(dialog).getByText("acme").closest("dl")?.dataset.wrap).toBe("true");
+    expect(within(dialog).getByText(o.columns.slug)).toBeTruthy();
     // the limits as titled regions: 运行, 沙箱 (its note as the help line), 子智能体
     expect(
       within(dialog)
