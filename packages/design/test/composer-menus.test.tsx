@@ -1623,3 +1623,19 @@ it("leaves Escape to the composer's inline menu before its containing dialog", (
   key("Escape");
   expect(change).toHaveBeenCalledOnce();
 });
+
+it("accepts the same active result after a temporary empty loading state", () => {
+  const picks: Picks = {};
+  const groups = slashGroups(picks);
+  const view = (loading: boolean) => (
+    <DesignProvider locale="zh">
+      <Harness groups={loading ? [] : groups} loading={loading} />
+    </DesignProvider>
+  );
+  const { rerender } = render(view(false));
+  key("ArrowDown");
+  rerender(view(true));
+  rerender(view(false));
+  key("Enter");
+  expect(picks["fix-issue"]).toHaveBeenCalledOnce();
+});

@@ -10,7 +10,9 @@ export function useActiveOption(scope: string | null, ids: string[], initial?: s
   let active = cursor.id;
   if (reset) active = start;
   else if (missing || active === null) active = first;
-  if (reset || active !== cursor.id) {
+  // A server search can briefly have no rows between cached and fresh results.
+  // Expose no active descendant then, but retain its ID until results arrive.
+  if (reset || (active !== null && active !== cursor.id)) {
     setCursor({ scope, id: active, replaced: !reset && (missing || cursor.replaced) });
   }
 
