@@ -11,32 +11,24 @@ import {
   SkeletonBars,
   TranscriptFrame,
   UserBubble,
-  useToast,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ProviderModels } from "../../lib/agents";
-import {
-  type AgentTreeNode,
-  abortRun,
-  type ConversationEvent,
-  type ModelRef,
-} from "../../lib/conversations";
+import type { AgentTreeNode, ConversationEvent, ModelRef } from "../../lib/conversations";
 import { groupProcess } from "../../lib/process";
 import { retryOnMountOf } from "../../lib/query/client";
 import {
   agentTreeQuery,
   backgroundTasksQuery,
-  catchUpEvents,
   hasBackgroundTasks,
   modelsQuery,
 } from "../../lib/query/conversation";
-import { keys as queryKeys } from "../../lib/query/keys";
-import { useAppMutation } from "../../lib/query/mutation";
+
 import { useWhoWaits } from "../../lib/query/who-waits";
 import type { RightTarget } from "../../lib/right-area";
-import { useStopUnderWay } from "../../lib/stop";
+
 import {
   buildEventTimeline,
   latestUsage,
@@ -48,9 +40,10 @@ import {
 } from "../../lib/timeline";
 import { useToolInfo } from "../../lib/tool-info";
 import { toolLabel, toolLabelOfKey, toolLabelText } from "../../lib/tool-label";
-import { useErrorMessage } from "../../lib/use-error-message";
+
 import { FormError } from "../form-error";
 import { taskItem } from "./BackgroundSection";
+import type { SubtreeStops } from "./right-area/subtree-stops";
 import { Thread } from "./Thread";
 import { backgroundLiveOf } from "./useBackgroundLive";
 import { useConversation } from "./useConversation";
@@ -182,7 +175,9 @@ export function AgentMap({
   contextWindowOf,
   reasoningOf,
   onNavigate,
+  subtree,
 }: {
+  subtree: SubtreeStops;
   orgId: string;
   target: Extract<RightTarget, { kind: "agents" }>;
   /** The tree; undefined while it loads (skeleton bars). */
@@ -259,6 +254,7 @@ export function AgentMap({
         onOpenChange={close}
       >
         <AgentLevel
+          subtree={subtree}
           key={node.id}
           orgId={orgId}
           rootId={nodes.id}
@@ -437,7 +433,9 @@ function AgentLevel({
   contextWindowOf,
   reasoningOf,
   onNavigate,
+  subtree,
 }: {
+  subtree: SubtreeStops;
   orgId: string;
   rootId: string;
   node: AgentMapNode;
@@ -452,8 +450,7 @@ function AgentLevel({
 }) {
   const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
-  const toast = useToast();
-  const errorMessage = useErrorMessage();
+
   const qc = useQueryClient();
   const id = treeNode.id;
   const child = useConversation(orgId, id);
@@ -526,49 +523,10 @@ function AgentLevel({
       e.payload.skill !== undefined,
   );
   const active = status === "running" || status === "waiting";
-  // A merged re-read of what the stop changes: the child's log from its cached end (never a
-  // wholesale refetch: an event the stream appends meanwhile survives), its row and the tree.
-  const resync = useCallback(
-    () =>
-      Promise.all([
-        catchUpEvents(qc, orgId, id),
-        qc.invalidateQueries({ queryKey: treeQ.queryKey }),
-        qc.invalidateQueries({ queryKey: queryKeys.org(orgId).conversation(id).row() }),
-      ]),
-    [qc, orgId, id, treeQ.queryKey],
-  );
-  // A stop under way: from the click until the agent's run ends in its log, the request fails,
-  // or the bounded fallback (a re-read after STOP_FALLBACK_MS) lets Stop be pressed again.
-  const stopState = useStopUnderWay(id, child.events, resync);
-  const stopping = stopState.requested && active;
-  const { release } = stopState;
-  const stopMutation = useAppMutation({
-    fn: () => abortRun(orgId, id),
-    // the tree shows the stop as soon as the kernel has it; the agent's terminal event comes
-    // through its own stream, open at this level
-    invalidates: () => [treeQ.queryKey, queryKeys.org(orgId).conversation(id).row()],
-    // at the hook level: the report survives the level being closed while the request runs
-    onError: (e) => {
-      release();
-      if (e.code === "run.not_active") {
-        // Nothing in this subtree runs: what the page shows is stale. Read it again, so the
-        // status settles to the kernel's and Stop goes.
-        resync().catch((err: unknown) =>
-          console.warn("agent map: re-read after run.not_active failed", err),
-        );
-        return;
-      }
-      // The browser's own reason ("Failed to fetch", "Load failed") for diagnosis.
-      console.warn("agent map: stop failed", e.code, e);
-      toast.error(t("stopFailed", { reason: errorMessage(e) }));
-    },
-  });
-  const { mutate } = stopMutation;
-  const { begin } = stopState;
-  const stop = useCallback(() => {
-    begin();
-    mutate(undefined);
-  }, [begin, mutate]);
+  const { observe } = subtree;
+  useEffect(() => observe(id, child.events), [observe, id, child.events]);
+  const stopping = subtree.ids.has(id) && active;
+  const stop = () => subtree.stop(id);
   const onStop = active && !stopping ? { onStop: stop } : {};
   const openParent = (pid: string) =>
     onNavigate(pid === rootId ? { kind: "agents" } : { kind: "agents", id: pid });

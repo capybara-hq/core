@@ -801,7 +801,9 @@ describe("the agent map's levels 2 and 3", () => {
     await renderChatRoute();
     const dialog = await detailDialog();
     const stop = await within(dialog).findByRole("button", { name: "Stop" });
+    expect(stop.title).toContain("Scan docs and all its sub-agents");
     await userEvent.setup().click(stop);
+    expect(await within(dialog).findByText(/Stop requested/)).toBeTruthy();
     await waitFor(() =>
       expect(calls.some((c) => c.method === "POST" && c.url === `${CHILD}/abort`)).toBe(true),
     );
@@ -1393,7 +1395,7 @@ describe("stopping a sub-agent from the map (AC5)", () => {
     );
     const stop = within(dialog).getByRole("button", { name: "Stop" });
     expect(stop.getAttribute("aria-busy")).toBeNull();
-    expect(toasts()).toHaveLength(0);
+    expect(toasts()).toEqual(["Cannot confirm whether the task has stopped."]);
     warn.mockRestore();
   });
 

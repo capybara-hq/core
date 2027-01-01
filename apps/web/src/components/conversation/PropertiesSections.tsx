@@ -272,6 +272,7 @@ export function PropertiesSections({
         views: readonly SubagentView[];
         tasks: readonly BackgroundTaskView[];
         stopping: ReadonlySet<string>;
+        stoppingChildren: ReadonlySet<string>;
         onStop(item: { kind: "task" | "subagent"; id: string }): void;
         onOpen(item: { kind: "task" | "subagent"; id: string }): void;
         /** "N completed ›": the list of finished items (`#bg`). */
@@ -308,6 +309,7 @@ export function PropertiesSections({
           views={background.views}
           tasks={background.tasks}
           stopping={background.stopping}
+          stoppingChildren={background.stoppingChildren}
           onStop={background.onStop}
           onOpen={background.onOpen}
           onOpenCompleted={background.onOpenCompleted}

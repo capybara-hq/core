@@ -184,9 +184,10 @@ export function AgentDetail({
           </ul>
         </DetailSection>
       </div>
+      <StopScope name={node.description} stopping={stopping} onStop={onStop} />
       <div className="cb-amap-foot" data-part="agent-detail-foot">
         <Button onClick={onOpenTranscript}>{t("agentMap.openTranscript")}</Button>
-        <StopButton onStop={onStop} stopping={stopping} />
+        <StopButton name={node.description} onStop={onStop} stopping={stopping} />
       </div>
     </>
   );
@@ -262,6 +263,7 @@ export function TranscriptFrame({
           </div>
         </BoxScope>
       </div>
+      <StopScope name={node.description} stopping={stopping} onStop={onStop} />
       {contextPercent !== undefined || stop ? (
         <div className="cb-amap-status" data-part="agent-transcript-status">
           {contextPercent !== undefined ? (
@@ -269,9 +271,28 @@ export function TranscriptFrame({
               {fillCopy(t("agentMap.context"), { n: Math.round(contextPercent) })}
             </span>
           ) : null}
-          <StopButton onStop={onStop} stopping={stopping} density="dense" />
+          <StopButton name={node.description} onStop={onStop} stopping={stopping} density="dense" />
         </div>
       ) : null}
     </>
+  );
+}
+
+function StopScope({
+  name,
+  stopping,
+  onStop,
+}: {
+  name: string;
+  stopping: boolean;
+  onStop: (() => void) | undefined;
+}) {
+  const t = useDesignT();
+  if (!onStop && !stopping) return null;
+  const scope = fillCopy(t("background.stopSubtree"), { name });
+  return (
+    <div className="cb-amap-stop-scope" role="status" title={scope}>
+      {stopping ? t("background.requested") : scope}
+    </div>
   );
 }

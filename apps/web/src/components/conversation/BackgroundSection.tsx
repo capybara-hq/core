@@ -70,6 +70,7 @@ export function backgroundItems(
   views: readonly SubagentView[],
   tasks: readonly BackgroundTaskView[],
   stopping: ReadonlySet<string> = new Set(),
+  stoppingChildren?: ReadonlySet<string>,
 ): BackgroundItem[] {
   const shown = new Set(views.map((v) => v.id));
   const own = tasks.filter((t) => t.subagentId === null || !shown.has(t.subagentId));
@@ -82,6 +83,7 @@ export function backgroundItems(
         .map((t) => ({ ...taskItem(t, stopping), nested: true }));
       const item: BackgroundItem = {
         kind: "subagent",
+        ...(stoppingChildren?.has(v.id) ? { stopping: true } : {}),
         id: v.id,
         name: v.description || v.agentType,
         status: statusOf(v.status),
@@ -107,6 +109,7 @@ export function BackgroundSection({
   views,
   tasks,
   stopping,
+  stoppingChildren,
   onStop,
   onOpen,
   onOpenCompleted,
@@ -117,6 +120,7 @@ export function BackgroundSection({
   tasks: readonly BackgroundTaskView[];
   /** Tasks whose stop this page sent and the kernel has not answered yet. */
   stopping?: ReadonlySet<string>;
+  stoppingChildren?: ReadonlySet<string>;
   onStop(item: { kind: "task" | "subagent"; id: string }): void;
   onOpen(item: { kind: "task" | "subagent"; id: string }): void;
   onOpenCompleted(): void;
@@ -132,7 +136,7 @@ export function BackgroundSection({
   return (
     <PropertySection title={t("background")} {...(running ? { hint: t("startingGrant") } : {})}>
       <BackgroundTasks
-        items={backgroundItems(views, tasks, stopping)}
+        items={backgroundItems(views, tasks, stopping, stoppingChildren)}
         onStop={(id) => onStop({ kind: kindOf(id), id })}
         onOpen={(id) => onOpen({ kind: kindOf(id), id })}
         onOpenCompleted={onOpenCompleted}
