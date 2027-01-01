@@ -36,6 +36,24 @@ const inventoryPath = `/v1.44/containers/json?${new URLSearchParams({
   filters: JSON.stringify({ label: ["com.capybara.extension-sandbox=1"] }),
 })}`;
 
+async function socketOwnerOf(socket: string) {
+  const info = await lstat(socket);
+  return { socketGid: info.gid, socketOwnerUid: info.uid };
+}
+
+async function dedicatedSocketPath(root: string): Promise<string> {
+  const dir = join(root, "socket");
+  await mkdir(dir, { recursive: true, mode: 0o750 });
+  return join(dir, "engine.sock");
+}
+
+async function listenEngineSocket(daemon: ReturnType<typeof createServer>, socket: string) {
+  daemon.listen(socket);
+  await once(daemon, "listening");
+  await chmod(socket, 0o660);
+  return socketOwnerOf(socket);
+}
+
 /** A guard capacity on an 8 GiB, 2 CPU node with explicit sandbox and launch limits. */
 const capacity = (sandboxes: number, launches = 2) =>
   guardCapacity(
@@ -60,7 +78,7 @@ it("launches only sealed extension binds and refuses unrelated requests through 
   const staging = join(root, "stage");
   const binds = join(root, "binds");
   await Promise.all([mkdir(staging), mkdir(binds)]);
-  const socket = join(root, "engine.sock");
+  const socket = await dedicatedSocketPath(root);
   const image = `sha256:${"a".repeat(64)}`;
   const id = "a".repeat(64);
   const caller = "b".repeat(64);
@@ -170,10 +188,10 @@ it("launches only sealed extension binds and refuses unrelated requests through 
       "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\nprobe",
     );
   });
-  daemon.listen(socket);
-  await once(daemon, "listening");
+  await listenEngineSocket(daemon, socket);
   const guard = await createEngineProxy({
     socket,
+    ...(await socketOwnerOf(socket)),
     image,
     stateDirectory: root,
     capacity: capacity(8, 2),
@@ -509,7 +527,7 @@ it("sweeps only unreferenced vaults and stale stage archives after a verified En
   const liveArchive = join(staging, `${first}.tgz`);
   await writeFile(liveArchive, "live");
   await utimes(liveArchive, new Date(0), new Date(0));
-  const socket = join(root, "engine.sock");
+  const socket = await dedicatedSocketPath(root);
   let online = false;
   let validInventory = false;
   const daemon = createServer(async (req, res) => {
@@ -535,10 +553,10 @@ it("sweeps only unreferenced vaults and stale stage archives after a verified En
       ]),
     );
   });
-  daemon.listen(socket);
-  await once(daemon, "listening");
+  await listenEngineSocket(daemon, socket);
   const options = {
     socket,
+    ...(await socketOwnerOf(socket)),
     image: `sha256:${"a".repeat(64)}`,
     stateDirectory: root,
     capacity: capacity(3),
@@ -592,7 +610,7 @@ it("serializes a same-name DELETE with admission and keeps failed creates charge
   const root = await realpath(await mkdtemp("/tmp/cap-vault-cap-"));
   const stage = join(root, "stage");
   await Promise.all([mkdir(stage), mkdir(join(root, "binds"))]);
-  const socket = join(root, "engine.sock");
+  const socket = await dedicatedSocketPath(root);
   const image = `sha256:${"a".repeat(64)}`;
   const id = "a".repeat(64);
   const owner = "b".repeat(64);
@@ -646,10 +664,10 @@ it("serializes a same-name DELETE with admission and keeps failed creates charge
     } else if (route === `/v1.44/containers/${id}/start`) res.writeHead(204).end();
     else res.writeHead(404).end();
   });
-  daemon.listen(socket);
-  await once(daemon, "listening");
+  await listenEngineSocket(daemon, socket);
   const guard = await createEngineProxy({
     socket,
+    ...(await socketOwnerOf(socket)),
     image,
     stateDirectory: root,
     capacity: capacity(1),
@@ -754,14 +772,14 @@ it.each(["owner", "vault", "stage"])(
     if (entry === "owner") await symlink(outside, join(binds, other));
     else if (entry === "vault") await symlink(outside, join(binds, owner, second));
     else await symlink(outside, join(stage, `${second}.tgz`));
-    const socket = join(root, "engine.sock");
+    const socket = await dedicatedSocketPath(root);
     const daemon = createServer((_req, res) => res.end("[]"));
-    daemon.listen(socket);
-    await once(daemon, "listening");
+    await listenEngineSocket(daemon, socket);
     try {
       await expect(
         createEngineProxy({
           socket,
+          ...(await socketOwnerOf(socket)),
           image: `sha256:${owner}`,
           stateDirectory: root,
           capacity: capacity(2),
@@ -778,7 +796,7 @@ it.each(["owner", "vault", "stage"])(
 
 /** A fake Engine for the node capacity tests: an inventory, and creates held until `open()`. */
 async function capacityEngine(root: string, image: string, inventory: object[] = []) {
-  const socket = join(root, "engine.sock");
+  const socket = await dedicatedSocketPath(root);
   const arrivals: string[] = [];
   const created = new Map<
     string,
@@ -815,8 +833,7 @@ async function capacityEngine(root: string, image: string, inventory: object[] =
       res.writeHead(204).end();
     } else res.writeHead(404).end();
   });
-  daemon.listen(socket);
-  await once(daemon, "listening");
+  await listenEngineSocket(daemon, socket);
   return {
     socket,
     daemon,
@@ -886,6 +903,7 @@ it("admits a cold start after 14 departed supervisors and four recent owners", a
   let now = 0;
   const guard = await createEngineProxy({
     socket: engine.socket,
+    ...(await socketOwnerOf(engine.socket)),
     image,
     stateDirectory: root,
     now: () => now,
@@ -950,6 +968,7 @@ it("retains live sessions and ambiguous inspections across late and foreign ends
   let now = 0;
   const guard = await createEngineProxy({
     socket: engine.socket,
+    ...(await socketOwnerOf(engine.socket)),
     image,
     stateDirectory: root,
     now: () => now,
@@ -1016,6 +1035,7 @@ it("sizes sandboxes by class, refuses at the node budget, and rebuilds the budge
   engine.open();
   const guard = await createEngineProxy({
     socket: engine.socket,
+    ...(await socketOwnerOf(engine.socket)),
     image,
     stateDirectory: root,
     // 1 GiB budget: 5 sandboxes by count, standard 192 MiB, stream 384 MiB
@@ -1079,6 +1099,7 @@ it("queues two replicas' simultaneous cold starts instead of refusing them, dema
   const engine = await capacityEngine(root, image);
   const guard = await createEngineProxy({
     socket: engine.socket,
+    ...(await socketOwnerOf(engine.socket)),
     image,
     stateDirectory: root,
     capacity: capacity(8, 2),
@@ -1137,6 +1158,7 @@ it("drops a launch whose kernel gave up while it waited, and never creates it (3
   const engine = await capacityEngine(root, image);
   const guard = await createEngineProxy({
     socket: engine.socket,
+    ...(await socketOwnerOf(engine.socket)),
     image,
     stateDirectory: root,
     capacity: capacity(8, 1),
@@ -1197,6 +1219,7 @@ it("reserves a staged vault as the class it records after a guard restart (3.1b 
   engine.open();
   const guard = await createEngineProxy({
     socket: engine.socket,
+    ...(await socketOwnerOf(engine.socket)),
     image,
     stateDirectory: root,
     capacity: capacity(8, 2),

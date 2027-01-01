@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createServer, type IncomingMessage, request, type ServerResponse } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
@@ -38,6 +38,16 @@ import {
   SHA256,
   sandboxBind,
 } from "./engine-policy.js";
+import {
+  assertEngineSocket,
+  assertEngineSocketDirectory,
+  EngineConnectivity,
+  type EngineTransport,
+  engineRequest,
+  engineUpgrade,
+  readBodyBytes,
+  writeGuardLog,
+} from "./engine-socket.js";
 import { EngineVaults, VAULT_CLASS_FILE } from "./engine-vaults.js";
 
 const MAX_DEPARTED_INSPECTIONS = 8;
@@ -58,6 +68,10 @@ const INVENTORY_QUERY = new URLSearchParams({
 
 export interface EngineProxyOptions {
   socket: string;
+  /** Group ID that must own the Engine Unix socket; verified before every Engine connection. */
+  socketGid: number;
+  /** Test seam: owner UID that must own the Engine Unix socket (production: root, 0). */
+  socketOwnerUid?: number;
   image: string;
   stateDirectory: string;
   /** The guard's environment: the node capacity settings (`guardCapacity`). */
@@ -67,6 +81,8 @@ export interface EngineProxyOptions {
   /** Test seams: the clock of owner liveness and the launch scheduler's timers. */
   now?: () => number;
   timers?: SchedulerTimers;
+  /** Structured event logger (defaults to JSON lines on stdout). */
+  log?: (entry: Record<string, unknown>) => void;
 }
 
 /** The guard's node state: live sandboxes and launch slots. */
@@ -74,6 +90,7 @@ interface Node {
   vaults: EngineVaults;
   launches: LaunchScheduler;
   capacity: GuardCapacity;
+  transport: EngineTransport;
   reconciling?: Promise<void>;
 }
 
@@ -97,15 +114,8 @@ function requestPath(req: IncomingMessage): string {
   return req.url.slice(EXTENSION_ENGINE_API.length);
 }
 
-async function bodyBytes(stream: IncomingMessage, limit: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of stream) {
-    size += chunk.length;
-    if (size > limit) refuse();
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
+function bodyBytes(stream: IncomingMessage, limit: number): Promise<Buffer> {
+  return readBodyBytes(stream, limit, refuse);
 }
 
 function hasBody(req: IncomingMessage): boolean {
@@ -176,6 +186,7 @@ class Abandoned extends Error {}
 
 async function launch(
   options: EngineProxyOptions,
+  transport: EngineTransport,
   capacity: GuardCapacity,
   body: LaunchBody,
   owner: string,
@@ -216,7 +227,7 @@ async function launch(
   await prepared.verify();
   if (gone.aborted) throw new Abandoned();
   state.attempted = true;
-  const created = await docker(options, "POST", `/containers/create?name=${name}`, {
+  const created = await docker(transport, "POST", `/containers/create?name=${name}`, {
     ...container,
     Labels: { ...container.Labels, [PROXY_OWNER_LABEL]: owner },
   });
@@ -224,11 +235,11 @@ async function launch(
   const { Id, Warnings } = JSON.parse(created.data.toString("utf8"));
   if (typeof Id !== "string" || !CONTAINER_ID.test(Id) || Warnings?.length)
     throw new Error("Engine did not confirm isolated resources");
-  if (gone.aborted) return discard(options, Id, state);
+  if (gone.aborted) return discard(transport, Id, state);
   await prepared.verify();
-  const started = await docker(options, "POST", `/containers/${Id}/start`);
+  const started = await docker(transport, "POST", `/containers/${Id}/start`);
   if (started.status !== 204) throw new Error("Engine start failed");
-  if (gone.aborted) return discard(options, Id, state);
+  if (gone.aborted) return discard(transport, Id, state);
   return { id: Id, status: 201, data: Buffer.from(JSON.stringify({ Id })) };
 }
 
@@ -237,11 +248,11 @@ async function launch(
  * confirms, the vault goes too (`attempted` reset); otherwise the vault stays for the sweep.
  */
 async function discard(
-  options: EngineProxyOptions,
+  transport: EngineTransport,
   id: string,
   state: { attempted: boolean },
 ): Promise<never> {
-  const removed = await docker(options, "DELETE", `/containers/${id}?force=true&v=true`).catch(
+  const removed = await docker(transport, "DELETE", `/containers/${id}?force=true&v=true`).catch(
     () => undefined,
   );
   if (removed?.status === 204 || removed?.status === 404) state.attempted = false;
@@ -257,42 +268,18 @@ interface Inspect {
 }
 
 function docker(
-  options: EngineProxyOptions,
+  transport: EngineTransport,
   method: string,
   path: string,
   json?: object,
   responseLimit = MAX_RESPONSE,
   timeoutMs = EXTENSION_ENGINE_REQUEST_TIMEOUT_MS,
 ) {
-  const body = json === undefined ? undefined : Buffer.from(JSON.stringify(json));
-  return new Promise<{ status: number; data: Buffer }>((resolve, reject) => {
-    const req = request(
-      {
-        socketPath: options.socket,
-        path: `${EXTENSION_ENGINE_API}${path}`,
-        method,
-        agent: false,
-        signal: AbortSignal.timeout(timeoutMs),
-        ...(body && {
-          headers: { "Content-Type": "application/json", "Content-Length": body.length },
-        }),
-      },
-      async (res) => {
-        try {
-          const status = res.statusCode ?? 502;
-          resolve({ status, data: await bodyBytes(res, responseLimit) });
-        } catch (error) {
-          reject(error);
-        }
-      },
-    );
-    req.on("error", reject);
-    req.end(body);
-  });
+  return engineRequest(transport, method, path, refuse, json, responseLimit, timeoutMs);
 }
 
-async function inspect(options: EngineProxyOptions, target: string) {
-  const response = await docker(options, "GET", `/containers/${target}/json`);
+async function inspect(options: EngineProxyOptions, transport: EngineTransport, target: string) {
+  const response = await docker(transport, "GET", `/containers/${target}/json`);
   if (response.status === 404) return undefined;
   if (response.status !== 200) throw new Error("Unable to verify sandbox");
   const found: Inspect = JSON.parse(response.data.toString("utf8"));
@@ -333,8 +320,8 @@ interface ListedSandbox {
   State?: string;
 }
 
-async function listTerminal(options: EngineProxyOptions, path: string) {
-  const response = await docker(options, "GET", path, undefined, MAX_INVENTORY_RESPONSE);
+async function listTerminal(options: EngineProxyOptions, transport: EngineTransport, path: string) {
+  const response = await docker(transport, "GET", path, undefined, MAX_INVENTORY_RESPONSE);
   if (response.status !== 200) return response;
   const all: ListedSandbox[] = JSON.parse(response.data.toString("utf8"));
   const matching = all.filter(
@@ -356,10 +343,10 @@ async function listTerminal(options: EngineProxyOptions, path: string) {
 }
 
 /** Every sandbox the Engine has, by name, with the class it was sized for (`standard` if unlabelled). */
-async function startupInventory(options: EngineProxyOptions): Promise<Map<string, SandboxClass>> {
+async function startupInventory(transport: EngineTransport): Promise<Map<string, SandboxClass>> {
   try {
     const result = await docker(
-      options,
+      transport,
       "GET",
       `/containers/json?${INVENTORY_QUERY}`,
       undefined,
@@ -386,9 +373,9 @@ async function startupInventory(options: EngineProxyOptions): Promise<Map<string
 
 /** The node's memory and CPUs as the Engine reports them (`/info`). */
 async function engineNode(
-  options: EngineProxyOptions,
+  transport: EngineTransport,
 ): Promise<{ memTotal: unknown; ncpu: unknown }> {
-  const result = await docker(options, "GET", "/info");
+  const result = await docker(transport, "GET", "/info");
   if (result.status !== 200) throw new Error("The extension Engine guard could not read /info");
   const info = JSON.parse(result.data.toString("utf8")) as { MemTotal?: unknown; NCPU?: unknown };
   return { memTotal: info?.MemTotal, ncpu: info?.NCPU };
@@ -419,6 +406,7 @@ function writeCapacity(res: ServerResponse, kind: ExtensionEngineCapacityKind, l
 
 async function removeContainer(
   options: EngineProxyOptions,
+  transport: EngineTransport,
   launching: ReadonlySet<string>,
   removing: Set<string>,
   vaults: EngineVaults,
@@ -427,7 +415,9 @@ async function removeContainer(
   owner: string,
   res: ServerResponse,
 ) {
-  const name = SANDBOX_NAME.test(target) ? target : (await inspect(options, target))?.name;
+  const name = SANDBOX_NAME.test(target)
+    ? target
+    : (await inspect(options, transport, target))?.name;
   if (!name) {
     res.writeHead(404).end();
     return;
@@ -439,7 +429,7 @@ async function removeContainer(
   removing.add(name);
   try {
     // Inspect inside the lock so an old ID cannot authorize removal of a new name's vault.
-    const found = await inspect(options, target);
+    const found = await inspect(options, transport, target);
     if (!found) {
       if (target === name) await vaults.remove(vaults.path(owner, name));
       res.writeHead(404).end();
@@ -447,7 +437,7 @@ async function removeContainer(
     }
     const terminal = found.state === "exited" || found.state === "dead";
     if (operation === "?v=true" ? !terminal : found.owner !== owner) refuse();
-    const removed = await docker(options, "DELETE", `/containers/${found.id}${operation}`);
+    const removed = await docker(transport, "DELETE", `/containers/${found.id}${operation}`);
     if (removed.status === 204 || removed.status === 404)
       await vaults.remove(vaults.path(found.owner, name));
     finish(res, removed);
@@ -458,13 +448,8 @@ async function removeContainer(
 
 /** Share a single bounded inspection pass across launches refused by the node.
  * Only a confirmed container ID can prove absence. Never inspect or remove by a reused name. */
-async function reconcileDeparted(
-  options: EngineProxyOptions,
-  node: Node,
-  launching: Set<string>,
-  removing: Set<string>,
-) {
-  const { vaults } = node;
+async function reconcileDeparted(node: Node, launching: Set<string>, removing: Set<string>) {
+  const { vaults, transport } = node;
   const admission = vaults.admission;
   process.stdout.write(
     `${JSON.stringify({ event: "sandbox_capacity_pressure", unended: admission.unended() })}\n`,
@@ -476,7 +461,7 @@ async function reconcileDeparted(
       removing.add(name);
       try {
         const reply = await docker(
-          options,
+          transport,
           "GET",
           `/containers/${id}/json`,
           undefined,
@@ -510,7 +495,7 @@ async function handleCreateContainer(
   req: IncomingMessage,
   res: ServerResponse,
 ) {
-  const { vaults, launches, capacity } = node;
+  const { vaults, launches, capacity, transport } = node;
   if (launching.has(name) || removing.has(name)) {
     res.writeHead(409).end();
     return;
@@ -523,7 +508,7 @@ async function handleCreateContainer(
   const vault = vaults.path(owner, name);
   let admission = vaults.reserve(vault, owner, body.class);
   if (admission === "budget" || admission === "sandboxes") {
-    node.reconciling ??= reconcileDeparted(options, node, launching, removing).finally(() => {
+    node.reconciling ??= reconcileDeparted(node, launching, removing).finally(() => {
       delete node.reconciling;
     });
     await node.reconciling;
@@ -564,7 +549,16 @@ async function handleCreateContainer(
       return;
     }
     try {
-      const created = await launch(options, capacity, body, owner, name, state, gone.signal);
+      const created = await launch(
+        options,
+        transport,
+        capacity,
+        body,
+        owner,
+        name,
+        state,
+        gone.signal,
+      );
       vaults.admission.confirm(vault, created.id, body.incarnation);
       finish(res, created);
     } catch (error) {
@@ -584,12 +578,12 @@ async function handleCreateContainer(
 }
 
 async function handleInfoRequest(
-  options: EngineProxyOptions,
+  transport: EngineTransport,
   method: string,
   path: string,
   res: ServerResponse,
 ) {
-  const result = await docker(options, method, path);
+  const result = await docker(transport, method, path);
   // Only a projected 200 response may carry Engine metadata, even on redirects.
   if (result.status !== 200) {
     res.writeHead(result.status, { "Content-Type": "application/json" }).end();
@@ -610,7 +604,7 @@ async function dispatch(
   req: IncomingMessage,
   res: ServerResponse,
 ) {
-  const { vaults, launches } = node;
+  const { vaults, launches, transport } = node;
   const owner = ownerHash(req);
   const path = requestPath(req);
   const method = req.method;
@@ -645,15 +639,15 @@ async function dispatch(
     return;
   }
   if (method === "GET" && path === "/info") {
-    await handleInfoRequest(options, method, path, res);
+    await handleInfoRequest(transport, method, path, res);
     return;
   }
   if (method === "GET" && path === `/images/${encodeURIComponent(options.image)}/json`) {
-    finish(res, await docker(options, method, path));
+    finish(res, await docker(transport, method, path));
     return;
   }
   if (method === "GET" && path === `/containers/json?${LIST_QUERY}`) {
-    finish(res, await listTerminal(options, path));
+    finish(res, await listTerminal(options, transport, path));
     return;
   }
 
@@ -664,11 +658,22 @@ async function dispatch(
   const ownedDelete = method === "DELETE" && operation === "?force=true&v=true";
   const cleanTerminal = method === "DELETE" && CONTAINER_ID.test(target) && operation === "?v=true";
   if (!ownedDelete && !cleanTerminal) refuse();
-  await removeContainer(options, launching, removing, vaults, target, operation, owner, res);
+  await removeContainer(
+    options,
+    transport,
+    launching,
+    removing,
+    vaults,
+    target,
+    operation,
+    owner,
+    res,
+  );
 }
 
 async function attach(
   options: EngineProxyOptions,
+  transport: EngineTransport,
   req: IncomingMessage,
   client: Duplex,
   head: Buffer,
@@ -685,47 +690,10 @@ async function attach(
     req.headers.upgrade?.toLowerCase() !== "tcp"
   )
     refuse();
-  const found = await inspect(options, id);
+  const found = await inspect(options, transport, id);
   if (!found || found.owner !== owner) refuse();
   if (client.destroyed) return;
-  const upstream = request({
-    socketPath: options.socket,
-    path: `${EXTENSION_ENGINE_API}/containers/${found.id}/attach?${ATTACH_QUERY}`,
-    method: "POST",
-    agent: false,
-    headers: { Connection: "Upgrade", Upgrade: "tcp" },
-  });
-  const fail = () =>
-    client.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-  client.once("close", () => upstream.destroy());
-  upstream.on("error", fail);
-  upstream.setTimeout(EXTENSION_ENGINE_REQUEST_TIMEOUT_MS, () =>
-    upstream.destroy(new Error("Engine attach timed out")),
-  );
-  upstream.once("response", (res) => {
-    res.destroy();
-    fail();
-  });
-  upstream.once("upgrade", (res, stream, initial) => {
-    if (
-      client.destroyed ||
-      res.statusCode !== 101 ||
-      res.headers.upgrade?.toLowerCase() !== "tcp"
-    ) {
-      stream.destroy();
-      fail();
-      return;
-    }
-    stream.setTimeout(0);
-    stream.on("error", () => client.destroy());
-    stream.once("close", () => client.end());
-    client.once("close", () => stream.destroy());
-    client.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
-    if (initial.length) client.write(initial);
-    if (head.length) stream.write(head);
-    client.pipe(stream).pipe(client);
-  });
-  upstream.end();
+  await engineUpgrade(transport, `/containers/${found.id}/attach?${ATTACH_QUERY}`, client, head);
 }
 
 /**
@@ -735,10 +703,20 @@ async function attach(
 export async function createEngineProxy(options: EngineProxyOptions) {
   if (
     !SHA256.test(options.image) ||
+    !Number.isSafeInteger(options.socketGid) ||
+    options.socketGid < 0 ||
     ![options.socket, options.stateDirectory].every((path) => isAbsolute(path) && path !== "/")
   )
     throw new Error("Invalid Engine proxy settings");
-  const capacity = options.capacity ?? guardCapacity(options.env ?? {}, await engineNode(options));
+  const transport: EngineTransport = {
+    socket: options.socket,
+    policy: { gid: options.socketGid, ownerUid: options.socketOwnerUid ?? 0 },
+    connectivity: new EngineConnectivity(options.log ?? writeGuardLog),
+  };
+  await assertEngineSocketDirectory(transport.socket);
+  await assertEngineSocket(transport.socket, transport.policy);
+  const capacity =
+    options.capacity ?? guardCapacity(options.env ?? {}, await engineNode(transport));
   const admission = new SandboxAdmission(capacity, options.now);
   const node: Node = {
     vaults: new EngineVaults(options.stateDirectory, admission),
@@ -749,8 +727,9 @@ export async function createEngineProxy(options: EngineProxyOptions) {
       () => admission.liveOwners().length,
     ),
     capacity,
+    transport,
   };
-  await node.vaults.recover(await startupInventory(options));
+  await node.vaults.recover(await startupInventory(transport));
   const launching = new Set<string>();
   const removing = new Set<string>();
   const server = createServer(
@@ -765,8 +744,9 @@ export async function createEngineProxy(options: EngineProxyOptions) {
   server.maxRequestsPerSocket = 1;
   server.on("upgrade", (req, stream, head) => {
     stream.on("error", () => stream.destroy());
-    void attach(options, req, stream, head).catch(() => {
-      stream.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+    void attach(options, transport, req, stream, head).catch((error: unknown) => {
+      const status = error instanceof Refused ? "403 Forbidden" : "502 Bad Gateway";
+      stream.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     });
   });
   return server;

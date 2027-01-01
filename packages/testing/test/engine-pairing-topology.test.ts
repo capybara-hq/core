@@ -1,4 +1,7 @@
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
+import { chmod, lstat, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { createServer as createNetServer } from "node:net";
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, it, vi } from "vitest";
 import { createEngineProxy } from "../../kernel/src/extensions/isolated/engine-proxy.js";
@@ -343,30 +346,47 @@ it.each([200, 201, 206, 302, 403, 500])(
           ),
       });
     });
-    const server = await createEngineProxy({
-      socket: "/fake/engine.sock",
-      stateDirectory: "/fake/state",
-      image: `sha256:${"a".repeat(64)}`,
-    });
-    expect(recovery).toHaveBeenCalledOnce();
-    infoStatus = status;
-    let resolve!: (body?: Buffer) => void;
-    const promise = new Promise<Buffer | undefined>((done) => {
-      resolve = done;
-    });
-    const response = { writeHead: vi.fn().mockReturnThis(), end: resolve };
-    server.emit(
-      "request",
-      {
-        method: "GET",
-        url: "/v1.44/info",
-        headers: { "x-capybara-extension-owner": "b".repeat(64) },
-      },
-      response,
-    );
-    const body = await promise;
-    expect(response.writeHead).toHaveBeenCalledWith(status, { "Content-Type": "application/json" });
-    if (status === 200) expect(JSON.parse(body?.toString() ?? "")).toEqual(visible);
-    else expect(body).toBeUndefined();
+    const dir = await mkdtemp("/tmp/cap-pairing-sock-");
+    const socketDir = join(dir, "socket");
+    await mkdir(socketDir, { mode: 0o750 });
+    const socket = join(socketDir, "engine.sock");
+    const dummy = createNetServer().listen(socket);
+    await once(dummy, "listening");
+    await chmod(socket, 0o660);
+    const socketStat = await lstat(socket);
+    try {
+      const server = await createEngineProxy({
+        socket,
+        socketGid: socketStat.gid,
+        socketOwnerUid: socketStat.uid,
+        stateDirectory: "/fake/state",
+        image: `sha256:${"a".repeat(64)}`,
+      });
+      expect(recovery).toHaveBeenCalledOnce();
+      infoStatus = status;
+      let resolve!: (body?: Buffer) => void;
+      const promise = new Promise<Buffer | undefined>((done) => {
+        resolve = done;
+      });
+      const response = { writeHead: vi.fn().mockReturnThis(), end: resolve };
+      server.emit(
+        "request",
+        {
+          method: "GET",
+          url: "/v1.44/info",
+          headers: { "x-capybara-extension-owner": "b".repeat(64) },
+        },
+        response,
+      );
+      const body = await promise;
+      expect(response.writeHead).toHaveBeenCalledWith(status, {
+        "Content-Type": "application/json",
+      });
+      if (status === 200) expect(JSON.parse(body?.toString() ?? "")).toEqual(visible);
+      else expect(body).toBeUndefined();
+    } finally {
+      await new Promise<void>((done) => dummy.close(() => done()));
+      await rm(dir, { recursive: true, force: true });
+    }
   },
 );
