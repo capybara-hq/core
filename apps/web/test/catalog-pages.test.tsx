@@ -1668,7 +1668,8 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
     expect(within(realms).getByText(en.packagePermissions.realms.mode["full-access"])).toBeTruthy();
     // the platform's approval: the version, who approved it and when
     const grants = screen.getByRole("region", { name: en.packagePermissions.grants.title });
-    expect(within(grants).getByText(en.pluginFullAccessDisclosure.approvedBy)).toBeTruthy();
+    const approver = within(grants).getByText(en.pluginFullAccessDisclosure.approvedBy);
+    expect(approver.closest("dl")?.getAttribute("data-wrap")).toBe("true");
     expect(
       within(grants).getByText(en.pluginFullAccessDisclosure.authority.super_admin),
     ).toBeTruthy();
@@ -3029,6 +3030,9 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
       await screen.findByRole("button", { name: en.catalog.org.install.submit });
       if (visible) {
         const region = screen.getByRole("region", { name: copy.title });
+        expect(within(region).getByText(copy.realms).closest("dl")?.getAttribute("data-wrap")).toBe(
+          "true",
+        );
         expect(within(region).getByText("v2.0.0")).toBeTruthy();
         expect(within(region).getByText(copy.reason.client_code)).toBeTruthy();
         expect(within(region).getByText(copy.reason.device_host)).toBeTruthy();

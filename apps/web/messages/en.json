@@ -7951,8 +7951,9 @@
       "superAdmin": "Super admin"
     },
     "noAccess": {
+      "thisPage": "this page",
       "title": "You don't have access",
-      "description": "{page} is open to {role} only.",
+      "description": "You need the {role} role to access {page}.",
       "askOrg": "To get access, ask an org admin of this organization.",
       "askSuperAdmin": "To get access, ask a super admin to grant it, or run capybara admin grant with your login on the server."
     },

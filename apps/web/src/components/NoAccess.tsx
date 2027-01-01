@@ -20,22 +20,26 @@ export function NoAccess({ need }: { need: Need }) {
   const superAdmin = need === "superAdmin";
   const scope = usePagePath(superAdmin ? "admin" : "org");
   // The page's nav label; a route without one (New conversation, an extension page) says no access.
-  const key = navMessageKey(personalizePageOf(pathname) ?? activeNavOf(pathname));
-  let page: string;
+  const section = personalizePageOf(pathname);
+  const key = navMessageKey(section ?? activeNavOf(pathname));
+  let page: string | undefined;
   if (superAdmin) {
     page = t("nav.admin");
   } else if (key !== undefined) {
     page = t(`nav.${key}` as "nav.agents");
-  } else {
-    page = t("roles.noAccess.title");
+  } else if (section !== undefined) {
+    page = t(`capabilityEntry.${section}`);
   }
   const role = t(`roles.need.${need}`);
   return (
     <StatusPage
-      header={{ path: scope, title: page }}
+      header={{ path: scope, title: page ?? t("roles.noAccess.title") }}
       kind="no-access"
       title={t("roles.noAccess.title")}
-      description={t("roles.noAccess.description", { page, role })}
+      description={t("roles.noAccess.description", {
+        page: page ?? t("roles.noAccess.thisPage"),
+        role,
+      })}
       need={role}
       ask={superAdmin ? t("roles.noAccess.askSuperAdmin") : t("roles.noAccess.askOrg")}
     />

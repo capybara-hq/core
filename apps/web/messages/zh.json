@@ -7939,6 +7939,7 @@
       "superAdmin": "超级管理员"
     },
     "noAccess": {
+      "thisPage": "此页面",
       "title": "没有访问权限",
       "description": "「{page}」只对{role}开放。",
       "askOrg": "如需访问，请联系本组织的组织管理员。",
