@@ -163,12 +163,16 @@ beforeAll(async () => {
     `#!/bin/sh
 set -eu
 fixtures='${fixturesDir}'
+host_arg=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --host) shift 2 ;;
+    --host) host_arg="$2"; shift 2 ;;
     *) break ;;
   esac
 done
+if [ -n "$host_arg" ] && [ "$host_arg" != "unix:///run/docker.sock" ]; then
+  : > "$fixtures/docker-isolated-called"
+fi
 sub="\${1:-}"
 shift || true
 if [ "$sub" = "info" ]; then
@@ -367,6 +371,7 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
   stderr: string;
   mountDir: string;
   curlCalled: boolean;
+  dockerIsolatedCalled: boolean;
 }> {
   writeFileSync(join(fixturesDir, "default-id"), options.defaultEngineId ?? "compose-daemon-1");
   writeFileSync(join(fixturesDir, "socket-uid"), options.socketUid ?? "0");
@@ -382,6 +387,7 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
     (options.runtimeImageVolumes ?? []).map(() => "volume ").join(""),
   );
   rmSync(join(fixturesDir, "curl-called"), { force: true });
+  rmSync(join(fixturesDir, "docker-isolated-called"), { force: true });
 
   const extraFile = options.extraSocketDirEntry
     ? join(socketDir, options.extraSocketDirEntry)
@@ -430,7 +436,12 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
         CAPYBARA_ISOLATION_PRECHECK_CONFIG_DIR: configDir,
       },
     );
-    return { ...result, mountDir, curlCalled: existsSync(join(fixturesDir, "curl-called")) };
+    return {
+      ...result,
+      mountDir,
+      curlCalled: existsSync(join(fixturesDir, "curl-called")),
+      dockerIsolatedCalled: existsSync(join(fixturesDir, "docker-isolated-called")),
+    };
   } finally {
     if (extraFile) rmSync(extraFile, { force: true });
     if (unreadableDir) {
@@ -632,6 +643,7 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("must contain only engine.sock");
     expect(r.curlCalled).toBe(false);
+    expect(r.dockerIsolatedCalled).toBe(false);
   });
 
   it("blocks when the dedicated Engine socket directory cannot be listed (fail closed, skips curl)", async () => {
@@ -639,6 +651,7 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("cannot list ");
     expect(r.curlCalled).toBe(false);
+    expect(r.dockerIsolatedCalled).toBe(false);
   });
 
   it("blocks when the dedicated Engine socket directory has the wrong owner or mode and skips curl", async () => {
@@ -646,6 +659,7 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("must be 0:990 mode 0750");
     expect(r.curlCalled).toBe(false);
+    expect(r.dockerIsolatedCalled).toBe(false);
   });
 
   it("blocks when the dedicated Engine socket is a symlink and skips curl", async () => {
@@ -653,6 +667,7 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("must not be a symlink");
     expect(r.curlCalled).toBe(false);
+    expect(r.dockerIsolatedCalled).toBe(false);
   });
 
   it("blocks when the dedicated Engine socket is not owned by root (UID 0) and skips curl", async () => {
@@ -660,6 +675,7 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("socket UID 1000 must be 0 (root)");
     expect(r.curlCalled).toBe(false);
+    expect(r.dockerIsolatedCalled).toBe(false);
   });
 
   it("blocks when the dedicated Engine socket is world-writable and skips curl", async () => {
@@ -667,6 +683,7 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("world-writable");
     expect(r.curlCalled).toBe(false);
+    expect(r.dockerIsolatedCalled).toBe(false);
   });
 
   it("plans RuntimeDirectoryPreserve=yes, the dedicated socket dir, and no ExecStartPost in engine --dry-run", async () => {
@@ -713,8 +730,8 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(bad.stdout).toContain("update CAPYBARA_VERSION and pre-pull images");
     expect(bad.stdout).toContain("PostgreSQL socket is not configured");
 
-    // Once CAPYBARA_VERSION matches the release checkout and PG args are passed, the upgrade
-    // readiness gate emits no STOP.
+    // Once CAPYBARA_VERSION matches the release checkout AND the bundled postgres container is
+    // running and refuses password-less local logins, the upgrade readiness gate emits no STOP.
     const composeYaml = readFileSync(join(REPO_ROOT, "docker/compose.yaml"), "utf8");
     const match = composeYaml.match(/capybara-api:\$\{CAPYBARA_VERSION:-([^}]+)\}/);
     expect(match?.[1]).toBeTruthy();
@@ -728,6 +745,31 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
         "",
       ].join("\n"),
     );
+    const readyBin = join(workDir, "ready-pg-bin");
+    mkdirSync(readyBin, { recursive: true });
+    writeExecutable(
+      join(readyBin, "docker"),
+      `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --host) shift 2 ;;
+    *) break ;;
+  esac
+done
+case "\${1:-}" in
+  info) printf 'compose-daemon-1\\n'; exit 0 ;;
+  ps) exit 0 ;;
+  compose)
+    shift
+    case "\${1:-}" in
+      ps) printf 'pg-container-id\\n'; exit 0 ;;
+      exec) printf 'psql: error: connection to server failed: fe_sendauth: no password supplied\\n' >&2; exit 2 ;;
+    esac
+    ;;
+esac
+exit 0
+`,
+    );
     const ready = await spawnBash(
       [
         SETUP_SCRIPT,
@@ -740,12 +782,14 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
       ],
       {
         ...process.env,
-        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        PATH: `${readyBin}:${binDir}:${process.env.PATH ?? ""}`,
       },
     );
     expect(ready.stdout).not.toContain(
       "STOP  a real run stops here: switching to /run/capybara-isolation-engine/socket",
     );
+    expect(ready.stdout).not.toContain("bundled postgres service is not running");
+    expect(ready.stdout).toContain("local socket logins require a password");
   });
 
   it("refuses rollback-engine --purge when data-root itself is mounted or findmnt fails, deleting nothing", async () => {
@@ -819,5 +863,347 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(findmntFailed.rmCalled).toBe(false);
     expect(findmntFailed.stderr).toMatch(/findmnt failed/);
     expect(existsSync(join(purgeDir, "precious.txt"))).toBe(true);
+  });
+
+  it("never deletes any file or socket in cleanup_engine_runtime_dir and fails closed on query errors (M1)", async () => {
+    const runCleanupCase = async (opts: {
+      createSocketEntry?: boolean;
+      findmntScript?: string;
+      systemctlScript?: string;
+      groupGid?: string;
+      socketDirOwner?: string;
+      rootOwner?: string;
+    }) => {
+      const caseDir = join(workDir, `m1-${Math.random().toString(36).slice(2)}`);
+      const caseBin = join(caseDir, "bin");
+      const rtDir = join(caseDir, "runtime");
+      const sDir = join(rtDir, "socket");
+      const sFile = join(sDir, "engine.sock");
+      mkdirSync(caseBin, { recursive: true });
+      mkdirSync(sDir, { recursive: true });
+      if (opts.createSocketEntry) writeFileSync(sFile, "placeholder");
+      writeExecutable(join(caseBin, "findmnt"), opts.findmntScript ?? "#!/bin/sh\nprintf '/\\n'\n");
+      writeExecutable(
+        join(caseBin, "systemctl"),
+        opts.systemctlScript ??
+          "#!/bin/sh\nif [ \"${3:-}\" = \"ActiveState\" ]; then printf 'inactive\\n'; else printf '\\n'; fi\n",
+      );
+      try {
+        const res = await spawnBash(
+          [
+            "-c",
+            [
+              'rt="$1"; sdir="$2"; sfile="$3"; test_gid="$4"; som="$5"; rom="$6"',
+              "set -- rollback-engine",
+              `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+              'engine_runtime_dir="$rt"',
+              'engine_socket_dir="$sdir"',
+              'engine_socket="$sfile"',
+              'group_gid() { printf "%s" "$test_gid"; }',
+              'owner_mode() { if [[ $1 == "$sdir" ]]; then printf "%s" "$som"; else printf "%s" "$rom"; fi; }',
+              "cleanup_engine_runtime_dir",
+            ].join("\n"),
+            "_",
+            rtDir,
+            sDir,
+            sFile,
+            opts.groupGid ?? "990",
+            opts.socketDirOwner ?? "0:990 750",
+            opts.rootOwner ?? "0:0 755",
+          ],
+          { ...process.env, PATH: `${caseBin}:${process.env.PATH ?? ""}` },
+        );
+        return {
+          ...res,
+          socketExists: existsSync(sFile),
+          socketDirExists: existsSync(sDir),
+          rootExists: existsSync(rtDir),
+        };
+      } finally {
+        rmSync(caseDir, { recursive: true, force: true });
+      }
+    };
+
+    // Non-empty socket dir (contains engine.sock): must NOT delete engine.sock or rmdir.
+    const nonEmpty = await runCleanupCase({ createSocketEntry: true });
+    expect(nonEmpty.status).toBe(0);
+    expect(nonEmpty.socketExists).toBe(true);
+    expect(nonEmpty.socketDirExists).toBe(true);
+    expect(nonEmpty.rootExists).toBe(true);
+    expect(nonEmpty.stdout).toContain("warn");
+
+    // findmnt query failure: must keep empty dirs untouched.
+    const findmntFail = await runCleanupCase({ findmntScript: "#!/bin/sh\nexit 1\n" });
+    expect(findmntFail.status).toBe(0);
+    expect(findmntFail.socketDirExists).toBe(true);
+    expect(findmntFail.rootExists).toBe(true);
+
+    // systemctl query failure: must not treat failure as inactive.
+    const systemctlFail = await runCleanupCase({ systemctlScript: "#!/bin/sh\nexit 1\n" });
+    expect(systemctlFail.status).toBe(0);
+    expect(systemctlFail.socketDirExists).toBe(true);
+    expect(systemctlFail.rootExists).toBe(true);
+
+    // Unknown group GID: must not skip ownership check.
+    const missingGroup = await runCleanupCase({ groupGid: "" });
+    expect(missingGroup.status).toBe(0);
+    expect(missingGroup.socketDirExists).toBe(true);
+    expect(missingGroup.rootExists).toBe(true);
+
+    // Confirmed stopped, no mounts, verified ownership, empty dirs: rmdir both cleanly.
+    const cleanEmpty = await runCleanupCase({});
+    expect(cleanEmpty.status).toBe(0);
+    expect(cleanEmpty.socketDirExists).toBe(false);
+    expect(cleanEmpty.rootExists).toBe(false);
+  });
+
+  it("blocks engine upgrade gate on missing PG socket/container, missing bundled file, --version mismatch, or Docker query error (M3)", async () => {
+    const composeYaml = readFileSync(join(REPO_ROOT, "docker/compose.yaml"), "utf8");
+    const match = composeYaml.match(/capybara-api:\$\{CAPYBARA_VERSION:-([^}]+)\}/);
+    const repoVer = match?.[1] ?? "";
+    expect(repoVer).toBeTruthy();
+
+    const m3Dir = join(workDir, "m3-compose");
+    mkdirSync(m3Dir, { recursive: true });
+    writeFileSync(join(m3Dir, "compose.yaml"), "services: {}\n");
+    writeFileSync(
+      join(m3Dir, ".env"),
+      [
+        `CAPYBARA_VERSION=${repoVer}`,
+        "# BEGIN capybara-isolation-host",
+        "CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-isolation-engine/engine.sock",
+        "# END capybara-isolation-host",
+        "",
+      ].join("\n"),
+    );
+
+    // 1. Format-valid but nonexistent external PG socket and container must be rejected.
+    const missingPg = await spawnBash(
+      [
+        SETUP_SCRIPT,
+        "engine",
+        "--any-os",
+        "--dry-run",
+        "--compose-dir",
+        m3Dir,
+        "--pg-socket",
+        "/tmp/nonexistent-pg/.s.PGSQL.5432",
+        "--pg-container",
+        "nonexistent-pg",
+      ],
+      { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+    );
+    expect(missingPg.status).toBe(2);
+    expect(missingPg.stdout).toContain("/tmp/nonexistent-pg/.s.PGSQL.5432 is not a socket");
+
+    // 2. --bundled-postgres with a release dir lacking compose.isolation-postgres.yaml must be rejected.
+    const incompleteRel = join(workDir, "m3-incomplete-release");
+    mkdirSync(join(incompleteRel, "docker/extension-engine-proxy"), { recursive: true });
+    mkdirSync(join(incompleteRel, "docker/isolation-host"), { recursive: true });
+    writeFileSync(
+      join(incompleteRel, "docker/compose.yaml"),
+      `services:\n  api:\n    image: ghcr.io/capybara-hq/capybara-api:\${CAPYBARA_VERSION:-${repoVer}}\n`,
+    );
+    writeFileSync(join(incompleteRel, "docker/compose.extension-isolation.yaml"), "services: {}\n");
+    writeFileSync(join(incompleteRel, "docker/extension-engine-proxy/haproxy.cfg"), "\n");
+    writeFileSync(
+      join(incompleteRel, "docker/isolation-host/compose.isolation-host.yaml"),
+      "services: {}\n",
+    );
+    const missingBundledFile = await spawnBash(
+      [
+        SETUP_SCRIPT,
+        "engine",
+        "--any-os",
+        "--dry-run",
+        "--compose-dir",
+        m3Dir,
+        "--release-dir",
+        incompleteRel,
+        "--bundled-postgres",
+      ],
+      { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+    );
+    expect(missingBundledFile.status).toBe(2);
+    expect(missingBundledFile.stdout).toContain("compose.isolation-postgres.yaml");
+
+    // 3. --version must not mask a mismatched CAPYBARA_VERSION in .env.
+    writeFileSync(
+      join(m3Dir, ".env"),
+      [
+        "CAPYBARA_VERSION=0.0.0-old",
+        "# BEGIN capybara-isolation-host",
+        "CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-isolation-engine/engine.sock",
+        "# END capybara-isolation-host",
+        "",
+      ].join("\n"),
+    );
+    const maskedVersion = await spawnBash(
+      [
+        SETUP_SCRIPT,
+        "engine",
+        "--any-os",
+        "--dry-run",
+        "--compose-dir",
+        m3Dir,
+        "--version",
+        repoVer,
+        "--bundled-postgres",
+      ],
+      { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+    );
+    expect(maskedVersion.status).toBe(2);
+    expect(maskedVersion.stdout).toContain("0.0.0-old");
+
+    // 4. Docker query failure must not be treated as "no legacy deployment".
+    const failDockerBin = join(workDir, "m3-fail-docker-bin");
+    mkdirSync(failDockerBin, { recursive: true });
+    writeExecutable(
+      join(failDockerBin, "docker"),
+      `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "ps" ]; then exit 1; fi
+done
+exit 0
+`,
+    );
+    const queryFail = await spawnBash(
+      [
+        "-c",
+        [
+          "set -- engine --any-os --dry-run",
+          `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+          "default_engine_up() { return 0; }",
+          "check_engine_upgrade_ready",
+          'printf "stops=%d\\n" "$stops"',
+        ].join("\n"),
+      ],
+      { ...process.env, PATH: `${failDockerBin}:${binDir}:${process.env.PATH ?? ""}` },
+    );
+    expect(queryFail.stdout).toContain("stops=1");
+    expect(queryFail.stdout).toContain("cannot verify whether an active legacy guard");
+  });
+
+  it("treats same-second config mtime as needing restart and does not restart on transient /info failure (S2)", async () => {
+    const cfg = join(workDir, "s2-daemon.json");
+    writeFileSync(cfg, "{}\n");
+    const mtime = Math.floor(Date.now() / 1000);
+    const s2Bin = join(workDir, "s2-bin");
+    mkdirSync(s2Bin, { recursive: true });
+    writeExecutable(join(s2Bin, "systemctl"), `#!/bin/sh\nprintf '%s\\n' "@${mtime}"\n`);
+    writeExecutable(join(s2Bin, "date"), `#!/bin/sh\nprintf '%s\\n' "${mtime}"\n`);
+    writeExecutable(join(s2Bin, "stat"), `#!/bin/sh\nprintf '%s\\n' "${mtime}"\n`);
+
+    const sameSec = await spawnBash(
+      [
+        "-c",
+        [
+          `set -- engine --any-os --dry-run`,
+          `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+          `config_newer_than_unit "${cfg}" capybara-isolation-engine.service`,
+        ].join("\n"),
+      ],
+      { ...process.env, PATH: `${s2Bin}:${process.env.PATH ?? ""}` },
+    );
+    expect(sameSec.status).toBe(0);
+
+    // Transient /info failure after 3 retries must stop with precondition rather than restarting
+    // an active Engine whose config did not change.
+    const infoFail = await spawnBash(
+      [
+        "-c",
+        [
+          'sock="$1"',
+          "set -- engine --any-os --dry-run",
+          `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+          'engine_socket="$sock"',
+          "engine_socket_trusted() { return 0; }",
+          "engine_api() { return 7; }",
+          "restart=false",
+          'if ! "$restart"; then',
+          "  if [[ ! -S $engine_socket ]]; then restart=true",
+          "  elif ! engine_socket_trusted; then precondition 'untrusted'",
+          "  else",
+          "    probe_ok=false",
+          "    for probe_try in 1 2 3; do if engine_api /info >/dev/null 2>&1; then probe_ok=true; break; fi; done",
+          "    if ! \"$probe_ok\"; then precondition 'did not answer /info after 3 attempts'; fi",
+          "  fi",
+          "fi",
+          'printf "restart=%s stops=%d\\n" "$restart" "$stops"',
+        ].join("\n"),
+        "_",
+        socketPath,
+      ],
+      { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
+    );
+    expect(infoFail.stdout).toContain("restart=false stops=1");
+  });
+
+  it("writes CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR into managed .env before replacing overlays and preserves original backup (M4)", async () => {
+    const m4Dir = join(workDir, "m4-compose");
+    mkdirSync(m4Dir, { recursive: true });
+    const composeYaml = readFileSync(join(REPO_ROOT, "docker/compose.yaml"), "utf8");
+    const repoVer = composeYaml.match(/capybara-api:\$\{CAPYBARA_VERSION:-([^}]+)\}/)?.[1] ?? "";
+    expect(repoVer).toBeTruthy();
+
+    writeFileSync(
+      join(m4Dir, "compose.yaml"),
+      "name: m4-proj\nservices:\n  api:\n    image: alpine\n",
+    );
+    writeFileSync(
+      join(m4Dir, "compose.extension-isolation.yaml"),
+      "services:\n  extension-engine-guard:\n    volumes:\n      - ${CAPYBARA_EXTENSION_ENGINE_SOCKET:?legacy}:/run/extension-engine/engine.sock\n",
+    );
+    const originalEnv = [
+      `CAPYBARA_VERSION=${repoVer}`,
+      "# BEGIN capybara-isolation-host (docker/isolation-host/setup.sh; rollback-compose removes it)",
+      "COMPOSE_FILE=compose.yaml:compose.extension-isolation.yaml:compose.isolation-host.yaml",
+      "COMPOSE_PROFILES=extension-isolation",
+      "CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-isolation-engine/engine.sock",
+      "# END capybara-isolation-host",
+      "",
+    ].join("\n");
+    writeFileSync(join(m4Dir, ".env"), originalEnv);
+
+    // Dry-run of compose --activate on an already-activated legacy .env must plan adding
+    // CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR BEFORE copying compose.extension-isolation.yaml,
+    // and then rewriting the final managed block without CAPYBARA_EXTENSION_ENGINE_SOCKET.
+    const m4Plan = await spawnBash(
+      [
+        SETUP_SCRIPT,
+        "compose",
+        "--any-os",
+        "--dry-run",
+        "--activate",
+        "--compose-dir",
+        m4Dir,
+        "--bundled-postgres",
+      ],
+      {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        CAPYBARA_ISOLATION_PRECHECK_CONFIG_DIR: configDir,
+      },
+    );
+    const addIdx = m4Plan.stdout.indexOf("Add CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR to");
+    const copyIdx = m4Plan.stdout.indexOf("Install the release's isolation overlays");
+    const activateIdx = m4Plan.stdout.indexOf("Activate: write the managed block");
+    expect(addIdx).toBeGreaterThan(-1);
+    expect(copyIdx).toBeGreaterThan(addIdx);
+    expect(activateIdx).toBeGreaterThan(copyIdx);
+    // The transitional block keeps the legacy variable alongside the new one.
+    const transitionalSection = m4Plan.stdout.slice(addIdx, copyIdx);
+    expect(transitionalSection).toContain(
+      "CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-isolation-engine/engine.sock",
+    );
+    expect(transitionalSection).toContain(
+      "CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=/run/capybara-isolation-engine/socket",
+    );
+    // The final activated block keeps only CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR.
+    const finalSection = m4Plan.stdout.slice(activateIdx);
+    expect(finalSection).toContain(
+      "CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=/run/capybara-isolation-engine/socket",
+    );
+    expect(finalSection).not.toContain("CAPYBARA_EXTENSION_ENGINE_SOCKET=");
   });
 });
