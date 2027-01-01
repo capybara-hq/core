@@ -181,6 +181,8 @@ describe("/files", () => {
     );
     expect(screen.getByText(E.origin.delivered)).toBeTruthy();
     expect(screen.getByRole("heading", { level: 2, name: "report.pdf" })).toBeTruthy();
+    const facts = screen.getByText(E.facts.referencedBy).closest("dl");
+    expect(facts?.getAttribute("data-wrap")).toBe("true");
     // the preview and its facts stand in the detail's one box
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
