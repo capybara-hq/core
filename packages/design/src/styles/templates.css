@@ -812,6 +812,7 @@
 }
 .cb-auth-card {
   box-sizing: border-box;
+  overflow-wrap: anywhere;
   width: min(400px, 100%);
 }
 /* Provider names can exceed a compact card even when the page itself fits. */

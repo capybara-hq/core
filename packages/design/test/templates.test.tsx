@@ -128,6 +128,24 @@ describe("页面模板根节点与页头", () => {
     expect(document.querySelector(".cb-pageheader")).toBeNull();
   });
 
+  it("allows unbroken organization and account names to wrap throughout the auth card", () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(
+      resolve(import.meta.dirname, "../src/styles/templates.css"),
+      "utf8",
+    );
+    document.head.append(style);
+    try {
+      const name = "SpringResearchCenter".repeat(3);
+      const { container } = zh(<AuthPage title="Accept invitation" subtitle={name} />);
+      const card = container.querySelector('[data-part="auth-card"]');
+      if (!card) throw new Error("Missing authentication card");
+      expect(getComputedStyle(card).overflowWrap).toBe("anywhere");
+    } finally {
+      style.remove();
+    }
+  });
+
   it("allows long sign-in provider names to wrap inside prominent auth buttons", () => {
     const style = document.createElement("style");
     style.textContent = ["controls", "templates"]
