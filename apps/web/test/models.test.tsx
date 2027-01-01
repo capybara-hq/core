@@ -282,7 +282,9 @@ describe("Admin model services and provider details", () => {
     await user.click(screen.getByRole("button", { expanded: false }));
     expect(screen.getByText(BROKEN.error)).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
-    await user.click(screen.getByRole("button", { name: m.models.admin.detail.checkConfig }));
+    const contextual = screen.getByRole("button", { name: m.models.admin.detail.checkConfig });
+    expect(contextual.getAttribute("data-variant")).toBe("default");
+    await user.click(contextual);
     expect(await screen.findByRole("dialog", { name: "broken" })).toBeTruthy();
   });
 
@@ -323,7 +325,9 @@ describe("Admin model services and provider details", () => {
       );
       expect(screen.queryByRole("table")).toBeNull();
       const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: d.configurePlatform }));
+      const contextual = screen.getByRole("button", { name: d.configurePlatform });
+      expect(contextual.getAttribute("data-variant")).toBe("default");
+      await user.click(contextual);
       const dialog = await screen.findByRole("dialog", { name: "own" });
       expect(await within(dialog).findByRole("textbox", { name: /Endpoint/ })).toBeTruthy();
       await user.keyboard("{Escape}");
