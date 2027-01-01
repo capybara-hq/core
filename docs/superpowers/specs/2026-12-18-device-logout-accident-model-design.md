@@ -248,9 +248,13 @@ provider ACKs for at most two more seconds, capped at fourteen seconds from stop
 The supervisor permanently rejects new connections, starts and replacements,
 including queued revival, while stop controls, existing stream closure and ACKs
 remain available. Disposal checks the same stop result and verifies that no
-service is running or starting before the run can be marked stopped. On managed SIGTERM a stuck program
-exits deliberately after 18 seconds on macOS or 85 on Linux, leaving unfinished
-work for crash recovery. No timeout supplies evidence. The CLI still waits five seconds.
+service is running or starting before the run can be marked stopped. On managed
+SIGTERM a stuck program exits nonzero after 18 seconds on macOS or 85 on Linux
+for crash recovery. A managed restart with an open logout settles only and exits
+normally. Asynchronous launchd shutdown gets 20 seconds before the service command
+reports failure, separate from the 10 seconds for startup. A synchronous systemd
+job already waits for shutdown. No timeout supplies evidence. The CLI still waits
+five seconds for the foreground device.
 
 If numbered frames remain at pending logout, use the existing settle-only path,
 preserving service and sequence. Allow up to three seconds for events alone.

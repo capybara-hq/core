@@ -739,36 +739,68 @@ describe("runs: reconciliation before dispatch", () => {
     return { p, seen, err, launched: () => launched };
   };
 
-  it("leaves an unfinished run unconfirmed at the managed SIGTERM deadline", async () => {
+  it.each([
+    { platform: "darwin", managed: true, ms: 18000 },
+    { platform: "linux", managed: true, ms: 85000 },
+    { platform: "darwin", managed: false, ms: 90000 },
+    { platform: "linux", managed: false, ms: 90000 },
+  ] as const)(
+    "leaves an unfinished run unconfirmed at SIGTERM ($platform, managed=$managed)",
+    async ({ platform, managed, ms }) => {
+      writeCredential(dir, cred);
+      const exit = vi.fn();
+      const proc = Object.assign(new EventEmitter(), { pid: 4700, exit });
+      let release!: (value: number) => void;
+      const done = new Promise<number>((resolve) => {
+        release = resolve;
+      });
+      const stop = vi.fn();
+      const env =
+        platform === "darwin"
+          ? { XPC_SERVICE_NAME: "top.capybara.device.e1" }
+          : { INVOCATION_ID: "unit", SYSTEMD_EXEC_PID: "4700" };
+      const s = serve({
+        env: managed ? env : {},
+        service: { home: root, platform },
+        proc: proc as never,
+        connectStaged: () => ({ done, stop, drain: () => {} }),
+      });
+      await vi.waitFor(() => expect(record().run?.state).toBe("running"));
+      vi.useFakeTimers();
+      try {
+        proc.emit("SIGTERM");
+        vi.advanceTimersByTime(ms - 1);
+        expect(exit).not.toHaveBeenCalled();
+        proc.emit("SIGTERM");
+        vi.advanceTimersByTime(1);
+        if (managed) expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+        else expect(exit).not.toHaveBeenCalled();
+        expect(record().run?.state).toBe("running");
+      } finally {
+        vi.useRealTimers();
+        release(0);
+        await s.p;
+      }
+    },
+  );
+
+  it("recovers a failed managed run once without restarting into a pending logout loop", async () => {
     writeCredential(dir, cred);
-    const exit = vi.fn();
-    const proc = Object.assign(new EventEmitter(), { pid: 4700, exit });
-    let release!: (value: number) => void;
-    const done = new Promise<number>((resolve) => {
-      release = resolve;
-    });
-    const stop = vi.fn();
+    const pin = pinCredential(dir) as CredentialPin;
+    seed({ run: crashedRun as RunRecord, logout: { id: "l", pin, phase: "pending" } });
+    const store = new Placements(deviceDir(m, "e1"));
+    const service = "test.echo";
+    store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+    store.reserve({ service, placementId: "p", treeId: "missing" });
     const s = serve({
-      env: { XPC_SERVICE_NAME: "top.capybara.device.e1" },
-      service: { home: root, platform: "darwin" },
-      proc: proc as never,
-      connectStaged: () => ({ done, stop, drain: () => {} }),
+      env: { INVOCATION_ID: "unit", SYSTEMD_EXEC_PID: "4700" },
+      service: { home: root, platform: "linux" },
     });
-    await vi.waitFor(() => expect(record().run?.state).toBe("running"));
-    vi.useFakeTimers();
-    try {
-      proc.emit("SIGTERM");
-      vi.advanceTimersByTime(17_999);
-      expect(exit).not.toHaveBeenCalled();
-      proc.emit("SIGTERM");
-      vi.advanceTimersByTime(1);
-      expect(exit).toHaveBeenCalledExactlyOnceWith(0);
-      expect(record().run?.state).toBe("running");
-    } finally {
-      vi.useRealTimers();
-      release(0);
-      await s.p;
-    }
+    expect(await s.p).toBe(0);
+    expect(s.seen.map((x) => x.phase)).toEqual(["recover"]);
+    expect(record().run?.state).toBe("reconciled");
+    expect(record().logout?.phase).toBe("pending");
+    expect(s.err.join(" ")).toContain("missing local stop receipt");
   });
 
   it("start reconciles a crashed run before ready", async () => {

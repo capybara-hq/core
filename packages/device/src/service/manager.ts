@@ -15,6 +15,10 @@ export function defaultRunSystem(cmd: string, args: string[]): string {
   return execFileSync(cmd, args, { stdio: "pipe", encoding: "utf8" });
 }
 
+/** Leave time for exit before the service manager's default hard kill. */
+export const LAUNCHD_EXIT_MS = 18_000;
+export const SYSTEMD_EXIT_MS = 85_000;
+
 /** Where the login service lives: the user's home, the platform, and (macOS) the GUI domain's uid. */
 export interface ServiceWhere {
   home: string;

@@ -30,7 +30,7 @@ import { readOperations } from "../operations.js";
 import { type ProcessLookup, readRunningPid, removePid, writePid } from "../pid.js";
 import { hasLoginService } from "../service/installed.js";
 import { rotateServiceLog } from "../service/launchd.js";
-import { startedByServiceManager } from "../service/manager.js";
+import { LAUNCHD_EXIT_MS, SYSTEMD_EXIT_MS, startedByServiceManager } from "../service/manager.js";
 import { pendingHostEvents } from "../services/host-events.js";
 import { MissingStopReceipt } from "../services/supervisor/host.js";
 import { connectStaged, type Revocation, type StagedConnectOptions } from "../staged-connect.js";
@@ -283,9 +283,9 @@ async function registered(
           err(
             "Service shutdown deadline reached. Unconfirmed work requires recovery before logout.",
           );
-          proc.exit?.(0);
+          proc.exit?.(1);
         },
-        where.platform === "darwin" ? 18_000 : 85_000,
+        where.platform === "darwin" ? LAUNCHD_EXIT_MS : SYSTEMD_EXIT_MS,
       ).unref();
     }
     onStop();
