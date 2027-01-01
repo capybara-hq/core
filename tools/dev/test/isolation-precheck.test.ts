@@ -747,4 +747,77 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
       "STOP  a real run stops here: switching to /run/capybara-isolation-engine/socket",
     );
   });
+
+  it("refuses rollback-engine --purge when data-root itself is mounted or findmnt fails, deleting nothing", async () => {
+    const purgeDir = join(workDir, "capyiso-purge-root");
+    mkdirSync(purgeDir, { recursive: true });
+    writeFileSync(join(purgeDir, ".capybara-isolation-engine"), "managed\n");
+    writeFileSync(join(purgeDir, "precious.txt"), "keep-me\n");
+
+    const runPurgeWithFindmnt = async (findmntScript: string) => {
+      const caseBin = join(workDir, `bin-purge-${Math.random().toString(36).slice(2)}`);
+      const rmCalledFile = join(caseBin, "rm-called");
+      mkdirSync(caseBin, { recursive: true });
+      writeExecutable(join(caseBin, "findmnt"), findmntScript);
+      writeExecutable(join(caseBin, "systemctl"), "#!/bin/sh\nexit 3\n");
+      writeExecutable(join(caseBin, "docker"), "#!/bin/sh\nexit 0\n");
+      writeExecutable(join(caseBin, "rm"), `#!/bin/sh\n: > '${rmCalledFile}'\nexit 0\n`);
+      try {
+        const res = await spawnBash(
+          [
+            "-c",
+            [
+              'wdir="$1"',
+              `set -- rollback-engine --purge --data-root "${purgeDir}"`,
+              `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+              "require_root() { :; }",
+              "take_lock() { :; }",
+              "guard_running() { return 1; }",
+              "engine_active() { return 1; }",
+              'unit_file="$wdir/nonexistent.service"',
+              'slice_file="$wdir/nonexistent.slice"',
+              'legacy_slice_file="$wdir/legacy.slice"',
+              'daemon_config="$wdir/daemon.json"',
+              'runtime_env="$wdir/runtime.env"',
+              'sysctl_file="$wdir/sysctl.conf"',
+              "weight_slices=''",
+              "cleanup_engine_runtime_dir() { :; }",
+              "stop_empty_slices() { :; }",
+              "forget_host_env() { :; }",
+              "cmd_rollback_engine",
+            ].join("\n"),
+            "_",
+            workDir,
+          ],
+          { ...process.env, PATH: `${caseBin}:${process.env.PATH ?? ""}` },
+        );
+        return { ...res, rmCalled: existsSync(rmCalledFile) };
+      } finally {
+        rmSync(caseBin, { recursive: true, force: true });
+      }
+    };
+
+    // Case 1: data-root itself is a mount point.
+    const selfMounted = await runPurgeWithFindmnt(`#!/bin/sh\nprintf '%s\\n' '${purgeDir}'\n`);
+    expect(selfMounted.status).not.toBe(0);
+    expect(selfMounted.rmCalled).toBe(false);
+    expect(selfMounted.stderr).toMatch(/Mount\(s\) remain at or under/);
+    expect(existsSync(join(purgeDir, "precious.txt"))).toBe(true);
+
+    // Case 2: child mount under data-root.
+    const childMounted = await runPurgeWithFindmnt(
+      `#!/bin/sh\nprintf '%s\\n' '${purgeDir}/overlay2/merged'\n`,
+    );
+    expect(childMounted.status).not.toBe(0);
+    expect(childMounted.rmCalled).toBe(false);
+    expect(childMounted.stderr).toMatch(/Mount\(s\) remain at or under/);
+    expect(existsSync(join(purgeDir, "precious.txt"))).toBe(true);
+
+    // Case 3: findmnt fails with empty stdout.
+    const findmntFailed = await runPurgeWithFindmnt("#!/bin/sh\nexit 1\n");
+    expect(findmntFailed.status).not.toBe(0);
+    expect(findmntFailed.rmCalled).toBe(false);
+    expect(findmntFailed.stderr).toMatch(/findmnt failed/);
+    expect(existsSync(join(purgeDir, "precious.txt"))).toBe(true);
+  });
 });

@@ -2615,6 +2615,19 @@ stop_empty_slices() { # [unit...] (default: all four, innermost first)
   done
 }
 
+# Check whether any mount exists at or under $1.
+# Returns 0 when confirmed mount-free, 1 when a mount matches $1 or $1/*, and 2 when findmnt fails.
+mounts_at_or_under_status() {
+  local root=${1%/} mounts
+  [[ -n $root ]] || root=/
+  has findmnt || return 2
+  mounts=$(findmnt -rn -o TARGET 2>/dev/null) || return 2
+  if [[ -n $(awk -v r="$root" '$0 == r || index($0, r "/") == 1 { print; exit }' <<<"$mounts") ]]; then
+    return 1
+  fi
+  return 0
+}
+
 # Remove only the managed socket file and empty socket/runtime directories after the service has
 # stopped. Never rm -rf /run/capybara-isolation-engine; if anything else remains, a mount exists
 # underneath, processes remain, or ownership is unexpected, leave the directory intact and warn.
@@ -2747,8 +2760,17 @@ cmd_rollback_engine() {
       fi
     fi
   fi
-  if "$purge" && ! "$dry_run" && [[ -d $data_root && $(findmnt -rn -o TARGET) == *"$data_root/"* ]]; then
-    die "Mounts remain under $data_root after stopping the Engine; unmount them or reboot, then rerun."
+  if "$purge" && ! "$dry_run" && [[ -e $data_root || -L $data_root ]]; then
+    [[ ! -L $data_root ]] || die "Refusing to purge symlink $data_root."
+    if [[ -d $data_root ]]; then
+      local mount_rc=0
+      mounts_at_or_under_status "$data_root" || mount_rc=$?
+      if ((mount_rc == 1)); then
+        die "Mount(s) remain at or under $data_root after stopping the Engine; unmount them or reboot, then rerun."
+      elif ((mount_rc != 0)); then
+        die "Cannot verify mounts at or under $data_root (findmnt failed); refusing to delete it."
+      fi
+    fi
   fi
   say 'Remove the unit, slices, configuration and bridge'
   remove_file "$unit_file"
