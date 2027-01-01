@@ -71,7 +71,7 @@ import { FakeKernel } from "./fake-kernel.js";
 import { commandTag } from "./helpers/command-tag.js";
 import { legacyJournal, proof } from "./helpers/legacy-journal.js";
 import { scopedSweepHostLeftovers } from "./helpers/scoped-sweep.js";
-import { listenEcho } from "./service-fixture.js";
+import { echoLauncher, listenEcho } from "./service-fixture.js";
 
 /** The home: `~/.capybara/device` (state), `devices/<id>`, `workspace/<id>` beside it. */
 let root: string;
@@ -807,6 +807,117 @@ describe("staged connection (W3-M)", () => {
   const res = (k: FakeKernel, id: string) => k.answer(id);
   const send = (k: FakeKernel, conn: number, id: string, op: string, args: object) =>
     k.request(conn, id, op, args);
+
+  it.each([true, false])(
+    "blocks an in-flight revival and late ensures through dispose (host=%s)",
+    async (host) => {
+      const { device } = staged();
+      device.consent.set("hostServices", true);
+      const svc = device.services;
+      const ctx = svc["ctx"];
+      const echo = echoLauncher();
+      cleanups.push(() => echo.exitAll(0));
+      vi.spyOn(ctx, "launcherOf").mockReturnValue(echo.launcher);
+      const name = "test.echo";
+      const ensure = () =>
+        svc.ensure(
+          {
+            name,
+            entry: "main.js",
+            args: [],
+            files: { "main.js": Buffer.from("// echo") },
+            ...(host && { host }),
+          },
+          "open",
+          signal(),
+          host ? { placement: { placementId: "p", generation: 1 } } : {},
+        );
+      await ensure();
+      vi.spyOn(ctx, "dial").mockImplementationOnce(async () => {
+        echo.exitAll(0);
+        await svc.exited(name);
+        throw Object.assign(Error("gone"), { code: "ENOENT" });
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      const key = ctx.keyOf;
+      const queued = vi.spyOn(ctx, "keyOf").mockImplementationOnce(async (...args) => {
+        await gate;
+        return key(...args);
+      });
+      const stream = svc.openStream({ service: name }, signal()).then(
+        (s) => {
+          s.destroy();
+          return "opened";
+        },
+        () => "refused",
+      );
+      await vi.waitFor(() => expect(queued).toHaveBeenCalled());
+      const stop = device.cancelOwners(signal(), true);
+      release();
+      await stop;
+      const late = await ensure().then(
+        () => "started",
+        () => "refused",
+      );
+      await device.dispose();
+      expect(await stream).toBe("refused");
+      expect(late).toBe("refused");
+      expect(echo.calls).toHaveLength(1);
+      expect(svc.status(name).state).toBe("stopped");
+    },
+  );
+
+  it("checks for unfinished service work again at disposal", async () => {
+    const { device } = staged();
+    await device.cancelOwners(signal(), true);
+    device.services["ctx"].starting.set("test.echo", new Promise(() => {}));
+    await expect(device.dispose()).rejects.toThrow(/service/i);
+  });
+
+  it("rejects ordinary requests and stream opens while real stopAll is pending", async () => {
+    const k = await kernel();
+    const { device } = staged({ cred: credential({ connectUrl: k.url }) });
+    const conn = connectStaged(device, { bootId: null, err: () => {} });
+    await k.waitFor("hello", () => k.of("hello")[0]);
+    ready(k, 0);
+    send(k, 0, "ready", "resume", { rules: baseline });
+    await res(k, "ready");
+    const request = vi.spyOn(device.services, "request");
+    const open = vi.spyOn(device.services, "openStream");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    void device.services["ctx"].serialize("test.echo", () => gate);
+    conn.stop();
+    try {
+      k.send(0, {
+        type: "req",
+        id: "ordinary",
+        deadlineMs: 5000,
+        body: { op: "service.request", name: "test.echo", body: "e30=", timeoutMs: 1000 },
+      });
+      k.send(0, { type: "stream-open", streamId: "late", body: { service: "test.echo" } });
+      k.send(0, {
+        type: "req",
+        id: "ack",
+        deadlineMs: 5000,
+        body: { op: "service.event.ack", name: "test.echo", seq: 1 },
+      });
+      expect(await res(k, "ack")).toMatchObject({ ok: true });
+      expect(request).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(await res(k, "ordinary")).toMatchObject({ ok: false, error: { kind: "denied" } });
+      expect(k.of("stream-opened")[0]).toMatchObject({ ok: false });
+    } finally {
+      release();
+      await conn.done;
+      await device.dispose();
+    }
+  });
 
   describe("staged observation bridge", () => {
     const name = "local-agents.agents";

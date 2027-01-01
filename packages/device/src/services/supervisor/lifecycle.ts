@@ -29,6 +29,7 @@ export async function controlledStart<T>(
   fn: (signal: AbortSignal) => Promise<T>,
   startDeadline?: AbortController,
 ): Promise<T> {
+  ctx.assertAdmitting();
   const ctl = new AbortController();
   ctx.startCtl.set(name, { ctl, host });
   const deadline = host ? (startDeadline ?? new AbortController()) : undefined;
@@ -89,7 +90,9 @@ export async function reviveService(
   was: Running,
   launchSignal: AbortSignal,
 ): Promise<Running> {
+  ctx.assertAdmitting();
   await settleExitingService(ctx, name);
+  ctx.assertAdmitting();
   const current = ctx.running.get(name);
   if (current) return current;
   if (was.stopping) throw new ServiceNotRunningError(name);
@@ -209,13 +212,14 @@ function installHostPlacementSync(
   signal: AbortSignal,
   launchSignal: AbortSignal | undefined,
 ): void {
+  ctx.assertAdmitting();
   // Commit the launch in the same turn as the deadline check and starting it.
   launchSignal?.throwIfAborted();
   signal.throwIfAborted();
   ctx.placements.install(name, placement, hostDigest, entry, ctx.o.machineId?.());
 }
 
-export function ensureService(
+export async function ensureService(
   ctx: SupervisorContext,
   spec: LocalServiceSpec,
   network: OperationRules["publicNetwork"] | undefined,
@@ -228,6 +232,7 @@ export function ensureService(
   } = {},
 ): Promise<DeviceServiceStatus> {
   signal.throwIfAborted();
+  ctx.assertAdmitting();
   // an ifRunning ensure reads only the name (the kernel sends `{ name, entry: "", args: [],
   // files: {} }`): it never starts a service from the request's spec
   if (opts.ifRunning) checkName(spec.name);
@@ -243,6 +248,7 @@ export function ensureService(
   let launchCommitted = false;
   const startDeadline = hostRequest && new AbortController();
   const run = ctx.serialize(name, async () => {
+    ctx.assertAdmitting();
     opts.launchSignal?.throwIfAborted();
     // Both kinds share the code directory. A sandbox ensure has no authority
     // to reap an exiting host, replace its files or choose a host placement.
@@ -254,6 +260,7 @@ export function ensureService(
     if (hostDigest !== undefined) {
       await validateHostEnsure(ctx, name, spec, hostDigest, hostBinding, placement, signal);
     }
+    ctx.assertAdmitting();
     // a process that removed its socket is on its way out: it is not running for this ensure
     await settleExitingService(ctx, name);
     const current = ctx.running.get(name);
@@ -261,6 +268,7 @@ export function ensureService(
     const host = opts.ifRunning ? current?.spec.host === true : spec.host === true;
     // the effective network now (the device's network may have changed since the start)
     const key = await ctx.keyOf(host, network);
+    ctx.assertAdmitting();
     // the code the ensure names (an ifRunning ensure names none: it keeps the launched code)
     const wanted = wantedFilesDigest(opts.ifRunning, hostDigest, opts.filesDigest, spec.files);
     if (current?.spec.host && !ctx.hostHolds(name, current)) {
@@ -279,6 +287,7 @@ export function ensureService(
     if (!opts.ifRunning && spec.files === undefined)
       await checkStoredDigest(ctx.o.deviceDir, name, hostDigest ?? opts.filesDigest);
     opts.launchSignal?.throwIfAborted();
+    ctx.assertAdmitting();
     if (current) await stopCurrentForRestart(ctx, name, current, Boolean(hostRequest), signal);
     opts.launchSignal?.throwIfAborted();
     const filesDigest = hostDigest ?? opts.filesDigest;

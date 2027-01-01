@@ -2556,7 +2556,13 @@ it.each(["failure", "deadline"])(
       await vi.waitFor(() => expect(attempts.length).toBeGreaterThan(0));
       expect(attempts).toHaveLength(4);
       expect(fenced).toEqual(trees.map((t) => t.treeId));
-      if (mode === "deadline") ctl.abort();
+      if (mode === "deadline") {
+        const hash = (id: string) => createHash("sha256").update(id).digest("hex");
+        const dir = join(deviceDir, "svc-host", KEY, ".cap-tree-stops", hash("p"));
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        await writeFile(join(dir, hash("23")), JSON.stringify(trees[23]), { mode: 0o600 });
+        ctl.abort();
+      }
       batch.resolve();
       if (mode === "failure") {
         await vi.waitFor(() => expect(store.read(KEY)?.pending).toEqual(["0", "1"]));
@@ -2571,7 +2577,11 @@ it.each(["failure", "deadline"])(
     expect((await stopped).some((r) => r.status === "rejected")).toBe(true);
     expect(host.stopped).toBe(1);
     expect(new Set(attempts).size).toBe(attempts.length);
-    const owed = mode === "deadline" ? trees : trees.slice(1, 2);
+    if (mode === "deadline") {
+      expect(attempts).not.toContain("23");
+      expect(store.read(KEY)?.stopped).toEqual(["23"]);
+    }
+    const owed = mode === "deadline" ? trees.slice(0, 23) : trees.slice(1, 2);
     expect(store.read(KEY)?.pending).toEqual(owed.map((t) => t.treeId));
     for (const tree of owed) store.settled(tree);
   },

@@ -300,6 +300,10 @@ export function handleRequestEnvelope(
     op?: string;
     admission?: { action?: { kind?: unknown } };
   } | null;
+  if (state.exiting && request?.op === "service.request") {
+    refuse(envelope.id, "denied", "The device is shutting down");
+    return;
+  }
   const signedAnswer =
     request?.op === "service.request" && request.admission?.action?.kind === "answer";
   // Only tree admissions need the launch fence. Ordinary requests can still

@@ -242,6 +242,10 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   let cancelling: Promise<void> | undefined;
   const stopOwned = (exitSignal?: AbortSignal): Promise<void> => {
     state.draining = true;
+    if (exitSignal) {
+      state.exiting = true;
+      device.services.beginExit();
+    }
     state.launches?.abort();
     // A preceding machine stop covered sandboxes only. Never replace its signal.
     if (exitSignal && cancelling) {

@@ -716,6 +716,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         return { state: "resumed" as const };
       }),
     cancelOwners(signal, terminal = false) {
+      if (terminal) services.beginExit();
       // admits nothing new from the first moment (a `stop` drain, which a provider-off close may
       // end again once this settles); a machine stop ends sandboxed work only: host services
       // keep running
@@ -777,6 +778,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
           await o.dispose?.();
         }
       }
+      services.assertStopped();
     },
   };
 }

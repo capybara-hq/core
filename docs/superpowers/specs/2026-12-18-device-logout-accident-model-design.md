@@ -245,7 +245,10 @@ this plan.
 On local stop, close admission and cancel commands and all services together under
 the existing ten-second signal. Keep the socket for final host events and their
 provider ACKs for at most two more seconds, capped at fourteen seconds from stop.
-Disposal observes the same service result. On managed SIGTERM a stuck program
+The supervisor permanently rejects new connections, starts and replacements,
+including queued revival, while stop controls, existing stream closure and ACKs
+remain available. Disposal checks the same stop result and verifies that no
+service is running or starting before the run can be marked stopped. On managed SIGTERM a stuck program
 exits deliberately after 18 seconds on macOS or 85 on Linux, leaving unfinished
 work for crash recovery. No timeout supplies evidence. The CLI still waits five seconds.
 
