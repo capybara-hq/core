@@ -72,6 +72,15 @@ if not matches() or not owner(item) or now>=item.expiresAt or redis.call('HGET',
 redis.call('HSET',KEYS[5],'phase','may-have-sent')
 return 1`;
 
+// A dropped reply ends the wait, not the reservation. Keep the original phase for
+// older readers and for a later authenticated end or kill to release the slot.
+const CLOSE = `-- isolated:close
+${isolatedOwner}
+local item=cjson.decode(ARGV[2])
+if not matches() or not owner(item) or item.id~=ARGV[4] or now>=item.expiresAt
+ or redis.call('HGET',KEYS[5],'phase')~='may-have-sent' then return 0 end
+return redis.call('HSETNX',KEYS[5],'closed',1)`;
+
 const ANSWER = `-- isolated:answer
 ${isolatedOwner}
 local item=cjson.decode(ARGV[2])
@@ -400,11 +409,17 @@ export async function handleIsolatedReply(
     const item = decodeIsolated(raw, keys.list, conn.effectiveCap, now, (i) =>
       isIsolatedAdmitted(conn, i, frame.id, raw, mac, now),
     );
-    if (frame.id !== item.id || !(await authenticateIsolatedItem(conn, item))) return true;
+    if (frame.id !== item.id) return true;
+    const allowed = await authenticateIsolatedItem(conn, item).catch(() => false);
+    if (!matchesLocalPin(conn, item.pin)) return true;
     const run = isolatedCommand(conn.gw.redis, conn.token, { item, raw, mac });
-    const answer = JSON.stringify({ type: "res", id: frame.id, body: frame.body });
-    if (Buffer.byteLength(answer) > conn.effectiveCap || !matchesLocalPin(conn, item.pin))
+    if (!allowed) {
+      if ((await run(CLOSE)) === 1)
+        await conn.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
       return true;
+    }
+    const answer = JSON.stringify({ type: "res", id: frame.id, body: frame.body });
+    if (Buffer.byteLength(answer) > conn.effectiveCap) return true;
     const answered = await run(ANSWER, answer);
     if (answered === 1) await conn.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
     if (answered === 1 || answered === 2) await releaseKilledExecs(conn, item, frame.body);
