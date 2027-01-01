@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   DATA_ONLY_PARTS,
   HEIGHT_ONLY,
@@ -10,6 +10,7 @@ import {
   VARIABLE_WIDTH,
 } from "./accepted";
 import { openReference, THEMES } from "./reference-page";
+import { test } from "./test";
 
 /**
  * Skeleton alignment (web query cache design §7.1): for every template with a loading state, each

@@ -1,5 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 /**
  * The private endpoint states of a permission review (#1536), one page each: every declared alias

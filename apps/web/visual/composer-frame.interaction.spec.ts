@@ -1,5 +1,6 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 // Measure the real frame and the shared leading edge of place icons, uploads and draft.
 const block = (page: Page, id: string) => page.locator(`[data-ref-block="composer-${id}"]`);

@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { findSmallTargets, findTallPadding } from "./mobile-sizes";
+import { test } from "./test";
 
 /**
  * The mobile size measurements are proven red here (tools/checks/README.md: a check fails on a

@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openInteractive } from "./reference-page";
 import { heightFor, MATRIX_WIDTHS } from "./size-matrix";
+import { test } from "./test";
 
 /**
  * The admin console overview (spec 2026-11-11-admin-overview-design.md §7.3, §10.3): the real page

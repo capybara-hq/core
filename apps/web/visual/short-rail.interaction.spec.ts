@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 for (const hasTouch of [false, true]) {
   test.describe(hasTouch ? "touch rail" : "mouse rail", () => {

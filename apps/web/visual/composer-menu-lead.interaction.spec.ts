@@ -1,5 +1,6 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { openInteractive, THEMES, type Theme } from "./reference-page";
+import { test } from "./test";
 
 /**
  * The composer menu's lead column and active row, and the in-box Callout's line (spec §6.16.30,

@@ -1,5 +1,6 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 // CSS viewports left by 200% zoom on short windows. The whole template scrolls
 // on compact, but the body alone scrolls at medium width.

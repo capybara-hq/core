@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 for (const width of [390, 720, 1280]) {
   test(`stream rows at ${width}: action, inline task and result facts`, async ({ page }) => {

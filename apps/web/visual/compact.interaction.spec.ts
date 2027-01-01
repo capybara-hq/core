@@ -1,7 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { TEMPLATE_ROUTES } from "../src/dev/catalog/routes";
 import { findSmallTargets, findTallPadding } from "./mobile-sizes";
 import { waitForCatalogReady } from "./reference-page";
+import { test } from "./test";
 
 /**
  * The geometric half of the compact rule set (mobile layout spec §11.3): every template's catalog
