@@ -391,15 +391,20 @@ jobs:
           grep -F 'extension-engine-proxy runs in capybara-kernel.slice' /tmp/preflight.log
 
           # An Engine restart replaces its socket inside the preserved directory; the guard recovers
-          # without restarting.
+          # without restarting. Use sudo for entries inside the 0750 socket directory and verify
+          # MainPID changed rather than assuming inode numbers are never reused.
           guard=$(docker ps -q --filter label=com.docker.compose.service=extension-engine-guard)
           started=$(docker inspect --format '{{.State.StartedAt}}' "$guard")
-          dir_ino=$(stat -c '%i' /run/capybara-isolation-engine/socket)
-          sock_ino=$(stat -c '%i' /run/capybara-isolation-engine/socket/engine.sock)
+          restarts=$(docker inspect --format '{{.RestartCount}}' "$guard")
+          engine_pid=$(systemctl show -p MainPID --value capybara-isolation-engine.service)
+          dir_ino=$(sudo stat -c '%i' /run/capybara-isolation-engine/socket)
+          sudo test -S /run/capybara-isolation-engine/socket/engine.sock
           sudo systemctl restart capybara-isolation-engine.service
-          test "$(stat -c '%i' /run/capybara-isolation-engine/socket)" = "$dir_ino"
-          test "$(stat -c '%i' /run/capybara-isolation-engine/socket/engine.sock)" != "$sock_ino"
+          test "$(systemctl show -p MainPID --value capybara-isolation-engine.service)" != "$engine_pid"
+          test "$(sudo stat -c '%i' /run/capybara-isolation-engine/socket)" = "$dir_ino"
+          sudo test -S /run/capybara-isolation-engine/socket/engine.sock
           test "$(docker inspect --format '{{.State.StartedAt}}' "$guard")" = "$started"
+          test "$(docker inspect --format '{{.RestartCount}}' "$guard")" = "$restarts"
           "${setup[@]}" preflight | grep -F 'reaches the guard and the dedicated Engine'
 
           "${setup[@]}" "${compose[@]}" --activate

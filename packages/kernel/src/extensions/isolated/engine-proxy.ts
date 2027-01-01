@@ -713,7 +713,7 @@ export async function createEngineProxy(options: EngineProxyOptions) {
     policy: { gid: options.socketGid, ownerUid: options.socketOwnerUid ?? 0 },
     connectivity: new EngineConnectivity(options.log ?? writeGuardLog),
   };
-  await assertEngineSocketDirectory(transport.socket);
+  await assertEngineSocketDirectory(transport.socket, transport.policy);
   await assertEngineSocket(transport.socket, transport.policy);
   const capacity =
     options.capacity ?? guardCapacity(options.env ?? {}, await engineNode(transport));

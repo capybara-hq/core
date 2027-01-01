@@ -34,7 +34,7 @@ if (!socket || !image || !stateDirectory || (await realpath(stateDirectory)) !==
     "The extension Engine guard requires a socket, immutable image ID and a real staging and bind directory",
   );
 }
-await assertEngineSocketDirectory(socket);
+await assertEngineSocketDirectory(socket, { gid, ownerUid: 0 });
 await assertEngineSocket(socket, { gid, ownerUid: 0 });
 if (listenHost !== undefined && isIP(listenHost) === 0) {
   throw new Error("EXTENSION_ENGINE_GUARD_HOST must be an IP address");

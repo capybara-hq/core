@@ -44,6 +44,7 @@ async function socketOwnerOf(socket: string) {
 async function dedicatedSocketPath(root: string): Promise<string> {
   const dir = join(root, "socket");
   await mkdir(dir, { recursive: true, mode: 0o750 });
+  await chmod(dir, 0o750);
   return join(dir, "engine.sock");
 }
 

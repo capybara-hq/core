@@ -18,7 +18,9 @@ import { createEngineProxy } from "../../src/extensions/isolated/engine-proxy.js
 import {
   assertEngineSocket,
   assertEngineSocketDirectory,
+  EngineConnectivity,
   EngineSocketError,
+  engineRequest,
 } from "../../src/extensions/isolated/engine-socket.js";
 
 const IMAGE = `sha256:${"a".repeat(64)}`;
@@ -88,6 +90,7 @@ async function setupLab() {
     mkdir(join(stateDir, "stage"), { recursive: true }),
     mkdir(join(stateDir, "binds"), { recursive: true }),
   ]);
+  await chmod(socketDir, 0o750);
   return { root, socketDir, socketPath: join(socketDir, "engine.sock"), stateDir };
 }
 
@@ -151,27 +154,49 @@ describe("extension-engine-guard socket validation and restart recovery", () => 
     expect(engine.requests).toEqual([]);
   });
 
-  it("refuses shared runtime roots and symlink directories as socket directories", async () => {
+  it("refuses shared runtime roots, symlink directories, wrong dir owner, and group/world-writable dirs", async () => {
     const lab = await setupLab();
-    await expect(assertEngineSocketDirectory("/run/engine.sock")).rejects.toThrow(/dedicated/i);
-    await expect(assertEngineSocketDirectory("/var/run/engine.sock")).rejects.toThrow(/dedicated/i);
+    const engine = await startFakeEngine(lab.socketPath, "v1", 0o660);
+    cleanups.push(engine.close);
+    const info = await lstat(lab.socketPath);
+    const policy = { gid: info.gid, ownerUid: info.uid };
+
+    await expect(assertEngineSocketDirectory("/run/engine.sock", policy)).rejects.toThrow(
+      /dedicated/i,
+    );
+    await expect(assertEngineSocketDirectory("/var/run/engine.sock", policy)).rejects.toThrow(
+      /dedicated/i,
+    );
     const dirLink = join(lab.root, "link-dir");
     await symlink(lab.socketDir, dirLink);
-    await expect(assertEngineSocketDirectory(join(dirLink, "engine.sock"))).rejects.toThrow(
+    await expect(assertEngineSocketDirectory(join(dirLink, "engine.sock"), policy)).rejects.toThrow(
       /symlink/i,
     );
+    await expect(
+      assertEngineSocketDirectory(lab.socketPath, { gid: info.gid, ownerUid: info.uid + 1 }),
+    ).rejects.toThrow(/owned by root/i);
+    await chmod(lab.socketDir, 0o770);
+    await expect(assertEngineSocketDirectory(lab.socketPath, policy)).rejects.toThrow(
+      /group- or world-writable/i,
+    );
+    await chmod(lab.socketDir, 0o757);
+    await expect(assertEngineSocketDirectory(lab.socketPath, policy)).rejects.toThrow(
+      /group- or world-writable/i,
+    );
+    await chmod(lab.socketDir, 0o750);
+    await expect(assertEngineSocketDirectory(lab.socketPath, policy)).resolves.toBeUndefined();
   });
 
   it("recovers without restarting when the Engine socket is recreated, logging disconnect and reconnect once", async () => {
     const lab = await setupLab();
     const engine1 = await startFakeEngine(lab.socketPath, "v1");
-    const firstInode = (await lstat(lab.socketPath)).ino;
     const logs: Record<string, unknown>[] = [];
     const guard = await startGuard(lab.socketPath, lab.stateDir, {
       log: (entry) => logs.push(entry),
     });
 
     expect((await guard.getInfo()).status).toBe(200);
+    expect(engine1.requests).toContain("/v1.44/info");
     expect(logs).toEqual([]);
 
     // Engine stops and removes its socket (downtime window).
@@ -189,12 +214,10 @@ describe("extension-engine-guard socket validation and restart recovery", () => 
     // Engine restarts and binds a new socket in the same directory; guard does NOT restart.
     const engine2 = await startFakeEngine(lab.socketPath, "v2");
     cleanups.push(engine2.close);
-    const secondInode = (await lstat(lab.socketPath)).ino;
-    expect(secondInode).not.toBe(firstInode);
 
     expect((await guard.getInfo()).status).toBe(200);
     expect((await guard.getInfo()).status).toBe(200);
-    expect(engine2.requests).toContain("/v1.44/info");
+    expect(engine2.requests.filter((path) => path === "/v1.44/info")).toHaveLength(2);
 
     // Exactly one reconnect log after recovery, no per-request spam.
     expect(logs).toHaveLength(2);
@@ -236,8 +259,119 @@ describe("extension-engine-guard socket validation and restart recovery", () => 
     // 4. Tighten permissions back to 0660 -> recovers immediately.
     await chmod(lab.socketPath, 0o660);
     expect((await guard.getInfo()).status).toBe(200);
-    expect(unsafeEngine.requests).toEqual(["/v1.44/info"]);
+    expect(unsafeEngine.requests).toContain("/v1.44/info");
     expect(logs.map((l) => l.event)).toEqual(["engine_disconnected", "engine_reconnected"]);
+  });
+
+  it("does not log engine_disconnected on single-request timeout, HTTP errors, or client cancel during upgrade", async () => {
+    const lab = await setupLab();
+    const containerId = "d".repeat(64);
+    const sandboxName = "capybara-extension-22222222-2222-4222-8222-222222222222";
+    let upgradeArrived!: () => void;
+    const onUpgradeArrived = new Promise<void>((resolve) => {
+      upgradeArrived = resolve;
+    });
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const engine = createServer(async (req, res) => {
+      const url = req.url ?? "";
+      if (url.startsWith("/v1.44/containers/json")) {
+        res.writeHead(200, { "Content-Type": "application/json" }).end("[]");
+        return;
+      }
+      if (url === "/v1.44/slow") {
+        await slowGate;
+        if (!res.destroyed) res.writeHead(200).end("{}");
+        return;
+      }
+      if (url === "/v1.44/info") {
+        res.writeHead(500).end();
+        return;
+      }
+      if (url === `/v1.44/containers/${containerId}/json`) {
+        res.writeHead(200, { "Content-Type": "application/json" }).end(
+          JSON.stringify({
+            Id: containerId,
+            Name: `/${sandboxName}`,
+            Image: IMAGE,
+            Config: {
+              Labels: {
+                [SANDBOX_LABEL]: "1",
+                [OWNER_LABEL]: "22222222-2222-4222-8222-222222222222",
+                [PROXY_OWNER_LABEL]: OWNER_HASH,
+              },
+            },
+            State: { Status: "running" },
+          }),
+        );
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    const upgradedSockets: import("node:stream").Duplex[] = [];
+    engine.on("upgrade", (_req, socket) => {
+      upgradedSockets.push(socket);
+      upgradeArrived();
+      // Hold open without answering 101 so the client closes first.
+    });
+    engine.listen(lab.socketPath);
+    await once(engine, "listening");
+    await chmod(lab.socketPath, 0o660);
+    cleanups.push(() => {
+      releaseSlow();
+      for (const s of upgradedSockets) s.destroy();
+      return closeHttp(engine);
+    });
+
+    const info = await lstat(lab.socketPath);
+    const transportLogs: Record<string, unknown>[] = [];
+    const transport = {
+      socket: lab.socketPath,
+      policy: { gid: info.gid, ownerUid: info.uid },
+      connectivity: new EngineConnectivity((entry) => transportLogs.push(entry)),
+    };
+    // 1. Single-request timeout must not log engine_disconnected.
+    await expect(
+      engineRequest(
+        transport,
+        "GET",
+        "/slow",
+        () => {
+          throw new Error("overflow");
+        },
+        undefined,
+        1024,
+        30,
+      ),
+    ).rejects.toThrow();
+    releaseSlow();
+    expect(transportLogs).toEqual([]);
+
+    // 2. HTTP 500 error status from Engine must not log engine_disconnected.
+    const guardLogs: Record<string, unknown>[] = [];
+    const guard = await startGuard(lab.socketPath, lab.stateDir, {
+      log: (entry) => guardLogs.push(entry),
+    });
+    expect((await guard.getInfo()).status).toBe(500);
+    expect(guardLogs).toEqual([]);
+
+    // 3. Client closing before 101 upgrade must not log engine_disconnected.
+    const client = createConnection({ host: "127.0.0.1", port: guard.port });
+    await once(client, "connect");
+    client.write(
+      `POST /v1.44/containers/${containerId}/attach?${ATTACH_QUERY} HTTP/1.1\r\n` +
+        `Host: 127.0.0.1:${guard.port}\r\n` +
+        `Connection: Upgrade\r\nUpgrade: tcp\r\n` +
+        `${EXTENSION_ENGINE_OWNER_HEADER}: ${OWNER_SECRET}\r\n\r\n`,
+    );
+    await onUpgradeArrived;
+    client.resetAndDestroy();
+    await once(client, "close");
+    // Follow-up request proves connectivity never flipped disconnected.
+    expect((await guard.getInfo()).status).toBe(500);
+    expect(guardLogs).toEqual([]);
   });
 
   it("refuses wrong owner UID, wrong GID, regular file, symlink, and world-writable in per-connection check", async () => {

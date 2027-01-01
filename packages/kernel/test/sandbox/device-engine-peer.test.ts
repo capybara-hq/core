@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmod, lstat, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -369,8 +369,8 @@ describe("the isolation guard's probe", () => {
   it("recovers without restarting when I's socket is recreated and refuses a symlink to another socket", async () => {
     const refusals: string[] = [];
     const env = await probeLab(undefined, { onRefusal: (reason) => refusals.push(reason) });
-    const firstInode = (await lstat(env.i.path)).ino;
     expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(64);
+    expect(env.i.connections).toBe(1);
 
     // Stop I and remove its socket: probes fail closed.
     await env.i.close();
@@ -390,7 +390,6 @@ describe("the isolation guard's probe", () => {
     await rm(env.i.path, { force: true });
     const recreated = await startFakeEngine(join(env.i.path, ".."), "i", ID_I);
     cleanups.push(recreated.close);
-    expect((await lstat(env.i.path)).ino).not.toBe(firstInode);
     expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(64);
     expect(recreated.connections).toBe(1);
   });

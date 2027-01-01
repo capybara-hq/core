@@ -349,6 +349,7 @@ it.each([200, 201, 206, 302, 403, 500])(
     const dir = await mkdtemp("/tmp/cap-pairing-sock-");
     const socketDir = join(dir, "socket");
     await mkdir(socketDir, { mode: 0o750 });
+    await chmod(socketDir, 0o750);
     const socket = join(socketDir, "engine.sock");
     const dummy = createNetServer().listen(socket);
     await once(dummy, "listening");

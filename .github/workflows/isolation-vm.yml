@@ -141,8 +141,9 @@ jobs:
             test -d /sys/class/net/capyiso0/bridge
             test "$(ip -j link show dev docker0 | jq -er '.[0].ifindex')" = "$bridge_before"
             docker run --rm --network bridge alpine:3.23 true
-            now_ino=$(stat -c '%i' /run/capybara-isolation-engine/socket)
+            now_ino=$(sudo stat -c '%i' /run/capybara-isolation-engine/socket)
             if [[ -n $dir_ino ]]; then test "$now_ino" = "$dir_ino"; else dir_ino=$now_ino; fi
+            sudo test -S /run/capybara-isolation-engine/socket/engine.sock
             sudo docker --host unix:///run/capybara-isolation-engine/socket/engine.sock info \
               --format '{{json .SecurityOptions}}' | jq -e 'index("name=userns") != null'
           done

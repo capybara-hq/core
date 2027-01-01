@@ -37,11 +37,14 @@ export class EngineSocketError extends Error {
 }
 
 /**
- * Verifies at startup that the Engine socket lives in a dedicated directory containing no other
- * entries (no sibling sockets, pidfiles, exec roots or hidden files) and is not a shared runtime
- * root or symlink.
+ * Verifies at startup that the Engine socket lives in a dedicated, trusted directory owned by the
+ * expected UID (root in production), not group- or world-writable, not a shared runtime root or
+ * symlink, and containing only the Engine socket.
  */
-export async function assertEngineSocketDirectory(socketPath: string): Promise<void> {
+export async function assertEngineSocketDirectory(
+  socketPath: string,
+  policy: EngineSocketPolicy,
+): Promise<void> {
   if (!isAbsolute(socketPath) || socketPath === "/") {
     throw new EngineSocketError(
       "engine_socket_unsafe",
@@ -63,10 +66,17 @@ export async function assertEngineSocketDirectory(socketPath: string): Promise<v
       { cause },
     );
   });
+  const expectedUid = policy.ownerUid ?? 0;
   if (!dirInfo.isDirectory()) {
     throw new EngineSocketError(
       "engine_socket_unsafe",
       "The extension Engine socket directory must be a real directory, not a symlink",
+    );
+  }
+  if (dirInfo.uid !== expectedUid || (dirInfo.mode & 0o022) !== 0) {
+    throw new EngineSocketError(
+      "engine_socket_unsafe",
+      "The extension Engine socket directory must be owned by root (UID 0) and not group- or world-writable",
     );
   }
   const entries = await readdir(dir);
@@ -110,10 +120,30 @@ export async function assertEngineSocket(
 }
 
 const SAFE_ERRNO = /^[A-Z0-9_]{1,32}$/;
+/** Errno codes that prove the Unix Engine socket itself could not be connected to. */
+const ENGINE_CONNECT_ERRNO = new Set([
+  "ECONNREFUSED",
+  "ENOENT",
+  "ENOTDIR",
+  "EACCES",
+  "EPERM",
+  "ENOTSOCK",
+]);
 
 /**
- * Tracks Engine reachability transitions and emits at most one structured log entry on disconnect
- * and one on recovery (no per-request log spam, no sensitive fields).
+ * True only when `error` proves the guard could not open a verified connection to the Engine
+ * socket (socket check failure or explicit Unix connect failure). Single-request timeouts,
+ * client-initiated cancellations and HTTP error responses return false.
+ */
+export function isEngineConnectError(error: unknown): boolean {
+  if (error instanceof EngineSocketError) return true;
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === "string" && ENGINE_CONNECT_ERRNO.has(code);
+}
+
+/**
+ * Tracks Engine reachability transitions for troubleshooting logs only (never triggers cleanup),
+ * emitting at most one structured log entry on disconnect and one on recovery.
  */
 export class EngineConnectivity {
   private connected = true;
@@ -124,7 +154,7 @@ export class EngineConnectivity {
   ) {}
 
   markDisconnected(error: unknown): void {
-    if (!this.connected) return;
+    if (!isEngineConnectError(error) || !this.connected) return;
     this.connected = false;
     if (error instanceof EngineSocketError) {
       this.log({ event: `${this.eventPrefix}_disconnected`, reason: error.reason });
@@ -247,9 +277,13 @@ export async function engineUpgrade(
   });
   const fail = () =>
     client.end("HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-  client.once("close", () => upstream.destroy());
+  let clientClosed = false;
+  client.once("close", () => {
+    clientClosed = true;
+    upstream.destroy();
+  });
   upstream.on("error", (error) => {
-    transport.connectivity.markDisconnected(error);
+    if (!clientClosed) transport.connectivity.markDisconnected(error);
     fail();
   });
   upstream.setTimeout(EXTENSION_ENGINE_REQUEST_TIMEOUT_MS, () =>
