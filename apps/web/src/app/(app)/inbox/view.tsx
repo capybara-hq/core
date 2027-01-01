@@ -14,6 +14,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useState } from "react";
 import { PendingConnectorDialog } from "../../../components/agent/PendingConnectorDialog";
+import { useApprovalResume } from "../../../components/approval-card/resume";
 import { approvalSubject } from "../../../components/approval-card/review";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
@@ -103,6 +104,72 @@ function useInboxSelection(rows: InboxItem[], wanted: string | undefined) {
   return { active, removed, nextPin };
 }
 
+type ToolApproval = Extract<InboxItem, { type: "tool_approval" }>;
+
+function approvalPosition(
+  rows: InboxItem[],
+  pin: ToolApproval | undefined,
+  subject: string | undefined,
+) {
+  if (!pin) return undefined;
+  const approvals = rows.filter((row) => row.type === "tool_approval");
+  const index = approvals.findIndex((row) => row.id === pin.id);
+  return {
+    index: index + 1 || 1,
+    total: index < 0 ? 1 : approvals.length,
+    subject: subject || pin.approval.toolKey,
+  };
+}
+
+function useInboxApproval(
+  orgId: string,
+  listed: ToolApproval["approval"] | undefined,
+  removed: boolean,
+  decided: ReadonlySet<string>,
+  pending: "approve" | "deny" | undefined,
+) {
+  // What this tab already knows of the selected approval (a conversation's card, a decision, a
+  // supersession event read it): a cached inbox item that is no longer pending offers no actions.
+  // If it disappeared, read that same id to learn its outcome.
+  const approvalQ = approvalQuery(orgId, listed?.id ?? "");
+  const approvalRead = useQuery({
+    ...approvalQ,
+    enabled: (query) =>
+      removed &&
+      pending === undefined &&
+      !decided.has(listed?.id ?? "") &&
+      (query.state.data?.status ?? "pending") === "pending",
+    staleTime: 0,
+    retry: false,
+  });
+
+  const cachedApproval = approvalRead.data;
+  const current = listed && knownApproval(listed, cachedApproval);
+  const unresolved = removed && current?.status === "pending";
+  const resume = useApprovalResume(
+    current?.status === "pending" ? current.id : undefined,
+    async () => {
+      const result = await approvalRead.refetch({ throwOnError: true });
+      if (result.data?.id !== listed?.id) throw new Error("Unexpected approval");
+    },
+  );
+  const subject =
+    unresolved || approvalRead.isError || resume.blocked ? undefined : approvalSubject(current);
+  const review = useApprovalText(subject ?? "", listed?.id);
+
+  return {
+    subject,
+    detail: {
+      cachedApproval,
+      review,
+      missing: subject === undefined,
+      reading: resume.checking || approvalRead.isFetching || (unresolved && pending !== undefined),
+      blocked: resume.blocked || unresolved,
+      retry: resume.blocked ? resume.check : () => void approvalRead.refetch(),
+    },
+  };
+}
+
 function Inbox({
   orgId,
   admin,
@@ -165,30 +232,13 @@ function Inbox({
     },
   });
 
-  // What this tab already knows of the selected approval (a conversation's card, a decision, a
-  // supersession event read it): a cached inbox item that is no longer pending offers no actions.
-  // If it disappeared, read that same id to learn its outcome.
-  const approvalQ = approvalQuery(
+  const approval = useInboxApproval(
     orgId,
-    active?.type === "tool_approval" ? active.approval.id : "",
+    nextPin?.approval,
+    removed,
+    decided,
+    actions.pending.approval,
   );
-  const approvalRead = useQuery({
-    ...approvalQ,
-    enabled: (query) =>
-      removed &&
-      actions.pending.approval === undefined &&
-      !decided.has(nextPin?.approval.id ?? "") &&
-      (query.state.data?.status ?? "pending") === "pending",
-    staleTime: 0,
-    retry: false,
-  });
-  const listed = active?.type === "tool_approval" ? active.approval : undefined;
-  const cachedApproval = approvalRead.data;
-  const current = listed && knownApproval(listed, cachedApproval);
-  const unresolved = removed && current?.status === "pending";
-  const subject = unresolved || approvalRead.isError ? undefined : approvalSubject(current);
-  const review = useApprovalText(subject ?? "", listed?.id);
-
   // Reset approval scope to "once" when switching items
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the selected item changes
   useEffect(() => {
@@ -217,11 +267,7 @@ function Inbox({
     admin,
     locale,
     active,
-    cachedApproval,
-    review,
-    missing: subject === undefined,
-    reading: approvalRead.isFetching || (unresolved && actions.pending.approval !== undefined),
-    retry: () => void approvalRead.refetch(),
+    ...approval.detail,
     scope,
     setScope,
     rejectReason,
@@ -298,7 +344,8 @@ function Inbox({
           ? { empty: { text: t("empty"), hint: t("emptyHint") } }
           : {})}
         open={hashItem.id !== null && active !== undefined}
-        approvalId={listed?.id}
+        approvalId={nextPin?.id}
+        approvalPosition={approvalPosition(rows, nextPin, approval.subject || detail?.title)}
         onBack={hashItem.close}
         onRefresh={() =>
           Promise.all(inboxChangeKeys(orgId).map((queryKey) => qc.invalidateQueries({ queryKey })))

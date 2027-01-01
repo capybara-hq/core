@@ -220,6 +220,7 @@ export function toolApprovalDetail({
   review,
   missing,
   reading,
+  blocked,
   retry,
   setScope,
   pending,
@@ -234,6 +235,7 @@ export function toolApprovalDetail({
   review: ApprovalText;
   missing: boolean;
   reading: boolean;
+  blocked: boolean;
   retry(): void;
   setScope(scope: ApprovalScope): void;
   pending: "approve" | "deny" | undefined;
@@ -276,7 +278,7 @@ export function toolApprovalDetail({
     label: ta("deny"),
     onSelect: () => onDecide("deny"),
     loading: pending === "deny",
-    disabled: pending !== undefined,
+    disabled: blocked || pending !== undefined,
   };
   const [firstSiteScope, secondSiteScope] = site ? siteApprovalScopes(approval) : [];
   const supersededKey =

@@ -32,6 +32,7 @@ export interface ResolveInboxDetailParams {
   review: ApprovalText;
   missing: boolean;
   reading: boolean;
+  blocked: boolean;
   retry(): void;
   scope: ApprovalScope;
   setScope(scope: ApprovalScope): void;
@@ -186,6 +187,7 @@ export function resolveInboxDetail(p: ResolveInboxDetailParams): Detail | null {
       review: p.review,
       missing: p.missing,
       reading: p.reading,
+      blocked: p.blocked,
       retry: p.retry,
       scope: p.scope,
       setScope: p.setScope,

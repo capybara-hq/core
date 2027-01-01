@@ -39,6 +39,7 @@ import {
   outcomeOf,
   permissionScopeOf,
 } from "./approval-card/parsers";
+import { useApprovalResume } from "./approval-card/resume";
 import { ApprovalReadStatus, approvalSubject, matchesApproval } from "./approval-card/review";
 import {
   buildSecureInputProp,
@@ -378,6 +379,49 @@ function ApprovalCardBody({
   );
 }
 
+function useApprovalRead(
+  orgId: string,
+  item: ApprovalItem,
+  accountId: string,
+  lookup: ReturnType<typeof usePersonLookup>,
+) {
+  // Pending, the approval tells who may decide; not visible = may not decide (assigned to
+  // someone else, or the role is too low). A network ask reads it decided too (granted hosts).
+  const approvalQ = approvalQuery(orgId, item.approvalId);
+  const approval = useQuery({
+    ...approvalQ,
+    enabled: shouldFetchApproval(item, accountId, lookup),
+    retry: false,
+    // a 404 the server read (not this viewer's to decide) stays as it was painted
+    retryOnMount: retryOnMountOf(approvalQ.queryKey),
+  });
+  const forbidden =
+    approval.error instanceof ApiClientError && [403, 404].includes(approval.error.status);
+  const data = approval.data;
+  const matches = matchesApproval(data, item);
+  const view = resolveApprovalView(
+    !approval.isError && matches ? data : undefined,
+    forbidden ? approval.error : null,
+  );
+  return { approval, view };
+}
+
+function useReviewNotice(
+  id: string | undefined,
+  approval: ReturnType<typeof useApprovalRead>["approval"],
+  view: ReturnType<typeof useApprovalRead>["view"],
+) {
+  const resume = useApprovalResume(id, () => approval.refetch({ throwOnError: true }));
+  const notice =
+    id && (resume.blocked || approvalSubject(view) === undefined) ? (
+      <ApprovalReadStatus
+        loading={approval.isFetching || resume.checking}
+        retry={resume.blocked ? resume.check : () => void approval.refetch()}
+      />
+    ) : null;
+  return { blocked: resume.blocked, notice };
+}
+
 /**
  * The approval in the conversation (spec §5.7, design `ApprovalBlock`): the tool, its model-visible
  * key and every argument (key arguments first), one approve button per allowed scope, Deny with an
@@ -421,24 +465,7 @@ function ApprovalCardContent({
   const lookup = usePersonLookup();
   const viewer = useViewerPerson();
   const waitTarget = useThreadWaitTarget();
-  // Pending, the approval tells who may decide; not visible = may not decide (assigned to
-  // someone else, or the role is too low). A network ask reads it decided too (granted hosts).
-  const approvalQ = approvalQuery(orgId, item.approvalId);
-  const approval = useQuery({
-    ...approvalQ,
-    enabled: shouldFetchApproval(item, me.account.id, lookup),
-    retry: false,
-    // a 404 the server read (not this viewer's to decide) stays as it was painted
-    retryOnMount: retryOnMountOf(approvalQ.queryKey),
-  });
-  const forbidden =
-    approval.error instanceof ApiClientError && [403, 404].includes(approval.error.status);
-  const data = approval.data;
-  const matches = matchesApproval(data, item);
-  const view = resolveApprovalView(
-    !approval.isError && matches ? data : undefined,
-    forbidden ? approval.error : null,
-  );
+  const { approval, view } = useApprovalRead(orgId, item, me.account.id, lookup);
   const secure = view?.kind === "secure_input" || item.secureInput !== undefined;
   const secureFields = resolveSecureFields(secure, view, item);
   const { local, pending, values, fieldErrors, onFieldChange, onDecide } = useApprovalSubmit({
@@ -455,6 +482,11 @@ function ApprovalCardContent({
     item.decidedAt,
   );
 
+  const { blocked, notice } = useReviewNotice(
+    outcome === null ? item.approvalId : undefined,
+    approval,
+    view,
+  );
   // a Platform call's approval is keyed `Platform:<operation>` (the conversation item's key is the tool's)
   const platformKey = view?.toolKey?.startsWith(PLATFORM_PREFIX) ? view.toolKey : undefined;
   const tool = resolveToolLabel(info, platformKey, item.toolKey, locale);
@@ -493,15 +525,18 @@ function ApprovalCardContent({
   if (site !== undefined && outcome === null) {
     if (fromRead && view === undefined) return null;
     return (
-      <PendingSiteApproval
-        approvalId={item.approvalId}
-        site={site}
-        siteDetail={siteDetail}
-        view={view}
-        busy={pending !== undefined || siteDetail === undefined}
-        onApprove={(choice) => void onDecide("approve", choice)}
-        onDeny={() => void onDecide("deny", "once")}
-      />
+      <>
+        {notice}
+        <PendingSiteApproval
+          approvalId={item.approvalId}
+          site={site}
+          siteDetail={siteDetail}
+          view={view}
+          busy={blocked || pending !== undefined || siteDetail === undefined}
+          onApprove={(choice) => void onDecide("approve", choice)}
+          onDeny={() => void onDecide("deny", "once")}
+        />
+      </>
     );
   }
 
@@ -555,9 +590,7 @@ function ApprovalCardContent({
 
   return (
     <>
-      {outcome === null && approvalSubject(view) === undefined && (
-        <ApprovalReadStatus loading={approval.isFetching} retry={() => void approval.refetch()} />
-      )}
+      {notice}
       <ApprovalCardBody
         item={item}
         info={info}
@@ -570,7 +603,7 @@ function ApprovalCardContent({
         network={network}
         command={command}
         details={details}
-        state={state}
+        state={blocked && !outcome ? { kind: "pending", busy: true } : state}
         secureInput={secureInput}
         deviceName={deviceName}
         locale={locale}

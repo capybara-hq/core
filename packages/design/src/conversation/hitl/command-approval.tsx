@@ -3,6 +3,7 @@ import { Button } from "../../controls/button";
 import { Icon } from "../../icons/icon";
 import { useDesignT } from "../../provider";
 import { fillCopy } from "../tool-copy";
+import { ApprovalFooter } from "./approval-footer";
 import {
   ApprovalDenyForm,
   ApprovalFacts,
@@ -202,7 +203,7 @@ export function CommandApproval(p: ApprovalBlockProps & { command: CommandAsk })
       {p.facts ? <ApprovalFacts facts={p.facts} /> : null}
       {p.workingRoot !== undefined ? <WorkingRoot path={p.workingRoot} /> : null}
       <ApprovalCode review={review} title={file ? t("hitl.command.path") : undefined} />
-      {actions}
+      <ApprovalFooter subject={review.shown}>{actions}</ApprovalFooter>
       {denying ? null : (
         <ScopeHintLines
           scopes={p.scopes.length ? p.scopes : ["once"]}

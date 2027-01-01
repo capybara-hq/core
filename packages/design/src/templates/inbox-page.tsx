@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { ApprovalContext, type ApprovalPosition } from "../conversation/hitl/approval-footer";
 import { ApprovalGuard } from "../conversation/hitl/approval-guard";
 import { EmptyState, type EmptyStateProps, SkeletonGroup, SkeletonText } from "../display/index";
 import { PullToRefresh } from "../display/pull-refresh";
@@ -72,6 +73,7 @@ type InboxPageProps = {
   /** The decision row, pinned at the bottom of the open item's pane. */
   actionRow?: ActionRowProps;
   approvalId?: string | undefined;
+  approvalPosition?: ApprovalPosition | undefined;
   /**
    * Whether an item is open (spec §6.47). In the two-level stack (compact, or too narrow for the
    * 320 list beside a 360 detail) the list is the page until it is true; two panes always show
@@ -113,6 +115,7 @@ export function InboxPage({
   aside,
   actionRow,
   approvalId,
+  approvalPosition,
   open = false,
   onBack,
   onRefresh,
@@ -135,6 +138,7 @@ export function InboxPage({
   const row = actionRow && (
     <ActionRow
       key={actionRow.primary.label}
+      context={approvalPosition && <ApprovalContext {...approvalPosition} onBack={onBack} />}
       {...(loading ? loadingActionRow(actionRow) : actionRow)}
     />
   );

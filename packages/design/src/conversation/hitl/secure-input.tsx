@@ -4,6 +4,7 @@ import { Icon } from "../../icons/icon";
 import { useDesignT } from "../../provider";
 import { PersonFieldRow } from "../person-field";
 import { fillCopy } from "../tool-copy";
+import { ApprovalFooter } from "./approval-footer";
 import type { ApprovalBlockProps, ApprovalState } from "./approval-types";
 
 function secureInputDecidedWord(
@@ -78,19 +79,21 @@ export function SecureInputApproval({
           />
         ))}
       </div>
-      <div className="cb-hcard-actions">
-        <Button
-          data-approval-grant=""
-          variant="primary"
-          disabled={busy || incomplete || si.submitDisabled === true}
-          onClick={si.onSubmit}
-        >
-          {t("hitl.secureInput.submit")}
-        </Button>
-        <Button disabled={busy} onClick={si.onCancel}>
-          {t("hitl.secureInput.cancel")}
-        </Button>
-      </div>
+      <ApprovalFooter subject={si.target}>
+        <div className="cb-hcard-actions">
+          <Button
+            data-approval-grant=""
+            variant="primary"
+            disabled={busy || incomplete || si.submitDisabled === true}
+            onClick={si.onSubmit}
+          >
+            {t("hitl.secureInput.submit")}
+          </Button>
+          <Button disabled={busy} onClick={si.onCancel}>
+            {t("hitl.secureInput.cancel")}
+          </Button>
+        </div>
+      </ApprovalFooter>
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -11,6 +11,7 @@ import type { ApprovalItem } from "../src/lib/timeline";
 import { bodyOf, json, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { pageElement, renderPage, testQueryClient } from "./support/render";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -83,6 +84,75 @@ afterEach(() => {
 });
 
 describe("ApprovalCard: a command review ask (auto mode §5.4)", () => {
+  it("checks the original request after returning to the foreground and never enables a stale answer", async () => {
+    stubWindowWidth(390);
+    const client = testQueryClient();
+    client.setQueryData(keys.org("o1").approval("ap1"), APPROVAL_COMMAND());
+    let finish!: (r: Response) => void;
+    const response = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const calls = stubApi({ "GET /api/v1/orgs/o1/approvals/ap1": () => response });
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    expect(screen.getByRole("button", { name: "Allow once" })).toHaveProperty("disabled", false);
+    const state = vi.spyOn(document, "visibilityState", "get");
+    try {
+      state.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      state.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      for (const b of screen.queryAllByRole("button", { name: /Allow|Deny/ }))
+        expect(b).toHaveProperty("disabled", true);
+      await act(async () =>
+        finish(json(200, { approval: APPROVAL_COMMAND({ status: "denied" }) })),
+      );
+      expect(await screen.findByText(/Denied/)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Allow/ })).toBeNull();
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+    } finally {
+      state.mockRestore();
+    }
+  });
+
+  it("stays locked after a failed foreground read until a successful retry", async () => {
+    const client = testQueryClient();
+    client.setQueryData(keys.org("o1").approval("ap1"), APPROVAL_COMMAND());
+    const replies = [json(500, {}), json(200, { approval: APPROVAL_COMMAND() })];
+    stubApi({ "GET /api/v1/orgs/o1/approvals/ap1": () => replies.shift() as Response });
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    fireEvent(document, new Event("visibilitychange"));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", true);
+    await userEvent.click(retry);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Allow once" })).toHaveProperty("disabled", false),
+    );
+  });
+
+  it("labels each compact decision area with its own command and position", async () => {
+    stubWindowWidth(390);
+    const client = testQueryClient();
+    for (const id of ["ap1", "ap2"])
+      client.setQueryData(
+        keys.org("o1").approval(id),
+        APPROVAL_COMMAND({ id, command: { ...DETAIL, command: `echo ${id}` } }),
+      );
+    const { container } = renderPage(
+      <div role="log">
+        {["ap1", "ap2"].map((approvalId) => (
+          <ApprovalCard key={approvalId} orgId="o1" item={item({ approvalId })} />
+        ))}
+      </div>,
+      { client },
+    );
+    const areas = container.querySelectorAll('[data-part="approval-context"]');
+    expect(areas[1]?.textContent).toContain("echo ap2");
+    expect(areas[1]?.textContent).toContain("2 of 2");
+    expect(screen.getAllByRole("button", { name: "Back to request" })).toHaveLength(2);
+  });
+
   it("ties a press to the original card even after the replacement guard expires", async () => {
     const client = testQueryClient();
     for (const id of ["ap1", "ap2"])

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Button, Checkbox } from "../controls/index";
 import { useDesignT } from "../provider";
 
@@ -32,6 +33,7 @@ export type ActionRowProps = {
   consent?: ConsentSpec[];
   /** A muted sentence in the info slot when there is no consent and no unsaved / errors text. */
   note?: string;
+  context?: ReactNode;
 };
 
 function optional(b: ButtonSpec) {
@@ -63,6 +65,7 @@ export function ActionRow({
   primary,
   consent,
   note,
+  context,
 }: ActionRowProps) {
   const t = useDesignT();
   const consents = consent && consent.length > 0 ? consent : null;
@@ -74,6 +77,7 @@ export function ActionRow({
       aria-label={t("shell.pending")}
     >
       <div className="cb-actionrow-frame" data-part="action-row-frame">
+        {context}
         <ActionRowInfo consents={consents} unsaved={unsaved} errors={errors} note={note} />
         <ActionRowButtons cancel={cancel} secondary={secondary} primary={primary} />
       </div>

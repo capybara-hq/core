@@ -3,6 +3,7 @@
 import {
   type ApprovalBlockProps,
   type ApprovalFact,
+  ApprovalFooter,
   type ApprovalState,
   Button,
   type CommandAsk as CommandAskBlock,
@@ -360,22 +361,24 @@ export function PendingSiteApproval({
         <InlineCard title={title} source={site.service} state="ready">
           <Stack gap={12}>
             <SiteApprovalBody action={site.action} detail={siteDetail?.detail} />
-            <Stack direction="row" gap={8} wrap>
-              {choices.map((choice, i) => (
-                <Button
-                  key={choice}
-                  data-approval-grant=""
-                  variant={i === 0 ? "primary" : "default"}
-                  disabled={busy}
-                  onClick={() => onApprove(choice)}
-                >
-                  {t(`site.scope.${choice}`)}
+            <ApprovalFooter subject={site.origin}>
+              <Stack direction="row" gap={8} wrap>
+                {choices.map((choice, i) => (
+                  <Button
+                    key={choice}
+                    data-approval-grant=""
+                    variant={i === 0 ? "primary" : "default"}
+                    disabled={busy}
+                    onClick={() => onApprove(choice)}
+                  >
+                    {t(`site.scope.${choice}`)}
+                  </Button>
+                ))}
+                <Button disabled={busy} onClick={onDeny}>
+                  {t("deny")}
                 </Button>
-              ))}
-              <Button disabled={busy} onClick={onDeny}>
-                {t("deny")}
-              </Button>
-            </Stack>
+              </Stack>
+            </ApprovalFooter>
           </Stack>
         </InlineCard>
       )}

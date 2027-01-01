@@ -12,6 +12,7 @@ import { personAvatarSrc } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, type renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -328,6 +329,44 @@ describe("收件箱（InboxPage）", () => {
       expect(refreshPending).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("identifies the selected request on compact and rechecks it before any decision", async () => {
+    stubWindowWidth(390);
+    window.history.replaceState(null, "", "/inbox#item=b");
+    let answer!: (r: Response) => void;
+    const read = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const { container, calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a"), approval("b")])),
+      "GET /api/v1/orgs/o1/approvals/b": () => read,
+    });
+    const state = vi.spyOn(document, "visibilityState", "get");
+    try {
+      await waitFor(() =>
+        expect(container.querySelector('[data-part="approval-context"]')?.textContent).toContain(
+          "2 of 2",
+        ),
+      );
+      expect(container.querySelector('[data-part="approval-context"]')?.textContent).toContain(
+        "tool_b",
+      );
+      state.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      state.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(calls.some((c) => c.url.endsWith("/approvals/b"))).toBe(true));
+      for (const b of screen.queryAllByRole("button", { name: /Approve|Deny/ }))
+        expect(b).toHaveProperty("disabled", true);
+      await act(async () => answer(json(200, { approval: approval("b", { status: "approved" }) })));
+      expect(await screen.findByText(en.approval.decision.approved)).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Back to list" }));
+      expect(window.location.hash).toBe("");
+    } finally {
+      state.mockRestore();
+      window.history.replaceState(null, "", "/");
+    }
+  });
 
   it("keeps the original result when a live refresh removes the selected approval", async () => {
     const { client, container } = await renderInbox({

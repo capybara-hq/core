@@ -2821,9 +2821,38 @@ button.cb-file-card:focus-visible {
   color: var(--cb-warn);
 }
 
-/* The command an approval card asks about: the code font role (spec §6.16.11). */
+/* The compact approval context and command review (spec §6.16.11). */
+.cb-approval-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cb-space-2);
+  overflow-wrap: anywhere;
+}
+.cb-approval-context > .cb-btn {
+  flex: none;
+  min-height: var(--cb-touch-hit);
+}
+.cb-approval-footer[data-pinned] {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+}
+.cb-approval-footer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-2);
+  padding-block: var(--cb-space-1) var(--cb-inset-bottom);
+  border-top: 1px solid var(--cb-line);
+  background: var(--cb-raised);
+}
 .cb-approval-guard {
   display: contents;
+}
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-hcard-command .cb-code-head .cb-btn {
+    min-height: var(--cb-touch-hit);
+  }
 }
 .cb-hcard-command .cb-code-pre {
   white-space: pre-wrap;

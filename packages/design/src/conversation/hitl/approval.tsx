@@ -3,6 +3,7 @@ import { Button } from "../../controls/button";
 import { Icon } from "../../icons/icon";
 import { useDesignT } from "../../provider";
 import { fillCopy } from "../tool-copy";
+import { ApprovalFooter } from "./approval-footer";
 import {
   ApprovalDenyForm,
   ApprovalFacts,
@@ -335,7 +336,7 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
         onToggleInput={() => setShowInput((o) => !o)}
       />
       {p.file ? <ApprovalFileRow file={p.file} /> : null}
-      {actions}
+      <ApprovalFooter subject={p.tool}>{actions}</ApprovalFooter>
       {denying ? null : (
         <ScopeHintLines
           scopes={p.scopes}

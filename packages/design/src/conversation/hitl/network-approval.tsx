@@ -6,6 +6,7 @@ import { Icon } from "../../icons/icon";
 import { useDesignT } from "../../provider";
 import { registrableDomain } from "../registrable";
 import { fillCopy } from "../tool-copy";
+import { ApprovalFooter } from "./approval-footer";
 import { ApprovalDenyForm, ScopeChoice } from "./approval-parts";
 import { ApprovalCode, reviewActions, useApprovalText } from "./approval-text";
 import {
@@ -328,7 +329,7 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
           )
         }
       />
-      {actions}
+      <ApprovalFooter subject={hosts.join(", ")}>{actions}</ApprovalFooter>
     </div>
   );
 }
