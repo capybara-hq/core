@@ -1,4 +1,4 @@
-import { cloneElement, type ReactElement, type ReactNode, useId } from "react";
+import { cloneElement, type ReactElement, type ReactNode, useEffect, useId, useRef } from "react";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
 
@@ -30,6 +30,15 @@ export function Field({
   const t = useDesignT();
   const base = useId();
   const id = (children.props.id as string | undefined) ?? `${base}-control`;
+  const field = useRef<HTMLDivElement>(null);
+  // Keep the control and its validation message together at the edge of a scrolling form.
+  useEffect(() => {
+    const root = field.current;
+    const active = root?.ownerDocument.activeElement;
+    if (error && root && active?.id === id && root.contains(active)) {
+      root.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    }
+  }, [error, id]);
   const helpId = `${base}-help`;
   const errorId = `${base}-error`;
   const countId = `${base}-count`;
@@ -44,7 +53,12 @@ export function Field({
     "aria-required": required ? true : undefined,
   });
   return (
-    <div className="cb-field" data-part="field" data-state={error ? "error" : undefined}>
+    <div
+      ref={field}
+      className="cb-field"
+      data-part="field"
+      data-state={error ? "error" : undefined}
+    >
       <div className="cb-field-head">
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: the label's own click; keys reach the control */}
         <label

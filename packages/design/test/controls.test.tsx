@@ -208,6 +208,37 @@ describe("FilterChip", () => {
 });
 
 describe("Field + Input", () => {
+  it("reveals a new validation error only for the focused control without moving focus", () => {
+    const form = (invalid: boolean) => (
+      <DesignProvider locale="zh">
+        {["First", "Second"].map((label) => (
+          <Field key={label} label={label} {...(invalid ? { error: "Required" } : {})}>
+            <Input />
+          </Field>
+        ))}
+      </DesignProvider>
+    );
+    const { rerender } = render(form(false));
+    const first = screen.getByLabelText("First");
+    const second = screen.getByLabelText("Second");
+    const reveal = vi.fn();
+    const other = vi.fn();
+    Object.defineProperty(first.closest('[data-part="field"]'), "scrollIntoView", {
+      value: reveal,
+    });
+    Object.defineProperty(second.closest('[data-part="field"]'), "scrollIntoView", {
+      value: other,
+    });
+    first.focus();
+    rerender(form(true));
+    expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(document.activeElement).toBe(first);
+    rerender(form(true));
+    rerender(form(false));
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+  });
+
   it("错误 / 必填 / 计数", () => {
     zh(
       <Field label="名称" required error="名称已存在" count={{ value: 18, max: 200 }}>
