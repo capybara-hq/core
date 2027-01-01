@@ -5677,7 +5677,22 @@ describe("pending stop lifecycle", () => {
   );
 
   it("recovers a destroyed instance through an independent new conversation", async () => {
+    const worker = vi.spyOn(b.app.get(HostServiceAccess), "retryHostIntent");
+    onTestFinished(() => {
+      worker.mockRestore();
+    });
     const s = await stopSession();
+    // Delivery can win the race with the separate approved host ensure. A late
+    // ensure would recreate the instance before the new conversation starts.
+    await waitFor(
+      async () =>
+        worker.mock.calls.some(
+          ([job], i) =>
+            job.intentId === s.pending.id && worker.mock.settledResults[i]?.type === "fulfilled",
+        ),
+      30000,
+      "approved host intent completed before inactivity",
+    );
     const { deviceId } = s;
     const { treeId } = s.firstTurn.launch;
     const binding = () =>
@@ -5689,14 +5704,29 @@ describe("pending stop lifecycle", () => {
         .executeTakeFirstOrThrow();
     const { SandboxService } = await import("../../src/sandbox/sandbox.service.js");
     const sandbox = a.app.get(SandboxService);
-    // Only advance the age of the test instance. All lifecycle state changes
-    // are made by the real kernel and the registered fake dial-in provider.
-    await db
-      .updateTable("device_instances")
-      .set({ last_used_at: sql<Date>`now()-interval '8 days'` })
-      .where("device_id", "=", deviceId)
-      .execute();
-    await sandbox.destroyInactive(new Date());
+    // A shared lease can defer a sweep and refresh last_used_at on release.
+    const { SandboxLeases } = await import("../../src/sandbox/leases.js");
+    const leases = a.app.get(SandboxLeases);
+    await expect
+      .poll(
+        async () => {
+          await db
+            .updateTable("device_instances")
+            .set({ last_used_at: sql<Date>`now()-interval '8 days'` })
+            .where("device_id", "=", deviceId)
+            .execute();
+          const swept = await sandbox.destroyInactive(new Date());
+          const instance = await db
+            .selectFrom("device_instances")
+            .select(["status", "last_used_at", "sweep_failed_at"])
+            .where("device_id", "=", deviceId)
+            .executeTakeFirstOrThrow();
+          if (instance.status === "destroyed") return instance.status;
+          return { ...instance, swept, shared: await leases.sharedCount(deviceId) };
+        },
+        { timeout: 10000, message: "inactive test instance destruction" },
+      )
+      .toBe("destroyed");
     expect(await withOrgScope(orgId, () => sandbox.currentInstance(deviceId))).toBeNull();
     expect((await binding()).status).toBe("running");
     await s.offline();
