@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmod, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -364,6 +364,34 @@ describe("the isolation guard's probe", () => {
     cleanups.push(probe.close);
     expect(await raw(`${env.listenPath}2`, randomBytes(32))).toHaveLength(0);
     expect(env.i.connections).toBe(0);
+  });
+
+  it("recovers without restarting when I's socket is recreated and refuses a symlink to another socket", async () => {
+    const refusals: string[] = [];
+    const env = await probeLab(undefined, { onRefusal: (reason) => refusals.push(reason) });
+    expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(64);
+    expect(env.i.connections).toBe(1);
+
+    // Stop I and remove its socket: probes fail closed.
+    await env.i.close();
+    await rm(env.i.path, { force: true });
+    expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(0);
+    expect(refusals.at(-1)).toBe("engine_socket_unsafe");
+
+    // Replace I's socket with a symlink to a live socket elsewhere: refused, target untouched.
+    const decoys = await startFakeEngine(join(env.i.path, ".."), "decoy", ID_I);
+    cleanups.push(decoys.close);
+    await symlink(decoys.path, env.i.path);
+    expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(0);
+    expect(decoys.connections).toBe(0);
+    expect(refusals.at(-1)).toBe("engine_socket_unsafe");
+
+    // Recreate a real socket at I's path without restarting the peer probe: recovers immediately.
+    await rm(env.i.path, { force: true });
+    const recreated = await startFakeEngine(join(env.i.path, ".."), "i", ID_I);
+    cleanups.push(recreated.close);
+    expect(await raw(env.listenPath, randomBytes(32))).toHaveLength(64);
+    expect(recreated.connections).toBe(1);
   });
 
   it("closes probes over the concurrency cap without answering", async () => {

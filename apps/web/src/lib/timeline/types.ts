@@ -201,6 +201,7 @@ export interface ApprovalItem {
  * (`external_request_closed`): one button per option while neither.
  */
 export interface ExternalRequestItem {
+  readOnly?: true;
   requestId: string;
   title: string;
   detail?: string;

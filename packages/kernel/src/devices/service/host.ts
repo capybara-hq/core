@@ -7,6 +7,7 @@ import type { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import type { PluginGuides } from "../../extensions/plugin-guides.js";
 import type { KernelConfigService } from "../../infra/config/kernel-config.service.js";
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
+import type { HintPublisher } from "../../invalidation/audiences.js";
 import type { DeviceReports } from "../../sandbox/device-reports.js";
 import type { PermissionCeilingWrites } from "../../sandbox/permission-ceiling-writes.js";
 import type { PermissionConfigPublication } from "../../sandbox/permission-config-publication.js";
@@ -24,6 +25,7 @@ import type { DeviceView } from "./types.js";
  * test seams stay intact.
  */
 export interface DevicesHost {
+  readonly hints: HintPublisher;
   readonly db: KernelSchemaDb;
   readonly config: Pick<KernelConfigService, "get" | "fieldSource">;
   readonly selection: Pick<

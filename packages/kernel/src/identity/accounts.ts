@@ -18,6 +18,8 @@ import {
   pageOffset,
 } from "../infra/paging/paged-read.js";
 import { KERNEL_BUS } from "../infra/tokens.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
 import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -79,6 +81,7 @@ export class AccountsService {
     @Inject(KERNEL_BUS)
     private readonly bus: Pick<ExtensionContext["bus"], "publish"> | undefined,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
+    @Optional() @Inject(InvalidationHints) private readonly hints?: InvalidationHints,
   ) {}
 
   // Serialize against issuance's FOR SHARE without blocking foreign key checks.
@@ -132,7 +135,13 @@ export class AccountsService {
     devices: EnrolledDevice[],
   ) {
     return revokeAccountLockedMachines(
-      { db: this.db, ceilings: this.ceilings, outbox: this.outbox, bus: this.bus },
+      {
+        db: this.db,
+        ceilings: this.ceilings,
+        outbox: this.outbox,
+        bus: this.bus,
+        hints: this.hints,
+      },
       accountId,
       reason,
       devices,
@@ -672,7 +681,12 @@ export class AccountsService {
  * `createLocalAccount` import it alone.
  */
 @Module({
-  imports: [SetupLockModule, SuperAdminLockModule, PermissionCeilingWritesModule],
+  imports: [
+    InvalidationHintsModule,
+    SetupLockModule,
+    SuperAdminLockModule,
+    PermissionCeilingWritesModule,
+  ],
   providers: [AccountsService],
   exports: [AccountsService],
 })

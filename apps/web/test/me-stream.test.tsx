@@ -399,6 +399,79 @@ describe("useInvalidationStream", () => {
     expect(data && isReceiptPage(data)).toBe(false);
   });
 
+  it("rechecks a mounted local turn only when a shared page reports a changed override", async () => {
+    let offline = false;
+    const current = () => ({
+      id: "c1",
+      kind: "external",
+      external: { extension: "local-agents", state: "running" },
+      ...(offline && { localTurn: { state: "unknown" } }),
+    });
+    const detail = vi.fn(() => json(200, { conversation: current() }));
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/c1": detail,
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, { groups: [{ conversations: [current()] }], next: null }),
+    });
+    const { qc, result } = mount(() => {
+      useInvalidationStream("o1");
+      return useQuery(conversationQuery("o1", "c1"));
+    });
+    await vi.waitFor(() => expect(result.current.data?.external?.state).toBe("running"));
+    const groups = conversationGroupsQuery("o1");
+    const refresh = () =>
+      act(async () => {
+        await qc.fetchQuery({ ...groups, staleTime: 0 });
+      });
+    await refresh();
+    expect(detail).toHaveBeenCalledTimes(1);
+    offline = true;
+    await refresh();
+    await vi.waitFor(() => expect(result.current.data?.localTurn?.state).toBe("unknown"));
+    await refresh();
+    expect(detail).toHaveBeenCalledTimes(2);
+    offline = false;
+    await refresh();
+    await vi.waitFor(() => expect(result.current.data?.localTurn).toBeUndefined());
+    expect(detail).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not reread an open local detail when the archive polls without overrides", async () => {
+    const row = {
+      id: "c1",
+      kind: "external",
+      external: { extension: "local-agents", state: "running" },
+    };
+    const detail = vi.fn(() =>
+      json(200, { conversation: { ...row, localTurn: { state: "unknown" } } }),
+    );
+    const archive = vi.fn(() => json(200, { groups: [{ conversations: [row] }], next: null }));
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/c1": detail,
+      "GET /api/v1/orgs/o1/conversations/groups?archived=1": archive,
+      "GET /api/v1/orgs/o1/conversations/groups?after=cursor&archived=1": archive,
+    });
+    const { qc, result } = mount(() => {
+      useInvalidationStream("o1");
+      return useQuery(conversationQuery("o1", "c1"));
+    });
+    await vi.waitFor(() => expect(result.current.data?.localTurn?.state).toBe("unknown"));
+    const groups = conversationGroupsQuery("o1", { archived: true });
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        await qc.fetchQuery({ ...groups, staleTime: 0 });
+      });
+      await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    }
+    await act(async () => {
+      await qc.fetchQuery(
+        moreGroupsQuery(new ObservationClock(), "o1", "1", { after: "cursor", archived: true }),
+      );
+    });
+    expect(archive).toHaveBeenCalledTimes(3);
+    expect(detail).toHaveBeenCalledTimes(1);
+  });
+
   it("coalesces state hints for active local detail only and catches up on reconnect", async () => {
     const calls = stubApi({
       "GET /api/v1/orgs/o1/conversations/c1": () =>

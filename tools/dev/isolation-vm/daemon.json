@@ -1,5 +1,5 @@
 {
-  "hosts": ["unix:///run/capybara-isolation-engine/engine.sock"],
+  "hosts": ["unix:///run/capybara-isolation-engine/socket/engine.sock"],
   "group": "capybara-isolate-engine",
   "data-root": "/var/lib/capybara-isolation-vm/docker",
   "exec-root": "/run/capybara-isolation-engine/exec",

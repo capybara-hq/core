@@ -428,3 +428,103 @@ describe("local host approval recovery", () => {
     ).toMatchObject({ ...approval, failureCode: "policy" });
   });
 });
+
+it.each(["running", "waiting", "idle", "ended", "unknown", "stopped", "failed"] as const)(
+  "keeps a delayed turn end off the next activity during %s",
+  (display) => {
+    const rows = buildExternalTimeline(
+      [
+        ev(1, "external_user_message", { messageId: "one", text: "old" }),
+        ev(2, "external_user_message", { messageId: "two", text: "current" }),
+        ev(3, "external_activity", { activityId: "two", title: "Build", status: "running" }),
+        ev(4, "external_turn", { turnId: "one", treeId: "old", state: "failed", code: "stopped" }),
+      ],
+      "claude",
+      display,
+    );
+    expect(rows.map((r) => r.kind)).toEqual(["user", "run", "user", "tools"]);
+    const tool = rows.find((r) => r.kind === "tools");
+    if (display === "waiting" || display === "running")
+      expect(tool?.rows[0]?.row.status).toBe("running");
+  },
+);
+
+it.each(["running", "waiting", "unknown"] as const)(
+  "keeps a refused tree end from settling the current activity during %s",
+  (display) => {
+    const rows = buildExternalTimeline(
+      [
+        ev(1, "external_user_message", { messageId: "current", text: "Build" }),
+        ev(2, "external_activity", { activityId: "build", title: "Build", status: "running" }),
+        ev(3, "external_turn", {
+          turnId: "current",
+          treeId: "superseded",
+          state: "failed",
+          code: "stopped",
+        }),
+      ],
+      "claude",
+      display,
+    );
+    expect(rows.find((r) => r.kind === "tools")?.rows[0]?.row.status).toBe(
+      display === "unknown" ? "unknown" : "running",
+    );
+    expect(rows.at(-1)?.kind).toBe("tools");
+  },
+);
+
+it.each([{ state: "ended" }, { state: "failed", code: "stopped" }])(
+  "settles the first tool when a follow-up queued before any activity (%j)",
+  (end) => {
+    const rows = buildExternalTimeline(
+      [
+        user(1, "first", "Build"),
+        user(2, "second", "Test next"),
+        act(3, "build", "Build", "running"),
+        ev(4, "external_turn", { turnId: "first", treeId: "tree", ...end }),
+        act(5, "test", "Test", "running"),
+      ],
+      "claude",
+      "running",
+    );
+    expect(rows).toMatchObject([
+      { kind: "user", text: "Build" },
+      { kind: "user", text: "Test next" },
+      { kind: "tools", rows: [{ row: { status: "cancelled" } }] },
+      { kind: "run", status: end.state === "ended" ? "ok" : "stopped" },
+      { kind: "tools", rows: [{ row: { status: "running" } }] },
+    ]);
+  },
+);
+
+it("does not settle new work after the previous input already produced activity", () => {
+  const rows = buildExternalTimeline(
+    [
+      user(1, "first", "Build"),
+      act(2, "build", "Build", "done"),
+      user(3, "second", "Test"),
+      act(4, "test", "Test", "running"),
+      ev(5, "external_turn", { turnId: "first", treeId: "old", state: "ended" }),
+    ],
+    "claude",
+    "running",
+  );
+  expect(rows.at(-1)).toMatchObject({ kind: "tools", rows: [{ row: { status: "running" } }] });
+});
+
+it("keeps a repeated first end off the follow-up after a queued start", () => {
+  const first = { turnId: "first", treeId: "tree", state: "ended" };
+  const rows = buildExternalTimeline(
+    [
+      user(1, "first", "Build"),
+      user(2, "second", "Test"),
+      act(3, "build", "Build", "running"),
+      ev(4, "external_turn", first),
+      act(5, "test", "Test", "running"),
+      ev(6, "external_turn", first),
+    ],
+    "claude",
+    "running",
+  );
+  expect(rows.at(-1)).toMatchObject({ kind: "tools", rows: [{ row: { status: "running" } }] });
+});

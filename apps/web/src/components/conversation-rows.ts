@@ -33,6 +33,12 @@ export function activeIdFrom(pathname: string): string | undefined {
   return m?.[1] === undefined ? undefined : decodeURIComponent(m[1]);
 }
 
+/** Preserve the target activity unless the owner response overrides this turn. */
+export function displayActivity(row: ConversationListRow) {
+  if (!row.localTurn) return row.activity;
+  return row.localTurn.state === "waiting" ? ("waiting" as const) : null;
+}
+
 /** An agent as a conversation row draws it. */
 export type RowAgent = { id: string; name: string; avatar: AvatarValue };
 
@@ -89,7 +95,7 @@ export function useConversationRows(
     updatedAt: c.updatedAt,
     href: `/chat/${encodeURIComponent(c.id)}`,
     agent: agentOf(c),
-    activity: c.activity,
+    activity: displayActivity(c),
   }));
 }
 

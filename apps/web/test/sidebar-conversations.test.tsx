@@ -672,6 +672,24 @@ describe("local process evidence", () => {
     },
   );
 
+  it("uses the turn override without inventing observations for older devices", async () => {
+    const rows = ["unknown", "stopped", "waiting", "running"].map((state) => ({
+      ...local(state),
+      pendingActions: [],
+      activity: "running",
+      ...(state !== "running" && { localTurn: { state } }),
+    }));
+    stubApi({
+      [url]: () =>
+        json(200, { groups: [{ ...mac, total: rows.length, conversations: rows }], next: null }),
+    });
+    show("o1");
+    await screen.findByRole("link", { name: "unknown" });
+    expect(observedStates()).toEqual([]);
+    expect(section().querySelectorAll('[data-activity="waiting"]')).toHaveLength(1);
+    expect(section().textContent).not.toContain("状态未知");
+  });
+
   it("keeps unverified local turns filterable without announcing them as running", async () => {
     const running = { ...local("Local"), activity: "running" };
     const rows = [

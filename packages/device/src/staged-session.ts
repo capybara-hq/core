@@ -355,6 +355,15 @@ export function serveStagedSession(
       return;
     }
     if (isKernelStreamFrame(envelope)) {
+      if (state.exiting && envelope.type === "stream-open") {
+        send({
+          type: "stream-opened",
+          streamId: envelope.streamId,
+          ok: false,
+          error: "The device is shutting down",
+        });
+        return;
+      }
       streams.onFrame(envelope);
       return;
     }

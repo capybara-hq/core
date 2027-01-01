@@ -163,9 +163,9 @@ export interface StagedDevice {
 
   /**
    * Machine stop: no new admission, then every owned operation is exact-stopped; an attempt not
-   * settled when `signal` aborts reports `cancel-pending`.
+   * settled when `signal` aborts reports `cancel-pending`. Only terminal local stops include hosts.
    */
-  cancelOwners(signal: AbortSignal): Promise<OwnedStop[]>;
+  cancelOwners(signal: AbortSignal, terminal?: boolean): Promise<OwnedStop[]>;
   /**
    * Takes new admissions again after {@link cancelOwners} when the program goes on serving: the
    * deployment's stop was followed by the provider turning off (close 4004), not by an end.
@@ -715,7 +715,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
         }
         return { state: "resumed" as const };
       }),
-    cancelOwners(signal) {
+    cancelOwners(signal, terminal = false) {
+      if (terminal) services.beginExit();
       // admits nothing new from the first moment (a `stop` drain, which a provider-off close may
       // end again once this settles); a machine stop ends sandboxed work only: host services
       // keep running
@@ -732,7 +733,10 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       const run = (async () => {
         // Start both attempts even on a synchronous throw. If there is no backend yet,
         // check again after service cleanup, including when that cleanup fails.
-        const stopServices = async () => services.stopAll({ includeHost: false, signal });
+        const stopServices = async () =>
+          terminal
+            ? services.stopForExit(signal)
+            : services.stopAll({ includeHost: false, signal });
         const commands = current || initialization ? stopCommands() : undefined;
         const sandbox = stopServices();
         const [service, command] = await Promise.allSettled([
@@ -762,7 +766,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       // this program ends: every service ends with it, host services included, and the
       // connection's network namespace
       try {
-        await services.stopAll({ includeHost: true, signal: AbortSignal.timeout(10_000) });
+        await services.stopForExit(AbortSignal.timeout(10_000));
       } finally {
         try {
           try {
@@ -774,6 +778,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
           await o.dispose?.();
         }
       }
+      services.assertStopped();
     },
   };
 }

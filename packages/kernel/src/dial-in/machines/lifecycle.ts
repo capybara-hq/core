@@ -16,10 +16,12 @@ import { audit } from "../../identity/audit.js";
 import { afterCommit } from "../../infra/database/after-commit.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
+import { type HintPublisher, publishConversationState } from "../../invalidation/audiences.js";
 import type { KernelLogger } from "../../log.js";
 import type { PermissionCeilingWrites } from "../../sandbox/permission-ceiling-writes.js";
 import type { ServiceNetworks } from "../../sandbox/service-networks.js";
 import { deviceRevokedTopic } from "../keys.js";
+import { recentMachineCutoff } from "../last-seen.js";
 import type { MachineConsents } from "../machine-consent.js";
 import type { DialInRelay } from "../relay.js";
 import { revokeEnrollment } from "../revoke-enrollment.js";
@@ -36,6 +38,7 @@ import {
 } from "./types.js";
 
 export interface MachineLifecycleDeps {
+  hints: HintPublisher | undefined;
   networks: ServiceNetworks;
   db: KernelDb;
   relay: Pick<DialInRelay, "stop">;
@@ -167,22 +170,29 @@ export async function recordConnectInTx(
   await assertDeviceSettled(deps.db.db, identity.org_id, identity.id);
   // the consent first: it takes the device's authority lock, which comes before the machine's
   // row lock (revokeActive and the sign-out take them in that order)
-  if (consent !== undefined) {
-    await deps.consents.record(machineId, consent);
-    const report = await deps.db
-      .selectFrom("device_machines")
-      .select(["consent", "pending_ceiling_reductions"])
-      .where("org_id", "=", identity.org_id)
-      .where("id", "=", machineId)
-      .where("revoked_at", "is", null)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    if (
-      parseMachineConsent(report.consent).epoch !== consent.epoch ||
-      (!report.pending_ceiling_reductions.length && !isDeepStrictEqual(report.consent, consent))
-    )
-      throw new Error("Stale enrollment report");
-  }
+  if (consent !== undefined) await deps.consents.record(machineId, consent);
+  // Lock the previous heartbeat before refreshing it. A touch can precede
+  // the first hello of a new or replacement enrollment.
+  const report = await deps.db
+    .selectFrom("device_machines")
+    .select([
+      "consent",
+      "pending_ceiling_reductions",
+      sql<boolean>`last_seen_at IS NULL OR last_seen_at < ${recentMachineCutoff}
+        OR (program_run_id IS NULL AND ${program.runId !== undefined})`.as("needsRefresh"),
+    ])
+    .where("org_id", "=", identity.org_id)
+    .where("id", "=", machineId)
+    .where("revoked_at", "is", null)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!report) throw new Error("Inactive enrollment");
+  if (
+    consent !== undefined &&
+    (parseMachineConsent(report.consent).epoch !== consent.epoch ||
+      (!report.pending_ceiling_reductions.length && !isDeepStrictEqual(report.consent, consent)))
+  )
+    throw new Error("Stale enrollment report");
   const machine = await deps.db
     .updateTable("device_machines")
     .set({
@@ -209,19 +219,21 @@ export async function recordConnectInTx(
     })
     .where("id", "=", machineId)
     .where("revoked_at", "is", null)
-    .returning(["org_id", "device_id", "debt_key_unavailable"])
+    .returning(["org_id", "device_id", "account_id", "debt_key_unavailable"])
     .executeTakeFirst();
   if (machine === undefined) throw new Error("Inactive enrollment");
   await deps.networks.invalidate(machine.org_id, machine.device_id);
   // a machine connected with its credential ends the device's logged-out state (a sign-in
   // confirmed on the web whose credential never reached a program leaves it)
-  await deps.db
+  const cleared = await deps.db
     .updateTable("devices")
     .set({ logged_out_at: null })
     .where("id", "=", machine.device_id)
     .where("org_id", "=", machine.org_id)
     .where("logged_out_at", "is not", null)
-    .execute();
+    .executeTakeFirst();
+  if (deps.hints && (report.needsRefresh || cleared.numUpdatedRows > 0n))
+    publishConversationState(deps.hints, machine.account_id);
   const owed = await deps.db
     .selectFrom("device_host_services")
     .select(owedMarkMicros.as("mark"))
@@ -328,6 +340,7 @@ export async function logOutInTx(
     .where("id", "=", deviceId)
     .where("org_id", "=", orgId)
     .execute();
+  if (deps.hints) publishConversationState(deps.hints, machine.accountId);
   await deps.networks.invalidate(orgId, deviceId);
   await oweHostServicesStopOnDevices(deps.db.db, deps.outbox, { orgId, deviceIds: [deviceId] });
   await audit(deps.db.db, {

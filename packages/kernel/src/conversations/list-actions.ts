@@ -12,6 +12,7 @@ import {
 import { externalActions } from "./external/external-actions.js";
 import { attachLocalProcesses } from "./external/local-processes.js";
 import { ageStartReview, localStartReviews } from "./external/local-start-reviews.js";
+import { attachLocalTurns } from "./external/local-turns.js";
 import { pageClock } from "./external/page-clock.js";
 import { nativeActionsSql } from "./native-actions.js";
 import type { ConversationListRow } from "./service/types.js";
@@ -100,6 +101,7 @@ export async function attachSidebarHints(
   // A replacement can commit between snapshots. Keep a pending decision visible
   // and never pair it with an end from a different launch.
   const elapsed = pageClock();
+  await attachLocalTurns(db, scope, conversations, opts.relay, new Set(byId.keys()));
   await attachLocalProcesses(
     db,
     scope,

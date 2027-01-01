@@ -494,7 +494,7 @@ jobs:
       - name: Compose smoke test
         env:
           SKIP_BUILD: "1"
-          ENGINE_SOCKET: ${{ steps.engine.outputs.engine-socket }}
+          ENGINE_SOCKET_DIR: ${{ steps.engine.outputs.engine-socket-dir }}
           SOCKET_GID: ${{ steps.engine.outputs.socket-gid }}
           IMAGE_ID: ${{ steps.engine.outputs.image-id }}
         run: |
@@ -503,7 +503,7 @@ jobs:
           sudo install -d -m 0700 /srv/cil-pg
           sudo install -d -m 0755 /srv/cil-pg/socket
           cat >"$RUNNER_TEMP/isolation.env" <<EOF
-          CAPYBARA_EXTENSION_ENGINE_SOCKET=$ENGINE_SOCKET
+          CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=$ENGINE_SOCKET_DIR
           CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=$SOCKET_GID
           CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/srv/cil-state
           CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID=$IMAGE_ID

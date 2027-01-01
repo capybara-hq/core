@@ -243,7 +243,10 @@ differently on mobile, makes `@` mentions and search reach into the device).
 - **Conversation page.** The standard thread renders `external_*` events (messages, activity
   groups, approval cards for permission requests, turn ends); the composer posts to the same
   messages route, which for an external conversation writes the user message and owes `send`.
-  The header shows the local agent, device and `external_state`.
+  The header shows the local agent and device. **Amendment (2027-01-01, #2410).** Owner detail
+  and lists display `external_state` by default. The [turn override](2026-12-28-session-liveness.md#current-turn-display)
+  handles exact outcomes, pending decisions and confirmed loss of contact independently
+  of process observations. Sign-out and deletion leave history readable without device actions.
 - **Sidebar, search, archive, `@`.** Lists include `kind = 'external'`; title search as today; `@`
   mentions read the mirrored messages; deletion owes `deleted` (the plugin ends the session and
   deletes the device log) next to today's device notice.

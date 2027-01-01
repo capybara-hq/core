@@ -1,5 +1,4 @@
 import { EventEmitter, once } from "node:events";
-import { lstat } from "node:fs/promises";
 import { createConnection, createServer, type Socket } from "node:net";
 import {
   deriveEngineKeys,
@@ -16,6 +15,7 @@ import {
 import { PROBE_NONCE_BYTES } from "../../sandbox/device-engine-guard/peer.js";
 import { type GuardReason, reasonOf, refuse } from "../../sandbox/device-engine-guard/reasons.js";
 import { closeServer, listenUnix } from "../../sandbox/device-engine-guard/unix-listen.js";
+import { assertEngineSocket, EngineConnectivity } from "./engine-socket.js";
 
 /** At most 32 probes at once (spec §6). */
 export const MAX_CONCURRENT_PROBES = 32;
@@ -36,6 +36,8 @@ export interface EnginePeerProbeOptions {
   maxConcurrent?: number;
   deadlineMs?: number;
   onRefusal?: (reason: GuardReason) => void;
+  /** Optional structured transition logger for Engine disconnect/reconnect. */
+  log?: (entry: Record<string, unknown>) => void;
 }
 
 /**
@@ -45,26 +47,33 @@ export interface EnginePeerProbeOptions {
  */
 async function isolationEngineId(
   options: EnginePeerProbeOptions,
+  connectivity: EngineConnectivity | undefined,
   signal: AbortSignal,
 ): Promise<string> {
   const path = options.engineSocket;
-  const info = await lstat(path).catch(() => refuse("engine_socket_unsafe"));
-  if (
-    !info.isSocket() ||
-    info.uid !== (options.engineOwnerUid ?? 0) ||
-    info.gid !== options.engineGid ||
-    (info.mode & 0o002) !== 0
-  )
+  const attempt = connectivity?.beginAttempt();
+  try {
+    await assertEngineSocket(path, {
+      gid: options.engineGid,
+      ownerUid: options.engineOwnerUid ?? 0,
+    });
+  } catch (error) {
+    connectivity?.markDisconnected(error);
     refuse("engine_socket_unsafe");
+  }
   const socket = createConnection({ path, signal });
   socket.on("error", () => socket.destroy());
   try {
-    await once(socket, "connect").catch(() => refuse("engine_unreachable"));
+    await once(socket, "connect").catch((error: unknown) => {
+      connectivity?.markDisconnected(error);
+      refuse("engine_unreachable");
+    });
     const response = await engineCall(
       { socket, reader: new ByteReader(socket) },
       "GET",
       `${DEVICE_ENGINE_API}/info`,
     );
+    connectivity?.markConnected(attempt);
     if (response.status !== 200) refuse("info_invalid");
     return parseEngineInfo(response.body).id;
   } finally {
@@ -82,12 +91,15 @@ async function isolationEngineId(
 export async function startEnginePeerProbe(options: EnginePeerProbeOptions) {
   const maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_PROBES;
   const deadlineMs = options.deadlineMs ?? PROBE_DEADLINE_MS;
+  const connectivity = options.log
+    ? new EngineConnectivity(options.log, "peer_probe_engine")
+    : undefined;
   const live = new Set<Socket>();
   const changes = new EventEmitter();
 
   async function answer(socket: Socket, nonce: Buffer, signal: AbortSignal) {
     const keys = deriveEngineKeys(await readEngineKey(options.keyPath));
-    const tag = engineTag(keys.cmp, await isolationEngineId(options, signal));
+    const tag = engineTag(keys.cmp, await isolationEngineId(options, connectivity, signal));
     if (!socket.destroyed) socket.end(Buffer.concat([tag, keyConfirm(keys.kc, nonce, tag)]));
   }
 

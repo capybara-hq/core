@@ -1,13 +1,15 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { acctTopic } from "../../src/invalidation/hints.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -287,6 +289,57 @@ describe("DialInMachines", () => {
     expect(
       await withOrgScope(orgId, () => machines.revokeActive(m.deviceId, "revoked")),
     ).toBeNull();
+  });
+
+  it("refreshes the owner on first hello, stale recovery and replacement, not a short reconnect", async () => {
+    const a = await member();
+    const { machineId, deviceId } = await connected(a);
+    const hints = vi.spyOn(k.app.get(InvalidationHints), "publishAfterCommit");
+    const hello = async (id: string, notify: boolean) => {
+      hints.mockClear();
+      await withOrgScope(orgId, () =>
+        machines.recordConnect(id, {
+          version: "0.2.0",
+          os: "linux",
+          arch: "x64",
+          runId: randomUUID(),
+        }),
+      );
+      const call = expect(hints);
+      (notify ? call : call.not).toHaveBeenCalledWith([acctTopic(a)], {
+        kind: "conversation-state",
+      });
+    };
+    try {
+      await hello(machineId, true);
+      await hello(machineId, false);
+      await db
+        .updateTable("device_machines")
+        .where("id", "=", machineId)
+        .set({ last_seen_at: sql<Date>`now() - interval '4 minutes'` })
+        .execute();
+      await hello(machineId, true);
+      await hello(machineId, false);
+      const replacement = await withOrgScope(orgId, () =>
+        txHost.run(() =>
+          machines.issue({
+            orgId,
+            deviceId,
+            accountId: a,
+            name: "box",
+            os: "linux",
+            arch: "x64",
+            programVersion: "0.2.0",
+          }),
+        ),
+      );
+      // Traffic can mark the replacement seen before its first hello.
+      await withOrgScope(orgId, () => machines.touch(replacement.machineId));
+      await hello(replacement.machineId, true);
+      await hello(replacement.machineId, false);
+    } finally {
+      hints.mockRestore();
+    }
   });
 
   it("recordConnect stores what the program reported; touch writes at most every 60 s", async () => {

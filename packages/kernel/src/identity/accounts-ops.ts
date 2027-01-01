@@ -10,6 +10,7 @@ import { afterCommit } from "../infra/database/after-commit.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
+import { type HintPublisher, publishConversationState } from "../invalidation/audiences.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
 import type { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { invalidateServiceNetwork } from "../sandbox/service-network-jobs.js";
@@ -37,6 +38,7 @@ export async function revokeAccountLockedMachines(
     ceilings: PermissionCeilingWrites;
     outbox: OutboxDep;
     bus: BusDep;
+    hints: HintPublisher | undefined;
   },
   accountId: string,
   reason: "password_changed" | "signed_out" | "disabled",
@@ -66,6 +68,7 @@ export async function revokeAccountLockedMachines(
         target: d.id,
         detail: { accountId, machineId, reason },
       });
+      if (deps.hints) publishConversationState(deps.hints, accountId);
       // The Redis-free admin CLI has no bus. Revocation is durable without this hint.
       const bus = deps.bus;
       if (bus)

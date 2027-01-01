@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { DialInModule } from "../dial-in/dial-in.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { OrgLockModule } from "../orgs/org-lock.js";
 import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
 import { PermissionFactsModule } from "../sandbox/permission-facts.module.js";
@@ -31,6 +32,7 @@ import { OwnerLock } from "./owner-lock.js";
   // ExtensionsModule: the provider display names; DialInModule: deleting a dial-in device
   // revokes its machine, and whether its machine is online
   imports: [
+    InvalidationHintsModule,
     SandboxModule,
     SandboxProviderRegistryModule,
     ExtensionsModule,

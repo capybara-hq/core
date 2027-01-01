@@ -6,9 +6,12 @@ import { rootConversationOf } from "../../runtime/subagents/child.js";
 import { parentReachable } from "../access.js";
 import { type AgentTreeNode, readAgentTree } from "../agent-tree.js";
 import { agentIdOf } from "../conversation-agent.js";
+import type { SidebarOptions } from "../conversation-lists.js";
 import type { ConversationEvent } from "../events.js";
 import { TARGET_POINT } from "../external/external-calls.js";
-import { localStartReviews } from "../external/local-start-reviews.js";
+import { ageStartReview, localStartReviews } from "../external/local-start-reviews.js";
+import { attachLocalTurns } from "../external/local-turns.js";
+import { pageClock } from "../external/page-clock.js";
 import { conversationTree } from "../tree.js";
 import { toTargetView, toUsage, usageSums, viewColumns } from "./sql-helpers.js";
 import {
@@ -176,6 +179,33 @@ export async function getWithOwnerTx(
     if (remainingMs) conversation.localStartReview = { remainingMs };
   }
   return { ...conversation, owner };
+}
+
+export async function attachLocalDetail(
+  host: ConversationsHost,
+  view: ConversationView,
+  viewerAccountId: string,
+  relay: SidebarOptions["relay"],
+) {
+  const { orgId, accountId } = view;
+  if (viewerAccountId !== accountId || !view.deviceId) return;
+  if (view.external?.state !== "running" && view.external?.state !== "waiting") {
+    // An idle conversation still needs a read-only composer. Never read its log.
+    const device = await host.db
+      .selectFrom("devices")
+      .select(["logged_out_at", "deleted_at"])
+      .where("org_id", "=", orgId)
+      .where("owner_account_id", "=", viewerAccountId)
+      .where("owner_kind", "=", "personal")
+      .where("id", "=", view.deviceId)
+      .executeTakeFirst();
+    if (device?.logged_out_at || device?.deleted_at) view.localReadOnly = true;
+    return;
+  }
+  const scope = { orgId, accountId, serving: ["local-agents"] };
+  const elapsed = pageClock();
+  await attachLocalTurns(host.db, scope, [view], relay);
+  ageStartReview(view, elapsed());
 }
 
 export async function writableConversation(

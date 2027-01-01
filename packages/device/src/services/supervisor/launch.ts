@@ -393,6 +393,7 @@ async function launchService(
     const req = buildLaunchRequest(ctx.o.workspace, spec, network, env, o, real, hostLaunch);
     const launchAbort =
       spec.host && o.launchSignal ? AbortSignal.any([signal, o.launchSignal]) : signal;
+    ctx.assertAdmitting();
     proc = await launcher.launch(req, launchAbort);
   } catch (error) {
     events?.close();

@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useMemo } from "react";
 import { connectorIconUrl } from "../../../lib/connectors";
-import type { ExternalConversationView } from "../../../lib/conversations";
+import type { ExternalConversationView, ExternalDisplayState } from "../../../lib/conversations";
 import { groupProcess } from "../../../lib/process";
 import { ownsAgentMap, sentHereOf } from "../../../lib/query/conversation";
 import { useWhoWaits } from "../../../lib/query/who-waits";
@@ -47,7 +47,7 @@ export function useConversationTimeline(opts: {
   accountId: string;
   isExternal: boolean;
   external: ExternalConversationView | null;
-  externalState: "idle" | "running" | "waiting" | "ended";
+  externalState: ExternalDisplayState;
 }) {
   const { orgId, conversationId, conv, accountId, isExternal, external, externalState } = opts;
   const t = useTranslations("chat");
@@ -90,6 +90,8 @@ export function useConversationTimeline(opts: {
             entries: buildExternalTimeline(
               conv.events,
               external?.extension === "local-agents" ? external.targetKey : undefined,
+              externalState,
+              conv.conversation?.localReadOnly,
             ),
             modelOf: () => null,
             info,
@@ -106,6 +108,8 @@ export function useConversationTimeline(opts: {
           }),
     [
       conv.events,
+      externalState,
+      conv.conversation?.localReadOnly,
       external?.extension,
       external?.targetKey,
       info,
@@ -155,7 +159,7 @@ export function useConversationTimeline(opts: {
   const threadEntries = useMemo(
     () =>
       isExternal
-        ? // a local agent's activities form blocks; the state it reported settles them
+        ? // A confirmed stop or loss of evidence also settles live clocks.
           settleExternalBlocks(groupProcess(entries), externalState)
         : groupProcess(entries, windowStats, planningInThread),
     [entries, windowStats, planningInThread, isExternal, externalState],
@@ -176,10 +180,11 @@ export function useConversationTimeline(opts: {
       orgId,
     ],
   );
-  // a local agent's conversation runs by the state it reported (`external_state`), not by runs
+  // Display activity is independent of the safety stop offered for an uncertain turn.
   const externalWorking = isExternal && externalState === "running";
   const externalWaiting = isExternal && externalState === "waiting";
-  const running = isExternal ? externalWorking || sendingCount > 0 : conv.running;
+  const submitting = sendingCount > 0 && !conv.conversation?.localTurn;
+  const running = isExternal ? externalWorking || submitting : conv.running;
   const active = isExternal ? running || externalWaiting : running || conv.waiting || delivering;
   // what a message does while the run waits for a person: skips the viewer's question, or waits
   const waitHint = useMemo(

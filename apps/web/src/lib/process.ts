@@ -56,7 +56,7 @@ export type ProcessEntry = {
   key: string;
   /** The run the block belongs to, when its entries name it (steps, tool rows, the run row). */
   runId: string | null;
-  state: "running" | "waiting" | "finished" | "stopped" | "failed";
+  state: "unknown" | "running" | "waiting" | "finished" | "stopped" | "failed";
   /** Only the final block announces the run's end. Unset until the run settles. */
   completion?: "silent" | "announce";
   steps: ProcessStep[];

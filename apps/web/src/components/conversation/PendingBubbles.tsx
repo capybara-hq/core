@@ -100,7 +100,9 @@ export function usePendingSends(events: readonly ConversationEvent[] | undefined
 export function PendingBubbles({
   items,
   composer,
+  readOnly,
 }: {
+  readOnly?: boolean | undefined;
   items: readonly PendingSend[];
   composer?: RefObject<ComposerControl | null>;
 }) {
@@ -204,17 +206,19 @@ export function PendingBubbles({
                   {p.rejected && <Text variant="small">{p.rejected.reason}</Text>}
                 </Stack>
               </div>
-              <Button
-                variant="ghost"
-                density="dense"
-                aria-describedby={alertId(p)}
-                ref={focusRetry}
-                onFocus={rememberAction}
-                onClickCapture={prepareAction}
-                onClick={p.retry}
-              >
-                {t("common.retry")}
-              </Button>
+              {!readOnly && (
+                <Button
+                  variant="ghost"
+                  density="dense"
+                  aria-describedby={alertId(p)}
+                  ref={focusRetry}
+                  onFocus={rememberAction}
+                  onClickCapture={prepareAction}
+                  onClick={p.retry}
+                >
+                  {t("common.retry")}
+                </Button>
+              )}
               {p.rejected && (
                 <Button
                   variant="ghost"

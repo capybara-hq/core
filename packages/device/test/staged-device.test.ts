@@ -12,6 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -21,6 +22,7 @@ import {
   deviceServiceFilesDigest,
   encodeLocalObservationKernelFrame,
   encodeLocalObservationMachineFrame,
+  encodeServiceEventFrame,
   FileSystemGoneError,
   parseDialInMachineFrame,
 } from "@capybara-hq/plugin-sdk";
@@ -46,12 +48,15 @@ import { connectionDir, machineDirOfConnection } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { DebtKeys } from "../src/debt-keys.js";
 import type { ConnectionNetns } from "../src/exec/linux-netns.js";
+import { macOrphanProcesses } from "../src/exec/mac-orphans.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
 import { SandboxRuntimeError } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { LEGACY_RESTART_PENDING } from "../src/legacy-settlement.js";
+import { readOperations, updateOperations } from "../src/operations.js";
 import { HostContainment } from "../src/services/host-containment.js";
+import type { HostServiceEvents } from "../src/services/host-events.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import { Placements } from "../src/services/placements.js";
 import {
@@ -63,12 +68,18 @@ import {
 } from "../src/staged-connect.js";
 import { createStagedDevice, HOST_RECORD_DIR } from "../src/staged-device.js";
 import { PROGRAM_RUN_ID } from "../src/staged-session.js";
-import { type Credential, writeCredential } from "../src/state.js";
+import {
+  type Credential,
+  type CredentialPin,
+  pinCredential,
+  writeCredential,
+} from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
 import { commandTag } from "./helpers/command-tag.js";
 import { legacyJournal, proof } from "./helpers/legacy-journal.js";
+import { macFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { scopedSweepHostLeftovers } from "./helpers/scoped-sweep.js";
-import { listenEcho } from "./service-fixture.js";
+import { echoLauncher, listenEcho } from "./service-fixture.js";
 
 /** The home: `~/.capybara/device` (state), `devices/<id>`, `workspace/<id>` beside it. */
 let root: string;
@@ -793,6 +804,25 @@ describe("staged device parts: fix round", () => {
   });
 });
 
+// These fixture daemons never fork. Keep every live row and any exit tied to a
+// fixture leader, without letting an unrelated exit adopted by launchd veto it.
+function scopeDaemonExits() {
+  if (process.platform !== "darwin") return;
+  const list = macOrphanProcesses.list;
+  const snapshot = vi.spyOn(macOrphanProcesses, "list").mockImplementation(async (roots) => {
+    const rows = await list(roots);
+    if (!roots?.length) return rows;
+    return rows.filter(
+      (row) =>
+        !row.exiting ||
+        roots.some(
+          (pid) => row.pid === pid || row.ppid === pid || row.pgid === pid || row.sid === pid,
+        ),
+    );
+  });
+  cleanups.push(() => snapshot.mockRestore());
+}
+
 describe("staged connection (W3-M)", () => {
   async function kernel() {
     const k = new FakeKernel();
@@ -805,7 +835,204 @@ describe("staged connection (W3-M)", () => {
   const send = (k: FakeKernel, conn: number, id: string, op: string, args: object) =>
     k.request(conn, id, op, args);
 
+  it.each([true, false])(
+    "blocks an in-flight revival and late ensures through dispose (host=%s)",
+    async (host) => {
+      const { device } = staged();
+      device.consent.set("hostServices", true);
+      const svc = device.services;
+      const ctx = svc["ctx"];
+      const echo = echoLauncher();
+      cleanups.push(() => echo.exitAll(0));
+      vi.spyOn(ctx, "launcherOf").mockReturnValue(echo.launcher);
+      const name = "test.echo";
+      const ensure = () =>
+        svc.ensure(
+          {
+            name,
+            entry: "main.js",
+            args: [],
+            files: { "main.js": Buffer.from("// echo") },
+            ...(host && { host }),
+          },
+          "open",
+          signal(),
+          host ? { placement: { placementId: "p", generation: 1 } } : {},
+        );
+      await ensure();
+      vi.spyOn(ctx, "dial").mockImplementationOnce(async () => {
+        echo.exitAll(0);
+        await svc.exited(name);
+        throw Object.assign(Error("gone"), { code: "ENOENT" });
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => {
+        release = r;
+      });
+      const key = ctx.keyOf;
+      const queued = vi.spyOn(ctx, "keyOf").mockImplementationOnce(async (...args) => {
+        await gate;
+        return key(...args);
+      });
+      const stream = svc.openStream({ service: name }, signal()).then(
+        (s) => {
+          s.destroy();
+          return "opened";
+        },
+        () => "refused",
+      );
+      await vi.waitFor(() => expect(queued).toHaveBeenCalled());
+      const stop = device.cancelOwners(signal(), true);
+      release();
+      await stop;
+      const late = await ensure().then(
+        () => "started",
+        () => "refused",
+      );
+      await device.dispose();
+      expect(await stream).toBe("refused");
+      expect(late).toBe("refused");
+      expect(echo.calls).toHaveLength(1);
+      expect(svc.status(name).state).toBe("stopped");
+    },
+  );
+
+  it.each([false, true])(
+    "explains missing proof after real disposal without a cleanup failure (events=%s)",
+    async (events) => {
+      const cred = credential();
+      writeCredential(state, cred);
+      const { device } = staged({ cred });
+      const machine = machineDirOfConnection(state);
+      const pin = pinCredential(state) as CredentialPin;
+      updateOperations(machine, "d", () => ({
+        revision: 0,
+        logout: { id: "l", pin, phase: "pending" },
+      }));
+      const store = new Placements(deviceDir);
+      const service = "test.echo";
+      store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+      store.reserve({ service, placementId: "p", treeId: "missing" });
+      if (events) {
+        const dir = join(deviceDir, "svc-host-events", "other.agent");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "0000000000000001"), "ended");
+      }
+      const err: string[] = [];
+      const connectStaged = vi.fn(() => ({
+        done: Promise.resolve(1),
+        stop: () => {},
+        drain: () => {},
+      }));
+      expect(
+        await start({
+          stateDir: state,
+          env: {},
+          proc: Object.assign(new EventEmitter(), { pid: 4800 }) as never,
+          out: () => {},
+          err: (l) => err.push(l),
+          createStaged: () => device,
+          connectStaged,
+        }),
+      ).toBe(1);
+      expect(err.join(" ")).toContain("missing local stop receipt");
+      expect(err.join(" ")).not.toContain("Cleanup failed");
+      expect(connectStaged).toHaveBeenCalledTimes(events ? 1 : 0);
+    },
+  );
+
+  it("preserves a running record when terminal service stop fails through real disposal", async () => {
+    const cred = credential();
+    writeCredential(state, cred);
+    const { device } = staged({ cred });
+    const echo = echoLauncher();
+    cleanups.push(() => echo.exitAll(0));
+    const ctx = device.services["ctx"];
+    vi.spyOn(ctx, "launcherOf").mockReturnValue(echo.launcher);
+    const name = "test.echo";
+    await device.services.ensure(
+      { name, entry: "main.js", args: [], files: { "main.js": Buffer.from("// echo") } },
+      "open",
+      signal(),
+    );
+    const proc = ctx.running.get(name)?.proc;
+    if (!proc) throw Error("expected a running service");
+    const stop = vi.spyOn(proc, "stop").mockRejectedValue(Error("fixture stop failed"));
+    const errors: string[] = [];
+    await start({
+      stateDir: state,
+      env: {},
+      proc: Object.assign(new EventEmitter(), { pid: 4801 }) as never,
+      out: () => {},
+      err: (l) => errors.push(l),
+      createStaged: () => device,
+      connectStaged: () => ({
+        done: device.cancelOwners(signal(), true).then(
+          () => 0,
+          () => 1,
+        ),
+        stop: () => {},
+        drain: () => {},
+      }),
+    });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(errors.join(" ")).toContain("fixture stop failed");
+    expect(readOperations(machineDirOfConnection(state), "d")).toMatchObject({
+      run: { state: "running" },
+    });
+  });
+
+  it("checks for unfinished service work again at disposal", async () => {
+    const { device } = staged();
+    await device.cancelOwners(signal(), true);
+    device.services["ctx"].starting.set("test.echo", new Promise(() => {}));
+    await expect(device.dispose()).rejects.toThrow(/service/i);
+  });
+
+  it("rejects ordinary requests and stream opens while real stopAll is pending", async () => {
+    const k = await kernel();
+    const { device } = staged({ cred: credential({ connectUrl: k.url }) });
+    const conn = connectStaged(device, { bootId: null, err: () => {} });
+    await k.waitFor("hello", () => k.of("hello")[0]);
+    ready(k, 0);
+    send(k, 0, "ready", "resume", { rules: baseline });
+    await res(k, "ready");
+    const request = vi.spyOn(device.services, "request");
+    const open = vi.spyOn(device.services, "openStream");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    void device.services["ctx"].serialize("test.echo", () => gate);
+    conn.stop();
+    try {
+      k.send(0, {
+        type: "req",
+        id: "ordinary",
+        deadlineMs: 5000,
+        body: { op: "service.request", name: "test.echo", body: "e30=", timeoutMs: 1000 },
+      });
+      k.send(0, { type: "stream-open", streamId: "late", body: { service: "test.echo" } });
+      k.send(0, {
+        type: "req",
+        id: "ack",
+        deadlineMs: 5000,
+        body: { op: "service.event.ack", name: "test.echo", seq: 1 },
+      });
+      expect(await res(k, "ack")).toMatchObject({ ok: true });
+      expect(request).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(await res(k, "ordinary")).toMatchObject({ ok: false, error: { kind: "denied" } });
+      expect(k.of("stream-opened")[0]).toMatchObject({ ok: false });
+    } finally {
+      release();
+      await conn.done;
+      await device.dispose();
+    }
+  });
+
   describe("staged observation bridge", () => {
+    beforeEach(scopeDaemonExits);
     const name = "local-agents.agents";
     const daemon = (observe: boolean) =>
       Buffer.from(`
@@ -1190,8 +1417,14 @@ process.on("SIGTERM", () => process.exit(0));
         kind.endsWith("replaced") ? { ...cred, credential: "replacement" } : cred,
       );
       if (kind === "verified" || kind === "partial" || kind === "replaced") legacyJournal(state);
-      // Settlement inspects the real process table. Linux kernel threads can
-      // have session ID zero, which would invalidate a Darwin snapshot.
+      // The legacy journal names a synthetic, absent leader. Do not require
+      // stable session IDs for unrelated Darwin processes across reconnects.
+      if (process.platform === "darwin") {
+        const snapshot = vi
+          .spyOn(macOrphanProcesses, "list")
+          .mockImplementation(async () => macFixtureProcesses());
+        cleanups.push(() => snapshot.mockRestore());
+      }
       const lines: string[] = [];
       const s = staged({ cred, platform: process.platform, log: (line) => lines.push(line) });
       // /8 work never settles on its own boot (LEGACY_RESTART_PENDING): only after a reboot
@@ -1456,6 +1689,73 @@ process.on("SIGTERM", () => process.exit(0));
     expect(body).not.toHaveProperty("keys");
     expect(body).not.toHaveProperty("keysRevision");
   });
+
+  it.each([false, true])(
+    "stops hosts once and waits for event ACK (lost first ACK %s)",
+    async (lost) => {
+      const k = await kernel();
+      const { device } = staged({ cred: credential({ connectUrl: k.url }) });
+      const name = "ext.agent";
+      const events = (device.services as unknown as { hostEvents: HostServiceEvents }).hostEvents;
+      const path = join(root, "event.sock");
+      const server = await events.listen(name, path);
+      const writer = createConnection(path);
+      await once(writer, "connect");
+      const conn = connectStaged(device, { bootId: null, err: () => {} });
+      const ended = conn.done.finally(() => device.dispose());
+      cleanups.push(async () => {
+        writer.destroy();
+        server.close();
+        conn.stop();
+        await ended;
+      });
+      await k.waitFor("hello", () => k.of("hello")[0]);
+      ready(k, 0);
+      send(k, 0, "ready", "resume", { rules: baseline });
+      await res(k, "ready");
+      const stop = vi
+        .spyOn(device.services, "stopAll")
+        .mockImplementation(async ({ includeHost }) => {
+          if (!includeHost) return;
+          writer.end(encodeServiceEventFrame({ seq: 88, body: Buffer.from("turn ended") }));
+          server.close();
+        });
+      conn.stop();
+      conn.stop();
+      const message = await Promise.race([
+        k.waitFor("final event", () => k.of("event")[0]?.body),
+        conn.done.then(() => undefined),
+      ]);
+      expect(message).toMatchObject({ op: "service.event", name, seq: 1 });
+      send(k, 0, "blocked", "create", { limits: LIMITS, rules: baseline });
+      expect(await res(k, "blocked")).toMatchObject({ ok: false });
+      if (lost) {
+        k.sockets[0]?.terminate();
+        await ended;
+        const restarted = staged({ cred: credential({ connectUrl: k.url }) }).device;
+        const retry = connectStaged(restarted, { bootId: null, settleOnly: true, err: () => {} });
+        cleanups.push(async () => {
+          retry.stop();
+          await retry.done;
+          await restarted.dispose();
+        });
+        await k.waitFor("second hello", () => k.of("hello", 1)[0]);
+        ready(k, 1);
+        const replay = await k.waitFor("same event", () => k.of("event", 1)[0]?.body);
+        expect(replay).toEqual(message);
+      }
+      k.send(lost ? 1 : 0, {
+        type: "req",
+        id: "ack",
+        deadlineMs: 5000,
+        body: { op: "service.event.ack", name, seq: 1 },
+      });
+      if (lost) expect(await res(k, "ack")).toMatchObject({ ok: true });
+      expect(await ended).toBe(0);
+      expect(readdirSync(join(deviceDir, "svc-host-events", name))).toEqual([".seq"]);
+      expect(stop.mock.calls.filter(([o]) => o.includeHost)).toHaveLength(1);
+    },
+  );
 
   it("terminal cleanup reports failure once and a deliberate stop still exits zero", async () => {
     const k = await kernel();
@@ -1984,6 +2284,7 @@ process.on("SIGTERM", () => process.exit(0));
 });
 
 describe("start: the program's end stops host services", () => {
+  beforeEach(scopeDaemonExits);
   const HOST_KEY = "ext.agents";
   // a real host process: it listens on its socket until it is stopped
   const HOST_MAIN = `require("node:net").createServer(() => {}).listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});

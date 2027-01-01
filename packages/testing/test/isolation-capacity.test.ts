@@ -210,9 +210,9 @@ describe("keeping off a deployment (2.7a review M1, L4)", () => {
   it("reads an env file", () => {
     expect(
       parseEnvFile(
-        "# comment\nCAPYBARA_EXTENSION_ENGINE_SOCKET=/run/e.sock\nexport A_B='x y'\n\nC=\"q\"\nlower=no\n",
+        "# comment\nCAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=/run/e/socket\nexport A_B='x y'\n\nC=\"q\"\nlower=no\n",
       ),
-    ).toEqual({ CAPYBARA_EXTENSION_ENGINE_SOCKET: "/run/e.sock", A_B: "x y", C: "q" });
+    ).toEqual({ CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: "/run/e/socket", A_B: "x y", C: "q" });
   });
 
   it("refuses prod's Engine socket and state directory, from setup.sh, the env or the env file", async () => {
@@ -221,6 +221,11 @@ describe("keeping off a deployment (2.7a review M1, L4)", () => {
       expect(await productionProblem(profile(PROD_ENGINE_SOCKET, dir), { env: {} })).toMatch(
         /deployment's own isolation Engine/,
       );
+      expect(
+        await productionProblem(profile("/run/harness/socket/engine.sock", dir), {
+          env: { CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: "/run/harness/socket" },
+        }),
+      ).toMatch(/deployment's own isolation Engine/);
       expect(
         await productionProblem(profile("/run/harness/engine.sock", dir), {
           env: { CAPYBARA_EXTENSION_ENGINE_SOCKET: "/run/harness/engine.sock" },
@@ -261,6 +266,30 @@ describe("keeping off a deployment (2.7a review M1, L4)", () => {
       await referenceHostProblem(
         { DOCKER_HOST: "unix:///run/harness/engine.sock" },
         "/run/harness/engine.sock",
+      ),
+    ).toMatch(/dedicated dockerd/);
+    expect(
+      await referenceHostProblem({
+        DOCKER_HOST: "unix:///run/custom-prod/socket/engine.sock",
+        CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: "/run/custom-prod/socket",
+      }),
+    ).toMatch(/dedicated dockerd/);
+    expect(
+      await referenceHostProblem(
+        { DOCKER_HOST: "unix:///run/custom-prod/socket/engine.sock" },
+        undefined,
+        {
+          CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: "/run/custom-prod/socket",
+        },
+      ),
+    ).toMatch(/dedicated dockerd/);
+    expect(
+      await referenceHostProblem(
+        { DOCKER_HOST: "unix:///run/custom-prod/engine.sock" },
+        undefined,
+        {
+          CAPYBARA_EXTENSION_ENGINE_SOCKET: "/run/custom-prod/engine.sock",
+        },
       ),
     ).toMatch(/dedicated dockerd/);
     expect(

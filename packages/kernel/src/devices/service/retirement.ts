@@ -4,6 +4,7 @@ import { revokeSiteGrantsOfDevice } from "../../device-access/site-grants.js";
 import { reloginMachineBlocker } from "../../dial-in/relogin-ownership.js";
 import { eraseHistoricalRestartBatch } from "../../erasure/restart-history.js";
 import { audit } from "../../identity/audit.js";
+import { publishConversationState } from "../../invalidation/audiences.js";
 import { roleAtLeast } from "../../orgs/roles.js";
 import { oweDeviceDestroy } from "../../sandbox/jobs.js";
 import { revokeLoopbackGrantsOfDevice } from "../../sandbox/loopback-grant-records.js";
@@ -45,6 +46,7 @@ async function retireLocked(
     .where("account_id", "=", accountId)
     .where("device_id", "=", id)
     .execute();
+  publishConversationState(host.hints, accountId);
   await host.machines.revokeActive(id, "deleted");
   // Its loopback port grants end with it (browser loopback port grants design §4).
   await revokeLoopbackGrantsOfDevice(host.db, host.outbox, { orgId, deviceId: id });
