@@ -804,6 +804,25 @@ describe("staged device parts: fix round", () => {
   });
 });
 
+// These fixture daemons never fork. Keep every live row and any exit tied to a
+// fixture leader, without letting an unrelated exit adopted by launchd veto it.
+function scopeDaemonExits() {
+  if (process.platform !== "darwin") return;
+  const list = macOrphanProcesses.list;
+  const snapshot = vi.spyOn(macOrphanProcesses, "list").mockImplementation(async (roots) => {
+    const rows = await list(roots);
+    if (!roots?.length) return rows;
+    return rows.filter(
+      (row) =>
+        !row.exiting ||
+        roots.some(
+          (pid) => row.pid === pid || row.ppid === pid || row.pgid === pid || row.sid === pid,
+        ),
+    );
+  });
+  cleanups.push(() => snapshot.mockRestore());
+}
+
 describe("staged connection (W3-M)", () => {
   async function kernel() {
     const k = new FakeKernel();
@@ -1013,6 +1032,7 @@ describe("staged connection (W3-M)", () => {
   });
 
   describe("staged observation bridge", () => {
+    beforeEach(scopeDaemonExits);
     const name = "local-agents.agents";
     const daemon = (observe: boolean) =>
       Buffer.from(`
@@ -2264,6 +2284,7 @@ process.on("SIGTERM", () => process.exit(0));
 });
 
 describe("start: the program's end stops host services", () => {
+  beforeEach(scopeDaemonExits);
   const HOST_KEY = "ext.agents";
   // a real host process: it listens on its socket until it is stopped
   const HOST_MAIN = `require("node:net").createServer(() => {}).listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});
