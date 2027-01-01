@@ -155,7 +155,7 @@ export {
   WORKING_ROOT_MAX,
 } from "./hitl";
 export { ApprovalFooter } from "./hitl/approval-footer";
-export { ApprovalGuard } from "./hitl/approval-guard";
+export { ApprovalGuard, useApprovalPresence } from "./hitl/approval-guard";
 export { ApprovalCode, type ApprovalText, useApprovalText } from "./hitl/approval-text";
 export { ImageViewer, type ImageViewerImage, type ImageViewerProps } from "./image-viewer";
 export {

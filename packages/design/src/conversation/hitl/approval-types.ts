@@ -26,6 +26,7 @@ export type NetworkAsk = {
    * empty: no command block (a device service's ask with no known page).
    */
   command: string;
+  incomplete?: boolean;
   /** The command's description (model-controlled), when it had one. */
   description?: string;
   /** When an "always" (add to the device's list) takes effect; its hint under the button. */

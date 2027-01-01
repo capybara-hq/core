@@ -3,6 +3,7 @@ import { Button } from "../../controls/button";
 import { useDesignT } from "../../provider";
 import { useClassForm } from "../../shell/class-forms";
 import { fillCopy } from "../tool-copy";
+import { visibleCommand } from "./approval-text";
 import { middleClip } from "./shared";
 
 export type ApprovalPosition = { subject: string; index: number; total: number };
@@ -20,7 +21,9 @@ export function ApprovalContext({
     <div className="cb-approval-context" data-part="approval-context">
       <div role="status" aria-atomic="true">
         <div className="cb-muted cb-small">{fillCopy(t("hitl.position"), { index, total })}</div>
-        <strong className="cb-small">{middleClip(subject.replace(/\s+/g, " "), 40)}</strong>
+        <strong className="cb-small">
+          {visibleCommand(middleClip(subject.replace(/[ \t\r\n]+/g, " "), 40))}
+        </strong>
       </div>
       <Button
         variant="ghost"

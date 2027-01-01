@@ -86,6 +86,10 @@ export const enFeatures = {
   "hitl.position": "{index} of {total}",
   "hitl.backRequest": "Back to request",
   "hitl.backList": "Back to list",
+  "hitl.fullCommand": "Full command expanded",
+  "hitl.emptyCommand": "Empty command",
+  "hitl.incompleteCommand":
+    "This command is too long and may be incomplete. You can only deny this request.",
   "hitl.viewFull": "View full text",
   "hitl.omittedOne": "{count} character omitted",
   "hitl.omitted": "{count} characters omitted",

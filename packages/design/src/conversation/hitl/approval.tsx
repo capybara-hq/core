@@ -16,7 +16,13 @@ import {
   ScopeHintLines,
   WorkingRoot,
 } from "./approval-parts";
-import { ApprovalCode, type ApprovalText, reviewActions, useApprovalText } from "./approval-text";
+import {
+  ApprovalCode,
+  type ApprovalText,
+  reviewActions,
+  useApprovalText,
+  visibleCommand,
+} from "./approval-text";
 import {
   type ApprovalBlockProps,
   type ApprovalScope,
@@ -146,7 +152,7 @@ function ToolArgsSection({
       </button>
       {showInput ? (
         <pre className="cb-hcard-json" data-part="full-input">
-          {fullInput(input)}
+          {visibleCommand(fullInput(input))}
         </pre>
       ) : null}
     </div>
@@ -270,7 +276,8 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
   }
 
   const busy = s.busy === true;
-  const args = approvalArgs(p.input, p.keyArgs).filter(([k]) => !review.long || k !== "command");
+  const hasCommand = typeof p.input.command === "string";
+  const args = approvalArgs(p.input, p.keyArgs).filter(([k]) => !hasCommand || k !== "command");
   const title = t("hitl.approvalNeeded");
   let actions: ReactNode;
   if (p.actions) {
@@ -327,16 +334,16 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
       ) : null}
       {p.facts ? <ApprovalFacts facts={p.facts} /> : null}
       {p.workingRoot !== undefined ? <WorkingRoot path={p.workingRoot} /> : null}
-      {review.long && <ApprovalCode review={review} title="command" />}
+      {hasCommand && <ApprovalCode review={review} title="command" />}
       <ToolArgsSection
         args={args}
         input={p.input}
-        hasExplicitActions={p.actions !== undefined || review.long}
+        hasExplicitActions={p.actions !== undefined || hasCommand}
         showInput={showInput}
         onToggleInput={() => setShowInput((o) => !o)}
       />
       {p.file ? <ApprovalFileRow file={p.file} /> : null}
-      <ApprovalFooter subject={p.tool}>{actions}</ApprovalFooter>
+      <ApprovalFooter subject={review.text || p.tool}>{actions}</ApprovalFooter>
       {denying ? null : (
         <ScopeHintLines
           scopes={p.scopes}

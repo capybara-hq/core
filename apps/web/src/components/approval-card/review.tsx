@@ -19,7 +19,21 @@ export function matchesApproval(data: Approval | undefined, item: ApprovalItem) 
     typeof input.command !== "string"
   )
     return true;
-  return !!approvalSubject(data);
+  return toolCommand(data) !== undefined;
+}
+
+export function toolCommand(a: Approval) {
+  const input = a.input;
+  if (input && typeof input === "object" && "command" in input && typeof input.command === "string")
+    return input.command;
+  return undefined;
+}
+
+export function clippedNetworkCommand(a: Approval | null | undefined) {
+  const d = a?.kind === "network" ? a.detail : null;
+  // clipText(..., 2000) can leave one UTF-16 unit unused before the marker.
+  if (d && "command" in d && d.command?.length >= 1999) return d.command;
+  return undefined;
 }
 
 /** The inbox and the individual read both carry ApprovalView. The log never proves completeness. */
@@ -35,14 +49,9 @@ export function approvalSubject(a: Approval | null | undefined): string | undefi
     const d = a.detail;
     if (!d) return undefined;
     if (d.kind === "service" || d.kind === "loopback" || d.kind === "site") return "";
-    // network-blocked.ts uses clipText(..., 2000). A surrogate pair can leave a
-    // one-unit gap before the marker. Neither boundary proves a complete value.
-    return d.command && d.command.length < 1999 ? d.command : undefined;
+    return clippedNetworkCommand(a) === undefined && d.command ? d.command : undefined;
   }
-  const input = a.input;
-  if (input && typeof input === "object" && "command" in input && typeof input.command === "string")
-    return input.command;
-  return "";
+  return toolCommand(a) ?? "";
 }
 
 export function ApprovalReadStatus({ loading, retry }: { loading: boolean; retry(): void }) {

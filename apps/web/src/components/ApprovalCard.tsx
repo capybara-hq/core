@@ -6,9 +6,10 @@ import {
   ApprovalGuard,
   type ApprovalState,
   type PersonLike,
+  useApprovalPresence,
   useTimeZone,
 } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { ApiClientError } from "../lib/api";
@@ -40,7 +41,12 @@ import {
   permissionScopeOf,
 } from "./approval-card/parsers";
 import { useApprovalResume } from "./approval-card/resume";
-import { ApprovalReadStatus, approvalSubject, matchesApproval } from "./approval-card/review";
+import {
+  ApprovalReadStatus,
+  approvalSubject,
+  clippedNetworkCommand,
+  matchesApproval,
+} from "./approval-card/review";
 import {
   buildSecureInputProp,
   OtherApproverNotice,
@@ -282,6 +288,7 @@ function ApprovalCardBody({
   item,
   info,
   view,
+  grantBlocked,
   tool,
   platformKey,
   site,
@@ -300,6 +307,7 @@ function ApprovalCardBody({
   item: ApprovalItem;
   info: ToolInfo | undefined;
   view: Approval | null | undefined;
+  grantBlocked: boolean;
   tool: string;
   platformKey: string | undefined;
   site: { origin: string } | undefined;
@@ -323,6 +331,7 @@ function ApprovalCardBody({
   const forConversation = command?.directoryScope === "conversation";
   const retiredPublic = netAsk !== undefined && netAsk.variant !== "private";
   const denyOnly =
+    grantBlocked ||
     approvalSubject(view) === undefined ||
     isDenyOnlyApproval({ retiredPublic, view, netAsk, loopback, site });
   const privateHost = netAsk?.variant === "private";
@@ -407,19 +416,31 @@ function useApprovalRead(
 }
 
 function useReviewNotice(
+  orgId: string,
   id: string | undefined,
   approval: ReturnType<typeof useApprovalRead>["approval"],
   view: ReturnType<typeof useApprovalRead>["view"],
 ) {
-  const resume = useApprovalResume(id, () => approval.refetch({ throwOnError: true }));
+  const qc = useQueryClient();
+  const resume = useApprovalResume(
+    id,
+    async () => {
+      const result = await approval.refetch({ throwOnError: true });
+      if (result.fetchStatus !== "idle" || result.data?.id !== id)
+        throw new Error("Unexpected approval");
+    },
+    () => void qc.cancelQueries({ queryKey: approvalQuery(orgId, id ?? "").queryKey, exact: true }),
+  );
   const notice =
-    id && (resume.blocked || approvalSubject(view) === undefined) ? (
+    id &&
+    clippedNetworkCommand(view) === undefined &&
+    (resume.blocked || approvalSubject(view) === undefined) ? (
       <ApprovalReadStatus
         loading={approval.isFetching || resume.checking}
         retry={resume.blocked ? resume.check : () => void approval.refetch()}
       />
     ) : null;
-  return { blocked: resume.blocked, notice };
+  return { blocked: resume.blocked, checking: resume.checking, notice };
 }
 
 /**
@@ -438,7 +459,7 @@ function useReviewNotice(
  */
 export function ApprovalCard(props: Parameters<typeof ApprovalCardContent>[0]) {
   return (
-    <ApprovalGuard id={props.item.approvalId} pending={props.item.decided === null}>
+    <ApprovalGuard id={props.item.approvalId}>
       <ApprovalCardContent {...props} />
     </ApprovalGuard>
   );
@@ -482,7 +503,10 @@ function ApprovalCardContent({
     item.decidedAt,
   );
 
-  const { blocked, notice } = useReviewNotice(
+  const awaitingRead = fromRead && view === undefined && !approval.isError;
+  useApprovalPresence(outcome === null && view !== null && !awaitingRead);
+  const { blocked, checking, notice } = useReviewNotice(
+    orgId,
     outcome === null ? item.approvalId : undefined,
     approval,
     view,
@@ -520,10 +544,10 @@ function ApprovalCardContent({
     );
   }
 
+  if (outcome === null && awaitingRead) return null;
   const siteDetail = siteApprovalOf(view);
   const site = siteDetail ?? item.site;
   if (site !== undefined && outcome === null) {
-    if (fromRead && view === undefined) return null;
     return (
       <>
         {notice}
@@ -532,7 +556,8 @@ function ApprovalCardContent({
           site={site}
           siteDetail={siteDetail}
           view={view}
-          busy={blocked || pending !== undefined || siteDetail === undefined}
+          busy={checking || pending !== undefined}
+          grantBlocked={blocked || siteDetail === undefined}
           onApprove={(choice) => void onDecide("approve", choice)}
           onDeny={() => void onDecide("deny", "once")}
         />
@@ -555,7 +580,6 @@ function ApprovalCardContent({
       />
     );
   }
-  if (outcome === null && view === undefined && fromRead && !approval.isError) return null;
 
   const state = resolveApprovalState({
     outcome,
@@ -576,7 +600,7 @@ function ApprovalCardContent({
 
   const secureInput = buildSecureInputProp({
     secure,
-    view,
+    view: blocked ? undefined : view,
     item,
     secureFields,
     values,
@@ -595,6 +619,7 @@ function ApprovalCardContent({
         item={item}
         info={info}
         view={view}
+        grantBlocked={blocked}
         tool={tool}
         platformKey={platformKey}
         site={site}
@@ -603,7 +628,7 @@ function ApprovalCardContent({
         network={network}
         command={command}
         details={details}
-        state={blocked && !outcome ? { kind: "pending", busy: true } : state}
+        state={checking && !outcome ? { kind: "pending", busy: true } : state}
         secureInput={secureInput}
         deviceName={deviceName}
         locale={locale}

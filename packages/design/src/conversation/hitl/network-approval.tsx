@@ -310,12 +310,11 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
       {p.network.body === "" ? null : (
         <div data-part="network-body">{networkBodyText(p.network, priv, description, t)}</div>
       )}
-      {review.long ? <ApprovalCode review={review} /> : null}
-      {!review.long && p.network.command !== "" ? (
-        <pre className="cb-hcard-json" data-part="network-command">
-          {p.network.command}
-        </pre>
-      ) : null}
+      {p.network.command !== "" && (
+        <div data-part="network-command">
+          <ApprovalCode review={review} incomplete={p.network.incomplete === true} />
+        </div>
+      )}
       <NetworkHostsList
         hosts={hosts}
         priv={priv}

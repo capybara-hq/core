@@ -139,6 +139,18 @@ describe("touch rules (stylesheets)", () => {
     }
   });
 
+  it("keeps all short command whitespace visible and bounds only expanded code", () => {
+    const pre = rules.find((r) => r.selector === ".cb-hcard-command .cb-code-pre");
+    expect(pre?.decls["white-space"]).toBe("break-spaces");
+    expect(pre?.decls["overflow-wrap"]).toBe("anywhere");
+    expect(pre?.decls["max-height"]).toBeUndefined();
+    expect(
+      rules.find((r) => r.selector === ".cb-hcard-command[data-expanded] .cb-code-pre")?.decls[
+        "overflow"
+      ],
+    ).toBe("auto");
+  });
+
   it("the command is set in the code font", () => {
     const code = rules.find((r) => r.at === null && r.selector === ".cb-hcard-command");
     expect(code?.decls["font-family"]).toBe("var(--cb-font-code)");

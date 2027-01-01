@@ -15,7 +15,11 @@ import {
 } from "@capybara-hq/design";
 import type { ReactNode } from "react";
 import { ApprovalInput, commandLeadOf, ScopePicker } from "../../../components/ApprovalCard";
-import { ApprovalReadStatus } from "../../../components/approval-card/review";
+import {
+  ApprovalReadStatus,
+  clippedNetworkCommand,
+  toolCommand,
+} from "../../../components/approval-card/review";
 import { PermissionScopeDetail } from "../../../components/PermissionScopeDetail";
 import { Person } from "../../../components/Person";
 import { SandboxEscalationDetail } from "../../../components/SandboxEscalationDetail";
@@ -176,6 +180,9 @@ function approvalMainBody({
   file,
   review,
   ta,
+  missing,
+  reading,
+  retry,
 }: {
   approval: Approval;
   site: ReturnType<typeof siteApprovalOf>;
@@ -185,13 +192,21 @@ function approvalMainBody({
   file: boolean;
   review: ApprovalText;
   ta: Translate;
+  missing: boolean;
+  reading: boolean;
+  retry(): void;
 }): ReactNode {
+  if (missing && !final) {
+    if (clippedNetworkCommand(approval) !== undefined)
+      return <ApprovalCode review={review} incomplete />;
+    return <ApprovalReadStatus loading={reading} retry={retry} />;
+  }
   if (site) {
     return final ? null : <SiteApprovalBody action={site.action} detail={site.detail} />;
   }
   if (secure) return null;
   if (command === null) {
-    if (review.long) {
+    if (review.long || toolCommand(approval) !== undefined) {
       const args = { ...(approval.input as Record<string, unknown>) };
       delete args.command;
       return (
@@ -329,11 +344,19 @@ export function toolApprovalDetail({
               }}
             />
           )}
-          {missing && !final ? (
-            <ApprovalReadStatus loading={reading} retry={retry} />
-          ) : (
-            approvalMainBody({ approval, site, final, secure, command, file, review, ta })
-          )}
+          {approvalMainBody({
+            approval,
+            site,
+            final,
+            secure,
+            command,
+            file,
+            review,
+            ta,
+            missing,
+            reading,
+            retry,
+          })}
 
           {command?.permissionScope !== undefined && command.escalation === undefined && (
             <PermissionScopeDetail

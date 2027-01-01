@@ -160,6 +160,7 @@ export function resolveNetworkBlockProps({
       network: {
         hosts: netAsk.hosts,
         command: netAsk.command,
+        ...(netAsk.incomplete ? { incomplete: true } : {}),
         title: t("network.privateAsk", { host: netAsk.hosts.join(", ") }),
         body: t("network.privateHint", { device: privateDevice }),
       },
@@ -337,6 +338,7 @@ export function PendingSiteApproval({
   siteDetail,
   view,
   busy,
+  grantBlocked,
   onApprove,
   onDeny,
 }: {
@@ -345,6 +347,7 @@ export function PendingSiteApproval({
   siteDetail: SiteApproval | undefined;
   view: Approval | null | undefined;
   busy: boolean;
+  grantBlocked: boolean;
   onApprove(choice: ApprovalScope): void;
   onDeny(): void;
 }) {
@@ -368,7 +371,7 @@ export function PendingSiteApproval({
                     key={choice}
                     data-approval-grant=""
                     variant={i === 0 ? "primary" : "default"}
-                    disabled={busy}
+                    disabled={busy || grantBlocked}
                     onClick={() => onApprove(choice)}
                   >
                     {t(`site.scope.${choice}`)}

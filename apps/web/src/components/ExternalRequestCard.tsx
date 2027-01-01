@@ -6,6 +6,7 @@ import {
   type ApprovalState,
   QuestionBlock,
   type QuestionState,
+  useApprovalPresence,
   useToast,
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
@@ -113,7 +114,7 @@ function approvalResultLabel(
  */
 export function ExternalRequestCard(props: Parameters<typeof ExternalRequestCardContent>[0]) {
   return (
-    <ApprovalGuard id={props.item.requestId} pending={!props.item.answered && !props.item.closed}>
+    <ApprovalGuard id={props.item.requestId}>
       <ExternalRequestCardContent {...props} />
     </ApprovalGuard>
   );
@@ -172,6 +173,7 @@ function ExternalRequestCardContent({
 
   // The decision selects the presentation only. The target owns every opaque answer ID.
   const permission = item.options.some((o) => o.answer && o.answer.decision !== "choice");
+  useApprovalPresence(permission && state.kind === "pending");
   const resume = useApprovalResume(
     permission && state.kind === "pending" ? item.requestId : undefined,
     () => catchUpEvents(qc, orgId, conversationId),

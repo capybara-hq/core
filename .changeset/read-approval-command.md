@@ -2,4 +2,4 @@
 "@capybara-hq/capybara": patch
 ---
 
-Show both ends of long commands and require opening the full text before approval in chat and the inbox. Keep denial available when the command cannot be read.
+Require full review of commands over 300 characters or ten lines in chat and the inbox. Show invisible characters, keep denial available after a failed read, and explain when a private network command may be incomplete.

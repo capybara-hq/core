@@ -3,6 +3,7 @@ import type { Approval } from "../../lib/approvals";
 import type { PermissionScope, SandboxEscalation } from "../../lib/conversations";
 import type { PersonRef } from "../../lib/people";
 import type { ApprovalDecision, ApprovalItem } from "../../lib/timeline";
+import { clippedNetworkCommand } from "./review";
 
 /**
  * A decided approval's outcome (from its `approval_decided` event or its detail). A superseded
@@ -182,6 +183,7 @@ export function networkAskOf(
     return {
       hosts: detail.hosts.map((h) => h.host),
       command: detail.command,
+      ...(clippedNetworkCommand(view) !== undefined ? { incomplete: true } : {}),
       ...(detail.description ? { description: detail.description } : {}),
       ...(detail.appliesAt ? { appliesAt: detail.appliesAt } : {}),
       ...(detail.class === "private" ? { variant: "private" as const } : {}),

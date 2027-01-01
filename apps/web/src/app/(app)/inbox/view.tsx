@@ -15,7 +15,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useState } from "react";
 import { PendingConnectorDialog } from "../../../components/agent/PendingConnectorDialog";
 import { useApprovalResume } from "../../../components/approval-card/resume";
-import { approvalSubject } from "../../../components/approval-card/review";
+import { approvalSubject, clippedNetworkCommand } from "../../../components/approval-card/review";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
@@ -131,6 +131,7 @@ function useInboxApproval(
   // What this tab already knows of the selected approval (a conversation's card, a decision, a
   // supersession event read it): a cached inbox item that is no longer pending offers no actions.
   // If it disappeared, read that same id to learn its outcome.
+  const qc = useQueryClient();
   const approvalQ = approvalQuery(orgId, listed?.id ?? "");
   const approvalRead = useQuery({
     ...approvalQ,
@@ -149,22 +150,26 @@ function useInboxApproval(
   const resume = useApprovalResume(
     current?.status === "pending" ? current.id : undefined,
     async () => {
-      const result = await approvalRead.refetch({ throwOnError: true });
-      if (result.data?.id !== listed?.id) throw new Error("Unexpected approval");
+      // During the selection commit an observer's refetch can still target the previous row.
+      // A previous visit may still be fetching the same key. Do not let query
+      // deduplication turn that old response into this visit's proof.
+      void qc.cancelQueries({ queryKey: approvalQ.queryKey, exact: true });
+      const result = await qc.fetchQuery({ ...approvalQ, staleTime: 0, retry: false });
+      if (result.id !== listed?.id) throw new Error("Unexpected approval");
     },
+    () => void qc.cancelQueries({ queryKey: approvalQ.queryKey, exact: true }),
   );
-  const subject =
-    unresolved || approvalRead.isError || resume.blocked ? undefined : approvalSubject(current);
-  const review = useApprovalText(subject ?? "", listed?.id);
+  const subject = approvalSubject(current);
+  const review = useApprovalText(subject ?? clippedNetworkCommand(current) ?? "", listed?.id);
 
   return {
     subject,
     detail: {
       cachedApproval,
       review,
-      missing: subject === undefined,
+      missing: subject === undefined || unresolved || approvalRead.isError || resume.blocked,
       reading: resume.checking || approvalRead.isFetching || (unresolved && pending !== undefined),
-      blocked: resume.blocked || unresolved,
+      blocked: resume.checking || unresolved,
       retry: resume.blocked ? resume.check : () => void approvalRead.refetch(),
     },
   };
@@ -340,11 +345,9 @@ function Inbox({
           title: t("title"),
           count: `${rows.length}${truncated ? "+" : ""}`,
         }}
-        {...(rows.length === 0 && !nextPin
-          ? { empty: { text: t("empty"), hint: t("emptyHint") } }
-          : {})}
+        {...(rows.length === 0 ? { empty: { text: t("empty"), hint: t("emptyHint") } } : {})}
         open={hashItem.id !== null && active !== undefined}
-        approvalId={nextPin?.id}
+        selectionId={active?.id}
         approvalPosition={approvalPosition(rows, nextPin, approval.subject || detail?.title)}
         onBack={hashItem.close}
         onRefresh={() =>

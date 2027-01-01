@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { ApprovalCard } from "../src/components/ApprovalCard";
+import { ExternalRequestCard } from "../src/components/ExternalRequestCard";
 import type { Approval, CommandAskDetail } from "../src/lib/approvals";
 import type { CommandAsk } from "../src/lib/conversations";
 import { keys } from "../src/lib/query/keys";
@@ -124,7 +125,7 @@ describe("ApprovalCard: a command review ask (auto mode §5.4)", () => {
     fireEvent(document, new Event("visibilitychange"));
     const retry = await screen.findByRole("button", { name: "Retry" });
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
     await userEvent.click(retry);
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Allow once" })).toHaveProperty("disabled", false),
@@ -1064,6 +1065,16 @@ describe("ApprovalCard: a site access ask", () => {
     ...over,
   });
 
+  it.each([false, true])(
+    "keeps site denial available when the read fails (fromRead %s)",
+    async (fromRead) => {
+      stubApi({ "GET /api/v1/orgs/o1/approvals/ap1": () => json(500, {}) });
+      renderPage(<ApprovalCard orgId="o1" item={siteItem()} fromRead={fromRead} />);
+      await screen.findByRole("button", { name: "Retry" });
+      expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
+    },
+  );
+
   it("shows the exact origin and 40 lines, then reveals the full script as text", async () => {
     const script = [
       '<img src="x" onerror="doNotRun()">',
@@ -1299,8 +1310,9 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
           }),
       });
       renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { locale: "en" });
-      expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: /Allow|Remember|View full/ })).toBeNull();
+      expect(await screen.findByText(/may be incomplete/i)).toBeTruthy();
+      expect(document.body.textContent).toContain("甲".repeat(length));
+      expect(screen.queryByRole("button", { name: /Retry|Allow|Remember|View full/ })).toBeNull();
       expect(screen.getByRole("button", { name: /Deny/ })).toHaveProperty("disabled", false);
     },
   );
@@ -1578,4 +1590,175 @@ it("discloses the exact command and bundled server switch before a one-call deci
   expect(await screen.findByText(en.approval.command.enable)).toBeTruthy();
   expect(screen.getByText("pwd")).toBeTruthy();
   expect(screen.getByText(/in \/work/)).toBeTruthy();
+});
+
+describe("approval review regressions", () => {
+  afterEach(() => vi.useRealTimers());
+  function seeded(command: string) {
+    const client = testQueryClient();
+    const view = APPROVAL_COMMAND({ command: { ...DETAIL, command } });
+    client.setQueryData(keys.org("o1").approval("ap1"), view);
+    return { client, view };
+  }
+  it.each(["cache", "fromRead", "unmount", "local", "request_answered", "request_closed"])(
+    "protects a sibling after %s",
+    async (source) => {
+      const { client } = seeded("echo first");
+      client.setQueryData(keys.org("o1").approval("ap2"), APPROVAL_COMMAND({ id: "ap2" }));
+      const calls = stubApi({
+        "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
+          json(200, { approval: APPROVAL_COMMAND({ status: "approved", scope: "once" }) }),
+        "POST /api/v1/orgs/o1/conversations/c1/external-requests/q1": () =>
+          json(409, { error: { code: `conversation.${source}`, message: "conflict" } }),
+      });
+      const external = source.startsWith("request");
+      const cards = (show: boolean) => (
+        <div role="log">
+          {show &&
+            (external ? (
+              <ExternalRequestCard
+                orgId="o1"
+                conversationId="c1"
+                item={{
+                  requestId: "q1",
+                  title: "External",
+                  options: [
+                    {
+                      id: "go",
+                      label: { en: "Allow external", zh: "允许" },
+                      answer: { decision: "allow" },
+                    },
+                  ],
+                  answered: null,
+                  closed: null,
+                }}
+              />
+            ) : (
+              <ApprovalCard orgId="o1" item={item()} fromRead={source === "fromRead"} />
+            ))}
+          <ApprovalCard key="second" orgId="o1" item={item({ approvalId: "ap2" })} />
+        </div>
+      );
+      const { rerender } = renderPage(cards(true), { client });
+      vi.useFakeTimers({ toFake: ["performance"] });
+      if (source === "unmount") rerender(pageElement(cards(false), { client }));
+      else if (external || source === "local")
+        fireEvent.click(
+          screen.getAllByRole("button", {
+            name: external ? "Allow external" : "Allow once",
+          })[0] as HTMLButtonElement,
+        );
+      else
+        act(() => {
+          client.setQueryData(
+            keys.org("o1").approval("ap1"),
+            APPROVAL_COMMAND({ status: "denied" }),
+          );
+        });
+      await waitFor(() =>
+        expect(
+          document.querySelectorAll('[data-part="approval-block"][data-pending]'),
+        ).toHaveLength(1),
+      );
+      vi.advanceTimersByTime(100);
+      fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+      await act(async () => {});
+      expect(calls.some((c) => c.url.includes("ap2/decision"))).toBe(false);
+    },
+  );
+  it("gates short multiline commands and keeps both ends", () => {
+    const { client } = seeded(`echo first${"\n".repeat(20)}rm -rf ~`);
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    expect(screen.getByRole("button", { name: "View full text" })).toBeTruthy();
+    expect(document.body.textContent).toContain("rm -rf ~");
+  });
+  it("rejects the second click on a 301-point command", async () => {
+    const { client } = seeded("🧪".repeat(301));
+    const calls = stubApi({});
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+    vi.useFakeTimers({ toFake: ["performance"] });
+    fireEvent.click(screen.getByRole("button", { name: "View full text" }));
+    vi.advanceTimersByTime(100);
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    await act(async () => {});
+    expect(calls).toHaveLength(0);
+    vi.advanceTimersByTime(501);
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    await act(async () => {});
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+  });
+  it("separates omission copy and focuses the expanded command", async () => {
+    const { client } = seeded("z".repeat(301));
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    const omission = screen.getByText(/1 character omitted/);
+    expect(omission.closest("pre,code")).toBeNull();
+  });
+  it("focuses the full command on disclosure", async () => {
+    const { client } = seeded("z".repeat(301));
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    await userEvent.click(screen.getByRole("button", { name: "View full text" }));
+    expect(document.activeElement?.getAttribute("data-part")).toBe("command-text");
+    expect(document.activeElement?.getAttribute("aria-label")).toContain("Full command");
+  });
+  it("makes invisible characters visible in the command and compact summary", () => {
+    stubWindowWidth(390);
+    const { client } = seeded("ab\u202ecd\u200b");
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    for (const part of ["command-text", "approval-context"]) {
+      const value = document.querySelector(`[data-part="${part}"]`)?.textContent;
+      expect(value).toContain("U+202E");
+      expect(value).toContain("U+200B");
+      expect(value).not.toMatch(/[\u202e\u200b]/);
+    }
+  });
+  it("accepts a verified empty command and labels it", () => {
+    const { client } = seeded("x");
+    client.setQueryData(
+      keys.org("o1").approval("ap1"),
+      APPROVAL_COMMAND({ kind: "tool", command: null, input: { command: "" } }),
+    );
+    const { command: _, ...tool } = item({ input: { command: "" } });
+    renderPage(<ApprovalCard orgId="o1" item={tool} />, { client });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByText("Empty command")).toBeTruthy();
+    expect(document.querySelector("button[data-approval-grant]")).toBeTruthy();
+  });
+  it("recovers a failed foreground read on reconnect", async () => {
+    const { client, view } = seeded("x");
+    let reads = 0;
+    stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        ++reads === 1 ? json(503, {}) : json(200, { approval: view }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByRole("button", { name: "Retry" });
+    fireEvent(window, new Event("online"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Allow once" })).toHaveProperty("disabled", false),
+    );
+  });
+  it("times out a stalled resume and rechecks when online", async () => {
+    const { client, view } = seeded("x");
+    let reads = 0;
+    stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        ++reads === 1 ? new Promise<Response>(() => {}) : json(200, { approval: view }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent(document, new Event("visibilitychange"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15001);
+    });
+    vi.useRealTimers();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    fireEvent(window, new Event("online"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Allow once" })).toHaveProperty("disabled", false),
+    );
+    expect(reads).toBe(2);
+  });
 });

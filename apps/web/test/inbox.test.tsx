@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -509,7 +511,8 @@ describe("inbox: command review asks (auto mode spec §5.4)", () => {
     expect(screen.getByText("Deletes files outside the workspace")).toBeTruthy();
     expect(screen.getByText("box")).toBeTruthy();
     const code = container.querySelector('[data-part="code-block"]') as Element;
-    expect(code.textContent).toContain("113 characters omitted");
+    expect(code.textContent).not.toContain("113 characters omitted");
+    expect(screen.getByText("113 characters omitted")).toBeTruthy();
     await userEvent.click(expand);
     expect(screen.getByRole("radiogroup")).toBeTruthy();
     expect(screen.getByText(command)).toBeTruthy();
@@ -1947,5 +1950,137 @@ it("reviews a site action in the inbox and submits only the chosen scope", async
   expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
     decision: "approve",
     scope: "session",
+  });
+});
+
+describe("inbox approval review regressions", () => {
+  const long = approval("a", { kind: "tool", input: { command: "x".repeat(301) } });
+  it("keeps the client directive first", () => {
+    expect(
+      readFileSync(
+        resolve(import.meta.dirname, "../src/app/(app)/inbox/resolve-detail.ts"),
+        "utf8",
+      ).startsWith('"use client";'),
+    ).toBe(true);
+  });
+  it("guards a newly mounted approval after a skill change", async () => {
+    const { calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a")], [skillChange("sc1")])),
+      "GET /api/v1/orgs/o1/skill-changes/sc1": () =>
+        json(200, { skillChange: { ...skillChange("sc1"), files: [], current: null } }),
+    });
+    fireEvent.click(
+      await screen.findByText("notes-style", { selector: '[data-part="list-title"]' }),
+    );
+    await waitFor(() => expect(document.querySelector("[data-skill-change-id]")).toBeTruthy());
+    vi.useFakeTimers({ toFake: ["performance"] });
+    fireEvent.click(screen.getByText("Fixture [tool_a]"));
+    vi.advanceTimersByTime(100);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await act(async () => {});
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  });
+  it("guards the inbox against a second click after expansion", async () => {
+    const { calls } = await renderInbox({ [LIST]: () => json(200, inbox([long])) });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    fireEvent.click(await screen.findByRole("button", { name: "View full text" }));
+    vi.advanceTimersByTime(100);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await act(async () => {});
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  });
+  it("rechecks a different approval after resume and stays locked offline", async () => {
+    const { calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a"), approval("b")])),
+      "GET /api/v1/orgs/o1/approvals/a": () => json(200, { approval: approval("a") }),
+      "GET /api/v1/orgs/o1/approvals/b": () => json(503, {}),
+    });
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/approvals/a"))).toBe(true));
+    await screen.findByRole("button", { name: "Approve" });
+    fireEvent.click(screen.getByText("Fixture [tool_b]"));
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/approvals/b"))).toBe(true);
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+  it("moves focus to the command in the inbox", async () => {
+    await renderInbox({ [LIST]: () => json(200, inbox([long])) });
+    await userEvent.click(await screen.findByRole("button", { name: "View full text" }));
+    expect(document.activeElement?.getAttribute("data-part")).toBe("command-text");
+  });
+  it("retains expansion after an identical foreground read", async () => {
+    const { calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([long])),
+      "GET /api/v1/orgs/o1/approvals/a": () => json(200, { approval: long }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "View full text" }));
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/approvals/a"))).toBe(true));
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(screen.getByText("x".repeat(301))).toBeTruthy();
+  });
+  it("returns to an empty compact list after the last decision", async () => {
+    stubWindowWidth(390);
+    window.history.replaceState(null, "", "/inbox#item=a");
+    try {
+      let pending = true;
+      await renderInbox({
+        [LIST]: () => json(200, inbox(pending ? [approval("a")] : [])),
+        "POST /api/v1/orgs/o1/approvals/a/decision": () => {
+          pending = false;
+          return json(200, { approval: approval("a", { status: "denied" }) });
+        },
+      });
+      await userEvent.click(await screen.findByRole("button", { name: "Deny" }));
+      await screen.findByText(en.approval.decision.denied);
+      await userEvent.click(screen.getByRole("button", { name: "Back to list" }));
+      expect(await screen.findByText(en.inbox.empty)).toBeTruthy();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+  it("shows a clipped private request with no retry or approval", async () => {
+    const command = "界".repeat(1999);
+    const row = approval("a", {
+      kind: "network",
+      detail: { kind: "command", class: "private", hosts: [{ host: "db.test" }], command },
+    });
+    await renderInbox({ [LIST]: () => json(200, inbox([row])) });
+    expect(await screen.findByText(/may be incomplete/i)).toBeTruthy();
+    expect(document.body.textContent).toContain(command);
+    expect(screen.queryByRole("button", { name: /Retry|Approve/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
+  });
+});
+
+describe("inbox foreground reads", () => {
+  it("does not reuse an unfinished read from the previous visit", async () => {
+    let release!: (r: Response) => void;
+    const first = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let attempts = 0;
+    const { calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a")])),
+      "GET /api/v1/orgs/o1/approvals/a": () =>
+        ++attempts === 1 ? first : json(200, { approval: approval("a", { status: "denied" }) }),
+    });
+    const state = vi.spyOn(document, "visibilityState", "get");
+    try {
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      state.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      state.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      await act(async () => release(json(200, { approval: approval("a") })));
+      expect(await screen.findByText(en.approval.decision.denied)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(attempts).toBe(2);
+    } finally {
+      state.mockRestore();
+    }
   });
 });

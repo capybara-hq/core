@@ -203,7 +203,7 @@ export function CommandApproval(p: ApprovalBlockProps & { command: CommandAsk })
       {p.facts ? <ApprovalFacts facts={p.facts} /> : null}
       {p.workingRoot !== undefined ? <WorkingRoot path={p.workingRoot} /> : null}
       <ApprovalCode review={review} title={file ? t("hitl.command.path") : undefined} />
-      <ApprovalFooter subject={review.shown}>{actions}</ApprovalFooter>
+      <ApprovalFooter subject={review.text}>{actions}</ApprovalFooter>
       {denying ? null : (
         <ScopeHintLines
           scopes={p.scopes.length ? p.scopes : ["once"]}

@@ -2,42 +2,65 @@
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
-/** A foreground read belongs to one visit and one request. Even a fast second
- * background/foreground cycle must not be unlocked by the earlier response. */
-export function useApprovalResume(id: string | undefined, read: () => Promise<unknown>) {
-  const current = useRef(read);
-  const visit = useRef(0);
+const READ_TIMEOUT_MS = 15_000;
+
+/** After a foreground transition the cached list can be stale for every row.
+ * Revalidate on selection too, even if no approval was selected on resume. */
+export function useApprovalResume(
+  id: string | undefined,
+  read: () => Promise<unknown>,
+  cancel?: () => void,
+) {
+  const current = useRef({ read, cancel });
+  const resumed = useRef(false);
   const [status, setStatus] = useState<"ready" | "checking" | "failed">("ready");
+  const inFlight = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useLayoutEffect(() => {
-    current.current = read;
+    current.current = { read, cancel };
   });
+  const clear = useCallback(() => {
+    clearTimeout(inFlight.current);
+    inFlight.current = undefined;
+  }, []);
   const check = useCallback(() => {
-    const token = ++visit.current;
+    clear();
+    resumed.current = true;
+    if (!id) return;
     setStatus("checking");
     if (document.visibilityState === "hidden") return;
-    void current.current().then(
-      () => {
-        if (visit.current === token) setStatus("ready");
-      },
-      () => {
-        if (visit.current === token) setStatus("failed");
-      },
+    const { read, cancel } = current.current;
+    const finish = (next: "ready" | "failed") => {
+      if (inFlight.current !== timer) return;
+      clear();
+      setStatus(next);
+    };
+    const timer = setTimeout(() => {
+      finish("failed");
+      cancel?.();
+    }, READ_TIMEOUT_MS);
+    inFlight.current = timer;
+    void read().then(
+      () => finish("ready"),
+      () => finish("failed"),
     );
-  }, []);
+  }, [id, clear]);
   useLayoutEffect(() => {
-    setStatus("ready");
-    if (!id) return;
-    if (document.visibilityState === "hidden") check();
+    if (resumed.current || document.visibilityState === "hidden") check();
     const show = (e: PageTransitionEvent) => {
       if (e.persisted) check();
     };
     document.addEventListener("visibilitychange", check);
     window.addEventListener("pageshow", show);
     return () => {
-      ++visit.current;
+      clear();
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("pageshow", show);
     };
-  }, [id, check]);
-  return { blocked: status !== "ready", checking: status === "checking", check };
+  }, [check, clear]);
+  useLayoutEffect(() => {
+    if (!id || status === "ready") return;
+    window.addEventListener("online", check);
+    return () => window.removeEventListener("online", check);
+  }, [id, check, status]);
+  return { blocked: !!id && status !== "ready", checking: !!id && status === "checking", check };
 }

@@ -1,6 +1,6 @@
-import type { ApprovalText } from "@capybara-hq/design";
+"use client";
 
-("use client");
+import type { ApprovalText } from "@capybara-hq/design";
 
 import type { Approval, ApprovalScope } from "../../../lib/approvals";
 import { type CatalogRequest, isSetupRequest } from "../../../lib/catalog";

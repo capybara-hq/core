@@ -3,6 +3,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  useCallback,
   useLayoutEffect,
   useRef,
 } from "react";
@@ -14,39 +15,50 @@ function grant(target: EventTarget) {
   return target instanceof Element ? target.closest("button[data-approval-grant]") : null;
 }
 
+/** Track what is actually pending, including local decisions and refreshed reads.
+ * Delay the removal signal until the commit finishes so a StrictMode effect replay
+ * cannot pause a card on its first render. */
+export function useApprovalPresence(pending: boolean) {
+  const present = useRef(false);
+  useLayoutEffect(() => {
+    if (!pending) return;
+    present.current = true;
+    return () => {
+      present.current = false;
+      queueMicrotask(() => {
+        if (!present.current) document.dispatchEvent(new Event(SETTLED));
+      });
+    };
+  }, [pending]);
+}
+
 /** Keep the owner outside the keyed controls. A new request must not inherit a
  * focused button, a pointer press, or a held Space/Enter from the previous one. */
 export function ApprovalGuard({
   id,
-  pending,
   children,
   inbox = false,
 }: {
   id: string;
-  pending: boolean;
   children: ReactNode;
   inbox?: boolean;
 }) {
-  const previous = useRef({ id, pending });
+  const previous = useRef(id);
   const until = useRef(0);
   const press = useRef<{ button: Element; pointer: number; released: boolean } | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const pause = useCallback(() => {
+    until.current = performance.now() + REPLACEMENT_MS;
+    press.current = null;
+  }, []);
   useLayoutEffect(() => {
-    const pause = () => {
-      until.current = performance.now() + REPLACEMENT_MS;
-      press.current = null;
-    };
-    const before = previous.current;
-    previous.current = { id, pending };
-    if (before.id !== id) pause();
+    if (previous.current && previous.current !== id) pause();
+    previous.current = id;
     if (inbox) return;
-    // A different pending card can move under the pointer as this one collapses.
     const doc = root.current?.ownerDocument;
-    if (before.pending && !pending) doc?.dispatchEvent(new Event(SETTLED));
-    if (!pending) return;
     doc?.addEventListener(SETTLED, pause);
     return () => doc?.removeEventListener(SETTLED, pause);
-  }, [id, pending, inbox]);
+  }, [id, inbox, pause]);
 
   function down(e: PointerEvent) {
     const button = grant(e.target);
@@ -71,6 +83,7 @@ export function ApprovalGuard({
     const button = grant(e.target);
     const p = press.current;
     press.current = null;
+    if (e.target instanceof Element && e.target.closest("button[data-approval-expand]")) pause();
     if (!button) return;
     // Native keyboard and assistive clicks have no pointer and detail zero.
     if (
@@ -93,7 +106,7 @@ export function ApprovalGuard({
       onKeyDownCapture={key}
       onClickCapture={click}
     >
-      <div className="cb-approval-guard" key={id}>
+      <div className="cb-approval-guard" key={inbox ? undefined : id}>
         {children}
       </div>
     </div>

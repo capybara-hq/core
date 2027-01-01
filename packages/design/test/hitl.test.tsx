@@ -303,6 +303,18 @@ describe("the command review variant (auto mode spec §5.4)", () => {
     expect(onApprove).toHaveBeenCalledWith("once");
   });
 
+  it("allows ten CRLF lines in one step without a preview", async () => {
+    const command = `echo start${"\r\n".repeat(9)}echo end`;
+    const onApprove = vi.fn();
+    const { container } = wrap(
+      <ApprovalBlock {...ask({ command: { kind: "command", command, reason: "r" }, onApprove })} />,
+    );
+    expect(container.querySelector("pre")?.textContent).toBe(command);
+    expect(screen.queryByRole("button", { name: "查看全文" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "允许一次" }));
+    expect(onApprove).toHaveBeenCalledWith("once");
+  });
+
   it("reveals both ends of 301 code points before any grant, including keyboard activation", async () => {
     const prefix = `${"中".repeat(149)}🦊${"x".repeat(150)}`;
     const onApprove = vi.fn();

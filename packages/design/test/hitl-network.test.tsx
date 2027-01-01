@@ -114,6 +114,16 @@ describe("ApprovalBlock, network variant (network ask spec §6.5)", () => {
     expect(onDeny).toHaveBeenCalledWith("不需要");
   });
 
+  it("requires review for eleven network command lines", () => {
+    wrap(
+      <ApprovalBlock
+        {...ask({ network: { hosts: ["db.test"], command: `${"a\n".repeat(10)}end` } })}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "这次允许" })).toBeNull();
+    expect(screen.getByRole("button", { name: "查看全文" })).toBeTruthy();
+  });
+
   it("long commands need review and model text is never markup", async () => {
     const command = `<b>bold</b>${"a".repeat(400)}`;
     const { container } = wrap(
