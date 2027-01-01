@@ -100,7 +100,19 @@ export default defineExtension({
         const { conversationId, requestId, optionId } = a;
         await request(a, { op: "answer", conversationId, requestId, optionId });
       },
-      async stop() {},
+      async stop(a) {
+        if (!a.deviceId) throw Error("Missing device");
+        await ctx.deviceAccess.hostRequest(
+          { person: a.person, deviceId: a.deviceId },
+          {
+            service: "agents",
+            timeoutMs: 10000,
+            body: new TextEncoder().encode(
+              JSON.stringify({ op: "stop", conversationId: a.conversationId }),
+            ),
+          },
+        );
+      },
       async deleted() {},
     };
     ctx.provide("conversation-target@1", target);

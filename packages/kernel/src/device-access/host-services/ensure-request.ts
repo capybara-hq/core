@@ -233,7 +233,7 @@ async function requestTargetStop(
     id !== "local-agents.agents"
   )
     throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
-  const guarded = <T>(send: () => Promise<T>) =>
+  const guarded = <T>(send: () => Promise<T>, checkStop = false) =>
     host.gate.admit(
       a,
       id,
@@ -242,7 +242,10 @@ async function requestTargetStop(
         if (!a.live()) throw restarting();
         return send();
       },
-      () => host.admissions.validate(a, id, placement.placement_id),
+      async () => {
+        await host.admissions.validate(a, id, placement.placement_id);
+        if (checkStop && (await invocation.stopFinished?.())) throw restarting();
+      },
       async () => {
         const denied = await host.startRefusal(caller, a.orgId, req.service);
         if (denied) throw denied;
@@ -261,17 +264,20 @@ async function requestTargetStop(
         req.body,
         invocation,
       );
-      if (!(await guarded(running)) || (await invocation.stopFinished?.())) return;
-      return guarded(stop);
+      // Only a real status reply or a reply to this exact request settles
+      // delivery. An unavailable instance never enters this callback.
+      if (!(await guarded(running))) return { answer: undefined };
+      return { answer: await guarded(stop, true) };
     },
     a.signal,
   );
-  if (!response)
+  if (response) await invocation.stopAcknowledged?.();
+  if (!response?.answer)
     throw new DeviceAccessError(
       "not_running",
       "The host service is not running; nothing was started.",
     );
-  return response;
+  return response.answer;
 }
 
 /**

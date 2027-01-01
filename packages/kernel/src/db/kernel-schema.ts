@@ -699,6 +699,7 @@ export interface LocalSendWindowsTable {
 
 /** 0315: one Stop position per clicked local message, independent of outbox delivery. */
 export interface LocalStopIntentsTable {
+  pending_enrollment: NullableText;
   org_id: string;
   conversation_id: string;
   message_seq: Int8;

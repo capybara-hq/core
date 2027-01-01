@@ -70,6 +70,12 @@ export function stoppedTurnFinishedAt(
       WHERE msg.org_id=${orgId} AND msg.conversation_id=${conversationId}
         AND msg.kind='message' AND msg.turn_id=clicked.message_id
         AND msg.decision->>'outcome'='accepted' AND msg.closed_at IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM capybara.device_work_bindings b
+          WHERE b.org_id=msg.org_id AND b.conversation_id=msg.conversation_id
+            AND b.tree_id=msg.tree_id AND b.placement_id=msg.placement_id
+            AND b.status='stopping' AND b.stopped_at IS NULL
+        )
     )
   )`;
 }

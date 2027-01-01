@@ -369,6 +369,13 @@ export async function markDeletedTx(
   }
   await host.runs.oweStopDeletedTree(conversationId, accountId, orgId);
   await host.db
+    .updateTable("local_stop_intents")
+    .set({ pending_enrollment: null })
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("pending_enrollment", "is not", null)
+    .execute();
+  await host.db
     .deleteFrom("local_send_windows")
     .where("org_id", "=", orgId)
     .where("conversation_id", "=", conversationId)

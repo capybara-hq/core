@@ -38,6 +38,7 @@ function SendStatus({
   c: EntryContext;
 }) {
   const t = useTranslations("chat.external.send");
+  const status = useTranslations("chat.status");
   const { orgId, conversationId } = c;
   const toast = useToast();
   const message = useErrorMessage();
@@ -54,7 +55,7 @@ function SendStatus({
     },
     onError: (error) => toast.error(message(error)),
   });
-  if (send.status !== "waiting")
+  if (send.status !== "waiting" && send.status !== "stopping" && send.status !== "sending")
     return (
       <Text variant="small" tone={send.status === "cancelled" ? "muted" : "warn"}>
         {t(send.status)}
@@ -63,7 +64,7 @@ function SendStatus({
   return (
     <Stack direction="row" align="center" gap={8} wrap>
       <Text variant="small" tone="muted">
-        {t("waiting")}
+        {send.status === "sending" ? status("sending") : t(send.status)}
       </Text>
       <Button
         variant="ghost"

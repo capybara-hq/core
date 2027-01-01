@@ -56,6 +56,7 @@ export interface DeliveryPlan {
   cursor: number;
   seq: number;
   message: ExternalUserMessagePayload | undefined;
+  stopGuard?: import("./stop-recovery.js").StopGuard;
   localStop: boolean;
   localMessage: string | undefined;
   startedApproved: boolean;
@@ -229,6 +230,7 @@ export async function prepareDelivery(
   const seq = d.seq ?? 0;
   const loaded = await loadDeliveryMessage(db, log, d, fields, cursor, seq);
   if (!loaded.ok) return { kind: "done" };
+  if (loaded.message?.stopPending) return { kind: "held" };
   const ext = conv.external;
   const localStop = ext.extension === "local-agents" && d.call === "stop";
   if (localStop && (await stoppedTurnFinished(db, d))) return { kind: "done" };
@@ -339,7 +341,7 @@ export async function dispatchTargetCall(
       call: d.call,
       messageId: message?.messageId,
       decisionId: d.decisionId,
-      ...(localStop && { stopFinished: () => stoppedTurnFinished(db, d) }),
+      ...(localStop && (plan.stopGuard ?? { stopFinished: () => stoppedTurnFinished(db, d) })),
       ...(localMessage &&
         d.call === "start" &&
         startedApproved && {
@@ -446,7 +448,7 @@ export async function handleDeliveryError(
     }
   }
   if (!last) throw err;
-  if (localStop && (await stoppedTurnFinished(deps.db, d))) return;
+  if (localStop) return;
   deps.log.error("external call dropped after its retries", {
     ...fields,
     seq,

@@ -268,12 +268,25 @@ one message leaves other turns untouched. After claim, report that delivery star
 leave Stop available. Never replay uncertain dispatches or report them as undelivered.
 Recovery on the client only refreshes reads. Keep the device protocol unchanged.
 
-A failed or slow lease lookup preserves normal delivery. Only confirmed offline delivery opens
+A failed or slow lease lookup preserves normal delivery. Outside a pending Stop, only confirmed offline delivery opens
 waits for the outstanding interactive inputs. New inputs join an existing wait at write time.
-Online messages keep the existing retry policy and have no deadline. Reconnect and transport
+Ordinary online messages keep the existing retry policy and have no deadline. Reconnect and transport
 readiness wake the conversation through the outbox. A separate queue runs staggered checks
 and expiration. A closed refusal can return to waiting under the original deadline. Stop targets
 the turn preceding waiting inputs. The display-only `external_send_result` event never ends it.
+
+A Stop on a started, unfinished local turn freezes the click position and enrollment
+in the write transaction. Later messages wait under their own deadlines, including while
+online. Repeated clicks keep the boundary. The kernel releases them on a matching terminal,
+a confirmed service reply to Stop or a live service status reporting it is not running.
+An accepted claim closed while the tree is stopping without confirmation is insufficient.
+A plugin return alone proves nothing. Release does not assert that a turn stopped.
+
+The initial call runs immediately. Reconnect and readiness wake pending stops independently
+of waiting messages and UI notifications. A single delayed job checks at one-minute intervals
+up to ten times. A new click, reconnect or blocked input can restart recovery. Recheck the
+enrollment, authority and absence of later claims under lock before dispatch. Only the owner
+sees the pending state. Keep archive cleanup independent of turn delivery.
 
 ### Part 3: peers (core + plugin)
 

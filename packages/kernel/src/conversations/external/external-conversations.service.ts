@@ -97,6 +97,8 @@ import {
   EXTERNAL_STALL_MS,
   EXTERNAL_TITLE_CHARS,
 } from "./service/shared.js";
+import { deliverStop, deviceOffline, type StopGuard } from "./service/stop-recovery.js";
+import type { StopWake } from "./service/stop-wake.js";
 import {
   type ConversationTargetItem,
   listTargetsForAccount,
@@ -128,15 +130,8 @@ export {
  * holds with a `conversation-target@1` target (a local agent on their device) instead of an agent.
  * The kernel log mirrors them; the kernel never runs a model on them.
  *
- * - **Targets** ({@link targets}): each serving provider's `targets()` for the person.
- * - **Writes** ({@link createWithMessage}, {@link send}, {@link answer}, {@link stop}): the
- *   person's message or answer is written to the log and the target call is owed through the
- *   outbox in the same transaction (`cap-external-calls`), at least once.
- * - **Delivery** ({@link deliver}, the worker's `ExternalCallsProcessor`): `start` and `send` go
- *   strictly by `deliverySeq` after `external_delivered_seq`; the cursor moves in the transaction
- *   that marks a message delivered, which also owes the next one. A call that keeps failing (the
- *   target errors or no longer serves the org) is dropped after its retries with an
- *   `external_turn` `failed` in the log.
+ * Writes owe target calls through the outbox. Start and send advance in delivery order.
+ * A local stop runs independently and holds later inputs until it settles.
  * - **Mirror** (`ctx.conversations.appendExternal` / `setExternalState` / `streamExternalText`):
  *   only the providing extension, on its own conversations, in their org.
  *
@@ -423,29 +418,8 @@ export class ExternalConversationsService {
     );
   }
 
-  private async offline(deviceId: string) {
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      const check = this.relay.online(deviceId);
-      check.catch(() => {}); // Observe a late failure even after the timeout wins.
-      return (
-        (await Promise.race([
-          check,
-          new Promise<undefined>((resolve) => {
-            timer = setTimeout(() => resolve(undefined), 250);
-          }),
-        ])) === false
-      );
-    } catch {
-      // A failed lease read is not evidence of disconnection.
-      return false;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
   async wakeSend(wake: SendWake) {
-    const offline = wake.reason !== "expiry" && (await this.offline(wake.deviceId));
+    const offline = wake.reason !== "expiry" && (await deviceOffline(this.relay, wake.deviceId));
     await this.checkSend({ ...wake, kind: "wake", offline });
   }
 
@@ -455,7 +429,7 @@ export class ExternalConversationsService {
     held: boolean,
     signal: AbortSignal,
   ) {
-    const offline = await this.offline(deviceId);
+    const offline = await deviceOffline(this.relay, deviceId);
     signal.throwIfAborted();
     if (!offline && !held) return "proceed";
     const result = await this.checkSend({
@@ -483,21 +457,41 @@ export class ExternalConversationsService {
     return stopInTx(this.db, this.outbox, this.eventLog, orgId, conversationId);
   }
 
-  /**
-   * One owed call. A busy lock is reported to the processor. The holder checks the
-   * tail on release. Starts and sends run one at a time, only when their
-   * `deliverySeq` is the next after the conversation's cursor: an earlier one is a repeat (done),
-   * a later one waits (the delivery of the one before owes it again; the stall sweep backs that
-   * up). `answer` and `stop` wait for the start. Only `deleted` goes to a deleted conversation or
-   * one whose start was dropped. A provider that does not serve the org, or a call that fails,
-   * fails the job (retried); on the `last` attempt the call is dropped (logged) and, but for
-   * `deleted`, the log gets an `external_turn` `failed` ({@link dropIn}).
-   */
+  async wakeStop(wake: StopWake, signal: AbortSignal) {
+    const { orgId, conversationId, deviceId, seq } = wake;
+    return this.runStop(
+      { orgId, conversationId, seq, call: "stop", stopDeviceId: deviceId },
+      true,
+      signal,
+    );
+  }
+
+  private runStop(d: ExternalCallJobData, last: boolean, signal: AbortSignal) {
+    return deliverStop(
+      {
+        db: this.db,
+        txHost: this.txHost,
+        outbox: this.outbox,
+        eventLog: this.eventLog,
+        relay: this.relay,
+        locks: this.locks,
+      },
+      d,
+      signal,
+      (linked, guard) => this.deliverOne(d, last, linked, guard),
+    );
+  }
+
+  // Start and send share a delivery lock. A stop cannot wait behind a send.
   async deliver(
     d: ExternalCallJobData,
     last: boolean,
     signal: AbortSignal,
   ): Promise<undefined | "busy"> {
+    if (d.call === "stop") {
+      await this.runStop(d, last, signal);
+      return;
+    }
     if (d.call !== "start" && d.call !== "send") {
       await this.deliverOne(d, last, signal);
       return;
@@ -568,6 +562,7 @@ export class ExternalConversationsService {
     d: ExternalCallJobData,
     last: boolean,
     signal: AbortSignal,
+    guard?: StopGuard,
   ): Promise<"held" | undefined> {
     const prepared = await prepareDelivery(this.db, this.log, d, (deviceId, held) =>
       this.checkDelivery(d, deviceId, held, signal),
@@ -583,6 +578,7 @@ export class ExternalConversationsService {
       return;
     }
     const { plan } = prepared;
+    if (guard) plan.stopGuard = guard;
     if (plan.startedApproved && plan.localMessage) {
       const result = await this.holdRotatingStart(d, plan.conv, plan.localMessage);
       if (result === "held") return "held";

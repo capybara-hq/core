@@ -148,6 +148,7 @@ export interface ExternalUserMessagePayload {
   interrupt: boolean;
   localEnrollment?: string;
   undispatched?: boolean;
+  stopPending?: boolean;
   localAuthority?: { modeId?: string; bindingId?: string; revision?: number };
 }
 
@@ -177,6 +178,9 @@ export async function findUserMessage(
     .select([
       "payload",
       sql<boolean>`EXISTS(SELECT 1 FROM capybara.local_stop_intents s
+        WHERE s.org_id=e.org_id AND s.conversation_id=e.conversation_id AND s.pending_enrollment IS NOT NULL
+          AND s.click_seq<e.seq)`.as("stopPending"),
+      sql<boolean>`EXISTS(SELECT 1 FROM capybara.local_stop_intents s
        WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId} AND s.message_seq=e.seq
          AND s.undispatched)`.as("undispatched"),
     ])
@@ -187,6 +191,7 @@ export async function findUserMessage(
     .executeTakeFirst();
   if (!row) return;
   const message = row.payload as ExternalUserMessagePayload;
+  if (row.stopPending && !row.undispatched) return { ...message, stopPending: true };
   return row.undispatched ? { ...message, undispatched: true } : message;
 }
 

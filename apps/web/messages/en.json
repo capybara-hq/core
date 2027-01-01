@@ -2044,6 +2044,9 @@
     },
     "external": {
       "send": {
+        "stopOffline": "Stop requested, waiting for your computer to come online",
+        "stopOnline": "Stopping",
+        "stopping": "Waiting for the previous turn to stop",
         "waiting": "Waiting for your computer to come online",
         "cancel": "Cancel send",
         "cancelled": "Send cancelled",

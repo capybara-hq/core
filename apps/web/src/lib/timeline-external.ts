@@ -172,6 +172,7 @@ type ExternalTimelineState = {
   out: TimelineEntry[];
   notices: Map<string, ExternalNoticeEntry>;
   inputs: Map<string, Extract<TimelineEntry, { kind: "user" }>>;
+  waitStatus: "waiting" | "stopping" | "sending";
   waiting: Set<string>;
   activities: Map<string, TimelineTool>;
   requests: Map<string, ExternalRequestItem>;
@@ -226,7 +227,7 @@ function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState):
         files: [],
         attachments: [],
       };
-      if (state.waiting.has(messageId)) input.localSend = { messageId, status: "waiting" };
+      if (state.waiting.has(messageId)) input.localSend = { messageId, status: state.waitStatus };
       state.inputs.set(messageId, input);
       out.push(input);
       return;
@@ -382,6 +383,7 @@ export function buildExternalTimeline(
   display?: ExternalDisplayState,
   readOnly = false,
   waits?: readonly string[],
+  waitStatus: "waiting" | "stopping" | "sending" = "waiting",
 ): TimelineEntry[] {
   // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
   const ordered = events.toSorted((a, b) => a.seq - b.seq);
@@ -392,6 +394,7 @@ export function buildExternalTimeline(
     out: [] as TimelineEntry[],
     notices: new Map<string, ExternalNoticeEntry>(),
     inputs: new Map<string, Extract<TimelineEntry, { kind: "user" }>>(),
+    waitStatus,
     waiting: new Set(localAgent && !readOnly ? waits : undefined),
     activities: new Map<string, TimelineTool>(),
     requests: new Map<string, ExternalRequestItem>(),

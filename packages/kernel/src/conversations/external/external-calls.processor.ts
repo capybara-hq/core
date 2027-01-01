@@ -18,8 +18,8 @@ import {
   ExternalConversationsModule,
   ExternalConversationsService,
 } from "./external-conversations.service.js";
-
 import type { SendWake } from "./service/send-wake.js";
+import type { StopWake } from "./service/stop-wake.js";
 
 /** Concurrent target calls per worker replica. */
 const CALL_CONCURRENCY = 8;
@@ -115,23 +115,46 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
 // Keep offline checks and deadlines out of the eight interactive call slots.
 @Injectable()
 @Processor(LOCAL_SEND_QUEUE, { autorun: false, concurrency: 2 })
-export class LocalSendProcessor extends WorkerHost<Worker<SendWake>> {
+export class LocalSendProcessor extends WorkerHost<Worker<SendWake | StopWake>> {
   constructor(
     @Inject(ExternalConversationsService)
-    private readonly external: Pick<ExternalConversationsService, "wakeSend">,
+    private readonly external: Pick<ExternalConversationsService, "wakeSend" | "wakeStop">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {
     super();
   }
-  async process(job: Job<SendWake>) {
+  private readonly stopping = new AbortController();
+  async process(job: Job<SendWake | StopWake>, token?: string) {
+    if (
+      job.name === "local-stop-wake" &&
+      job.data.orgId &&
+      job.data.conversationId &&
+      "attempt" in job.data
+    ) {
+      const wake = job.data;
+      return runJob(LOCAL_SEND_QUEUE, job, async () => {
+        const result = await this.external.wakeStop(wake, this.stopping.signal);
+        // Keep one delayed job per click. Duplicate clicks and blocked sends
+        // must not start parallel chains with separate retry budgets.
+        if (wake.reason === "retry" && result && wake.attempt < 10) {
+          await job.updateData({ ...wake, attempt: wake.attempt + 1 });
+          await job.moveToDelayed(Date.now() + 60_000, token);
+          throw new DelayedError();
+        }
+        if (wake.reason === "ready" && result === "busy") {
+          await job.moveToDelayed(Date.now() + 1_000, token);
+          throw new DelayedError();
+        }
+      });
+    }
     if (job.name !== "local-send-wake" || !job.data.orgId || !job.data.conversationId) return;
-    await runJob(LOCAL_SEND_QUEUE, job, () => this.external.wakeSend(job.data));
+    await runJob(LOCAL_SEND_QUEUE, job, () => this.external.wakeSend(job.data as SendWake));
   }
   start() {
     void this.worker.run().catch((err) => this.error(err));
   }
   @OnWorkerEvent("failed")
-  failed(job: Job<SendWake> | undefined, err: Error): void {
+  failed(job: Job<SendWake | StopWake> | undefined, err: Error): void {
     if (!job) return;
     this.log.warn("local send wake failed", {
       jobId: job.id,
@@ -146,6 +169,7 @@ export class LocalSendProcessor extends WorkerHost<Worker<SendWake>> {
     this.log.error("local send wake error", { err });
   }
   async close() {
+    this.stopping.abort();
     await this.worker.close();
   }
 }

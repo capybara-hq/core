@@ -7,6 +7,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { clearConfirmedTreeStops } from "../conversations/external/service/stop-recovery.js";
 import { HostPlacements } from "../device-access/host-placements.js";
 import { acknowledgeLocalStop } from "../device-access/local-launches.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
@@ -433,6 +434,13 @@ export class GrantWorker {
     } else {
       await settleStop(this.db.db, treeStopTarget(b));
       await acknowledgeLocalStop(this.db.db, b, this.hints);
+      if (b.conversation_id && b.tree_id && b.service === "local-agents.agents")
+        await clearConfirmedTreeStops(
+          { db: this.db, outbox: this.outbox },
+          job.orgId,
+          b.device_id,
+          [b.tree_id],
+        );
     }
     await this.db
       .deleteFrom("device_work_dependencies")

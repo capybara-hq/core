@@ -36,6 +36,7 @@ type Wait = {
   signed_out: boolean;
   payload: ExternalUserMessagePayload;
   state: "waiting" | "claimed";
+  blocked: boolean;
   refused: boolean;
 };
 
@@ -87,6 +88,8 @@ async function waits(db: KernelDb, { orgId, conversationId }: Scope) {
    d.id IS NULL OR d.deleted_at IS NOT NULL OR c.device_id IS DISTINCT FROM w.device_id
      OR w.enrollment IS DISTINCT FROM encode(sha256(convert_to(machine.id||'/'||(machine.consent->>'epoch'),'UTF8')),'hex')
      OR ${withdrawn} AS invalid,
+   EXISTS(SELECT 1 FROM capybara.local_stop_intents s WHERE s.org_id=w.org_id
+     AND s.conversation_id=w.conversation_id AND s.pending_enrollment IS NOT NULL AND s.click_seq<w.message_seq) AS blocked,
    (${refused}) AS refused
  FROM capybara.local_send_windows w
  JOIN capybara.conversations c ON c.org_id=w.org_id AND c.id=w.conversation_id
@@ -155,6 +158,13 @@ async function close(
 }
 
 export async function archiveSendWindows(deps: Services, d: Scope) {
+  await deps.db
+    .updateTable("local_stop_intents")
+    .set({ pending_enrollment: null })
+    .where("org_id", "=", d.orgId)
+    .where("conversation_id", "=", d.conversationId)
+    .where("pending_enrollment", "is not", null)
+    .execute();
   for (const w of await waits(deps.db, d))
     if (w.state === "waiting" || w.refused) await close(deps, d, w, "archived");
   // An in-flight claim retains its receipt, never an actionable wait.
@@ -226,7 +236,7 @@ async function review(deps: Services, d: Exclude<Check, { kind: "cancel" }>, w: 
       w.remaining + 1,
     );
   }
-  if (w.state === "claimed" && d.offline) {
+  if (w.state === "claimed" && (d.offline || w.blocked)) {
     await deps.db
       .updateTable("local_send_windows")
       .set({ state: "waiting" })
@@ -236,7 +246,7 @@ async function review(deps: Services, d: Exclude<Check, { kind: "cancel" }>, w: 
       .execute();
     afterCommit(() => deps.eventLog.publishChanged(conversationId, "external_state"));
   }
-  return d.offline ? "held" : "proceed";
+  return d.offline || w.blocked ? "held" : "proceed";
 }
 
 export async function checkSendTx(

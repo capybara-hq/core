@@ -326,6 +326,10 @@ export async function prepareMessageAction(
     .where("org_id", "=", orgId)
     .where("type", "=", "external_user_message")
     .where(sql<string>`payload->>'messageId'`, "=", req.messageId)
+    .where(sql<boolean>`NOT EXISTS (
+      SELECT 1 FROM capybara.local_stop_intents s WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId}
+        AND s.pending_enrollment IS NOT NULL AND s.click_seq<conversation_events.seq
+    )`)
     // The conversation lock serializes this claim with a definitive drop.
     // A delayed invocation must not revive the send, even after cursor repair.
     .where(sql<boolean>`NOT EXISTS (

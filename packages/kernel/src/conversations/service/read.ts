@@ -13,6 +13,7 @@ import { ageStartReview, localStartReviews } from "../external/local-start-revie
 import { attachLocalTurns } from "../external/local-turns.js";
 import { pageClock } from "../external/page-clock.js";
 import { visibleWaits } from "../external/service/send-window.js";
+import { deviceOffline } from "../external/service/stop-recovery.js";
 import { conversationTree } from "../tree.js";
 import { toTargetView, toUsage, usageSums, viewColumns } from "./sql-helpers.js";
 import {
@@ -38,6 +39,10 @@ async function readableExternal(
   const row = await host.db
     .selectFrom("conversations")
     .select(viewColumns())
+    .select(
+      sql<boolean>`EXISTS (SELECT 1 FROM capybara.local_stop_intents s WHERE s.org_id=${orgId}
+      AND s.conversation_id=${conversationId} AND s.pending_enrollment IS NOT NULL)`.as("hasStop"),
+    )
     .where("id", "=", conversationId)
     .where("org_id", "=", orgId)
     .where("account_id", "=", viewerAccountId)
@@ -104,6 +109,14 @@ export async function getConversation(
     if (choices.effort !== undefined) view.external.effort = choices.effort;
   }
   if (view.external?.extension === "local-agents") {
+    if (
+      interactive &&
+      row.archived_at === null &&
+      row.account_id === viewerAccountId &&
+      "hasStop" in row &&
+      row.hasStop
+    )
+      view.localStop = "online";
     if (interactive && row.archived_at === null && "hasWaits" in row && row.hasWaits) {
       const waits = await visibleWaits(host.db, { orgId, conversationId });
       if (waits.length) view.localSendWaits = waits;
@@ -208,6 +221,12 @@ export async function attachLocalDetail(
 ) {
   const { orgId, accountId } = view;
   if (viewerAccountId !== accountId || !view.deviceId) return;
+  if (relay && (view.localStop || view.localSendWaits)) {
+    const offline = await deviceOffline(relay, view.deviceId);
+    if (view.localStop && offline) view.localStop = "offline";
+    // A reply releases the stop before the next worker claims the waiting input.
+    if (!view.localStop && view.localSendWaits && !offline) view.localSendResuming = true;
+  }
   if (view.external?.state !== "running" && view.external?.state !== "waiting") {
     // An idle conversation still needs a read-only composer. Never read its log.
     const device = await host.db

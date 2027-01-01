@@ -46,6 +46,7 @@ export interface ExternalCallJobData {
   decisionId?: string;
   answerAttempt?: number;
   resume?: true;
+  stopDeviceId?: string;
 }
 
 /** A part of a job id taken from a target's own id: kept when plain, else a digest (no `:`). */
@@ -65,6 +66,7 @@ export function externalCallJob(
   d: ExternalCallJobData,
   suffix?:
     | "next"
+    | "after-stop"
     | "resume"
     | "tail"
     | `stall${number}`
@@ -77,7 +79,7 @@ export function externalCallJob(
     queue: EXTERNAL_CALLS_QUEUE,
     name: EXTERNAL_CALL_JOBS[d.call],
     jobId: `ext-${d.call}-${d.conversationId}-${key}${suffix === undefined ? "" : `-${suffix}`}`,
-    data: suffix === "resume" ? { ...d, resume: true } : d,
+    data: suffix === "resume" || suffix === "after-stop" ? { ...d, resume: true } : d,
     orgId: d.orgId,
   };
 }

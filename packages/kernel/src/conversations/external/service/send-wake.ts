@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
 import type { OutboxService } from "../../../infra/outbox/outbox.service.js";
 import { LOCAL_SEND_QUEUE } from "../external-calls.js";
+import { wakeDeviceStops } from "./stop-wake.js";
 
 export interface SendWake {
   orgId: string;
@@ -36,6 +37,7 @@ export async function wakeDeviceSends(
   deviceId: string,
   reason: "hello" | "ready",
 ) {
+  await wakeDeviceStops(db, outbox, orgId, deviceId, reason);
   const { rows } = await sql<{ conversation_id: string; seq: string; generation: string }>`
  SELECT conversation_id,min(delivery_seq) AS seq,pg_current_xact_id()::text AS generation
  FROM capybara.local_send_windows WHERE org_id=${orgId} AND device_id=${deviceId}

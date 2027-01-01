@@ -2921,6 +2921,58 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       }
     },
   );
+  it.each([
+    ["zh", "offline", "已请求停止，等待电脑上线", "等待电脑上线"],
+    ["zh", "online", "正在停止", "等待上一轮停止"],
+    [
+      "en",
+      "offline",
+      "Stop requested, waiting for your computer to come online",
+      "Waiting for your computer to come online",
+    ],
+    ["en", "online", "Stopping", "Waiting for the previous turn to stop"],
+  ] as const)(
+    "keeps a pending stop on refresh in %s while %s",
+    async (locale, localStop, notice, label) => {
+      for (let refresh = 0; refresh < 2; refresh++) {
+        apiExternal("running", [...log.slice(0, 1), followUp], {
+          [`GET ${BASE}`]: () =>
+            json(200, {
+              conversation: {
+                ...external("running").conversation,
+                localStop,
+                localSendWaits: waitingDetail().conversation.localSendWaits,
+              },
+            }),
+        });
+        await renderChat(locale);
+        await screen.findByText(notice);
+        expect(screen.getByText(label)).toBeTruthy();
+        expect(
+          screen.getByRole("button", { name: locale === "zh" ? zh.chat.stop : en.chat.stop }),
+        ).toBeTruthy();
+        if (localStop === "online")
+          expect(screen.queryByText(/等待电脑上线|Waiting for your computer/)).toBeNull();
+        cleanup();
+      }
+    },
+  );
+  it("keeps cancellation without an offline flash between a stop reply and the next claim", async () => {
+    apiExternal("running", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            localSendWaits: waitingDetail().conversation.localSendWaits,
+            localSendResuming: true,
+          },
+        }),
+    });
+    await renderChat("zh");
+    await screen.findByRole("button", { name: zh.chat.external.send.cancel });
+    expect(screen.queryByText("等待电脑上线")).toBeNull();
+    expect(screen.getAllByText("正在发送").length).toBeGreaterThan(0);
+  });
   it("shows the previous unknown turn alongside an independently cancellable follow-up", async () => {
     apiExternal("running", [...log.slice(0, 1), followUp], {
       [`GET ${BASE}`]: () =>

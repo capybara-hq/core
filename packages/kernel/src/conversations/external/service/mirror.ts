@@ -21,6 +21,7 @@ import type { ConversationEvent } from "../../events.js";
 import { requestItemKey, TARGET_POINT } from "../external-calls.js";
 import { mirrorScope } from "../mirror-scope.js";
 import { errMsg, requestResolvedKey, START_DROPPED_SEQ, startDropped } from "./shared.js";
+import { clearStops } from "./stop-recovery.js";
 import { settleTitleBatch } from "./title-settlement.js";
 
 /** The fixed title of a request's inbox item (an empty title, or the item's shortest form). */
@@ -213,7 +214,7 @@ type TitleBatchReport = Awaited<ReturnType<EventLog["appendInReport"]>>;
 
 export interface MirrorTxDeps {
   db: KernelDb;
-  eventLog: Pick<EventLog, "appendInReport" | "readAfter">;
+  eventLog: Pick<EventLog, "appendInReport" | "readAfter" | "publishChanged">;
   outbox: Pick<OutboxService, "add">;
   inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">;
   hints: InvalidationHints;
@@ -318,6 +319,11 @@ export async function appendExternalTx(
     written,
     events,
   );
+  if (
+    extension === "local-agents" &&
+    events.some((e) => e.type === "external_turn" || e.type === "tree_ended")
+  )
+    await clearStops(deps, { orgId, conversationId });
   fence();
   return { toSeq: written.length === 0 ? null : Math.max(...written.map((e) => e.seq)), limited };
 }
