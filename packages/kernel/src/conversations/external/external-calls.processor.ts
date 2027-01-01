@@ -90,6 +90,12 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
         throw new DelayedError();
       }
       const result = await this.external.deliver(job.data, last, this.stopping.signal);
+      // The holder may be an obsolete click. Keep this stop even on its
+      // last attempt and recheck the boundary after acquiring the lock.
+      if (result === "busy" && d.call === "stop") {
+        await job.moveToDelayed(Date.now() + 750, token);
+        throw new DelayedError();
+      }
       // The holder can skip an offline or backing-off head. Retain that job's
       // attempt count when contention prevented dispatch, even on the last try.
       if (result === "busy" && d.call === "send" && (d.resume || job.attemptsMade > 0)) {

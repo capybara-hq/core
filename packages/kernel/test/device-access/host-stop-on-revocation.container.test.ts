@@ -5741,6 +5741,182 @@ describe("pending stop lifecycle", () => {
     await waitFor(async () => s.received.filter((r) => r.conversationId === next).length === 2);
   });
 });
+describe("busy stop delivery", () => {
+  it("delivers the newer of two queued pre-upgrade clicks despite contention", async () => {
+    const s = await stopSession();
+    const { conversationId, queue } = s;
+    const reader = a.app.get(KernelDb);
+    const run = (work: () => Promise<void>) =>
+      withOrgScope(orgId, () => a.app.get(TransactionHost).run(work));
+    await pauseCalls();
+    // Before 0327 a second click on the same message replaced the position
+    // but left both ordinary jobs in the queue, without recovery timers.
+    const oldClick = async (seq: number) => {
+      const job = externalCallJob({ orgId, conversationId, call: "stop", seq });
+      await run(async () => {
+        await sql`INSERT INTO capybara.local_stop_intents(org_id,conversation_id,message_seq,click_seq)
+          VALUES (${orgId},${conversationId},1,${seq})
+          ON CONFLICT (org_id,conversation_id,message_seq) DO UPDATE SET click_seq=excluded.click_seq`.execute(
+          reader.db,
+        );
+        await a.app
+          .get(OutboxService)
+          .add(seq === 2 ? job : { ...job, runAt: new Date(Date.now() + 60000) });
+      });
+      return waitFor(() => queue.getJob(job.jobId));
+    };
+    const first = await oldClick(2);
+    await s.firstTurn.append([
+      {
+        type: "external_message",
+        payload: { messageId: randomUUID(), role: "assistant", text: "still working" },
+      },
+    ]);
+    const second = await oldClick(3);
+    // The first worker owns the stop lock but cannot yet inspect the old click.
+    await run(async () => {
+      await reader
+        .selectFrom("conversations")
+        .select("id")
+        .where("id", "=", conversationId)
+        .where("org_id", "=", orgId)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      await resumeCalls();
+      await waitFor(
+        async () =>
+          (
+            await sql`SELECT 1 FROM pg_stat_activity
+        WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`.execute(reader.db)
+          ).rows.length > 0,
+      );
+      expect(await first.isActive()).toBe(true);
+      await second.promote();
+      await waitFor(async () => {
+        const j = await queue.getJob(`ext-stop-${conversationId}-3`);
+        if (!j) throw Error("Lost the current click to a stale stop");
+        return j.attemptsStarted > 0 && (await j.isDelayed());
+      });
+    });
+    await s.finished();
+    expect(s.stopTimes).toHaveLength(1);
+  });
+
+  it("rechecks both ordinary clicks on a newly queued turn", async () => {
+    const s = await stopSession();
+    await s.firstTurn.append([s.firstTurn.terminal]);
+    await pauseCalls();
+    const id = await s.send("new turn");
+    await s.click();
+    await s.firstTurn.append([
+      {
+        type: "external_message",
+        payload: { messageId: randomUUID(), role: "assistant", text: "late output" },
+      },
+    ]);
+    await s.click(s.second);
+    expect(await s.stopState()).toBeUndefined();
+    const lock = await a.app
+      .get(LockService)
+      .acquire(`external-stop-${s.conversationId}`, { ttlMs: 10000 });
+    if (!lock) throw Error("Missing stop lock");
+    try {
+      await resumeCalls();
+      await waitFor(() => s.delivered(2));
+      expect(s.received[1]?.action).toMatchObject({ messageId: id });
+      await waitFor(
+        async () =>
+          (await s.queue.getDelayed()).filter(
+            (j) =>
+              j.name === "external-stop" &&
+              j.data.conversationId === s.conversationId &&
+              !j.data.stopDeviceId,
+          ).length === 2,
+      );
+    } finally {
+      await lock.release();
+    }
+    await s.finished();
+    expect(s.stopTimes).toHaveLength(1);
+  });
+
+  it("retains a second primary click while the first call is in flight", async () => {
+    const s = await stopSession();
+    const held = gate();
+    onTestFinished(() => held.open());
+    s.stop.mockImplementationOnce(async () => held.promise);
+    await s.click();
+    await s.call();
+    await s.click(s.second);
+    const job = await waitFor(async () =>
+      (await s.queue.getDelayed()).find(
+        (j) =>
+          j.data.conversationId === s.conversationId &&
+          j.data.call === "stop" &&
+          !j.data.stopRecovery,
+      ),
+    );
+    expect(job.attemptsMade).toBe(0);
+    held.open();
+    await s.finished();
+    expect(s.stopTimes).toHaveLength(1);
+    expect(await s.stopState()).toBeUndefined();
+  });
+
+  it("preserves the last attempt across an abandoned stop lock", async () => {
+    const s = await stopSession();
+    s.stop.mockRejectedValue(Error("transient"));
+    await s.click();
+    for (let i = 1; i <= 9; i++) {
+      const job = await waitFor(async () => {
+        const j = await s.primaryStop();
+        return j?.attemptsMade === i && (await j.isDelayed()) ? j : null;
+      });
+      if (i === 9) {
+        s.stop.mockImplementation(s.original);
+        const lease = await a.app
+          .get(LockService)
+          .hold(`lock:external-stop-${s.conversationId}`, randomUUID(), 1200);
+        if (!lease) throw Error("Missing stop lease");
+        try {
+          await job.promote();
+          const delayed = await waitFor(async () => {
+            const j = await s.primaryStop();
+            if (!j) throw Error("Lost the last stop attempt");
+            return j.attemptsStarted > job.attemptsStarted && (await j.isDelayed()) ? j : null;
+          });
+          expect(delayed.attemptsMade).toBe(9);
+        } finally {
+          lease.abandon();
+        }
+      } else await job.promote();
+    }
+    await s.finished();
+    expect(s.stopTimes).toHaveLength(1);
+    expect(s.stop).toHaveBeenCalledTimes(10);
+  });
+
+  it("rechecks the original turn after a lock delay", async () => {
+    const s = await stopSession();
+    const lock = await a.app
+      .get(LockService)
+      .acquire(`external-stop-${s.conversationId}`, { ttlMs: 10000 });
+    if (!lock) throw Error("Missing stop lock");
+    try {
+      await s.click();
+      await waitFor(async () => (await s.primaryStop())?.isDelayed());
+      await s.firstTurn.append([s.firstTurn.terminal]);
+      await s.send("next turn");
+      await waitFor(() => s.delivered(2));
+    } finally {
+      await lock.release();
+    }
+    await s.finished();
+    expect(s.stopTimes).toHaveLength(0);
+    expect(s.stop).not.toHaveBeenCalled();
+  });
+});
+
 describe("stop recovery regression", () => {
   it.each(["terminal before click", "second click", "mixed inputs"])(
     "keeps waiting inputs outside an idle stop after reconnect (%s)",
