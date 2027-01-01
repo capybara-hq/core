@@ -1,5 +1,5 @@
 import type { Gateway } from "../storage-gateway.js";
-import type { Report } from "./observations.ts";
+import { createSteps, type Report } from "./observations.ts";
 
 const stages = [
   "prepare",
@@ -82,6 +82,8 @@ function operation(u: Report["uploads"]["known"], mark?: number) {
           reason: reasons.has(t.reason) ? t.reason : undefined,
           elapsedMs: ms(t.elapsedMs),
           createDispatched: flag(t.createDispatched),
+          createStep: createSteps.find((step) => step === t.createStep),
+          registerMs: ms(t.registerMs),
           httpStatus: status(t.httpStatus),
           idBound: flag(t.idBound),
           claimed: flag(t.claimed),

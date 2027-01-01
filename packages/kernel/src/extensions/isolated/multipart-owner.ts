@@ -140,6 +140,8 @@ export class MultipartOwner {
       releaseConfirmed,
       reason,
       createDispatched: this.dispatched,
+      createStep: guard.createStep,
+      ...(guard.registerMs !== undefined && { registerMs: guard.registerMs }),
       httpStatus,
       idBound: this.bound,
       claimed: guard.claimed,

@@ -24,7 +24,7 @@ import {
   roleFailure,
   safeReport,
 } from "./diagnostics.ts";
-import { finalATiming, type MarkStage } from "./failure.js";
+import { finalATiming, type MarkStage, roleFailureEvidence } from "./failure.js";
 import { MultipartGates } from "./gates.js";
 import { checkTiming, RoleEvidence, readReport } from "./observations.ts";
 
@@ -443,6 +443,8 @@ const response = { http11: true, keepAliveSeconds: 70 };
 const terminal = {
   releaseConfirmed: true,
   createDispatched: true,
+  createStep: "registered",
+  registerMs: 12,
   httpStatus: 204,
   reason: "abort_acknowledged",
   idBound: true,
@@ -692,6 +694,20 @@ it.each([0, 2])("rejects %i pending begin failures", (count) => {
   if (!a.uploads.pending) throw new Error("Missing pending evidence");
   a.current.beginFailed = a.uploads.pending.beginFailed = count;
   expect(() => verifyOwners(a, b)).toThrow();
+});
+
+it("reports how far a Create that was never sent got", () => {
+  const { role, emit } = trace();
+  emit(7, "terminal", 115, {
+    ...terminal,
+    reason: "not_sent",
+    createDispatched: false,
+    createStep: "expired",
+    registerMs: 150,
+  });
+  expect(roleFailureEvidence("A", role.report())).toMatchObject({
+    known: { terminal: { reason: "not_sent", createStep: "expired", registerMs: 150 } },
+  });
 });
 
 it("refuses a pending terminal while only the known reply is released", () => {
