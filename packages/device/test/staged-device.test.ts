@@ -48,12 +48,13 @@ import { connectionDir, machineDirOfConnection } from "../src/connections.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { DebtKeys } from "../src/debt-keys.js";
 import type { ConnectionNetns } from "../src/exec/linux-netns.js";
+import { macOrphanProcesses } from "../src/exec/mac-orphans.js";
 import type { MacSelfCheckInput } from "../src/exec/mac-self-check.js";
 import { SandboxRuntimeError } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { LEGACY_RESTART_PENDING } from "../src/legacy-settlement.js";
-import { updateOperations } from "../src/operations.js";
+import { readOperations, updateOperations } from "../src/operations.js";
 import { HostContainment } from "../src/services/host-containment.js";
 import type { HostServiceEvents } from "../src/services/host-events.js";
 import { serveServiceOp } from "../src/services/ops.js";
@@ -76,6 +77,7 @@ import {
 import { FakeKernel } from "./fake-kernel.js";
 import { commandTag } from "./helpers/command-tag.js";
 import { legacyJournal, proof } from "./helpers/legacy-journal.js";
+import { macFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { scopedSweepHostLeftovers } from "./helpers/scoped-sweep.js";
 import { echoLauncher, listenEcho } from "./service-fixture.js";
 
@@ -920,6 +922,47 @@ describe("staged connection (W3-M)", () => {
     },
   );
 
+  it("preserves a running record when terminal service stop fails through real disposal", async () => {
+    const cred = credential();
+    writeCredential(state, cred);
+    const { device } = staged({ cred });
+    const echo = echoLauncher();
+    cleanups.push(() => echo.exitAll(0));
+    const ctx = device.services["ctx"];
+    vi.spyOn(ctx, "launcherOf").mockReturnValue(echo.launcher);
+    const name = "test.echo";
+    await device.services.ensure(
+      { name, entry: "main.js", args: [], files: { "main.js": Buffer.from("// echo") } },
+      "open",
+      signal(),
+    );
+    const proc = ctx.running.get(name)?.proc;
+    if (!proc) throw Error("expected a running service");
+    const stop = vi.spyOn(proc, "stop").mockRejectedValue(Error("fixture stop failed"));
+    const errors: string[] = [];
+    await start({
+      stateDir: state,
+      env: {},
+      proc: Object.assign(new EventEmitter(), { pid: 4801 }) as never,
+      out: () => {},
+      err: (l) => errors.push(l),
+      createStaged: () => device,
+      connectStaged: () => ({
+        done: device.cancelOwners(signal(), true).then(
+          () => 0,
+          () => 1,
+        ),
+        stop: () => {},
+        drain: () => {},
+      }),
+    });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(errors.join(" ")).toContain("fixture stop failed");
+    expect(readOperations(machineDirOfConnection(state), "d")).toMatchObject({
+      run: { state: "running" },
+    });
+  });
+
   it("checks for unfinished service work again at disposal", async () => {
     const { device } = staged();
     await device.cancelOwners(signal(), true);
@@ -1354,8 +1397,14 @@ process.on("SIGTERM", () => process.exit(0));
         kind.endsWith("replaced") ? { ...cred, credential: "replacement" } : cred,
       );
       if (kind === "verified" || kind === "partial" || kind === "replaced") legacyJournal(state);
-      // Settlement inspects the real process table. Linux kernel threads can
-      // have session ID zero, which would invalidate a Darwin snapshot.
+      // The legacy journal names a synthetic, absent leader. Do not require
+      // stable session IDs for unrelated Darwin processes across reconnects.
+      if (process.platform === "darwin") {
+        const snapshot = vi
+          .spyOn(macOrphanProcesses, "list")
+          .mockImplementation(async () => macFixtureProcesses());
+        cleanups.push(() => snapshot.mockRestore());
+      }
       const lines: string[] = [];
       const s = staged({ cred, platform: process.platform, log: (line) => lines.push(line) });
       // /8 work never settles on its own boot (LEGACY_RESTART_PENDING): only after a reboot
