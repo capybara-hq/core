@@ -349,6 +349,24 @@ describe("Checkbox / Radio / Switch", () => {
     await userEvent.keyboard(" ");
     expect(onChange).toHaveBeenCalledWith(true);
   });
+  it("SwitchField associates help with its switch and keeps an existing description", () => {
+    zh(
+      <>
+        <span id="context">Context</span>
+        <SwitchField
+          label="Tasks"
+          checked
+          onChange={() => {}}
+          aria-describedby="context"
+          help="Help"
+        />
+      </>,
+    );
+    const toggle = screen.getByRole("switch", { name: "Tasks", description: "Context Help" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getAllByText("Tasks")).toHaveLength(1);
+  });
+
   it("SwitchField shows the label and the current state as text (spec §6.3)", async () => {
     const onChange = vi.fn();
     const r = zh(<SwitchField checked={false} onChange={onChange} label="在沙箱里运行" />);

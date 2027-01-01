@@ -149,6 +149,7 @@ export function Switch({
  */
 export function SwitchField({
   label,
+  help,
   onText,
   offText,
   ...props
@@ -157,6 +158,8 @@ export function SwitchField({
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
+  /** Guidance read with the switch and displayed below its row. */
+  help?: string;
   /** The state text; default the design i18n "On" / "Off". */
   onText?: string;
   offText?: string;
@@ -164,9 +167,11 @@ export function SwitchField({
   const t = useDesignT();
   const autoId = useId();
   const id = props.id ?? autoId;
-  return (
+  const helpId = `${autoId}-help`;
+  const describedBy = [props["aria-describedby"], help && helpId].filter(Boolean).join(" ");
+  const row = (
     <span className="cb-switch-field" data-part="switch-field">
-      <Switch label={label} {...props} id={id} />
+      <Switch label={label} {...props} id={id} aria-describedby={describedBy || undefined} />
       {/* The switch carries the name (aria-label) and the state (aria-checked); the visible text
           repeats them, so it is hidden from assistive tech. Clicking the label toggles too. */}
       <label htmlFor={id} aria-hidden="true">
@@ -176,6 +181,15 @@ export function SwitchField({
         {props.checked ? (onText ?? t("switch.on")) : (offText ?? t("switch.off"))}
       </span>
     </span>
+  );
+  if (!help) return row;
+  return (
+    <div className="cb-field" data-part="field">
+      {row}
+      <div className="cb-field-help" id={helpId}>
+        {help}
+      </div>
+    </div>
   );
 }
 

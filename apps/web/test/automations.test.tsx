@@ -1208,7 +1208,9 @@ describe("/settings/automations (org admins)", () => {
       });
       await renderRouteWithCache("/settings/automations", lastStubRoutes(), { locale });
       const user = userEvent.setup();
-      await user.click(screen.getByRole("switch", { name: s.enabled }));
+      const toggle = screen.getByRole("switch", { name: s.enabled, description: s.enabledHint });
+      expect(document.querySelectorAll(`label[for="${toggle.id}"]`)).toHaveLength(1);
+      await user.click(toggle);
       await user.click(screen.getByRole("radio", { name: new RegExp(`^${s.ask.wait}`) }));
       const runs = screen.getByRole("textbox", { name: s.maxRunsPerHour });
       await user.clear(runs);

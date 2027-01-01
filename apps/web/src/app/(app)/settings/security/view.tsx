@@ -338,8 +338,12 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
           <TextLink href="/settings/sandbox">{t("network")}</TextLink>
         </Stack>
       </FormSection>
-      <FormSection id="org-security-git" title={t("git")} description={t("gitHelp")}>
-        <Field label={t("git")} {...(invalidTargets && { error: t("gitInvalid") })}>
+      <FormSection id="org-security-git" title={t("git")}>
+        <Field
+          label={t("repositories")}
+          help={t("gitHelp")}
+          {...(invalidTargets && { error: t("gitInvalid") })}
+        >
           <Textarea
             rows={4}
             disabled={busy || stale}
