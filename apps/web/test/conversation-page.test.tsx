@@ -2816,13 +2816,14 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
   const external = (
     state: "running" | "waiting" | "idle" | "ended" = "running",
     targetKey = "claude-code",
+    extension = "local-agents",
   ) =>
     CONV("c1", {
       kind: "external",
       agentId: null,
       deviceId: "d1",
       external: {
-        extension: "local-agents",
+        extension,
         targetKey,
         label: "Claude Code",
         icon: { light: "/claude.svg" },
@@ -3270,7 +3271,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         "running",
         [
           ...(loaded ? [log[0] as never] : []),
-          x(2, "external_user_message", { messageId: "u2", deliverySeq: 2, text: "Next" }),
+          followUp,
           x(3, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
           x(4, "external_turn", { treeId: "old", turnId: "u1", state: "failed", code: "stopped" }),
         ],
@@ -3611,11 +3612,106 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     "does not suggest resending an unattributed stop in %s",
     async (locale) => {
       apiExternal("idle", [x(1, "external_turn", { state: "failed", code: "stopped" })]);
-      await renderChat(locale);
-      await screen.findByText((locale === "zh" ? zh : en).chat.external.send.uncertain);
+      const { container } = await renderChat(locale);
+      await screen.findByText((locale === "zh" ? zh : en).chat.external.stopped, {
+        selector: '[data-entry="run"] span',
+      });
+      expect(container.textContent).not.toMatch(/重发|重新发送|resend|send it again/i);
     },
   );
-  it("replaces a live row without guessing which input a legacy stop settled", async () => {
+  it.each(["zh", "en"] as const)(
+    "leaves an ambiguous stop in place without stopping the active process in %s",
+    async (locale) => {
+      apiExternal("running", [
+        log[0] as never,
+        followUp,
+        x(3, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
+        x(4, "external_turn", { state: "failed", code: "stopped" }),
+      ]);
+      const { container } = await renderChat(locale);
+      await screen.findByText((locale === "zh" ? zh : en).chat.external.stopped, {
+        selector: '[data-entry="run"] span',
+      });
+      expect(
+        Array.from(container.querySelectorAll("[data-entry]"), (row) =>
+          row.getAttribute("data-entry"),
+        ),
+      ).toEqual(["user", "user", "process", "run"]);
+      const block = container.querySelector('[data-entry="process"]');
+      expect(block?.getAttribute("data-state")).toBe("running");
+      expect(block?.getAttribute("data-tool-status")).toBe("running");
+      expect(container.textContent).not.toMatch(/重发|重新发送|resend|send it again/i);
+    },
+  );
+
+  it("keeps the unhandled message for a non-local external target", async () => {
+    apiExternal("idle", [x(1, "external_turn", { state: "failed", code: "stopped" })], {
+      [`GET ${BASE}`]: () => json(200, external("idle", "other-target", "other")),
+    });
+    await renderChat("en");
+    await screen.findByText(en.chat.external.failures.stopped, {
+      selector: '[data-entry="run"] span',
+    });
+  });
+
+  it("renders a streamed late stop, draft and stored reply exactly as on refresh", async () => {
+    const events = [
+      log[0] as never,
+      followUp,
+      x(3, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
+    ];
+    const stopped = x(4, "external_turn", {
+      turnId: "u1",
+      treeId: "old",
+      state: "failed",
+      code: "stopped",
+    });
+    const message = x(5, "external_message", {
+      messageId: "m2",
+      role: "assistant",
+      text: "Tests passed",
+    });
+    const ended = x(6, "external_turn", { turnId: "u2", treeId: "new", state: "ended" });
+    let state: "running" | "idle" = "running";
+    apiExternal("running", events, { [`GET ${BASE}`]: () => json(200, external(state)) });
+    const { container } = await renderChat("en");
+    await screen.findByText("Next");
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    act(() => es.emit("event", stopped));
+    act(() => es.emit("external_draft", { messageId: "m2", text: "Tests in progress" }));
+    const order = (root: HTMLElement) =>
+      Array.from(root.querySelectorAll("[data-entry]"), (row) => row.getAttribute("data-entry"));
+    expect(
+      screen.getByText("Tests in progress").closest("[data-entry]")?.getAttribute("data-streaming"),
+    ).toBe("true");
+    expect(order(container)).toEqual(["user", "run", "user", "process", "prose"]);
+    expect(
+      container.querySelector('[data-entry="process"]')?.getAttribute("data-tool-status"),
+    ).toBe("running");
+    act(() => es.emit("event", message));
+    expect(screen.queryByText("Tests in progress")).toBeNull();
+    state = "idle";
+    act(() => es.emit("event", ended));
+    const snapshot = (root: HTMLElement) =>
+      Array.from(root.querySelectorAll("[data-entry]"), (row) => [
+        row.getAttribute("data-entry"),
+        row.getAttribute("data-state"),
+        row.getAttribute("data-tool-status"),
+        // A live completion also announces the summary to screen readers.
+        row.querySelector('[data-part="process-summary"]')?.textContent ?? row.textContent,
+      ]);
+    await waitFor(() =>
+      expect(order(container)).toEqual(["user", "run", "user", "process", "prose", "run"]),
+    );
+    expect(container.textContent).not.toMatch(/resend|send it again/i);
+    const streamed = snapshot(container);
+    cleanup();
+    apiExternal("idle", [...events, stopped, message, ended]);
+    const refreshed = await renderChat("en");
+    await screen.findByText("Tests passed");
+    expect(snapshot(refreshed.container)).toEqual(streamed);
+  });
+  it("replaces a live row with the failure and shows a stopped turn", async () => {
     apiExternal("idle", [
       x(1, "external_activity", { activityId: "a1", title: "Run", status: "running" }),
       x(2, "external_activity", { activityId: "a1", title: "Run", status: "failed" }),
@@ -3625,7 +3721,10 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       }),
     ]);
     const { container } = await renderChat("zh");
-    await screen.findByText(zh.chat.external.send.uncertain);
+    await screen.findByText(zh.chat.external.stopped, { selector: '[data-entry="run"] span' });
+    expect(container.querySelector('[data-part="process-state-word"]')?.textContent).toBe(
+      zh.chat.external.stopped,
+    );
     expect(container.textContent).not.toContain(zh.chat.external.turnFailed);
     expect(container.textContent).not.toContain("The agent process stopped");
     const blocks = container.querySelectorAll('[data-entry="process"]');

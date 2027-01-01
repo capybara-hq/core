@@ -154,10 +154,6 @@ function isStop(payload: ExternalTurnEvent["payload"]) {
   );
 }
 
-function incompleteStop(payload: ExternalTurnEvent["payload"]) {
-  return isStop(payload) && (!payload.turnId?.trim() || !payload.treeId?.trim());
-}
-
 function externalTurnOutcome(payload: ExternalTurnEvent["payload"], localAgent?: string) {
   if (payload.state === "ended") return { status: "ok" as const };
   if (isStop(payload)) {
@@ -185,6 +181,7 @@ type ExternalTimelineState = {
   out: TimelineEntry[];
   notices: Map<string, ExternalNoticeEntry>;
   inputs: Map<string, Extract<TimelineEntry, { kind: "user" }>>;
+  openInputs: Set<string>;
   waitStatus: "waiting" | "stopping" | "sending";
   waiting: Set<string>;
   activities: Map<string, TimelineTool>;
@@ -202,6 +199,7 @@ function applyExternalNotice(
     const { messageId: noticeId } = e.payload;
     // A durable result wins over a stale detail response. If the input is
     // outside the loaded page, keep the notice until history catches up.
+    state.openInputs.delete(noticeId);
     const input = state.inputs.get(noticeId);
     if (input) input.localSend = { messageId: noticeId, status: e.payload.outcome };
     else
@@ -227,8 +225,36 @@ function applyExternalNotice(
   }
 }
 
+function applyExternalTurn(e: ExternalTurnEvent, state: ExternalTimelineState) {
+  const { out, activities, redundant, localAgent } = state;
+  // A legacy stop without an ID is still a terminal row. With several
+  // possible inputs it cannot safely settle any of their activities.
+  const turnId = e.payload.turnId?.trim();
+  const unattributed = !turnId && isStop(e.payload) && state.openInputs.size > 1;
+  if (turnId) state.openInputs.delete(turnId);
+  else if (!unattributed) state.openInputs.clear();
+  if (!unattributed) {
+    for (const t of activities.values()) {
+      if (t.row.status === "running") t.row.status = "cancelled";
+    }
+  }
+  if (e.seq === redundant?.seq) return;
+  out.push({
+    kind: "run",
+    key: `ext-turn:${e.seq}`,
+    origin: "target",
+    runId: null,
+    at: e.createdAt,
+    model: null,
+    tokens: null,
+    durationMs: null,
+    ...externalTurnOutcome(e.payload, localAgent),
+    ...(unattributed && { unattributed: true as const }),
+  });
+}
+
 function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState): void {
-  const { out, activities, requests, redundant, localAgent } = state;
+  const { out, activities, requests, localAgent } = state;
   switch (e.type) {
     case "external_user_message": {
       const { messageId } = e.payload;
@@ -242,6 +268,7 @@ function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState):
       };
       if (state.waiting.has(messageId)) input.localSend = { messageId, status: state.waitStatus };
       state.inputs.set(messageId, input);
+      if (localAgent) state.openInputs.add(messageId);
       out.push(input);
       return;
     }
@@ -292,31 +319,7 @@ function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState):
       return;
     }
     case "external_turn":
-      if (localAgent && incompleteStop(e.payload)) {
-        out.push({
-          kind: "external-notice",
-          key: `ext-turn:${e.seq}`,
-          code: "local_send",
-          outcome: "uncertain",
-        });
-        return;
-      }
-      // the turn is over: an activity still running never ended
-      for (const t of activities.values()) {
-        if (t.row.status === "running") t.row.status = "cancelled";
-      }
-      if (e.seq === redundant?.seq) return;
-      out.push({
-        kind: "run",
-        key: `ext-turn:${e.seq}`,
-        origin: "target",
-        runId: null,
-        at: e.createdAt,
-        model: null,
-        tokens: null,
-        durationMs: null,
-        ...externalTurnOutcome(e.payload, localAgent),
-      });
+      applyExternalTurn(e, state);
       return;
     default:
       return;
@@ -361,24 +364,24 @@ function queuedBeforeWork(events: ConversationEvent[], index: number) {
   return events[previous]?.type === "external_user_message";
 }
 
-// Activities carry no turn ID. Preserve the prior tool boundary for an
-// early queue, but never pull a different turn's approval or work forward.
-function queuedWork(
+// Only requests have an explicit owner. A tool appearing after a queued
+// input could already belong to that input, even before its first approval.
+function queuedRequests(
   events: ConversationEvent[],
-  start: number,
+  before: number,
   end: number,
   owner: ExternalTurnEvent["payload"],
 ) {
-  const work: ConversationEvent[] = [];
-  for (let i = start; i <= end; i++) {
+  const requests: ConversationEvent[] = [];
+  for (let i = before + 1; i <= end; i++) {
     const event = events[i];
-    if (event?.type === "external_request") {
-      const { turnId, treeId } = event.payload;
-      if ((turnId && turnId !== owner.turnId) || (treeId && treeId !== owner.treeId)) break;
-      work.push(event);
-    } else if (event?.type === "external_activity") work.push(event);
+    if (event?.type === "external_user_message" || event?.type === "external_message") break;
+    if (event?.type !== "external_request") continue;
+    const { turnId, treeId } = event.payload;
+    if (turnId !== owner.turnId || (owner.treeId && treeId !== owner.treeId)) break;
+    requests.push(event);
   }
-  return work;
+  return requests;
 }
 
 function orderTurnEnds(events: ConversationEvent[]) {
@@ -390,23 +393,22 @@ function orderTurnEnds(events: ConversationEvent[]) {
   let workStart = 0;
 
   function placeEnd(event: ExternalTurnEvent, index: number) {
-    const { turnId } = event.payload;
+    const turnId = event.payload.turnId?.trim();
+    if (!turnId || turnId === last) return;
     const stop = isStop(event.payload);
-    if (!turnId && !stop) return;
-    if (turnId && turnId === last) return;
-    // Keep an off-page or unattributed stop above all visible inputs.
-    const before = (turnId ? inputs.get(turnId) : undefined) ?? first;
+    // The earlier input may be outside the loaded page.
+    const before = inputs.get(turnId) ?? first;
     if (before === undefined) return;
     const queued = queuedBeforeWork(events, before);
-    if (!stop && queued && turnId) {
+    if (!stop && queued) {
       inputs.set(turnId, index + 1);
       return;
     }
     // Preserve launch diagnostics when no later work could be settled.
     if (!stop && lastWork < before) return;
     const batch = ends.get(before) ?? [];
-    if (queued && stop && !batch.length && !incompleteStop(event.payload)) {
-      batch.push(...queuedWork(events, Math.max(before, workStart), lastWork, event.payload));
+    if (queued && stop && !batch.length && workStart <= before) {
+      batch.push(...queuedRequests(events, before, lastWork, event.payload));
     }
     batch.push(event);
     ends.set(before, batch);
@@ -426,9 +428,10 @@ function orderTurnEnds(events: ConversationEvent[]) {
   }
   if (!ends.size) return events;
   const moved = new Set([...ends.values()].flat());
-  return events.flatMap((event, index) =>
-    moved.has(event) ? [] : [...(ends.get(index) ?? []), event],
-  );
+  return events.flatMap((event, index) => [
+    ...(ends.get(index) ?? []),
+    ...(moved.has(event) ? [] : [event]),
+  ]);
 }
 
 /** The timeline of an external conversation's log (no drafts, see {@link withExternalDrafts}). */
@@ -449,6 +452,7 @@ export function buildExternalTimeline(
     out: [] as TimelineEntry[],
     notices: new Map<string, ExternalNoticeEntry>(),
     inputs: new Map<string, Extract<TimelineEntry, { kind: "user" }>>(),
+    openInputs: new Set<string>(),
     waitStatus,
     waiting: new Set(localAgent && !readOnly ? waits : undefined),
     activities: new Map<string, TimelineTool>(),

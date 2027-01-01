@@ -434,8 +434,8 @@ it.each(["running", "waiting", "idle", "ended", "unknown", "stopped", "failed"] 
   (display) => {
     const rows = buildExternalTimeline(
       [
-        ev(1, "external_user_message", { messageId: "one", text: "old" }),
-        ev(2, "external_user_message", { messageId: "two", text: "current" }),
+        user(1, "one", "old"),
+        user(2, "two", "current"),
         ev(3, "external_activity", { activityId: "two", title: "Build", status: "running" }),
         ev(4, "external_turn", { turnId: "one", treeId: "old", state: "failed", code: "stopped" }),
       ],
@@ -474,7 +474,7 @@ it.each(["running", "waiting", "unknown"] as const)(
 );
 
 it.each([{ state: "ended" }, { state: "failed", code: "stopped" }])(
-  "settles the first tool when a follow-up queued before any activity (%j)",
+  "preserves the normal end but never guesses tool ownership on a delayed stop (%j)",
   (end) => {
     const rows = buildExternalTimeline(
       [
@@ -487,14 +487,24 @@ it.each([{ state: "ended" }, { state: "failed", code: "stopped" }])(
       "claude",
       "running",
     );
-    expect(rows).toMatchObject([
-      { kind: "user", text: "Build" },
-      ...(end.state === "ended" ? [{ kind: "user", text: "Test next" }] : []),
-      { kind: "tools", rows: [{ row: { status: "cancelled" } }] },
-      { kind: "run", status: end.state === "ended" ? "ok" : "stopped" },
-      ...(end.state === "failed" ? [{ kind: "user", text: "Test next" }] : []),
-      { kind: "tools", rows: [{ row: { status: "running" } }] },
-    ]);
+    if (end.state === "ended") {
+      expect(rows).toMatchObject([
+        { kind: "user", text: "Build" },
+        { kind: "user", text: "Test next" },
+        { key: "ext-act:build", rows: [{ row: { status: "cancelled" } }] },
+        { kind: "run", status: "ok" },
+        { key: "ext-act:test", rows: [{ row: { status: "running" } }] },
+      ]);
+    } else {
+      // Neither tool carries a turn ID. The first may already be the follow-up's.
+      expect(rows).toMatchObject([
+        { kind: "user", text: "Build" },
+        { kind: "run", status: "stopped" },
+        { kind: "user", text: "Test next" },
+        { key: "ext-act:build", rows: [{ row: { status: "running" } }] },
+        { key: "ext-act:test", rows: [{ row: { status: "running" } }] },
+      ]);
+    }
   },
 );
 
@@ -592,14 +602,17 @@ describe("local stop attribution", () => {
         "codex",
         "running",
       );
-      expect(rows[ids.turnId ? 1 : 0]).toMatchObject({
-        kind: "external-notice",
-        outcome: "uncertain",
-      });
-      expect(rows.slice(-2)).toMatchObject([
+      const stopped = { kind: "run", key: "ext-turn:5", status: "stopped" };
+      const next = [
         { kind: "user", text: "Second" },
-        { kind: "tools", rows: [{ row: { status: "running" } }] },
+        { key: "ext-act:work", rows: [{ row: { status: "running" } }] },
+      ];
+      expect(rows).toMatchObject([
+        { kind: "user", text: "First" },
+        ...(ids.turnId ? [stopped, ...next] : [...next, stopped]),
       ]);
+      const thread = settleExternalBlocks(groupProcess(rows), "running");
+      expect(thread.find((row) => row.kind === "process")).toMatchObject({ state: "running" });
     },
   );
 });
@@ -629,4 +642,175 @@ it("leaves an approval for the next turn with that input when a stop arrives lat
     { kind: "external-request" },
     { kind: "tools", rows: [{ row: { status: "running" } }] },
   ]);
+});
+
+describe("boundaries of a late local stop", () => {
+  const u = (n: number, seq = n) => user(seq, `u${n}`, `Input ${n}`);
+  const stop = (seq: number, turnId = "u1") =>
+    ev(seq, "external_turn", { state: "failed", code: "stopped", turnId, treeId: "old" });
+  const end = (seq: number, turnId: string) =>
+    ev(seq, "external_turn", { state: "ended", turnId, treeId: "tree" });
+  const cancel = (seq: number, messageId: string) =>
+    ev(seq, "external_send_result", { messageId, outcome: "cancelled" });
+  const tool = (seq: number, id: string, status = "running") => act(seq, id, id, status);
+  // Check the complete order, including terminal keys and each tool snapshot.
+  function trace(events: ConversationEvent[], display: "running" | "idle" = "running") {
+    return buildExternalTimeline(events, "codex", display).map((row) => {
+      if (row.kind === "tools") return [row.key, row.rows[0]?.row.status];
+      if (row.kind === "run") return [row.key, row.status];
+      if (row.kind === "user" && row.localSend) return [row.key, row.localSend.status];
+      return row.key;
+    });
+  }
+  const first = "ext-user:u1";
+  const second = "ext-user:u2";
+  it("does not cross a completed second turn and take the third tool", () => {
+    expect(
+      trace([u(1), u(2), tool(3, "a2", "done"), end(4, "u2"), u(3, 5), tool(6, "a3"), stop(7)]),
+    ).toEqual([
+      first,
+      ["ext-turn:7", "stopped"],
+      second,
+      ["ext-act:a2", "done"],
+      ["ext-turn:4", "ok"],
+      "ext-user:u3",
+      ["ext-act:a3", "running"],
+    ]);
+  });
+  it("does not split a read and edit around another turn's approval", () => {
+    const approval = ev(4, "external_request", {
+      requestId: "q2",
+      title: "Edit?",
+      turnId: "u2",
+      treeId: "new",
+      options,
+    });
+    expect(
+      trace([u(1), u(2), tool(3, "a2_read", "done"), approval, tool(5, "a2_edit"), stop(6)]),
+    ).toEqual([
+      first,
+      ["ext-turn:6", "stopped"],
+      second,
+      ["ext-act:a2_read", "done"],
+      "ext-req:q2",
+      ["ext-act:a2_edit", "running"],
+    ]);
+  });
+  it.each([true, false])("keeps tools beside the second reply (reply first %s)", (replyFirst) => {
+    const work = replyFirst
+      ? [msg(3, "m2", "Answer"), tool(4, "a2")]
+      : [tool(3, "a2"), msg(4, "m2", "Answer")];
+    const expected = [["ext-act:a2", "running"], "ext-msg:m2"];
+    expect(trace([u(1), u(2), ...work, stop(5)])).toEqual([
+      first,
+      ["ext-turn:5", "stopped"],
+      second,
+      ...(replyFirst ? expected.toReversed() : expected),
+    ]);
+  });
+  it.each([u(3), msg(3, "m2", "Answer"), end(3, "u2")])(
+    "never takes a request across $type",
+    (barrier) => {
+      const approval = ev(4, "external_request", {
+        requestId: "q1",
+        title: "Edit?",
+        turnId: "u1",
+        treeId: "old",
+        options,
+      });
+      const rows = trace([u(1), u(2), barrier, approval, stop(5)]);
+      expect(rows).toHaveLength(5);
+      expect(rows.slice(0, 3)).toEqual([first, ["ext-turn:5", "stopped"], second]);
+      expect(rows.at(-1)).toBe("ext-req:q1");
+    },
+  );
+  it("moves only the matching request while leaving unlabelled tools in place", () => {
+    const approval = ev(3, "external_request", {
+      requestId: "q1",
+      title: "Edit?",
+      turnId: "u1",
+      treeId: "old",
+      options,
+    });
+    expect(trace([u(1), u(2), approval, tool(4, "a2"), stop(5)])).toEqual([
+      first,
+      "ext-req:q1",
+      ["ext-turn:5", "stopped"],
+      second,
+      ["ext-act:a2", "running"],
+    ]);
+  });
+  it("keeps a running tool in place across pagination", () => {
+    const page = [u(2), tool(3, "a2"), stop(4)];
+    const visible = [["ext-turn:4", "stopped"], second, ["ext-act:a2", "running"]];
+    expect(trace(page)).toEqual(visible);
+    expect(trace([...page, u(1)])).toEqual([first, ...visible]);
+  });
+  it("leaves the fourth input's tool after two cancelled follow-ups", () => {
+    expect(
+      trace([u(1), u(2), u(3), cancel(4, "u2"), cancel(5, "u3"), u(4, 6), tool(7, "a4"), stop(8)]),
+    ).toEqual([
+      first,
+      ["ext-turn:8", "stopped"],
+      [second, "cancelled"],
+      ["ext-user:u3", "cancelled"],
+      "ext-user:u4",
+      ["ext-act:a4", "running"],
+    ]);
+  });
+  it("retains all three ends even when the insertion point also moves", () => {
+    expect(
+      trace([u(1), u(2), u(3), tool(4, "a1"), end(5, "u1"), stop(6, "u2"), tool(7, "a3"), stop(8)]),
+    ).toEqual([
+      first,
+      second,
+      ["ext-turn:6", "stopped"],
+      "ext-user:u3",
+      ["ext-act:a1", "cancelled"],
+      ["ext-turn:5", "ok"],
+      ["ext-turn:8", "stopped"],
+      ["ext-act:a3", "running"],
+    ]);
+  });
+  it.each([
+    { code: "stopped", treeId: "old" },
+    { code: "stopped", turnId: "u1" },
+    { code: "stopped" },
+    { error: "The agent process stopped. Please resend the message." },
+  ])("settles a sole legacy input without a resend hint (%j)", (fields) => {
+    const rows = buildExternalTimeline(
+      [u(1), tool(2, "a1"), ev(3, "external_turn", { state: "failed", ...fields })],
+      "codex",
+      "idle",
+    );
+    expect(rows).toMatchObject([
+      { key: first },
+      { key: "ext-act:a1", rows: [{ row: { status: "cancelled" } }] },
+      { key: "ext-turn:3", status: "stopped" },
+    ]);
+    expect(rows.at(-1)).not.toHaveProperty("unhandled");
+    expect(settleExternalBlocks(groupProcess(rows), "idle")[1]).toMatchObject({
+      kind: "process",
+      state: "stopped",
+    });
+  });
+  it("keeps a legacy stop on the last turn when earlier pages arrive", () => {
+    const page = [
+      u(2, 4),
+      tool(5, "a2"),
+      ev(6, "external_turn", {
+        state: "failed",
+        error: "The agent process stopped. Please resend the message.",
+      }),
+    ];
+    const before = [u(1), msg(2, "m1", "Answer"), end(3, "u1")];
+    const visible = [second, ["ext-act:a2", "cancelled"], ["ext-turn:6", "stopped"]];
+    expect(trace(page)).toEqual(visible);
+    expect(trace([...before, ...page], "idle")).toEqual([
+      first,
+      "ext-msg:m1",
+      ["ext-turn:3", "ok"],
+      ...visible,
+    ]);
+  });
 });
