@@ -1650,3 +1650,16 @@ it("ignores a pointer parked before the list opened", () => {
   key("Enter");
   expect(picks["fix-issue"]).toHaveBeenCalledOnce();
 });
+
+it("accepts a real first move when WebKit reports zero movement", () => {
+  fireEvent.mouseMove(document.body, { clientX: 31, clientY: 72 });
+  wrap(<Harness groups={slashGroups()} />);
+  key("ArrowDown");
+  fireEvent.mouseMove(options()[3] as HTMLElement, {
+    clientX: 39,
+    clientY: 72,
+    movementX: 0,
+    movementY: 0,
+  });
+  expect(active()?.textContent).toContain("compact");
+});

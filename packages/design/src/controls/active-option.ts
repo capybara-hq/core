@@ -25,6 +25,22 @@ export function useActiveOption(scope: string | null, ids: string[], initial?: s
   return { active, choose, accept };
 }
 
+// A list can open underneath the pointer. At window bubble, after the list's
+// React handler, remember just the coordinates for the next mousemove. WebKit
+// can report zero movementX/Y even when the pointer actually moved.
+let lastX: number | undefined;
+let lastY: number | undefined;
+if (typeof window !== "undefined") {
+  window.addEventListener(
+    "mousemove",
+    (event) => {
+      lastX = event.clientX;
+      lastY = event.clientY;
+    },
+    { passive: true },
+  );
+}
+
 // Layout changes under a stationary pointer must not undo a keyboard move.
 const positions = new WeakMap<Element, { x: number; y: number }>();
 export function movedOverList(event: React.MouseEvent) {
@@ -32,7 +48,7 @@ export function movedOverList(event: React.MouseEvent) {
   if (!list) return true;
   const previous = positions.get(list);
   positions.set(list, { x: event.clientX, y: event.clientY });
-  // The list can open underneath the pointer before we have any coordinates.
-  if (!previous) return event.nativeEvent.movementX !== 0 || event.nativeEvent.movementY !== 0;
-  return previous.x !== event.clientX || previous.y !== event.clientY;
+  if (previous) return previous.x !== event.clientX || previous.y !== event.clientY;
+  if (event.nativeEvent.movementX || event.nativeEvent.movementY) return true;
+  return lastX !== undefined && (lastX !== event.clientX || lastY !== event.clientY);
 }
