@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as design from "../src/index";
 import {
   AuthPage,
+  Button,
   ConversationPage,
   DesignProvider,
   DetailPage,
@@ -125,6 +126,48 @@ describe("页面模板根节点与页头", () => {
     expect(document.querySelectorAll(".cb-dither").length).toBe(2);
     expect(document.querySelector(".cb-logo")).toBeTruthy();
     expect(document.querySelector(".cb-pageheader")).toBeNull();
+  });
+
+  it("allows unbroken organization and account names to wrap throughout the auth card", () => {
+    const style = document.createElement("style");
+    style.textContent = readFileSync(
+      resolve(import.meta.dirname, "../src/styles/templates.css"),
+      "utf8",
+    );
+    document.head.append(style);
+    try {
+      const name = "SpringResearchCenter".repeat(3);
+      const { container } = zh(<AuthPage title="Accept invitation" subtitle={name} />);
+      const card = container.querySelector('[data-part="auth-card"]');
+      if (!card) throw new Error("Missing authentication card");
+      expect(getComputedStyle(card).overflowWrap).toBe("anywhere");
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("allows long sign-in provider names to wrap inside prominent auth buttons", () => {
+    const style = document.createElement("style");
+    style.textContent = ["controls", "templates"]
+      .map((file) =>
+        readFileSync(resolve(import.meta.dirname, `../src/styles/${file}.css`), "utf8"),
+      )
+      .join("\n");
+    document.head.append(style);
+    try {
+      const { container } = zh(
+        <AuthPage title="Sign in">
+          <Button density="prominent">Workspace single sign-on</Button>
+        </AuthPage>,
+      );
+      const action = container.querySelector(".cb-btn");
+      if (!action) throw new Error("Missing sign-in action");
+      expect(getComputedStyle(action).whiteSpace).toBe("normal");
+      expect(getComputedStyle(action).height).toBe("auto");
+      expect(getComputedStyle(action).overflowWrap).toBe("anywhere");
+    } finally {
+      style.remove();
+    }
   });
 
   it.each([
@@ -709,6 +752,99 @@ describe("其他模板行为", () => {
   it("ListPage 无 rail 时为 single", () => {
     zh(<ListPage header={header}>x</ListPage>);
     expect(document.querySelector('.cb-body[data-layout="single"]')).toBeTruthy();
+  });
+
+  it("returns focus to the settings control when its focused action row disappears", async () => {
+    const view = (dirty: boolean) => (
+      <DesignProvider locale="en">
+        <SettingsPage
+          header={header}
+          nav={[]}
+          activeNav="profile"
+          {...(dirty
+            ? {
+                actionRow: {
+                  cancel: { label: "Cancel", onSelect: () => {} },
+                  primary: { label: "Save", onSelect: () => {} },
+                },
+              }
+            : {})}
+        >
+          <input aria-label="Name" />
+          <input aria-label="Other" />
+        </SettingsPage>
+      </DesignProvider>
+    );
+    const { rerender } = render(view(true));
+    const name = screen.getByLabelText("Name");
+    name.focus();
+    screen.getByRole("button", { name: "Cancel" }).focus();
+    rerender(view(false));
+    expect(document.activeElement).toBe(name);
+    rerender(view(true));
+    screen.getByRole("button", { name: "Save" }).focus();
+    const other = screen.getByLabelText("Other");
+    other.focus();
+    rerender(view(false));
+    expect(document.activeElement).toBe(other);
+    rerender(view(true));
+    const save = screen.getByRole("button", { name: "Save" });
+    save.focus();
+    save.blur();
+    await Promise.resolve();
+    rerender(view(false));
+    expect(document.activeElement).toBe(document.body);
+
+    rerender(view(true));
+    name.focus();
+    const pending = screen.getByRole("button", { name: "Save" });
+    pending.focus();
+    pending.setAttribute("disabled", "");
+    pending.blur();
+    await Promise.resolve();
+    rerender(view(false));
+    expect(document.activeElement).toBe(name);
+  });
+
+  it("keeps Save available for a keyboard retry unless focus moved during the request", async () => {
+    const view = (loading: boolean) => (
+      <DesignProvider locale="en">
+        <SettingsPage
+          header={header}
+          nav={[]}
+          activeNav="profile"
+          actionRow={{ primary: { label: "Save", loading, onSelect: () => {} } }}
+        >
+          <input aria-label="Name" />
+        </SettingsPage>
+      </DesignProvider>
+    );
+    const { rerender } = render(view(false));
+    const save = screen.getByRole("button", { name: "Save" });
+    const field = screen.getByLabelText("Name");
+    const submit = async () => {
+      field.focus();
+      save.focus();
+      rerender(view(true));
+      // jsdom ignores blur() on disabled buttons. Simulate the browser's loss of focus.
+      save.removeAttribute("disabled");
+      save.addEventListener("blur", () => save.setAttribute("disabled", ""), { once: true });
+      save.blur();
+      await Promise.resolve();
+      expect(save.hasAttribute("disabled")).toBe(true);
+      expect(document.activeElement).toBe(document.body);
+    };
+    await submit();
+    rerender(view(false));
+    expect(document.activeElement).toBe(save);
+    await submit();
+    field.focus();
+    rerender(view(false));
+    expect(document.activeElement).toBe(field);
+    await submit();
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    rerender(view(false));
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("SettingsPage 当前导航项 aria-current", () => {

@@ -16,6 +16,7 @@ export function ConnectorFacts({ app }: { app: ConnectorDetail }) {
   const description = connectorDescriptionOf(app, locale);
   const facts = (
     <KeyValue
+      wrap
       keyWidth="10ch"
       rows={[
         { k: t("inspector.connector"), v: app.connector },

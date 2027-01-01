@@ -99,8 +99,10 @@ function ActionRowInfo({
   note: string | undefined;
 }) {
   const t = useDesignT();
-  const fill = (key: "shell.unsaved" | "shell.errors", n: number) =>
-    t(key).replace("{n}", () => String(n));
+  const fill = (key: "shell.unsaved" | "shell.errors", n: number) => {
+    if (n === 1) return t(key === "shell.unsaved" ? "shell.unsavedOne" : "shell.errorOne");
+    return t(key).replace("{n}", () => String(n));
+  };
   const dirty = !consents && (unsaved ?? 0) > 0;
   const failed = !consents && errors > 0;
   const clean = !consents && unsaved === 0 && errors === 0;

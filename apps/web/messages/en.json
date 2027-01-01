@@ -1076,6 +1076,7 @@
     "handoff": {
       "scheme_not_allowed": "This platform does not yet allow this app to authorize in the browser. Contact your platform admin.",
       "invalid": "This authorization link has expired or was already used. Go back to the app and click Connect again.",
+      "unnamedAccount": "Sign in with the account that started authorization, or go back to the app and start again.",
       "account_mismatch": "This link belongs to {login}. Sign in with that account, or go back to the app and start again."
     },
     "budgetContext": {
@@ -1844,6 +1845,10 @@
   "skills": {
     "title": "Skills",
     "listLabel": "Organization skills",
+    "policy": {
+      "platform": "Required by the platform.",
+      "platformDefault": "On by default for all orgs."
+    },
     "empty": "No skills yet.",
     "emptyHint": "Skills are packages of instructions and files that agents load when a task needs them. Org admins upload them.",
     "version": "v{version}",
@@ -5527,6 +5532,7 @@
       "inspectorTitle": "Details",
       "truncated": "Only the newest items are shown. Handle some to see the rest.",
       "filtered": "Showing only: {type}",
+      "noMatches": "No items match this type.",
       "clearFilter": "Show all",
       "open": "Open",
       "org": "Organization",
@@ -5661,7 +5667,7 @@
         "org": "Organization",
         "platformOnly": "Platform only",
         "clear": "Clear filters",
-        "search": "Search targets (name or ID)",
+        "search": "Target name or ID",
         "item": "{name}: {value}",
         "areas": {
           "account": "Accounts",
@@ -6004,6 +6010,7 @@
         "disabled": "Deactivated"
       },
       "superAdmin": "Super admin",
+      "standardAccount": "Standard",
       "menu": {
         "grant": "Grant super admin",
         "revoke": "Revoke super admin",
@@ -7450,6 +7457,7 @@
         "scopeKey": "Offered to",
         "clientKey": "Client code",
         "clientValue": "{files, plural, one {# file} other {# files}} · {kb} KB",
+        "pluginKey": "Plugin ID",
         "versionKey": "Version",
         "isolatedMark": "Isolated",
         "serverUnverified": "The current server process status could not be verified.",
@@ -7973,8 +7981,9 @@
       "superAdmin": "Super admin"
     },
     "noAccess": {
+      "thisPage": "this page",
       "title": "You don't have access",
-      "description": "{page} is open to {role} only.",
+      "description": "You need the {role} role to access {page}.",
       "askOrg": "To get access, ask an org admin of this organization.",
       "askSuperAdmin": "To get access, ask a super admin to grant it, or run capybara admin grant with your login on the server."
     },
@@ -8051,6 +8060,7 @@
   "plugins": {
     "title": "Plugins",
     "description": "The plugins the platform offers this organization and the ones it asked for. Open one to turn it on or off, set up its extension and see its components.",
+    "memberDescription": "Open a plugin to see its components and status. Only organization admins can enable or disable plugins and configure extensions.",
     "empty": "The platform has not offered any plugins to this organization yet.",
     "state": {
       "on": "On",
@@ -8468,7 +8478,7 @@
       "label": "Filter by owner",
       "all": "All",
       "platform": "Platform",
-      "org": "Created by organizations"
+      "org": "Org-owned"
     },
     "empty": {
       "skill": "No skills yet. They appear here once a plugin that brings skills is installed.",
@@ -8477,6 +8487,9 @@
       "theme": "No themes yet. They appear here once a plugin that brings themes is installed."
     },
     "emptyTab": {
+      "skill": "No skills match this owner filter.",
+      "connector_template": "No connector templates match this owner filter.",
+      "theme": "No themes match this owner filter.",
       "agent_template": "No agent templates under this tab."
     },
     "columns": {
@@ -9219,8 +9232,9 @@
     "inherit": "Follow the platform",
     "network": "Device and network settings",
     "git": "Unattended Git push denials",
+    "repositories": "Repository list",
     "gitHelp": "Enter one owner/repository per line. Use * to deny pushes to all repositories.",
-    "gitInvalid": "Enter a valid repository or * on each line.",
+    "gitInvalid": "Invalid entry. Enter one owner/repository per line. Use * to deny pushes to all repositories.",
     "save": "Save",
     "discard": "Discard",
     "saved": "Security settings saved",

@@ -8,6 +8,7 @@ import {
   Dialog,
   Field,
   Input,
+  KeyValue,
   ListPage,
   Stack,
   Subsection,
@@ -118,23 +119,26 @@ function AdminOrgs({ initial }: { initial: PagedUrl<AdminOrgFilters> }) {
   };
 
   const columns: Column<AdminOrg>[] = [
-    { key: "name", header: t("columns.name"), cell: (o) => o.name },
-    { key: "slug", header: t("columns.slug"), tone: "muted", cell: (o) => o.slug },
+    { key: "name", minWidth: 128, header: t("columns.name"), cell: (o) => o.name },
+    { key: "slug", minWidth: 96, header: t("columns.slug"), tone: "muted", cell: (o) => o.slug },
     { key: "members", header: t("columns.members"), align: "right", cell: (o) => o.memberCount },
     {
       key: "run",
+      wrap: true,
       header: t("columns.runConcurrency"),
       align: "right",
       cell: (o) => orDefault(s?.runConcurrencyOverrides[o.id], defaults?.runConcurrency),
     },
     {
       key: "cpu",
+      wrap: true,
       header: t("columns.cpu"),
       align: "right",
       cell: (o) => orDefault(s?.sandboxLimitOverrides[o.id]?.cpu, defaults?.sandbox.cpu),
     },
     {
       key: "memory",
+      wrap: true,
       header: t("columns.memory"),
       align: "right",
       cell: (o) =>
@@ -144,6 +148,7 @@ function AdminOrgs({ initial }: { initial: PagedUrl<AdminOrgFilters> }) {
     },
     {
       key: "subagentTokens",
+      wrap: true,
       header: t("columns.subagentTokens"),
       align: "right",
       cell: (o) =>
@@ -315,6 +320,7 @@ function LimitsDialog({
     >
       {/* The Dialog is the one box (spec §6.7): 运行, 沙箱, 子智能体 as titled regions */}
       <Stack gap={16}>
+        <KeyValue wrap rows={[{ k: tOrgs("columns.slug"), v: org.slug, mono: true }]} />
         <Text variant="prose" tone="muted">
           {t("emptyDefault")}
         </Text>

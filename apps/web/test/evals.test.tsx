@@ -403,7 +403,7 @@ describe("评测集详情（DetailPage）", () => {
     expect(router.push).toHaveBeenLastCalledWith("/evals/runs/er1");
   });
 
-  it("one centred column: the description, then the facts, at the top; a custom rubric folds", async () => {
+  it("wraps facts above the collapsible rubric", async () => {
     stubApi(
       routes({
         [`GET ${SETS}/s1`]: () =>
@@ -423,6 +423,7 @@ describe("评测集详情（DetailPage）", () => {
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
     expect(await within(facts).findByText("Helper")).toBeTruthy();
+    expect(facts.querySelector('[data-part="key-value"]')?.getAttribute("data-wrap")).toBe("true");
     // the custom rubric is folded under the rows; opening it shows the whole text
     expect(within(facts).queryByText(/Cite the doc/)).toBeNull();
     await userEvent.setup().click(within(facts).getByRole("button", { name: E.set.rubric }));

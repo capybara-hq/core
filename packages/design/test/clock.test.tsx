@@ -174,3 +174,17 @@ describe("formatDateTime in a zone", () => {
     );
   });
 });
+
+it("distinguishes future expirations from elapsed activity in relative labels", () => {
+  const relative = (seconds: number) => formatRelative(new Date(T + seconds * 1000), "en", T);
+  expect(relative(30)).toBe("now");
+  expect(relative(600)).toBe("in 10 minutes");
+  expect(relative(7200)).toBe("in 2 hours");
+  expect(relative(86400)).toBe("in 24 hours");
+  expect(relative(25 * 3600)).toBe("in 25 hours");
+  expect(relative(48 * 3600)).toBe("in 2 days");
+  expect(relative(-86400)).toBe("yesterday");
+  expect(relative(-30)).toBe("now");
+  expect(relative(0)).toBe("now");
+  expect(formatRelative(new Date(T + 172800000).toISOString(), "zh", T)).toBe("2天后");
+});

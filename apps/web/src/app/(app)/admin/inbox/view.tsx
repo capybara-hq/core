@@ -137,6 +137,36 @@ function AdminInbox({
       />
     );
   }
+  const count = type === null ? inbox.total : (inbox.byType[type] ?? rows.length);
+  const filterLabel = type === null ? null : t("filtered", { type: tt(`inboxTypes.${type}`) });
+  const empty =
+    filterLabel === null
+      ? { text: t("empty"), hint: t("emptyHint") }
+      : {
+          text: filterLabel,
+          hint: count > 0 && inbox.truncated ? t("truncated") : t("noMatches"),
+          action: { label: t("clearFilter"), href: "/admin/inbox", variant: "default" as const },
+        };
+  const filters =
+    filterLabel !== null || inbox.truncated ? (
+      <Stack gap={8}>
+        {filterLabel !== null && (
+          <Stack direction="row" gap={8} align="center" wrap>
+            <Text variant="small" tone="muted">
+              {filterLabel}
+            </Text>
+            <LinkButton href="/admin/inbox" density="dense">
+              {t("clearFilter")}
+            </LinkButton>
+          </Stack>
+        )}
+        {inbox.truncated && (
+          <Text variant="small" tone="warn">
+            {t("truncated")}
+          </Text>
+        )}
+      </Stack>
+    ) : null;
   const detail = active === undefined ? null : detailOf(active, t, locale);
   let detailBody: ReactNode = null;
   if (detail) detailBody = detail.content;
@@ -146,10 +176,10 @@ function AdminInbox({
       header={{
         ...header,
         description: t("description"),
-        // filtered: the shown items (each type's items are all listed unless truncated)
-        count: `${type === null ? inbox.total : (inbox.byType[type] ?? rows.length)}`,
+        count: String(count),
       }}
-      {...(rows.length === 0 ? { empty: { text: t("empty"), hint: t("emptyHint") } } : {})}
+      filters={filters}
+      {...(rows.length === 0 ? { empty } : {})}
       open={hashItem.id !== null && rows.some((i) => i.id === hashItem.id)}
       onBack={hashItem.close}
       list={
@@ -186,24 +216,7 @@ function AdminInbox({
           }
         : {})}
     >
-      <Stack gap={12}>
-        {type !== null && (
-          <Stack direction="row" gap={8} align="center">
-            <Text variant="small" tone="muted">
-              {t("filtered", { type: tt(`inboxTypes.${type}`) })}
-            </Text>
-            <LinkButton href="/admin/inbox" density="dense">
-              {t("clearFilter")}
-            </LinkButton>
-          </Stack>
-        )}
-        {inbox.truncated && (
-          <Text variant="small" tone="warn">
-            {t("truncated")}
-          </Text>
-        )}
-        {detailBody}
-      </Stack>
+      {detailBody}
     </InboxPage>
   );
 }

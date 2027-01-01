@@ -127,6 +127,70 @@ describe("Pagination", () => {
 });
 
 describe("Tabs", () => {
+  it.each([false, true])(
+    "reveals the selected tab after narrowing and preserves manual scroll (links: %s)",
+    async (links) => {
+      let resize = () => {};
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(readonly notify: () => void) {}
+          observe(el: Element) {
+            if (el.matches(".cb-tabs")) resize = this.notify;
+          }
+          disconnect() {}
+          unobserve() {}
+        },
+      );
+      try {
+        const items = ["first", "last"].map((id) => ({
+          id,
+          label: id,
+          ...(links ? { href: `/${id}` } : {}),
+        }));
+        const view = (value: string) => (
+          <DesignProvider locale="en">
+            <Tabs label="Views" items={items} value={value} />
+          </DesignProvider>
+        );
+        const { container, rerender } = render(view("last"));
+        const row = container.querySelector<HTMLElement>(".cb-tabs");
+        if (!row) throw new Error("Missing tab row");
+        const first = row.children[0] as HTMLElement;
+        const last = row.children[1] as HTMLElement;
+        Object.defineProperties(row, {
+          clientWidth: { value: 200 },
+          scrollWidth: { value: 500, configurable: true },
+        });
+        vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 40));
+        vi.spyOn(last, "getBoundingClientRect").mockReturnValue(new DOMRect(350, 0, 100, 40));
+        vi.spyOn(first, "getBoundingClientRect").mockReturnValue(new DOMRect(-90, 0, 100, 40));
+        act(() => resize());
+        expect(row.scrollLeft).toBe(300);
+        row.scrollLeft = 150;
+        fireEvent.scroll(row);
+        act(() => resize());
+        expect(row.scrollLeft).toBe(150);
+        rerender(view("first"));
+        expect(row.scrollLeft).toBe(10);
+        expect(row.contains(document.activeElement)).toBe(false);
+        if (links) {
+          first.focus();
+          await userEvent.setup().tab();
+          expect(document.activeElement).toBe(last);
+          expect(last.matches(".cb-tab:focus-visible")).toBe(true);
+          Object.defineProperty(row, "scrollWidth", { value: 540 });
+          act(() => resize());
+          expect(row.scrollLeft).toBe(310);
+          expect(document.activeElement).toBe(last);
+          expect(first.getAttribute("aria-current")).toBe("page");
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it("带 href：当前项 aria-current=page，无 tablist", () => {
     wrap(
       <Tabs
@@ -513,6 +577,14 @@ describe("KeyValue", () => {
     const rows = [{ k: "Network", v: "example.org" }];
     const { container } = wrap(<KeyValue wrap rows={rows} />);
     expect(container.querySelector("dl")?.dataset.wrap).toBe("true");
+  });
+
+  it("keeps an explicit width on wrapped facts", () => {
+    const { container } = wrap(
+      <KeyValue variant="facts" keyWidth="12ch" wrap rows={[{ k: "Organization", v: "Acme" }]} />,
+    );
+    expect(container.querySelector("dt")?.style.width).toBe("12ch");
+    expect(container.querySelector("dl")?.hasAttribute("data-fit-keys")).toBe(false);
   });
 
   it("keeps the two-column grid unchanged when wrap is requested", () => {

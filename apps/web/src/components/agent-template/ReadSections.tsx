@@ -29,6 +29,7 @@ export function BasicsRead() {
     <TemplateSectionFrame>
       <FormSection id="basics" title={t("sections.basics")}>
         <KeyValue
+          wrap
           keyWidth="10ch"
           rows={[
             { k: t("basics.name"), v: template.name },

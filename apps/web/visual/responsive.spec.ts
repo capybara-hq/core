@@ -46,7 +46,7 @@ const orgRoute = (p: string) => `pages/org-${p}`;
  * A super admin page's route (`super-admin-pages.tsx`): the console is desktop-only on touch, so a
  * fine pointer at every width.
  */
-const platformRoute = (p: string) => `pages/platform-${p}`;
+const platformRoute = (p: string) => `pages/platform-${p}${p === "audit" ? "?actor=a1" : ""}`;
 
 async function open(page: Page, route: string, theme: Theme) {
   await page.context().addCookies([{ name: "cb-theme", value: theme, url: ORIGIN }]);

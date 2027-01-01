@@ -226,6 +226,7 @@ function SetFacts({ set, agent }: { set: EvalSetDetail; agent: Agent | null }) {
         </Text>
       ) : null}
       <KeyValue
+        wrap
         keyWidth="10ch"
         rows={[
           { k: t("agent"), v: agentName },

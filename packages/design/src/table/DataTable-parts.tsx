@@ -157,7 +157,7 @@ export function DataTableHead<T>({
               data-secondary={c.secondary || undefined}
               data-fit={c.fit ? "true" : undefined}
               aria-sort={sortAriaAttr(current?.dir)}
-              style={c.width ? { width: c.width } : undefined}
+              style={{ width: c.width, minWidth: c.minWidth }}
             >
               {sortable ? (
                 <button

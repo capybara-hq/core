@@ -27,6 +27,7 @@ import {
   usePluginsHead,
   useScopeLabel,
 } from "../../../../components/PluginsHead";
+import { restoreFilterFocus } from "../../../../components/paged-table";
 import { KeptDataExtensions } from "../../../../components/plugins/ExtensionDbLogin";
 import {
   PluginStatusText,
@@ -429,6 +430,7 @@ function AdminPlugins({
                   noResults: {
                     description: t("noResults"),
                     onClear: () => {
+                      restoreFilterFocus(t("search"));
                       setQ("");
                       setCapability("all");
                     },

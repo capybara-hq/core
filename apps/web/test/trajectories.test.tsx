@@ -370,7 +370,7 @@ describe("trajectorySpans", () => {
 
 describe("轨迹详情（TracePage）", () => {
   it.each(["zh", "en"] as const)(
-    "瀑布 + 详情：选中 span 后详情切换；审计提示与指标（%s）",
+    "selecting a span switches wrapped details and preserves the audit notice and metrics (%s)",
     async (locale) => {
       const m = msgs[locale].trajectories;
       stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([run()])) });
@@ -399,11 +399,18 @@ describe("轨迹详情（TracePage）", () => {
       const user = userEvent.setup();
       // 缺省选中最近一次运行
       const detail = () => screen.getByRole("region", { name: m.detail.region });
+      const expectWrappedFacts = () => {
+        const facts = detail().querySelectorAll('[data-part="key-value"]');
+        expect(facts.length).toBeGreaterThan(0);
+        for (const table of facts) expect(table.getAttribute("data-wrap")).toBe("true");
+      };
+      expectWrappedFacts();
       expect(within(detail()).getByText(m.detail.run.title.replace("{id}", "r1"))).toBeTruthy();
 
       // 模型调用：供应商 / 模型、尝试 / 兜底、token、延迟、成本、参数、工具 key
       await user.click(within(list).getAllByText("model-fake/fake-1")[0] as HTMLElement);
       const d = detail();
+      expectWrappedFacts();
       expect(within(d).getByText(m.detail.model.provider)).toBeTruthy();
       expect(within(d).getByText("model-fake")).toBeTruthy();
       expect(within(d).getByText("fake-1")).toBeTruthy();
@@ -418,6 +425,7 @@ describe("轨迹详情（TracePage）", () => {
       // 工具调用：参数、结果、耗时、审批链
       await user.click(within(list).getByText("fixture [delete_item]"));
       const tool = detail();
+      expectWrappedFacts();
       expect(within(tool).getByText(/"id": "x1"/)).toBeTruthy();
       expect(within(tool).getByText("deleted x1")).toBeTruthy();
       expect(within(tool).getByText("250ms")).toBeTruthy();
@@ -426,6 +434,7 @@ describe("轨迹详情（TracePage）", () => {
       // 步骤：回复正文
       await user.click(within(list).getByText(m.detail.spans.step.replace("{n}", "1")));
       expect(within(detail()).getByText("Deleted it.")).toBeTruthy();
+      expectWrappedFacts();
     },
   );
 

@@ -271,6 +271,22 @@ describe("/admin/agents", () => {
     expect((screen.getByRole("searchbox", { name: A.search }) as HTMLInputElement).value).toBe("");
   });
 
+  it("returns keyboard focus to search when the no-results button disappears", async () => {
+    await open("/admin/agents?q=absent", {
+      [`GET ${LIST}`]: () => json(200, kernelPage([])),
+    });
+    const empty = (await screen.findByText(A.noMatch)).closest<HTMLElement>(
+      '[data-empty="no-results"]',
+    );
+    if (!empty) throw new Error("Missing no-results panel");
+    const clear = within(empty).getByRole("button", { name: en.common.paging.clearFilters });
+    clear.focus();
+    const matches = clear.matches.bind(clear);
+    vi.spyOn(clear, "matches").mockImplementation((s) => s === ":focus-visible" || matches(s));
+    await userEvent.setup().keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: A.search }));
+  });
+
   it("a filtered first load reads that filter on the server", async () => {
     window.history.replaceState(null, "", "/admin/agents?orgId=o1&q=wri");
     const browser = expectNoFirstPaintFetch();

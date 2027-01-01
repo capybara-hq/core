@@ -1,5 +1,34 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.287
+
+### Patch Changes
+
+- Updated dependencies [d13b0bb]
+- Updated dependencies [81da301]
+- Updated dependencies [3f54f5d]
+- Updated dependencies [d2ba952]
+- Updated dependencies [bee30fd]
+- Updated dependencies [1ac7f61]
+- Updated dependencies [1f82353]
+- Updated dependencies [bd06e8e]
+- Updated dependencies [1f6def4]
+- Updated dependencies [7306895]
+- Updated dependencies [43bdbe1]
+- Updated dependencies [334b6e4]
+- Updated dependencies [cbed7e9]
+- Updated dependencies [6f2c878]
+- Updated dependencies [e3c6f58]
+- Updated dependencies [acc7e4b]
+- Updated dependencies [b2d058b]
+- Updated dependencies [909009c]
+- Updated dependencies [c2239c4]
+- Updated dependencies [b24c2d8]
+- Updated dependencies [b24c2d8]
+- Updated dependencies [c7f511f]
+- Updated dependencies [7a15ef3]
+  - @capybara-hq/design@0.2.0-rc.92
+
 ## 0.1.0-rc.286
 
 ### Patch Changes

@@ -86,8 +86,22 @@ export function useMenuPadding(inline: boolean) {
     measure();
     const observer = new MutationObserver(measure);
     observer.observe(document.documentElement, { attributeFilter: ["style"] });
+    // Safari can settle env(safe-area-inset-*) after the last rotation resize.
+    // The probe stores the insets as padding, outside its empty content box.
+    const insets = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    insets?.observe(probe, { box: "border-box" });
+    // Swapping left/right or top/bottom preserves the total box size. Observe
+    // the top-left corner separately so either pair can settle independently.
+    if (insets) {
+      const corner = document.createElement("div");
+      corner.className = probe.className;
+      corner.setAttribute("data-inset-corner", "");
+      probe.append(corner);
+      insets.observe(corner, { box: "border-box" });
+    }
     window.addEventListener("resize", measure);
     return () => {
+      insets?.disconnect();
       observer.disconnect();
       window.removeEventListener("resize", measure);
       probe.remove();

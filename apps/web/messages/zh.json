@@ -1076,6 +1076,7 @@
     "handoff": {
       "scheme_not_allowed": "这个平台还没有允许该应用打开浏览器授权，请联系超级管理员。",
       "invalid": "这个授权链接已经失效或用过了。回到应用里重新点「连接」。",
+      "unnamedAccount": "请用发起授权时使用的账号登录，或回到应用重新发起。",
       "account_mismatch": "这个链接属于 {login}。请用该账号登录，或回到应用重新发起。"
     },
     "budgetContext": {
@@ -1844,6 +1845,10 @@
   "skills": {
     "title": "技能",
     "listLabel": "组织技能",
+    "policy": {
+      "platform": "平台统一启用。",
+      "platformDefault": "所有组织默认启用。"
+    },
     "empty": "还没有技能。",
     "emptyHint": "技能是一组说明与文件，智能体在任务需要时加载。由组织管理员上传。",
     "version": "v{version}",
@@ -5515,6 +5520,7 @@
       "inspectorTitle": "详情",
       "truncated": "只显示最新的事项。处理一些后可以看到其余的。",
       "filtered": "只显示：{type}",
+      "noMatches": "没有符合此类型的事项。",
       "clearFilter": "显示全部",
       "open": "前往处理",
       "org": "组织",
@@ -5649,7 +5655,7 @@
         "org": "组织",
         "platformOnly": "仅平台",
         "clear": "清除筛选",
-        "search": "搜索对象（名称或 ID）",
+        "search": "对象名称或 ID",
         "item": "{name}：{value}",
         "areas": {
           "account": "账号",
@@ -5992,6 +5998,7 @@
         "disabled": "已停用"
       },
       "superAdmin": "超级管理员",
+      "standardAccount": "普通账号",
       "menu": {
         "grant": "授予超级管理员",
         "revoke": "撤销超级管理员",
@@ -7438,6 +7445,7 @@
         "scopeKey": "适用组织",
         "clientKey": "客户端代码",
         "clientValue": "{files} 个文件 · {kb} KB",
+        "pluginKey": "插件标识",
         "versionKey": "版本",
         "isolatedMark": "隔离",
         "serverUnverified": "无法核验服务端进程的当前状态。",
@@ -7961,6 +7969,7 @@
       "superAdmin": "超级管理员"
     },
     "noAccess": {
+      "thisPage": "此页面",
       "title": "没有访问权限",
       "description": "「{page}」只对{role}开放。",
       "askOrg": "如需访问，请联系本组织的组织管理员。",
@@ -8039,6 +8048,7 @@
   "plugins": {
     "title": "插件",
     "description": "平台提供给本组织的插件，和本组织申请到的。打开一个插件即可启用或停用它、配置它的扩展、查看它的组件。",
+    "memberDescription": "打开插件可查看组件和状态。如需启用、停用插件或配置扩展，请联系组织管理员。",
     "empty": "平台还没有向本组织提供插件。",
     "state": {
       "on": "已启用",
@@ -8465,6 +8475,9 @@
       "theme": "还没有主题。安装带主题的插件后，它们会出现在这里。"
     },
     "emptyTab": {
+      "skill": "当前归属下没有技能。",
+      "connector_template": "当前归属下没有连接器模板。",
+      "theme": "当前归属下没有主题。",
       "agent_template": "这一栏下没有智能体模板。"
     },
     "columns": {
@@ -9207,8 +9220,9 @@
     "inherit": "跟随平台",
     "network": "设备与网络设置",
     "git": "禁止无人值守 Git 推送",
+    "repositories": "仓库列表",
     "gitHelp": "每行输入一个所有者/仓库。使用 * 禁止推送到所有仓库。",
-    "gitInvalid": "每行输入有效的仓库或 *。",
+    "gitInvalid": "格式有误。每行输入一个所有者/仓库。使用 * 禁止推送到所有仓库。",
     "save": "保存",
     "discard": "放弃",
     "saved": "安全设置已保存",

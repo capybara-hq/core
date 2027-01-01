@@ -337,6 +337,132 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     { id: "b", title: "运行完成", meta: "周报 · 周报助手", at: "昨天" },
   ];
 
+  it("wraps unbroken inbox titles and body text inside the detail scroll area", () => {
+    const body = parseCss(css("templates.css")).find((r) => r.selector === ".cb-ld-item-body");
+    expect(body?.decls["overflow-wrap"]).toBe("anywhere");
+  });
+
+  it.each(["stack", "split", "outside", "removed"] as const)(
+    "keeps focus with the activated row and its detail (%s)",
+    (mode) => {
+      const list = <ListDetailList label="Inbox" items={items} current="b" onOpen={() => {}} />;
+      const r = region({ list });
+      const pane = part("list-pane") as HTMLElement;
+      const row = screen.getByRole("button", { name: /运行完成/ });
+      row.focus();
+      fireEvent.click(row);
+      if (mode !== "split") pane.style.display = "none";
+      r.again({ detail: <ListDetailItem title="Report">Content</ListDetailItem> });
+      const heading = screen.getByRole("heading", { name: "Report" });
+      expect(document.activeElement).toBe(mode === "split" ? row : heading);
+      const outside = document.createElement("button");
+      document.body.append(outside);
+      try {
+        if (mode === "outside") outside.focus();
+        pane.style.display = "block";
+        if (mode !== "split") part("detail-pane")?.style.setProperty("display", "none");
+        r.again({ detail: null, list: mode === "removed" ? null : list });
+        if (mode === "removed") expect(row.isConnected).toBe(false);
+        else expect(document.activeElement).toBe(mode === "outside" ? outside : row);
+      } finally {
+        outside.remove();
+      }
+    },
+  );
+
+  it.each(["row", "page", "control", "skip"] as const)(
+    "moves focus on collapse only when the list loses it (%s)",
+    (origin) => {
+      let resize = () => {};
+      const disconnect = vi.fn();
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private notify: () => void) {}
+          observe(el: Element) {
+            if (el.matches('[data-part="list-pane"]')) resize = this.notify;
+          }
+          disconnect = disconnect;
+        },
+      );
+      try {
+        const list = <ListDetailList label="Inbox" items={items} onOpen={() => {}} />;
+        const view = (detail: React.ReactNode) => (
+          <DesignProvider locale="en">
+            <main tabIndex={-1}>
+              <ListDetail
+                list={list}
+                detail={detail}
+                onBack={() => {}}
+                listMin={320}
+                detailMin={360}
+                label="Inbox"
+              />
+            </main>
+          </DesignProvider>
+        );
+        const r = render(view(null));
+        const pane = part("list-pane") as HTMLElement;
+        const row = screen.getByRole("button", { name: /运行完成/ });
+        row.focus();
+        fireEvent.click(row);
+        r.rerender(
+          view(
+            <ListDetailItem title="Report">
+              <button type="button">Review</button>
+            </ListDetailItem>,
+          ),
+        );
+        const heading = screen.getByRole("heading", { name: "Report" });
+        const review = screen.getByRole("button", { name: "Review" });
+        const main = screen.getByRole("main");
+        if (origin === "skip") main.focus();
+        if (origin === "control") review.focus();
+        if (origin === "page") row.blur();
+        pane.style.display = "none";
+        resize();
+        const expected = origin === "control" ? review : heading;
+        expect(document.activeElement).toBe(origin === "skip" ? main : expected);
+        review.focus();
+        resize();
+        expect(document.activeElement).toBe(review);
+        r.rerender(view(null));
+        expect(disconnect).toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "tracks a new selection after widening and closing (stacked: %s)",
+    (stacked) => {
+      const list = <ListDetailList label="Inbox" items={items} onOpen={() => {}} />;
+      const r = region({ list });
+      const pane = part("list-pane") as HTMLElement;
+      const detail = part("detail-pane") as HTMLElement;
+      const [a, b] = within(pane).getAllByRole("button");
+      if (!a || !b) throw new Error("Expected two rows");
+      fireEvent.click(a);
+      pane.style.display = "none";
+      r.again({ detail: <ListDetailItem title="First" /> });
+      pane.style.display = "block";
+      pane.scrollTop = 620;
+      fireEvent.scroll(pane);
+      fireEvent.click(b);
+      r.again({ detail: <ListDetailItem title="Second" /> });
+      const heading = screen.getByRole("heading", { name: "Second" });
+      heading.focus();
+      if (stacked) {
+        detail.style.display = "none";
+        pane.scrollTop = 0;
+      }
+      r.again({ detail: null, preview: <ListDetailItem title="Second" /> });
+      expect(document.activeElement).toBe(stacked ? b : heading);
+      expect(pane.scrollTop).toBe(620);
+    },
+  );
+
   it("more pages: Load more under the grouped list from 600, its failure beside it", () => {
     const onLoadMore = vi.fn();
     renderAtClass(
@@ -416,6 +542,9 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     const keys = [...document.querySelectorAll('[data-part="fact-key"]')].map((k) => k.textContent);
     expect(keys).toEqual(["工具", "键"]);
     expect(part("key-value")?.getAttribute("data-variant")).toBe("facts");
+    expect(part("key-value")?.getAttribute("data-wrap")).toBe("true");
+    expect(part("key-value")?.getAttribute("data-fit-keys")).toBe("true");
+    expect((part("fact-key") as HTMLElement).style.width).toBe("");
     const values = [...document.querySelectorAll(".cb-kv-value")];
     expect(values.map((v) => v.getAttribute("data-mono"))).toEqual([null, "true"]);
     const item = part("list-detail-item") as HTMLElement;
@@ -432,6 +561,9 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     expect(at(".cb-ld-item-body")?.padding).toBe("var(--cb-space-4)");
     const display = parseCss(css("display.css"));
     const d = (sel: string) => display.find((r) => r.at === null && r.selector === sel)?.decls;
+    expect(d('.cb-kv[data-fit-keys="true"]')?.["grid-template-columns"]).toBe(
+      "fit-content(45%) minmax(0, 1fr)",
+    );
     expect(d('.cb-kv[data-variant="facts"] .cb-kv-value')?.["font-family"]).toBe(
       "var(--cb-font-prose)",
     );

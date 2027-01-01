@@ -285,6 +285,9 @@ const noAccess = () =>
 describe("NoAccess names the page by its nav label", () => {
   it.each([
     ["/channels", zh.nav.channels],
+    ["/capabilities/models/model-fake", zh.capabilityEntry.models],
+    ["/capabilities/web-tools", zh.capabilityEntry.webTools],
+    ["/capabilities/context", zh.capabilityEntry.context],
     ["/settings/organization", zh.nav.settings],
     // New conversation has no nav message of its own: the head says no access
     ["/", zh.roles.noAccess.title],
@@ -293,6 +296,11 @@ describe("NoAccess names the page by its nav label", () => {
     resetNavigation(path);
     renderPage(<NoAccess need="member" />, { locale: "zh", me: meAs("guest") });
     expect(screen.getByRole("heading", { level: 1, name: title })).toBeTruthy();
+    const label = title === zh.roles.noAccess.title ? zh.roles.noAccess.thisPage : title;
+    const reason = zh.roles.noAccess.description
+      .replace("{page}", label)
+      .replace("{role}", zh.roles.need.member);
+    expect(screen.getByText(reason)).toBeTruthy();
   });
 });
 

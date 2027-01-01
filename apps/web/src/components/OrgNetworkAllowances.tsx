@@ -8,6 +8,7 @@ import {
   formatDateTime,
   Input,
   ItemList,
+  KeyValue,
   Sheet,
   Stack,
   Text,
@@ -75,9 +76,10 @@ export function OrgNetworkSheet({
   org,
   onClose,
 }: {
-  org: { id: string; name: string };
+  org: { id: string; name: string; slug: string };
   onClose(): void;
 }) {
+  const tOrgs = useTranslations("admin.orgs");
   const t = useTranslations("orgNetwork");
   const toast = useToast();
   const errorMessage = useErrorMessage();
@@ -143,6 +145,7 @@ export function OrgNetworkSheet({
       title={t("sheetTitle", { name: org.name })}
     >
       <Stack gap={16}>
+        <KeyValue wrap rows={[{ k: tOrgs("columns.slug"), v: org.slug, mono: true }]} />
         <Text variant="prose" tone="muted">
           {t("help")}
         </Text>
