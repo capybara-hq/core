@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 test.use({ hasTouch: true, reducedMotion: "reduce" });
 

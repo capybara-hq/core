@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import {
   ADMIN_PAGES,
   MEMBER_PAGES,
@@ -8,6 +8,7 @@ import {
 import { findSmallTargets } from "./mobile-sizes";
 import { openInteractive } from "./reference-page";
 import { heightFor } from "./size-matrix";
+import { test } from "./test";
 
 /**
  * The responsive visual matrix (responsive system spec §7, plan decision P4): every template's

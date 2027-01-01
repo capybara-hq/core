@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 // Playwright loads TS without the @capybara-hq/source condition, so the pure parser is imported by
 // path (as reference/render.spec.ts does with the fixtures).
 import {
@@ -12,6 +12,7 @@ import {
 } from "../../../packages/design/src/reference/index";
 import { ACCEPTED } from "./accepted";
 import { blockIds, openReference, THEMES, type Theme } from "./reference-page";
+import { test } from "./test";
 
 /**
  * Measuring and state coverage (design spec §9.3, §9.4): every accepted component's

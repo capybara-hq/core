@@ -1,5 +1,6 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 /**
  * The composer editor's caret, deletion, IME and token centring (composer inline tokens spec §1,

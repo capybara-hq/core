@@ -1,5 +1,6 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 /**
  * Sidebar v3 interaction (design spec §6.11, §6.13; §9.5): keyboard path, group collapse motion

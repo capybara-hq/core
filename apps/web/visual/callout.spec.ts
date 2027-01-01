@@ -1,5 +1,6 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import { openReference, THEMES } from "./reference-page";
+import { test } from "./test";
 
 test.use({ deviceScaleFactor: 2 });
 

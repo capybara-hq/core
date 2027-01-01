@@ -1,5 +1,6 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 async function rect(locator: Locator) {
   return locator.evaluate((node) => node.getBoundingClientRect().toJSON() as DOMRect);

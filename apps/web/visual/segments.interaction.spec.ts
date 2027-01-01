@@ -1,5 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 /**
  * Foldable layout (mobile layout spec §8): with a display feature emulated through the DevTools

@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 // Playwright loads TS without the @capybara-hq/source condition, so the pure parser is imported by
 // path (as fidelity.spec.ts does).
 import { parseStateLists, resolveToken } from "../../../packages/design/src/reference/index";
 import { openReference, THEMES } from "./reference-page";
 import { heightFor, MATRIX_WIDTHS } from "./size-matrix";
+import { test } from "./test";
 
 /**
  * The head rhythm across the templates (design spec §4.2 "Head rhythm", acceptance item S). Every

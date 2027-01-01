@@ -1,5 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 /**
  * The iPhone Duo's two displays edge to edge (mobile layout spec §8): with the native strip's width
