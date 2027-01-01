@@ -1792,7 +1792,7 @@ const ACCOUNTS = [
 ];
 
 describe("/admin/accounts（ListPage）", () => {
-  it.each(LOCALES)("授予超级管理员要先确认，确认后才 PATCH（%s）", async (locale) => {
+  it.each(LOCALES)("confirms a standard account’s super admin grant (%s)", async (locale) => {
     const a = msgs[locale].admin.accounts;
     const calls = stubApi({
       "GET /api/v1/admin/accounts": () => json(200, kernelPage(ACCOUNTS)),
@@ -1806,6 +1806,11 @@ describe("/admin/accounts（ListPage）", () => {
     );
     const table = await screen.findByRole("table", { name: a.title });
     const alice = within(table).getByText("Alice").closest("tr") as HTMLElement;
+    expect(within(alice).getByText(a.standardAccount)).toBeTruthy();
+    const role = within(table).getByRole("columnheader", { name: a.columns.role });
+    expect(role.style.minWidth).toBe("128px");
+    const status = within(table).getByRole("columnheader", { name: a.columns.status });
+    expect(status.style.minWidth).toBe("108px");
     const user = userEvent.setup();
     await user.click(within(alice).getByRole("button", { name: ROW_ACTIONS[locale] }));
     await user.click(await screen.findByRole("menuitem", { name: a.menu.grant }));

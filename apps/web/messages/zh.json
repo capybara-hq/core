@@ -5627,7 +5627,7 @@
         "org": "组织",
         "platformOnly": "仅平台",
         "clear": "清除筛选",
-        "search": "搜索对象（名称或 ID）",
+        "search": "对象名称或 ID",
         "item": "{name}：{value}",
         "areas": {
           "account": "账号",
@@ -5970,6 +5970,7 @@
         "disabled": "已停用"
       },
       "superAdmin": "超级管理员",
+      "standardAccount": "普通账号",
       "menu": {
         "grant": "授予超级管理员",
         "revoke": "撤销超级管理员",

@@ -5639,7 +5639,7 @@
         "org": "Organization",
         "platformOnly": "Platform only",
         "clear": "Clear filters",
-        "search": "Search targets (name or ID)",
+        "search": "Target name or ID",
         "item": "{name}: {value}",
         "areas": {
           "account": "Accounts",
@@ -5982,6 +5982,7 @@
         "disabled": "Deactivated"
       },
       "superAdmin": "Super admin",
+      "standardAccount": "Standard",
       "menu": {
         "grant": "Grant super admin",
         "revoke": "Revoke super admin",
