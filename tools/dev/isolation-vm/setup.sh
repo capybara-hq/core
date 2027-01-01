@@ -10,7 +10,8 @@ service=capybara-isolation-engine.service
 engine_group=capybara-isolate-engine
 stage_group=capybara-isolate-stage
 remap=capybara-isolate-remap
-engine_socket=/run/capybara-isolation-engine/engine.sock
+engine_socket_dir=/run/capybara-isolation-engine/socket
+engine_socket=$engine_socket_dir/engine.sock
 state_mount=/srv/cap-isolate
 image_file=/var/lib/capybara-isolation-vm/state.ext4
 work_dir="$HOME/.local/state/$project"
@@ -238,10 +239,15 @@ bridge_index() {
 }
 default_bridge_index=$(bridge_index) ||
   die "The default Engine bridge $default_bridge is missing. See the VM guide for recovery."
-# Before #1519 sandboxes ran in system.slice (no cgroup-parent); before that docker0 was removed.
-check_engine_file "$engine_files/daemon.json" "$daemon_config" '/"cgroup-parent"/d' \
-  '/"cgroup-parent"/d; s/"bridge": "capyiso0"/"bridge": "none"/'
-check_engine_file "$engine_files/$service" "$unit_file" '/^ExecStartPre=/d'
+# Before #2410 the socket lived directly in /run/capybara-isolation-engine; before #1519 sandboxes
+# ran in system.slice (no cgroup-parent); before that docker0 was removed.
+check_engine_file "$engine_files/daemon.json" "$daemon_config" \
+  's|/run/capybara-isolation-engine/socket/engine.sock|/run/capybara-isolation-engine/engine.sock|' \
+  's|/run/capybara-isolation-engine/socket/engine.sock|/run/capybara-isolation-engine/engine.sock|; /"cgroup-parent"/d' \
+  's|/run/capybara-isolation-engine/socket/engine.sock|/run/capybara-isolation-engine/engine.sock|; /"cgroup-parent"/d; s/"bridge": "capyiso0"/"bridge": "none"/'
+check_engine_file "$engine_files/$service" "$unit_file" \
+  's/ containerd\.service//; /^Before=docker\.service$/d; /^ExecStartPre=\/usr\/bin\/install /d; /^RuntimeDirectoryPreserve=yes$/d' \
+  's/ containerd\.service//; /^Before=docker\.service$/d; /^ExecStartPre=/d; /^RuntimeDirectoryPreserve=yes$/d'
 if "$engine_upgrade"; then
   say 'Upgrade the dedicated Engine configuration'
   sudo systemctl stop "$service"
@@ -431,7 +437,7 @@ cat >>"$work_dir/compose.env" <<ENV
 CAPYBARA_IMAGE_PREFIX=$registry/
 CAPYBARA_VERSION=vm
 CAPYBARA_EXTENSION_GUARD_DIGEST=$digest
-CAPYBARA_EXTENSION_ENGINE_SOCKET=$engine_socket
+CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=$engine_socket_dir
 CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=$socket_gid
 CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=$live_state
 CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID=$runtime_image

@@ -191,7 +191,7 @@ async function resolvePreflight(
   if (options.referenceHost) {
     if (selfTest !== undefined)
       throw new Error("Refusing to run on a reference host: a scaled run is for self-tests");
-    await assertReferenceHost(options.env ?? process.env, isolation?.engineSocket);
+    await assertReferenceHost(options.env ?? process.env, isolation?.engineSocket, options.prodEnv);
   }
   const docker = dockerUnavailable();
   if (docker) {

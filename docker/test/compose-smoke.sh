@@ -314,13 +314,19 @@ console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${net
   export CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=999
   export CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID="sha256:$(printf '%064d' 0)"
   export CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/opt/capybara/isolation
-  export CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-extension-docker/docker.sock
+  export CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=/run/capybara-extension-docker/socket
   overlay="$ROOT/docker/compose.extension-isolation.yaml"
   if CAPYBARA_EXTENSION_GUARD_DIGEST= dc_base -f "$overlay" config --quiet 2>"$TMP/isolation-no-digest.log"; then
     fail "extension-isolation accepted an empty guard image digest"
   fi
   grep -q 'CAPYBARA_EXTENSION_GUARD_DIGEST' "$TMP/isolation-no-digest.log" ||
     fail "extension-isolation did not report the missing guard image digest"
+  if CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR= CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-extension-docker/engine.sock \
+    CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" dc_base -f "$overlay" config --quiet 2>"$TMP/isolation-no-socket-dir.log"; then
+    fail "extension-isolation accepted a missing socket directory variable"
+  fi
+  grep -q 'CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR' "$TMP/isolation-no-socket-dir.log" ||
+    fail "extension-isolation did not report the missing socket directory variable"
   CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" \
     dc_base -f "$overlay" --profile extension-isolation config --format json >"$TMP/isolation-config.json"
   echo "==> validate the read-only extension Engine proxy with $(docker compose version --short)"
@@ -356,15 +362,33 @@ for (const role of ["api", "worker", "gateway"]) {
   const { volumes } = services[role];
   const stage = volumes.find(({ target }) => target === "/opt/capybara/isolation/stage");
   assert.equal(stage.source, stage.target, role);
-  assert.equal(stage.bind.create_host_path, false, role);
+  // Compose 2.x JSON config omits default-false bind.create_host_path (Go omitempty); Compose 5.x
+  // preserves false. Verify the rendered config never enables it and check the source YAML below.
+  assert.notEqual(stage.bind?.create_host_path, true, role);
 }
 for (const [name, service] of Object.entries(services)) {
-  const ownsSocket = (service.volumes ?? []).some(
-    ({ target }) => target === "/run/extension-engine/engine.sock",
+  const volumes = service.volumes ?? [];
+  const socketDirMount = volumes.find(({ target }) => target === "/run/extension-engine");
+  const singleFileMount = volumes.some(({ target }) => target === "/run/extension-engine/engine.sock");
+  const mountsSocketSource = volumes.some(
+    ({ source }) => source === "/run/capybara-extension-docker/socket",
   );
-  assert.equal(ownsSocket, name === "extension-engine-guard", name);
+  assert.equal(singleFileMount, false, name);
+  assert.equal(Boolean(socketDirMount), name === "extension-engine-guard", name);
+  assert.equal(mountsSocketSource, name === "extension-engine-guard", name);
+  if (socketDirMount) {
+    assert.equal(socketDirMount.source, "/run/capybara-extension-docker/socket", name);
+    assert.equal(socketDirMount.read_only, true, name);
+    assert.notEqual(socketDirMount.bind?.create_host_path, true, name);
+  }
 }
-' "$TMP/isolation-config.json" "$TAG"
+const sourceYaml = require("node:fs").readFileSync(process.argv[3], "utf8");
+assert.match(
+  sourceYaml,
+  /target:\s*\/run\/extension-engine[\s\S]*?read_only:\s*true[\s\S]*?create_host_path:\s*false/,
+  "compose.extension-isolation.yaml must declare create_host_path: false on /run/extension-engine",
+);
+' "$TMP/isolation-config.json" "$TAG" "$ROOT/docker/compose.extension-isolation.yaml"
 
 
 # A quickstart .env without a login password fails loudly at db-roles, before anything connects

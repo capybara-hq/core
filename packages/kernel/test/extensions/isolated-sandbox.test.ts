@@ -271,6 +271,12 @@ describe("supervisor readiness checks (plan task 1.4j)", () => {
       check: "engine_runtime",
       message: "The Docker daemon does not provide mandatory extension isolation",
     });
+    securityOptions = ["name=rootless", "name=seccomp,profile=builtin"];
+    expect(await probe()).toMatchObject({
+      ok: false,
+      check: "engine_runtime",
+      message: "The Docker daemon does not provide mandatory extension isolation",
+    });
     securityOptions = ["name=userns", "name=seccomp,profile=builtin"];
     imageVolumes = { "/data": {} };
     expect(await probe()).toMatchObject({ ok: false, check: "image" });

@@ -127,7 +127,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.stream_base && 120 || 60 }}
     env:
-      ENGINE_SOCKET: /run/cil-docker/docker.sock
+      ENGINE_SOCKET: /run/cil-docker/socket/engine.sock
       STATE_DIRECTORY: /srv/cil-state
       OUT: /tmp/isolation-load
       CACHE_TO: ${{ github.event_name == 'push' && matrix.part == 'load' && 'type=gha,mode=max' || '' }}
