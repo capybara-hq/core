@@ -411,15 +411,16 @@ function restoredDraft(
   const newer = original.skill
     ? withoutTokens(later.segments, (t) => t.kind === "skill")
     : later.segments;
-  const files = original.files.concat(
-    later.files.filter(
-      (f) => !original.files.some((o) => o.key === f.key || (o.id && o.id === f.id)),
-    ),
-  );
+  // Each mounted composer numbers files from f1. Only server IDs identify the same upload.
+  const files = [
+    ...original.files,
+    ...later.files.filter((f) => !f.id || !original.files.some((o) => o.id === f.id)),
+  ].map((file, i) => ({ ...file, key: `f${i + 1}` }));
+  const separator = blank(original.segments) || blank(newer) ? [] : ["\n"];
   return {
     ...original,
     files,
     skill: original.skill ?? later.skill,
-    segments: normalize([...original.segments, ...(blank(newer) ? [] : ["\n", ...newer])]),
+    segments: normalize([...original.segments, ...separator, ...newer]),
   };
 }

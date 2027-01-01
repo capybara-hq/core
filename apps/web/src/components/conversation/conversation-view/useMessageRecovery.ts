@@ -68,14 +68,21 @@ export function useMessageRecovery(
     },
     [toast, t, pending, uncertain],
   );
+  const loaded = useRef<string | null>(null);
   useEffect(() => {
+    // A second reload can happen before the first log read. Leave its saved messages alone.
+    const persist = () => {
+      if (loaded.current === key) save(key, pending.values());
+    };
     const hide = (e: PageTransitionEvent) => {
-      if (!e.persisted) save(key, pending.values());
+      if (!e.persisted) persist();
     };
     window.addEventListener("pagehide", hide);
-    return () => window.removeEventListener("pagehide", hide);
+    return () => {
+      window.removeEventListener("pagehide", hide);
+      persist();
+    };
   }, [key, pending]);
-  const loaded = useRef<string | null>(null);
   useEffect(() => {
     if (!ready || loaded.current === key) return;
     loaded.current = key;

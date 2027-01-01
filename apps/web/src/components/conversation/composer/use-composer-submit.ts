@@ -234,8 +234,9 @@ export function useComposerSubmit(params: UseComposerSubmitParams) {
     const cur = sentSkill
       ? withoutTokens(segmentsNow.current, (x) => x.kind === "skill")
       : segmentsNow.current;
-    putSegments(blank(cur) ? sentSegments : normalize([...sentSegments, "\n", ...cur]));
-    setPickedSkill((p) => p ?? sentPicked);
+    const separator = blank(sentSegments) || blank(cur) ? [] : ["\n"];
+    putSegments(normalize([...sentSegments, ...separator, ...cur]));
+    if (sentSkill) setPickedSkill(sentPicked);
     setRefused(marks);
     drafts.restore(taken);
   }

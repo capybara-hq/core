@@ -1,13 +1,23 @@
 import { QueryObserver } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import ChatPage from "../src/app/(app)/chat/[conversationId]/page";
+import { useMessageRecovery } from "../src/components/conversation/conversation-view/useMessageRecovery";
 import { navigateBrowser } from "../src/lib/browser";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
+import * as uploads from "../src/lib/uploads";
 import { bodyOf, type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { draftText, pressComposer, sendComposer, typeComposer } from "./support/composer";
 import {
@@ -97,6 +107,7 @@ const posts = (calls: Call[], path: string) =>
   calls.filter((c) => c.method === "POST" && c.url.split("?")[0] === path);
 
 beforeEach(() => {
+  sessionStorage.clear();
   vi.mocked(navigateBrowser).mockReset();
   params.conversationId = "c1";
   for (const k of [...search.keys()]) search.delete(k);
@@ -1470,33 +1481,47 @@ describe("the conversation page (ConversationPage)", () => {
     expect(posts(calls, `${BASE}/messages`)).toHaveLength(2);
   });
 
-  it("reconciles an unconfirmed message on refresh before any manual retry", async () => {
-    const calls = api({
-      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
-      [`POST ${BASE}/messages`]: () =>
-        json(503, { error: { code: "internal", message: "timeout" } }),
-    });
-    await renderChat();
-    await screen.findByText("hi");
-    sendComposer("check again");
-    await screen.findByText(en.chat.deliveryUnknown);
-    const original = bodyOf(posts(calls, `${BASE}/messages`)[0]) as { clientMessageId: string };
-    window.dispatchEvent(new Event("pagehide"));
-    cleanup();
-    const next = api({
-      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
-      [`POST ${BASE}/messages`]: () =>
-        json(202, {
-          event: userMsg(2, "check again", { clientMessageId: original.clientMessageId }),
-        }),
-    });
-    await renderChat();
-    const retry = await screen.findByRole("button", { name: "Retry" });
-    expect(posts(next, `${BASE}/messages`)).toHaveLength(0);
-    await userEvent.setup().click(retry);
-    await screen.findByText(en.chat.deliveryReceived);
-    expect(posts(next, `${BASE}/messages`).map((c) => bodyOf(c))).toEqual([original]);
-  });
+  it.each(["refresh", "fast reload", "switch"])(
+    "reconciles an unconfirmed message on %s before any manual retry",
+    async (action) => {
+      const calls = api({
+        [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+        [`POST ${BASE}/messages`]: () =>
+          json(503, { error: { code: "internal", message: "timeout" } }),
+      });
+      await renderChat();
+      await screen.findByText("hi");
+      sendComposer("check again");
+      await screen.findByText(en.chat.deliveryUnknown);
+      const original = bodyOf(posts(calls, `${BASE}/messages`)[0]) as { clientMessageId: string };
+      if (action !== "switch") window.dispatchEvent(new Event("pagehide"));
+      cleanup();
+      if (action === "fast reload") {
+        const scope = JSON.stringify(["a1", "o1", "c1"]);
+        expect(sessionStorage.getItem(`capybara:pending:${scope}`)).toContain(
+          original.clientMessageId,
+        );
+        renderHook(() => useMessageRecovery(scope, [], false, vi.fn()), {
+          wrapper: ({ children }) => pageElement(children),
+        });
+        window.dispatchEvent(new Event("pagehide"));
+        cleanup();
+      }
+      const next = api({
+        [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+        [`POST ${BASE}/messages`]: () =>
+          json(202, {
+            event: userMsg(2, "check again", { clientMessageId: original.clientMessageId }),
+          }),
+      });
+      await renderChat();
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      expect(posts(next, `${BASE}/messages`)).toHaveLength(0);
+      await userEvent.setup().click(retry);
+      await screen.findByText(en.chat.deliveryReceived);
+      expect(posts(next, `${BASE}/messages`).map((c) => bodyOf(c))).toEqual([original]);
+    },
+  );
 
   it("an unconfirmed submission retries with the original id and leaves later text alone", async () => {
     let received = false;
@@ -2279,6 +2304,61 @@ describe("the first message from / (conversation send spec §2.1)", () => {
     const { client } = await renderRouteWithCache("/", NEW_CHAT);
     return { calls, client, answer: (r: Response) => answer(r), cmid: () => cmid };
   }
+
+  async function attach(name: string) {
+    const file = new File(["a"], name, { type: "image/png" });
+    await userEvent
+      .setup()
+      .upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+    await screen.findByRole("button", { name: `Remove ${name}` });
+  }
+
+  it.each(["rejected", "created"])(
+    "keeps both attachments and lets interrupted uploads retry after the first message is %s",
+    async (outcome) => {
+      using upload = vi.spyOn(uploads, "uploadFile").mockImplementation(async (_, file) => {
+        if (file.name === "pending.png") return new Promise<uploads.UploadedFile>(() => {});
+        return { id: file.name, name: file.name, contentType: file.type, size: file.size };
+      });
+      const d = await startNew();
+      await attach("alpha.png");
+      await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull());
+      sendComposer();
+      await vi.waitFor(() => expect(d.cmid()).not.toBe(""));
+      await attach("beta.png");
+      await attach("pending.png");
+      typeComposer("beta");
+      if (outcome === "rejected") {
+        await act(async () =>
+          d.answer(json(400, { error: { code: "validation_failed", message: "no" } })),
+        );
+      } else {
+        const event = userMsg(1, "alpha", { clientMessageId: d.cmid() });
+        await act(async () =>
+          d.answer(json(201, { conversation: CONV("c9").conversation, event, events: [event] })),
+        );
+        cleanup();
+        resetNavigation("/chat/c9");
+        params.conversationId = "c9";
+        await renderRouteEmptyCache("/chat/c9", snapshotDefaults("c9"), { client: d.client });
+      }
+      if (outcome === "rejected") {
+        expect(screen.getByRole("button", { name: "Remove alpha.png" })).toBeTruthy();
+        expect.soft(screen.queryByRole("button", { name: "Remove beta.png" })).toBeTruthy();
+      }
+      expect.soft(draftText()).toBe("beta");
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      upload.mockResolvedValueOnce({
+        id: "done",
+        name: "pending.png",
+        contentType: "image/png",
+        size: 1,
+      });
+      await userEvent.setup().click(screen.getByRole("button", { name: "Retry pending.png" }));
+      await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull());
+      expect(upload).toHaveBeenCalledTimes(4);
+    },
+  );
 
   it("switches to the conversation layout with the pending bubble at once", async () => {
     const d = await startNew();

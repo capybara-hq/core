@@ -97,10 +97,16 @@ export function useDraftFiles(orgId: string, initial: readonly DraftFile[] = [])
     fn: (id: string) => discardDraft(orgId, id),
     invalidates: () => [],
   });
-  // `initial`: a failed send's files given back to a new composer (their uploads are done).
-  const [files, setFilesState] = useState<DraftFile[]>(() => [...initial]);
+  // The previous composer aborted its uploads on unmount. Keep the File for manual retry.
+  const [files, setFilesState] = useState<DraftFile[]>(() =>
+    initial.map((f) =>
+      f.status === "uploading"
+        ? { ...f, status: "error", error: clientError("file.upload_failed") }
+        : f,
+    ),
+  );
   /** 与 `files` 同步的最新值：加文件时据此算剩余名额（state 在同一轮事件里还是旧值）。 */
-  const filesRef = useRef<DraftFile[]>([...initial]);
+  const filesRef = useRef<DraftFile[]>(files);
   /** 进行中的上传（移除或卸载时中止）。 */
   const uploads = useRef(new Map<string, AbortController>());
   /** The file ids the kernel registered for uploads still in flight (a removal discards them). */

@@ -1756,11 +1756,14 @@ States: `default`, `untitled`, `rename-menu`, `panel-active`, `overflow`, `long-
     the reason and the option to review the draft. A matching receipt removes just that
     bubble and announces receipt after uncertainty. Never resend automatically.
     On reload, reconcile outstanding ordinary sends against the log first. For this tab only,
-    transfer the message and its choices on page exit, scoped to account, org and conversation.
+    transfer the message and its choices on page exit or navigation, scoped to account, org
+    and conversation. Never overwrite an unread transfer during another reload.
     Consume once within 15 minutes. Exclude raw files, draft objects and permission reviews.
     A first message with no answer keeps its own retry action apart from any newer draft.
     On creation, carry a newer draft into that conversation once, without sending it.
-    A refused first message goes before newer text. For a local follow-up refused while stopping,
+    A refused first message goes before newer text. Keep both sets of files by server ID,
+    offer Retry for an interrupted upload, and keep the original skill with its token.
+    For a local follow-up refused while stopping,
     keep the draft and suggest sending again shortly. Expired questions keep their own wording.
   - In an existing idle cloud conversation, submitting or retrying a pending bubble shows one
     muted line below the messages, 正在发送 / Sending. The matching user message in the log changes
