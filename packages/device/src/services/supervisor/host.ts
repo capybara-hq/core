@@ -106,17 +106,23 @@ export async function withdrawHostService(
         pending = true;
       }
     }
-    for (const tree of stops) {
-      try {
-        await sendTreeStop(ctx, r, tree, signal);
-      } catch {
-        // An interrupted exchange may have already produced an exact receipt.
+    // Each worker claims one tree synchronously. A stalled exchange holds only its own slot.
+    const remaining = stops.values();
+    const worker = async () => {
+      for (const tree of remaining) {
         try {
-          if (ctx.placements.recover(tree)) continue;
-        } catch {}
-        pending = true;
+          signal.throwIfAborted();
+          await sendTreeStop(ctx, r, tree, signal);
+        } catch {
+          // An interrupted exchange may have already produced an exact receipt.
+          try {
+            if (ctx.placements.recover(tree)) continue;
+          } catch {}
+          pending = true;
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, stops.length) }, worker));
     if (pending) throw Error("Host tree cleanup pending");
   } finally {
     await r.proc.stop(graceMs);
