@@ -543,6 +543,8 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     expect(keys).toEqual(["工具", "键"]);
     expect(part("key-value")?.getAttribute("data-variant")).toBe("facts");
     expect(part("key-value")?.getAttribute("data-wrap")).toBe("true");
+    expect(part("key-value")?.getAttribute("data-fit-keys")).toBe("true");
+    expect((part("fact-key") as HTMLElement).style.width).toBe("");
     const values = [...document.querySelectorAll(".cb-kv-value")];
     expect(values.map((v) => v.getAttribute("data-mono"))).toEqual([null, "true"]);
     const item = part("list-detail-item") as HTMLElement;
@@ -559,6 +561,9 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     expect(at(".cb-ld-item-body")?.padding).toBe("var(--cb-space-4)");
     const display = parseCss(css("display.css"));
     const d = (sel: string) => display.find((r) => r.at === null && r.selector === sel)?.decls;
+    expect(d('.cb-kv[data-fit-keys="true"]')?.["grid-template-columns"]).toBe(
+      "fit-content(45%) minmax(0, 1fr)",
+    );
     expect(d('.cb-kv[data-variant="facts"] .cb-kv-value')?.["font-family"]).toBe(
       "var(--cb-font-prose)",
     );

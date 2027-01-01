@@ -515,6 +515,14 @@ describe("KeyValue", () => {
     expect(container.querySelector("dl")?.dataset.wrap).toBe("true");
   });
 
+  it("keeps an explicit width on wrapped facts", () => {
+    const { container } = wrap(
+      <KeyValue variant="facts" keyWidth="12ch" wrap rows={[{ k: "Organization", v: "Acme" }]} />,
+    );
+    expect(container.querySelector("dt")?.style.width).toBe("12ch");
+    expect(container.querySelector("dl")?.hasAttribute("data-fit-keys")).toBe(false);
+  });
+
   it("keeps the two-column grid unchanged when wrap is requested", () => {
     const { container } = wrap(<KeyValue columns={2} wrap rows={[{ k: "Key", v: "Value" }]} />);
     const list = container.querySelector("dl");

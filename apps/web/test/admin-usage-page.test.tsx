@@ -5,9 +5,10 @@ import en from "../messages/en.json";
 import AdminUsagePage from "../src/app/(app)/admin/usage/page";
 import type { AdminUsageDay, AdminUsageWeek } from "../src/lib/admin";
 import { meQuery } from "../src/lib/query/shell";
+import { adminUsageCountersQuery } from "../src/lib/query/usage-counters";
 import { json, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { ME, renderPage, testQueryClient } from "./support/render";
+import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => import("./support/navigation"));
@@ -159,13 +160,88 @@ describe("/admin/usage", () => {
     expect(screen.getByText("Sources beyond the 16-source limit: overflow-counter.")).toBeTruthy();
     await userEvent.setup().click(screen.getByText("Observations (1)"));
     const table = screen.getByRole("table", { name: "Observations from audit-counter" });
-    expect(within(table).getByText("documents")).toBeTruthy();
+    const row = within(table).getByText("documents").closest('[role="row"],tr') as HTMLElement;
+    row.focus();
+    const user = userEvent.setup();
+    await user.keyboard("{Enter}");
+    const detail = within(
+      await screen.findByRole("dialog", { name: "Observations from audit-counter" }),
+    );
+    expect(detail.getByText("documents").closest("dl")?.dataset.wrap).toBe("true");
+    expect(detail.getByText("files")).toBeTruthy();
+    expect(detail.getByText("43")).toBeTruthy();
+    expect(detail.getByText("2026-03-10")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await vi.waitFor(() => expect(document.activeElement).toBe(row));
     expect(within(table).getAllByRole("row")).toHaveLength(2);
     expect(screen.getByText(t.empty)).toBeTruthy();
     const request = calls.find((call) => call.url.includes("/usage-counters"));
     const params = new URL(request?.url ?? "", "http://local").searchParams;
     expect(params.get("orgId")).toBe("org-a");
     expect(params.get("tz")).toBe(browserZone);
+  });
+
+  it("drops the open observation when the organization changes or the metric disappears", async () => {
+    window.history.replaceState(null, "", "/admin/usage?orgId=org-a");
+    stubApi({
+      "GET /api/v1/admin/overview/usage": () => json(200, report),
+      "GET /api/v1/admin/orgs/directory": () =>
+        json(200, {
+          orgs: [
+            { id: "org-a", name: "Org A" },
+            { id: "org-b", name: "Org B" },
+          ],
+        }),
+    });
+    const client = testQueryClient();
+    client.setQueryData(meQuery().queryKey, {
+      ...ME,
+      account: { ...ME.account, isSuperAdmin: true },
+    });
+    const seed = (orgId: string, metric: string) => {
+      client.setQueryData(adminUsageCountersQuery(orgId, browserZone).queryKey, {
+        orgId,
+        tz: browserZone,
+        days: [],
+        computedAt: report.computedAt,
+        omittedSources: [],
+        sources: [
+          {
+            extension: "shared",
+            status: "ready",
+            latestObservationAt: report.computedAt,
+            observations: [
+              {
+                day: "2026-03-10",
+                metric,
+                unit: "files",
+                count: orgId === "org-a" ? 43 : 91,
+                observedAt: report.computedAt,
+              },
+            ],
+          },
+        ],
+      });
+    };
+    seed("org-a", "documents");
+    seed("org-b", "documents");
+    const { rerender } = renderPage(<AdminUsagePage />, { client });
+    const user = userEvent.setup();
+    await user.click(await screen.findByText("Observations (1)"));
+    await user.click(screen.getByText("documents"));
+    expect(within(await screen.findByRole("dialog")).getByText("43")).toBeTruthy();
+    window.history.replaceState(null, "", "/admin/usage?orgId=org-b");
+    rerender(pageElement(<AdminUsagePage />, { client }));
+    expect(await screen.findByText("91")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(screen.getByText("documents"));
+    expect(within(await screen.findByRole("dialog")).getByText("91")).toBeTruthy();
+    seed("org-b", "images");
+    expect(await screen.findByText("images")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    seed("org-b", "documents");
+    await vi.waitFor(() => expect(screen.queryByText("images")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("does not read a deployment report for an org admin", async () => {
