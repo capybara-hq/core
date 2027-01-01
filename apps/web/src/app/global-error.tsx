@@ -17,26 +17,20 @@ import {
   negotiateLocale,
   routing,
 } from "../i18n/routing";
+import { clientCookie } from "../lib/client-cookie";
 import { useBrandCookie } from "../lib/use-brand-cookie";
 
 const noSubscribe = () => () => {};
 
-function cookie(name: string): string | undefined {
-  return document.cookie
-    .split("; ")
-    .find((c) => c.startsWith(`${name}=`))
-    ?.slice(name.length + 1);
-}
-
 /** The language the root layout would have picked: the cookie, else the browser's. */
 function clientLocale(): AppLocale {
-  const chosen = cookie(LOCALE_COOKIE);
+  const chosen = clientCookie(LOCALE_COOKIE);
   if (isAppLocale(chosen)) return chosen;
   return negotiateLocale(navigator.languages.join(",")) ?? routing.defaultLocale;
 }
 
 // the visitor's choice, else the system's scheme until they pick (#1226)
-const clientTheme = () => browserScheme(cookie(THEME_COOKIE));
+const clientTheme = () => browserScheme(clientCookie(THEME_COOKIE));
 
 /**
  * The root layout itself failed (web-SSR spec §5): this replaces it, so it brings its own document,

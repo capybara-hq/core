@@ -960,7 +960,7 @@ describe("/connectors: a card per connector and per template of a plugin on in t
 });
 
 describe("连接器详情（DetailPage）", () => {
-  it.each(LOCALES)("工具页签：改默认策略与启停 → PATCH tools（%s）", async (locale) => {
+  it.each(LOCALES)("wraps facts and edits tool policy (%s)", async (locale) => {
     const m = msgs[locale];
     const calls = stubApi({
       "GET /api/v1/orgs/o1/connectors/app1": () => json(200, { connector: detail() }),
@@ -999,6 +999,7 @@ describe("连接器详情（DetailPage）", () => {
     const facts = document.querySelector('[data-part="detail-facts"]') as HTMLElement;
     expect(document.querySelector('[data-part="content"]')?.firstElementChild).toBe(facts);
     expect(within(facts).getByText("http://127.0.0.1:9/mcp")).toBeTruthy();
+    expect(facts.querySelector('[data-part="key-value"]')?.getAttribute("data-wrap")).toBe("true");
     expect(facts.querySelectorAll('[data-part="key-value-row"]')).toHaveLength(4);
     expect(within(facts).queryByText("fixture")).toBeNull();
   });

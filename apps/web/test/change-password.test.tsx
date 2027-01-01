@@ -126,6 +126,37 @@ describe("the change-password form", () => {
     expect(calls).toEqual([]);
   });
 
+  it.each(["lost", "moved", "blurred", "pointer"] as const)(
+    "restores only lost keyboard focus after a failed save (%s)",
+    async (focus) => {
+      let reply!: (response: Response) => void;
+      const result = new Promise<Response>((resolve) => {
+        reply = resolve;
+      });
+      stubApi({ "PUT /api/v1/me/password": () => result });
+      renderPage(<ChangePasswordView />, { locale: "en" });
+      const user = userEvent.setup({ delay: null });
+      await fill(user, "fixture initial", "fixture replacement", "fixture replacement");
+      const submit = screen.getByRole("button", { name: en.changePassword.submit });
+      const confirm = screen.getByLabelText(en.changePassword.confirm);
+      submit.focus();
+      await user.keyboard("{Enter}");
+      expect(submit.getAttribute("aria-busy")).toBe("true");
+      // jsdom cannot blur a disabled button, so make it focusable for this event.
+      submit.removeAttribute("disabled");
+      submit.blur();
+      submit.setAttribute("disabled", "");
+      expect(document.activeElement).toBe(document.body);
+      if (focus === "moved" || focus === "blurred") confirm.focus();
+      if (focus === "blurred") confirm.blur();
+      if (focus === "pointer") await user.click(document.body);
+      const expected = focus === "lost" ? submit : document.activeElement;
+      reply(json(503, { error: { code: "unavailable", message: "offline" } }));
+      await screen.findByRole("alert");
+      expect(document.activeElement).toBe(expected);
+    },
+  );
+
   it("saves the new password, then loads home as a new document", async () => {
     const calls = stubApi({ "PUT /api/v1/me/password": () => new Response(null, { status: 204 }) });
     renderPage(<ChangePasswordView />, { locale: "en" });

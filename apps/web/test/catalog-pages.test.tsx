@@ -426,7 +426,14 @@ describe("/plugins: the org's plugins as cards (#1766)", () => {
     await waitFor(() => expect(within(list).queryByText("notes")).toBeNull());
     expect(within(list).getByText("crm")).toBeTruthy();
     await user.type(search, "zzz");
-    await user.click(await screen.findByRole("button", { name: en.plugins.clearSearch }));
+    const clear = await screen.findByRole("button", { name: en.plugins.clearSearch });
+    clear.focus();
+    const matches = clear.matches.bind(clear);
+    vi.spyOn(clear, "matches").mockImplementation(
+      (selector) => selector === ":focus-visible" || matches(selector),
+    );
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(search);
     expect(
       within(await screen.findByRole("list", { name: en.plugins.title })).getByText("notes"),
     ).toBeTruthy();
@@ -1668,7 +1675,8 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
     expect(within(realms).getByText(en.packagePermissions.realms.mode["full-access"])).toBeTruthy();
     // the platform's approval: the version, who approved it and when
     const grants = screen.getByRole("region", { name: en.packagePermissions.grants.title });
-    expect(within(grants).getByText(en.pluginFullAccessDisclosure.approvedBy)).toBeTruthy();
+    const approver = within(grants).getByText(en.pluginFullAccessDisclosure.approvedBy);
+    expect(approver.closest("dl")?.getAttribute("data-wrap")).toBe("true");
     expect(
       within(grants).getByText(en.pluginFullAccessDisclosure.authority.super_admin),
     ).toBeTruthy();
@@ -3029,6 +3037,9 @@ describe("/plugins/[itemId]/enable (one review page)", () => {
       await screen.findByRole("button", { name: en.catalog.org.install.submit });
       if (visible) {
         const region = screen.getByRole("region", { name: copy.title });
+        expect(within(region).getByText(copy.realms).closest("dl")?.getAttribute("data-wrap")).toBe(
+          "true",
+        );
         expect(within(region).getByText("v2.0.0")).toBeTruthy();
         expect(within(region).getByText(copy.reason.client_code)).toBeTruthy();
         expect(within(region).getByText(copy.reason.device_host)).toBeTruthy();
@@ -3918,6 +3929,15 @@ describe("/admin/marketplace/sources: cards with a dialog", () => {
     await user.clear(screen.getByRole("searchbox", { name: s.search }));
     await user.type(screen.getByRole("searchbox", { name: s.search }), "nothing-here");
     expect(screen.getByText(s.noMatch)).toBeTruthy();
+    const clear = screen.getByRole("button", { name: s.clearSearch });
+    clear.focus();
+    const matches = clear.matches.bind(clear);
+    vi.spyOn(clear, "matches").mockImplementation((s) => s === ":focus-visible" || matches(s));
+    await userEvent.setup().keyboard("{Enter}");
+    const search = screen.getByRole("searchbox");
+    expect(document.activeElement).toBe(search);
+    expect((search as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("Acme")).toBeTruthy();
   });
 });
 
@@ -6528,6 +6548,16 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     // plugin-20 to plugin-25 match: one page
     expect(within(list).getByText("plugin-20")).toBeTruthy();
     expect(within(list).queryByText("plugin-01")).toBeNull();
+    await user.type(screen.getByRole("searchbox"), "nomatch");
+    const clear = await screen.findByRole("button", { name: en.common.paging.clearFilters });
+    clear.focus();
+    const matches = clear.matches.bind(clear);
+    vi.spyOn(clear, "matches").mockImplementation(
+      (selector) => selector === ":focus-visible" || matches(selector),
+    );
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    expect(await screen.findByText("plugin-01")).toBeTruthy();
     window.history.replaceState(null, "", "/");
   });
 

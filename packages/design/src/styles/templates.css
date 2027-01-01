@@ -812,7 +812,16 @@
 }
 .cb-auth-card {
   box-sizing: border-box;
+  overflow-wrap: anywhere;
   width: min(400px, 100%);
+}
+/* Provider names can exceed a compact card even when the page itself fits. */
+.cb-auth-card .cb-btn[data-density="prominent"] {
+  height: auto;
+  min-height: var(--cb-control-prominent);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding-block: var(--cb-space-1);
 }
 .cb-auth-head {
   display: flex;
@@ -1271,6 +1280,38 @@ a.cb-item-list-title:hover {
   }
 }
 
+/* Keep service identities legible beside actions. Only plain rows with a status
+   or a standalone provider action can move their trailing controls to a new line.
+   Rows with switches retain the shared switch column. */
+.cb-provider-row .cb-item-list-title,
+.cb-item-list-row:not(.cb-provider-row):has(> .cb-item-list-status)
+  > .cb-item-list-text
+  > .cb-item-list-title,
+.cb-item-list-row:not(.cb-provider-row):has(> .cb-item-list-status)
+  > .cb-item-list-text
+  > .cb-item-list-meta {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.cb-item-list-row:not(.cb-provider-row):has(> .cb-item-list-status),
+.cb-provider-row:not(:has(> .cb-provider-switch)) {
+  flex-wrap: wrap;
+}
+.cb-item-list-row:not(.cb-provider-row):has(> .cb-item-list-status) > .cb-item-list-text,
+.cb-provider-row:not(:has(> .cb-provider-switch)) > .cb-item-list-text {
+  flex-basis: min(10em, 60%);
+}
+.cb-item-list-row:not(.cb-provider-row) > .cb-item-list-status {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.cb-provider-row:not(:has(> .cb-provider-switch)) .cb-provider-meta {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 /* Flex frames own the sibling gap, including a detail frame or Stack with a smaller default.
    A plain block wrapper (including the name band's content) needs the spacing on the child. */
 :is(.cb-body-frame[data-width="content"], .cb-stack:not([data-direction="row"])):has(
@@ -1379,10 +1420,10 @@ a.cb-item-list-title:hover {
 }
 .cb-list-end-error {
   min-width: 0;
-  overflow: hidden;
+  padding-block: var(--cb-space-2);
   color: var(--cb-fail);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .cb-list-more {
   display: flex;
@@ -2685,6 +2726,7 @@ li:first-child > .cb-ld-row {
 }
 .cb-ld-item-body {
   display: flex;
+  overflow-wrap: anywhere;
   flex: 1;
   flex-direction: column;
   gap: var(--cb-space-3);
@@ -2975,6 +3017,22 @@ li:first-child > .cb-ld-row {
   flex-direction: column;
   gap: var(--cb-space-2);
   padding: 0 var(--cb-content-pad) var(--cb-space-3);
+  container: cb-origins / inline-size;
+}
+.cb-library-compact-bar > .cb-segmented[data-fill="true"] > .cb-seg {
+  flex: 1 1 auto;
+}
+/* Keep all four origin names readable without reducing the standard touch padding. */
+@container cb-origins (max-width: 370px) {
+  .cb-library-compact-bar > .cb-segmented:has(> .cb-seg:nth-child(4):last-child) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: var(--cb-control-default);
+    height: auto;
+  }
+  .cb-library-compact-bar > .cb-segmented:has(> .cb-seg:nth-child(4):last-child) > .cb-seg {
+    margin-block: 0;
+  }
 }
 .cb-library-compact-tools {
   display: flex;

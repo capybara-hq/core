@@ -57,6 +57,8 @@ export interface PagedOptions {
    * `invitesSize`, `invitesAsOf`; `pagingNamesOf`); none: `page` / `size` / `asOf`.
    */
   prefix?: string;
+  /** The caller already parses the live address, including route-specific validation. */
+  liveAddress?: boolean;
   /** Reads the page shown again at this interval (a run in progress); `false` or none: never. */
   refetchInterval?: number | false;
 }
@@ -198,9 +200,14 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
   const qc = useQueryClient();
   const errorMessage = useErrorMessage();
   // The address's state last seen: a change of it (a navigation) wins over the state held here.
-  const fromUrl = pagedUrlOf(useSearchParams(), blankOf(initial.filters), prefix);
+  // Back may restore cached page props from before a replaceAddress call. Read the router
+  // on mount too, so stale filters never determine the first request.
+  const search = useSearchParams();
+  const fromUrl = options.liveAddress
+    ? initial
+    : pagedUrlOf(search, blankOf(initial.filters), prefix);
   const fromKey = pagedSearchOf(fromUrl);
-  const [url, setUrl] = useState<PagedUrl<F>>(initial);
+  const [url, setUrl] = useState<PagedUrl<F>>(fromUrl);
   const [seen, setSeen] = useState(fromKey);
   if (seen !== fromKey) {
     setSeen(fromKey);

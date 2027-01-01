@@ -293,7 +293,7 @@ describe("/admin/audit（ListPage）", () => {
     expect(screen.queryByText(Z.newer.replace("{count}", "3"))).toBeNull();
   });
 
-  it("no match: the no-results state names the filters, and 清除筛选 clears them", async () => {
+  it("the no-results action clears the named filters and returns keyboard focus to search", async () => {
     window.history.replaceState(null, "", "/admin/audit?actor=a-Alice&q=slack");
     const r = routes((c) =>
       search(c).get("actor") === null ? json(200, FIRST) : json(200, answer([])),
@@ -310,7 +310,12 @@ describe("/admin/audit（ListPage）", () => {
     // the filter bar's Clear filters and the no-results state's: the latter
     const clear = screen.getAllByRole("button", { name: F.clear });
     expect(clear).toHaveLength(2);
-    await userEvent.setup().click(clear[1] as HTMLElement);
+    const button = clear[1] as HTMLElement;
+    button.focus();
+    const matches = button.matches.bind(button);
+    vi.spyOn(button, "matches").mockImplementation((s) => s === ":focus-visible" || matches(s));
+    await userEvent.setup().keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox", { name: F.search }));
     const table = screen.getByRole("table", { name: Z.listLabel });
     expect(await within(table).findByText(Z.actions.deploymentSettingsUpdated)).toBeTruthy();
     expect(window.location.search).toBe("");
@@ -440,6 +445,6 @@ it("orphan candidates load only when opened and derive the search marker for man
   expect(await screen.findByText("m-0123456789abcdef0123456789abcdef")).toBeTruthy();
   expect(screen.getByText(en.admin.audit.orphans.hint)).toBeTruthy();
   expect(screen.getAllByText("engine-uuid")).toHaveLength(2);
-  expect(screen.getByText("sbx-resource")).toBeTruthy();
+  expect(screen.getByText("sbx-resource").closest("dl")?.dataset.wrap).toBe("true");
   expect(screen.getByText(en.admin.audit.orphans.reasons.key_revoked)).toBeTruthy();
 });

@@ -29,6 +29,7 @@ export const HIT_EXEMPT: { selector: string; why: string }[] = [
  * at through its bordered frame (`FIELD_FRAME`).
  */
 export const GUARANTEED = [
+  ".cb-switch",
   ".cb-float-btn",
   ".cb-btn",
   ".cb-chip",

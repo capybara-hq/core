@@ -246,7 +246,7 @@ function ProcessIdleLine({
         {parts.join(" · ")}
       </span>
       {errors}
-      {state === "stopped" ? (
+      {state === "stopped" || state === "unknown" ? (
         <span className="cb-process-word cb-muted" data-part="process-state-word">
           {stateWord}
         </span>
@@ -357,6 +357,7 @@ function terminalLabels(
       tools === 1 ? t("process.completed1") : fillCopy(t("process.completed"), { n: tools });
   }
   let stateWord = "";
+  if (state === "unknown") stateWord = t("process.unknown");
   if (state === "stopped") stateWord = t("process.stopped");
   if (state === "failed") stateWord = t("run.failed");
   return { completedLabel, stateWord };

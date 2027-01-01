@@ -327,13 +327,24 @@ function ToolTable({ tools, onClear }: { tools: Tool[]; onClear(): void }) {
     {
       key: "title",
       header: t("toolsTable.name"),
-      cell: (tool) => tool.title ?? tool.name,
+      cell: (tool) => tool.title?.trim() || tool.name,
       compact: "title",
     },
     {
       key: "name",
       header: t("toolsTable.identifier"),
       cell: (tool) => tool.name,
+      compact: "hidden",
+      tone: "muted",
+    },
+    {
+      key: "compactIdentifier",
+      header: t("toolsTable.identifier"),
+      cell: (tool) => {
+        const title = tool.title?.trim();
+        return title && title !== tool.name ? tool.name : null;
+      },
+      compactOnly: true,
       compact: "subtitle",
       tone: "muted",
     },

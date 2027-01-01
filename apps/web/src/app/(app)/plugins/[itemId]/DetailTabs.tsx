@@ -104,6 +104,7 @@ function PlatformApproval({ disclosure }: { disclosure: FullAccessDisclosure }) 
       <Stack gap={12}>
         <Text>{t("orgApproved", { version })}</Text>
         <KeyValue
+          wrap
           keyWidth="12ch"
           rows={[
             { k: td("approvedBy"), v: td(`authority.${disclosure.approverAuthority}`) },

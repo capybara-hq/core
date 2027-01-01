@@ -1,5 +1,39 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.247
+
+### Patch Changes
+
+- 1632fad: Report an unknown outcome promptly when a device reply arrives after dispatch permission changes. This avoids waiting for the full request timeout during service cleanup.
+- fecc4fe: Mount the dedicated isolation Engine's socket subdirectory read-only (`CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR`) and preserve it across systemd restarts (`RuntimeDirectoryPreserve=yes`) so `extension-engine-guard` recovers automatically without restarting after a dedicated Engine restart (#2410). Verify the Engine socket directory ownership/permissions at guard startup, re-verify socket type, root UID, GID and permissions before every Engine connection, log single-transition disconnect/reconnect events on explicit connection failures, and extend `@capybara-hq/testing` production-engine path guards to `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR`.
+- 19bb7e9: Wait up to ten minutes for an offline computer when sending a follow-up in a local
+  conversation. Let the owner cancel individual waiting messages from any signed-in device.
+  Retry a follow-up with exponential backoff only when a closed device receipt confirms
+  it was not executed. Refresh delivery results when the event stream is disconnected.
+  
+  Show local stops beside their own messages when the turn ID is present. Without a turn ID,
+  keep the stop in log order and mark running tools as cancelled. Do not suggest resending.
+  Keep later tools in place when an earlier stop arrives late. Stop their timers and mark
+  the affected blocks as stopped if the conversation goes idle or ends before the tools finish.
+  Stop a running local turn before delivering queued messages, even when the send worker
+  has yet to pick them up. If startup fails, report waiting messages as undelivered.
+  Give the previous process tree a brief chance to finish closing before sending a queued
+  follow-up after a stop. Recheck a closing service for up to one second without spending
+  delivery attempts.
+  Retry a pending stop on reconnect and show its status to the owner. A stop reply can
+  release messages without reporting that the previous turn stopped. Apply migration 0327 and upgrade workers first.
+  
+  During a rolling update, older workers still follow their original delivery and retry policy.
+  Stop-before-send ordering and offline deadlines are only guaranteed after all workers have
+  upgraded. Older replicas reject org erasure batches against the new schema. Resume erasure
+  with upgraded replicas. Refresh older browser tabs to see
+  waiting messages and their results.
+- a150c7a: Preserve reported local task status when no process observation is available. Use current turn
+  and connection evidence to update the display. Distinguish completed, failed and stopped tasks
+  from unknown status, stop stale timers, and keep history readable without device actions after
+  sign-out or device deletion.
+- 7982ac3: Personal storage: when the database answers slowly just before a multipart upload starts, the upload now checks its permission again for up to five seconds instead of failing. Nothing is sent until a check answers in time, and a refusal or a policy change still stops the upload at once.
+
 ## 0.1.0-rc.246
 
 ### Patch Changes

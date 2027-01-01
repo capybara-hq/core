@@ -208,6 +208,81 @@ describe("FilterChip", () => {
 });
 
 describe("Field + Input", () => {
+  it.each([
+    [0, 0, 32],
+    [475, 0, 17],
+    [440, 480, 12],
+    [440, 500, 0],
+  ])(
+    "limits error scrolling under floating and navigation bars ending at %i and %i",
+    (floating, nav, expected) => {
+      const form = (invalid: boolean) => (
+        <DesignProvider locale="zh">
+          <div data-part="shell-content">
+            <div data-part="floating-bar-slot" />
+            <div data-scroll="one">
+              <div data-part="settings-nav" data-sticky="true" />
+              <Field label="Currency" {...(invalid ? { error: "Invalid currency" } : {})}>
+                <Input />
+              </Field>
+              <div data-part="action-row" style={{ position: "sticky" }} />
+            </div>
+          </div>
+        </DesignProvider>
+      );
+      const { rerender } = render(form(false));
+      const input = screen.getByLabelText("Currency");
+      const field = input.closest('[data-part="field"]') as HTMLElement;
+      const frame = field.parentElement as HTMLElement;
+      const bar = frame.lastElementChild as HTMLElement;
+      vi.spyOn(
+        frame.previousElementSibling as HTMLElement,
+        "getBoundingClientRect",
+      ).mockReturnValue(new DOMRect(0, 0, 320, floating));
+      vi.spyOn(frame.firstElementChild as HTMLElement, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 320, nav),
+      );
+      vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 40, 320, 600));
+      vi.spyOn(field, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 492, 288, 110));
+      vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 570, 320, 70));
+      input.focus();
+      rerender(form(true));
+      expect(frame.scrollTop).toBe(expected);
+      expect(document.activeElement).toBe(input);
+    },
+  );
+
+  it("reveals a new validation error only for the focused control without moving focus", () => {
+    const form = (invalid: boolean) => (
+      <DesignProvider locale="zh">
+        {["First", "Second"].map((label) => (
+          <Field key={label} label={label} {...(invalid ? { error: "Required" } : {})}>
+            <Input />
+          </Field>
+        ))}
+      </DesignProvider>
+    );
+    const { rerender } = render(form(false));
+    const first = screen.getByLabelText("First");
+    const second = screen.getByLabelText("Second");
+    const reveal = vi.fn();
+    const other = vi.fn();
+    Object.defineProperty(first.closest('[data-part="field"]'), "scrollIntoView", {
+      value: reveal,
+    });
+    Object.defineProperty(second.closest('[data-part="field"]'), "scrollIntoView", {
+      value: other,
+    });
+    first.focus();
+    rerender(form(true));
+    expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(document.activeElement).toBe(first);
+    rerender(form(true));
+    rerender(form(false));
+    expect(reveal).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+  });
+
   it("错误 / 必填 / 计数", () => {
     zh(
       <Field label="名称" required error="名称已存在" count={{ value: 18, max: 200 }}>
@@ -349,6 +424,24 @@ describe("Checkbox / Radio / Switch", () => {
     await userEvent.keyboard(" ");
     expect(onChange).toHaveBeenCalledWith(true);
   });
+  it("SwitchField associates help with its switch and keeps an existing description", () => {
+    zh(
+      <>
+        <span id="context">Context</span>
+        <SwitchField
+          label="Tasks"
+          checked
+          onChange={() => {}}
+          aria-describedby="context"
+          help="Help"
+        />
+      </>,
+    );
+    const toggle = screen.getByRole("switch", { name: "Tasks", description: "Context Help" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getAllByText("Tasks")).toHaveLength(1);
+  });
+
   it("SwitchField shows the label and the current state as text (spec §6.3)", async () => {
     const onChange = vi.fn();
     const r = zh(<SwitchField checked={false} onChange={onChange} label="在沙箱里运行" />);

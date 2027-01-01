@@ -2111,6 +2111,22 @@ describe("/admin/plugins/extensions/[name]: deployment state, permissions and co
   });
 
   it.each(["en", "zh"] as const)(
+    "shows the full plugin identifier next to its review version in %s",
+    async (locale) => {
+      detailRoutes(plugin(), {
+        "GET /api/v1/admin/extensions/demo": () => json(200, plugin()),
+        [`GET ${PERMISSION_API}/review`]: () => json(200, permissionReview(["server"])),
+      });
+      await renderRouteWithCache(APPROVE_PAGE, lastStubRoutes(), { locale });
+      const labels = (locale === "en" ? en : zh).catalog.admin.permissionReview;
+      const facts = (await screen.findByText(labels.versionKey)).closest("dl") as HTMLElement;
+      expect(within(facts).getByText("demo")).toBeTruthy();
+      expect(within(facts).getByText(labels.pluginKey)).toBeTruthy();
+      expect(facts.dataset.wrap).toBe("true");
+    },
+  );
+
+  it.each(["en", "zh"] as const)(
     "explains the storage boundary on review in %s",
     async (locale) => {
       detailRoutes(plugin(), {

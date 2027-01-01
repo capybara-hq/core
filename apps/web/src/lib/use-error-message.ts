@@ -56,9 +56,11 @@ export function useErrorMessage(): (error: unknown) => string {
       }
       const copy: unknown = t.raw(code);
       if (typeof copy === "string") {
-        return code === "handoff.account_mismatch" && error instanceof ApiClientError
-          ? t(code, { login: handoffOwner(error) })
-          : t(code);
+        if (code === "handoff.account_mismatch" && error instanceof ApiClientError) {
+          const login = handoffOwner(error);
+          return login ? t(code, { login }) : t("handoff.unnamedAccount");
+        }
+        return t(code);
       }
       if (copy !== null && typeof copy === "object") {
         const key = resolveObjectCopyKey(code, copy as Record<string, unknown>, error);
@@ -79,7 +81,7 @@ function handoffOwner(e: ApiClientError): string {
     | { login?: unknown; displayName?: unknown; email?: unknown }
     | undefined;
   for (const v of [d?.login, d?.email, d?.displayName]) {
-    if (typeof v === "string" && v !== "") return v;
+    if (typeof v === "string" && v.trim() !== "") return v;
   }
   return "";
 }

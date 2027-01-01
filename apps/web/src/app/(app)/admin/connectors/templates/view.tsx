@@ -44,7 +44,12 @@ function AdminConnectorTemplates() {
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
   return (
     <ListPage header={header} scope={owner.scope}>
-      <ComponentsTable kind="connector_template" rows={owner.rows} resetKey={owner.scope.value} />
+      <ComponentsTable
+        hasComponents={list.kind === "ready" && list.data.components.length > 0}
+        kind="connector_template"
+        rows={owner.rows}
+        resetKey={owner.scope.value}
+      />
     </ListPage>
   );
 }
