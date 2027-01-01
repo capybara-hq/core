@@ -1280,6 +1280,38 @@ a.cb-item-list-title:hover {
   }
 }
 
+/* Keep service identities legible beside actions. Only plain rows with a status
+   or a standalone provider action can move their trailing controls to a new line.
+   Rows with switches retain the shared switch column. */
+.cb-provider-row .cb-item-list-title,
+.cb-item-list-row:not(.cb-provider-row):has(> .cb-item-list-status)
+  > .cb-item-list-text
+  > .cb-item-list-title,
+.cb-item-list-row:not(.cb-provider-row):has(> .cb-item-list-status)
+  > .cb-item-list-text
+  > .cb-item-list-meta {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.cb-item-list-row:not(.cb-provider-row):has(> .cb-item-list-status),
+.cb-provider-row:not(:has(> .cb-provider-switch)) {
+  flex-wrap: wrap;
+}
+.cb-item-list-row:not(.cb-provider-row):has(> .cb-item-list-status) > .cb-item-list-text,
+.cb-provider-row:not(:has(> .cb-provider-switch)) > .cb-item-list-text {
+  flex-basis: min(10em, 60%);
+}
+.cb-item-list-row:not(.cb-provider-row) > .cb-item-list-status {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.cb-provider-row:not(:has(> .cb-provider-switch)) .cb-provider-meta {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 /* Flex frames own the sibling gap, including a detail frame or Stack with a smaller default.
    A plain block wrapper (including the name band's content) needs the spacing on the child. */
 :is(.cb-body-frame[data-width="content"], .cb-stack:not([data-direction="row"])):has(
