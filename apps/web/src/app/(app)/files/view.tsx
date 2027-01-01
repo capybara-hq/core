@@ -658,7 +658,7 @@ function FileDetail({
           );
         }}
       />
-      <KeyValue variant="facts" rows={rows} />
+      <KeyValue variant="facts" keyWidth="12ch" wrap rows={rows} />
     </>
   );
 }

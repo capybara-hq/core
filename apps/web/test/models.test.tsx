@@ -19,8 +19,8 @@ vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 const msgs = { zh, en } as const;
 const LOCALES = ["zh", "en"] as const;
 const ROW_ACTIONS = { zh: "行操作", en: "Row actions" } as const;
-/** The design ActionRow's count (design i18n `shell.unsaved`). */
-const UNSAVED = { zh: "{n} 处未保存的修改", en: "{n} unsaved changes" } as const;
+/** The design ActionRow's count (design i18n `shell.unsavedOne`). */
+const UNSAVED_ONE = { zh: "1 处未保存的修改", en: "1 unsaved change" } as const;
 /** `models.purpose.savedAll` for one purpose (ICU plural in en). */
 const SAVED_ONE = { zh: "已保存 1 个用途。", en: "Saved 1 purpose." } as const;
 const NOT_ADMIN: Me = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
@@ -282,7 +282,9 @@ describe("Admin model services and provider details", () => {
     await user.click(screen.getByRole("button", { expanded: false }));
     expect(screen.getByText(BROKEN.error)).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
-    await user.click(screen.getByRole("button", { name: m.models.admin.detail.checkConfig }));
+    const contextual = screen.getByRole("button", { name: m.models.admin.detail.checkConfig });
+    expect(contextual.getAttribute("data-variant")).toBe("default");
+    await user.click(contextual);
     expect(await screen.findByRole("dialog", { name: "broken" })).toBeTruthy();
   });
 
@@ -323,7 +325,9 @@ describe("Admin model services and provider details", () => {
       );
       expect(screen.queryByRole("table")).toBeNull();
       const user = userEvent.setup();
-      await user.click(screen.getByRole("button", { name: d.configurePlatform }));
+      const contextual = screen.getByRole("button", { name: d.configurePlatform });
+      expect(contextual.getAttribute("data-variant")).toBe("default");
+      await user.click(contextual);
       const dialog = await screen.findByRole("dialog", { name: "own" });
       expect(await within(dialog).findByRole("textbox", { name: /Endpoint/ })).toBeTruthy();
       await user.keyboard("{Escape}");
@@ -570,7 +574,7 @@ describe("Admin model services and provider details", () => {
       expect(paramsToggle(ev, locale).textContent).toContain(
         fill(m.models.purpose.paramsCustomized, { n: 1 }),
       );
-      expect(actionRow().getByText(fill(UNSAVED[locale], { n: 1 }))).toBeTruthy();
+      expect(actionRow().getByText(UNSAVED_ONE[locale])).toBeTruthy();
       await user.click(actionRow().getByRole("button", { name: m.models.purpose.save }));
       await vi.waitFor(() =>
         expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
@@ -616,7 +620,7 @@ describe("Admin model services and provider details", () => {
     expect(paramsToggle(ev).getAttribute("aria-expanded")).toBe("true");
     expect(ev.getByRole("radiogroup", { name: "Effort" })).toBeTruthy();
     // The failed purpose stays changed: the ActionRow keeps it and counts the error
-    expect(actionRow().getByText(fill(UNSAVED.en, { n: 1 }))).toBeTruthy();
+    expect(actionRow().getByText(UNSAVED_ONE.en)).toBeTruthy();
   });
 
   it("omits the description line for a plugin purpose without a description", async () => {

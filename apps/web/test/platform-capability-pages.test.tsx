@@ -351,6 +351,29 @@ describe("platform capability pages", () => {
     ).toBe(true);
   });
 
+  it("resets extension filters and paging without removing unrelated address fields", async () => {
+    stubApi({
+      [`GET ${API}`]: () => json(200, { extensions: [slackAdminExtension({})], drainSeconds: 30 }),
+      "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
+    });
+    const path = `${INVT}?q=zzz&state=enabled&capability=point%3Apush-provider&page=2&size=50&keep=1`;
+    await open(path);
+    // The navigation mock clears fragments on setup. Add this page's own anchor afterwards.
+    window.history.replaceState(null, "", `${path}#results`);
+    const user = userEvent.setup();
+    const empty = document.querySelector<HTMLElement>('[data-empty="no-results"]');
+    if (!empty) throw new Error("Expected filtered extension results");
+    const clear = within(empty).getByRole("button", { name: "Clear filters" });
+    clear.focus();
+    const matches = clear.matches.bind(clear);
+    vi.spyOn(clear, "matches").mockImplementation(
+      (selector) => selector === ":focus-visible" || matches(selector),
+    );
+    await user.keyboard("{Enter}");
+    expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+    expect(window.location.search + window.location.hash).toBe("?size=50&keep=1#results");
+  });
+
   it("finds live packages beyond the initial catalog page and keeps links when a name lookup fails", async () => {
     const linked = slackAdminExtension({ sourceItemIds: ["past-first-page", "lookup-failed"] });
     const catalog = "/api/v1/admin/catalog/items";

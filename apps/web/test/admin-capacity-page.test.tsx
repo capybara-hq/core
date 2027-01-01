@@ -112,9 +112,9 @@ it("hydrates the Chinese table without another read and opens keyboard-accessibl
   const user = userEvent.setup();
   await user.keyboard("{Enter}");
   const detail = within(await screen.findByRole("dialog"));
-  expect(detail.getByText("kv")).toBeTruthy();
+  expect(detail.getByText("kv").closest("dl")?.dataset.wrap).toBe("true");
+  expect(detail.getByText("99").closest("dl")?.dataset.wrap).toBe("true");
   expect(detail.getByText("9")).toBeTruthy();
-  expect(detail.getByText("99")).toBeTruthy();
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(row));

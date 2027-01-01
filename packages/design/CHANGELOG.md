@@ -1,5 +1,36 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.92
+
+### Patch Changes
+
+- d13b0bb: Use singular English labels for one unsaved change or one error in form action rows.
+- 81da301: Name directory sync in its access message and wrap compact list errors beside the retry button.
+- 3f54f5d: Wrap linked extension names, approval details and skill settings on compact screens. Name the requested capability in access messages.
+- d2ba952: Keep the new conversation subtitle clear of the lake mascot and give longer file origin filters room on compact screens.
+- bee30fd: Allow organization limits and their units to wrap in the platform console.
+- 1ac7f61: Wrap long organization and identity names on public cards and give the shared-file retry action space from the screen edge.
+  Show future expiration times as upcoming in date tooltips.
+- 1f82353: Give long agent names more room on narrow screens and wrap template details for members.
+- bd06e8e: Keep selected tabs visible when reopening a detail link or narrowing a window.
+- 1f6def4: Return keyboard focus to the file search button when closing compact search.
+- 7306895: Keep service names and setup details readable alongside compact actions and status labels.
+- 43bdbe1: Return keyboard focus to the originating settings field when a focused draft action row disappears.
+  Keep the Save button focused for a keyboard retry when a settings update fails.
+- 334b6e4: Reserve separate hit areas around switch tracks for touch and mouse users, including switches in plugin panels.
+- cbed7e9: Keep grouped options reachable when a landscape keyboard leaves a single row, track changes to opposite safe edges, and wrap long sign-in labels on narrow screens.
+- 6f2c878: Keep nested trace names readable next to approval status and elapsed time on narrow screens.
+  Wrap trace details so token counts, parameters and tool names remain readable.
+- e3c6f58: Keep a focused field and its new validation error visible together near form action bars.
+- acc7e4b: Keep the active detail accessible when a narrower window hides the selected list row.
+- b2d058b: Distinguish unknown local turn status and unconfirmed activity results in conversation history.
+- 909009c: Return focus to the tapped dialog opener when WebKit leaves focus on the main landmark.
+- c2239c4: Show automation switch guidance without repeating its label and associate Git push restrictions with the repository list.
+- b24c2d8: Restore focus to the tapped button after an overlay closes in browsers that leave focus on the page body.
+- b24c2d8: Keep the touch search frame compact and align wide Select menus with their triggers through rotation and keyboard dismissal. Show a horizontally scrollable row of matches below the field when the landscape keyboard leaves room for two touch rows. Recalculate menu clearance when safe area insets settle after rotation.
+- c7f511f: Wrap long detail text and return focus to the originating list row after closing a stacked item.
+- 7a15ef3: Open extension counter observations to read complete values and size wrapped fact labels to their content.
+
 ## 0.2.0-rc.91
 
 ### Patch Changes

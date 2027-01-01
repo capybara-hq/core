@@ -1,6 +1,28 @@
-import { cloneElement, type ReactElement, type ReactNode, useId } from "react";
+import { cloneElement, type ReactElement, type ReactNode, useEffect, useId, useRef } from "react";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
+
+// On compact forms the sticky action row covers part of the template's own scrollport.
+// Native nearest scrolling cannot see that overlap. Keep the field top in view as well.
+function clearStickyActions(field: HTMLElement) {
+  const frame = field.closest<HTMLElement>('[data-scroll="one"]');
+  const bar = frame?.querySelector<HTMLElement>(':scope > [data-part="action-row"]');
+  if (!frame || !bar || getComputedStyle(bar).position !== "sticky") return;
+  const rect = field.getBoundingClientRect();
+  const overlap = rect.bottom - bar.getBoundingClientRect().top;
+  if (overlap <= 0) return;
+  const floating = frame
+    .closest('[data-part="shell-content"]')
+    ?.querySelector(':scope > [data-part="floating-bar-slot"]');
+  const navigation = frame.querySelector('[data-part="settings-nav"][data-sticky="true"]');
+  const visibleTop = Math.max(
+    frame.getBoundingClientRect().top,
+    floating?.getBoundingClientRect().bottom ?? 0,
+    navigation?.getBoundingClientRect().bottom ?? 0,
+  );
+  const room = rect.top - visibleTop;
+  if (room > 0) frame.scrollTop += Math.min(overlap, room);
+}
 
 export function Field({
   label,
@@ -30,6 +52,16 @@ export function Field({
   const t = useDesignT();
   const base = useId();
   const id = (children.props.id as string | undefined) ?? `${base}-control`;
+  const field = useRef<HTMLDivElement>(null);
+  // Keep the control and its validation message together at the edge of a scrolling form.
+  useEffect(() => {
+    const root = field.current;
+    const active = root?.ownerDocument.activeElement;
+    if (error && root && active?.id === id && root.contains(active)) {
+      root.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      clearStickyActions(root);
+    }
+  }, [error, id]);
   const helpId = `${base}-help`;
   const errorId = `${base}-error`;
   const countId = `${base}-count`;
@@ -44,7 +76,12 @@ export function Field({
     "aria-required": required ? true : undefined,
   });
   return (
-    <div className="cb-field" data-part="field" data-state={error ? "error" : undefined}>
+    <div
+      ref={field}
+      className="cb-field"
+      data-part="field"
+      data-state={error ? "error" : undefined}
+    >
       <div className="cb-field-head">
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: the label's own click; keys reach the control */}
         <label

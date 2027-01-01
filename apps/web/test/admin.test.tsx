@@ -1793,7 +1793,7 @@ const ACCOUNTS = [
 ];
 
 describe("/admin/accounts（ListPage）", () => {
-  it.each(LOCALES)("授予超级管理员要先确认，确认后才 PATCH（%s）", async (locale) => {
+  it.each(LOCALES)("confirms a standard account’s super admin grant (%s)", async (locale) => {
     const a = msgs[locale].admin.accounts;
     const calls = stubApi({
       "GET /api/v1/admin/accounts": () => json(200, kernelPage(ACCOUNTS)),
@@ -1807,6 +1807,11 @@ describe("/admin/accounts（ListPage）", () => {
     );
     const table = await screen.findByRole("table", { name: a.title });
     const alice = within(table).getByText("Alice").closest("tr") as HTMLElement;
+    expect(within(alice).getByText(a.standardAccount)).toBeTruthy();
+    const role = within(table).getByRole("columnheader", { name: a.columns.role });
+    expect(role.style.minWidth).toBe("128px");
+    const status = within(table).getByRole("columnheader", { name: a.columns.status });
+    expect(status.style.minWidth).toBe("108px");
     const user = userEvent.setup();
     await user.click(within(alice).getByRole("button", { name: ROW_ACTIONS[locale] }));
     await user.click(await screen.findByRole("menuitem", { name: a.menu.grant }));
@@ -2074,7 +2079,7 @@ describe("/admin/orgs（ListPage）", () => {
     expect("memberHint" in zh.admin.orgs).toBe(false);
   });
 
-  it.each(LOCALES)("显示覆盖值；设置运行并发与沙箱限额 → PUT settings（%s）", async (locale) => {
+  it.each(LOCALES)("shows defaults and updates org limits (%s)", async (locale) => {
     const o = msgs[locale].admin.orgs;
     const calls = stubApi({
       "GET /api/v1/admin/orgs": () =>
@@ -2100,12 +2105,11 @@ describe("/admin/orgs（ListPage）", () => {
     expect(within(beta).getByText("3")).toBeTruthy();
     expect(within(beta).getByText("2")).toBeTruthy();
     const acme = within(table).getByText("Acme").closest("tr") as HTMLElement;
-    // an org without overrides shows the deployment defaults, grouped
-    expect(
-      ["10", "1", "2,048 MB", "5,000,000"].map(
-        (v) => within(acme).getAllByText(fill(o.defaultValue, { value: v })).length,
-      ),
-    ).toEqual([1, 1, 1, 1]);
+    // Default values need room to wrap, including the memory unit and token count.
+    for (const value of ["10", "1", "2,048 MB", "5,000,000"]) {
+      const cell = within(acme).getByText(fill(o.defaultValue, { value })).closest("td");
+      expect(cell?.getAttribute("data-wrap")).toBe("true");
+    }
 
     const user = userEvent.setup();
     await user.click(within(acme).getByRole("button", { name: ROW_ACTIONS[locale] }));
@@ -2113,6 +2117,8 @@ describe("/admin/orgs（ListPage）", () => {
     const dialog = await screen.findByRole("dialog", {
       name: fill(o.dialog.title, { name: "Acme" }),
     });
+    expect(within(dialog).getByText("acme").closest("dl")?.dataset.wrap).toBe("true");
+    expect(within(dialog).getByText(o.columns.slug)).toBeTruthy();
     // the limits as titled regions: 运行, 沙箱 (its note as the help line), 子智能体
     expect(
       within(dialog)
@@ -2791,21 +2797,67 @@ describe("/admin/inbox?type=（按类型过滤）", () => {
     "GET /api/v1/admin/inbox/count": () => json(200, { total: 3 }),
   });
 
-  it.each(LOCALES)("只列出该类型的事项，并能清除过滤（%s）", async (locale) => {
-    const I = msgs[locale].admin.inbox;
-    const types = msgs[locale].admin.overview.attention.inboxTypes;
-    stubApi(routes());
-    await renderRouteWithCache("/admin/inbox?type=scope_sync_failed", lastStubRoutes(), {
-      locale,
+  it.each(LOCALES)(
+    "keeps the type and a reset link when the filter matches nothing (%s)",
+    async (locale) => {
+      const I = msgs[locale].admin.inbox;
+      const types = msgs[locale].admin.overview.attention.inboxTypes;
+      stubApi(routes());
+      await renderRouteWithCache("/admin/inbox?type=permission_confirmation", lastStubRoutes(), {
+        locale,
+      });
+      expect(screen.queryByText(I.empty)).toBeNull();
+      expect(
+        screen.getByText(fill(I.filtered, { type: types.permission_confirmation })),
+      ).toBeTruthy();
+      expect(screen.getByText(I.noMatches)).toBeTruthy();
+      expect(screen.getByRole("link", { name: I.clearFilter }).getAttribute("href")).toBe(
+        "/admin/inbox",
+      );
+    },
+  );
+
+  it("explains when matches are outside the most recent inbox items", async () => {
+    const I = en.admin.inbox;
+    stubApi({
+      ...routes(),
+      "GET /api/v1/admin/inbox": () =>
+        json(200, {
+          items: [TRANSFERRED],
+          truncated: true,
+          total: 2,
+          byType: { scope_sync_failed: 1, ownership_transferred: 1 },
+        }),
     });
-    const table = await screen.findByRole("list", { name: I.listLabel });
-    expect(within(table).getAllByRole("listitem")).toHaveLength(2);
-    expect(within(table).queryByText("transferred-skill")).toBeNull();
-    expect(screen.getByText(fill(I.filtered, { type: types.scope_sync_failed }))).toBeTruthy();
-    expect(screen.getByRole("link", { name: I.clearFilter }).getAttribute("href")).toBe(
-      "/admin/inbox",
-    );
+    await renderRouteWithCache("/admin/inbox?type=scope_sync_failed", lastStubRoutes(), {
+      locale: "en",
+    });
+    expect(screen.getByText(I.truncated)).toBeTruthy();
+    expect(screen.queryByText(I.empty)).toBeNull();
+    expect(screen.getByRole("link", { name: I.clearFilter })).toBeTruthy();
   });
+
+  it.each(LOCALES)(
+    "shows only matching items and keeps the reset link above the list (%s)",
+    async (locale) => {
+      const I = msgs[locale].admin.inbox;
+      const types = msgs[locale].admin.overview.attention.inboxTypes;
+      stubApi(routes());
+      await renderRouteWithCache("/admin/inbox?type=scope_sync_failed", lastStubRoutes(), {
+        locale,
+      });
+      const table = await screen.findByRole("list", { name: I.listLabel });
+      expect(within(table).getAllByRole("listitem")).toHaveLength(2);
+      expect(
+        screen.getByRole("link", { name: I.clearFilter }).closest('[data-part="rail"]'),
+      ).toBeTruthy();
+      expect(within(table).queryByText("transferred-skill")).toBeNull();
+      expect(screen.getByText(fill(I.filtered, { type: types.scope_sync_failed }))).toBeTruthy();
+      expect(screen.getByRole("link", { name: I.clearFilter }).getAttribute("href")).toBe(
+        "/admin/inbox",
+      );
+    },
+  );
 
   it("未知类型被忽略：列出全部，没有过滤提示", async () => {
     const I = zh.admin.inbox;

@@ -115,6 +115,7 @@ const accountColumns = (t: T): Column<AdminAccount>[] => [
   {
     key: "status",
     header: t("columns.status"),
+    minWidth: 108,
     cell: (a) =>
       a.status === "active" ? (
         <StatusMark status="success" label={t("status.active")} />
@@ -125,7 +126,8 @@ const accountColumns = (t: T): Column<AdminAccount>[] => [
   {
     key: "role",
     header: t("columns.role"),
-    cell: (a) => (a.isSuperAdmin ? t("superAdmin") : ""),
+    minWidth: 128,
+    cell: (a) => (a.isSuperAdmin ? t("superAdmin") : t("standardAccount")),
   },
 ];
 

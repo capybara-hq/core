@@ -146,7 +146,18 @@ describe("organization security controls", () => {
     show("zh");
     expect(await screen.findByRole("heading", { name: "组织安全" })).toBeTruthy();
     expect(document.getElementById("org-security-reach")).toBeNull();
-    expect(screen.getByDisplayValue("owner/repo")).toBeTruthy();
+    const repositories = screen.getByRole("textbox", {
+      name: "仓库列表",
+      description: zh.orgSecurity.gitHelp,
+    });
+    expect(screen.getByDisplayValue("owner/repo")).toBe(repositories);
+    expect(screen.getAllByText(zh.orgSecurity.git)).toHaveLength(1);
+    fireEvent.change(repositories, { target: { value: "invalid" } });
+    expect(repositories.getAttribute("aria-invalid")).toBe("true");
+    expect(screen.getByRole("textbox", { description: /禁止推送到所有仓库/ })).toBe(repositories);
+    fireEvent.change(repositories, { target: { value: "owner/repo" } });
+    expect(repositories.hasAttribute("aria-invalid")).toBe(false);
+    expect(screen.getByRole("textbox", { description: zh.orgSecurity.gitHelp })).toBe(repositories);
   });
 
   it("leads to the device network settings with a text link, never a button (#1773)", async () => {

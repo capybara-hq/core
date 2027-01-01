@@ -182,7 +182,7 @@ function Capacity() {
 const groupKey = (r: UsageRow) => JSON.stringify([r.hour, r.plugin]);
 
 function useUsagePages(initial: PagedUrl<UsageFilters>) {
-  const p = usePagedQuery(extensionUsageQuery, initial);
+  const p = usePagedQuery(extensionUsageQuery, initial, { liveAddress: true });
   const reads = p.pageReads();
   const failed = reads.filter((read) => read.error);
   const fetching = reads.some((read) => read.isFetching);
@@ -308,6 +308,7 @@ function UsageTable({ initial, org }: { org: string; initial: PagedUrl<UsageFilt
         >
           <Stack gap={16}>
             <KeyValue
+              wrap
               keyWidth="18ch"
               rows={[
                 { k: t("org"), v: org },
@@ -321,7 +322,11 @@ function UsageTable({ initial, org }: { org: string; initial: PagedUrl<UsageFilt
             />
             <Text variant="h3">{t("callbacks")}</Text>
             {callbacks.length ? (
-              <KeyValue keyWidth="18ch" rows={callbacks.map(([k, v]) => ({ k, v: number(v) }))} />
+              <KeyValue
+                wrap
+                keyWidth="18ch"
+                rows={callbacks.map(([k, v]) => ({ k, v: number(v) }))}
+              />
             ) : (
               <Text variant="prose">{t("noCallbacks")}</Text>
             )}

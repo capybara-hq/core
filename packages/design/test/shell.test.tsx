@@ -787,6 +787,26 @@ describe("StatCards", () => {
 });
 
 describe("ActionRow", () => {
+  it.each([
+    [1, 2, "1 unsaved change", "2 errors"],
+    [2, 1, "2 unsaved changes", "1 error"],
+  ] as const)(
+    "formats English change and error counts independently (%i, %i)",
+    (unsaved, errors, changesText, errorsText) => {
+      render(
+        <DesignProvider locale="en">
+          <ActionRow
+            unsaved={unsaved}
+            errors={errors}
+            primary={{ label: "Save", onSelect: () => {} }}
+          />
+        </DesignProvider>,
+      );
+      expect(screen.getByText(changesText)).toBeTruthy();
+      expect(screen.getByText(errorsText)).toBeTruthy();
+    },
+  );
+
   it("unsaved and errors on the left, primary last", () => {
     zh(
       <ActionRow

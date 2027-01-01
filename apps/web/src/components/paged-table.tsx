@@ -5,6 +5,20 @@ import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { PagedFilters } from "../lib/paged-url";
 
+export function restoreFilterFocus(label: string) {
+  // Clearing removes the triggering button. Keep keyboard users in the same list or sheet.
+  const active = document.activeElement;
+  const sheet = active?.closest('[role="dialog"]');
+  const page = active?.closest("[data-template]");
+  if (sheet) sheet.querySelector<HTMLElement>('[role="combobox"]')?.focus();
+  else if (page && active?.matches(":focus-visible")) {
+    const fields = page.querySelectorAll<HTMLInputElement>('input[type="search"]');
+    Array.from(fields)
+      .find((field) => field.getAttribute("aria-label") === label)
+      ?.focus();
+  }
+}
+
 /** The search box's debounce (a browser timer; no server state involved). */
 export const SEARCH_DEBOUNCE_MS = 300;
 
@@ -55,6 +69,7 @@ export function usePagedSearch<F extends PagedFilters & { q: string }>(
     setFilters({ ...filters, q: text.trim(), ...patch });
   };
   const clear = () => {
+    restoreFilterFocus(label);
     clearTimeout(timer.current);
     setText("");
     setFilters(blank);

@@ -138,6 +138,7 @@ export function ToolMeta({ row }: { row: ToolRowData }): JSX.Element | null {
     exit !== null ||
     (row.status === "done" && (row.guard || row.notice)) ||
     (ended && (row.outsideSandbox || row.autoGranted || row.approvedBy)) ||
+    row.status === "unknown" ||
     row.status === "cancelled";
   if (!any) return null;
   const showApprovedBy = ended && row.approvedBy && loopbackPort === undefined;
@@ -172,6 +173,9 @@ export function ToolMeta({ row }: { row: ToolRowData }): JSX.Element | null {
         <span className="cb-muted" data-part="approved-by-word">
           {` · ${t(row.approvedBy === "auto" ? "tool.approvedBy.auto" : "tool.approvedBy.reviewModel")}`}
         </span>
+      ) : null}
+      {row.status === "unknown" ? (
+        <span className="cb-muted">{` · ${t("tool.unconfirmed")}`}</span>
       ) : null}
       {row.status === "cancelled" ? (
         <span className="cb-muted">{` · ${t("tool.cancelled")}`}</span>
