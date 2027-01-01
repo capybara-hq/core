@@ -122,6 +122,21 @@ describe("org capability document loads", () => {
     expect([...calls, ...browser].filter(adminRead)).toEqual([]);
   });
 
+  it.each(["member", "guest"] as const)(
+    "names directory sync and the admin requirement for a %s",
+    async (role) => {
+      const path = "/settings/members?tab=directory";
+      resetNavigation(path);
+      const browser = stubApi({});
+      const { calls } = await renderRouteWithCache(path, {}, { me: viewer(role), locale: "en" });
+      expect([...calls, ...browser].filter(adminRead)).toEqual([]);
+      const denial = document.querySelector('[data-kind="no-access"]');
+      expect(denial?.textContent).toContain(en.orgCapability.directory.title);
+      expect(denial?.textContent).toContain(en.roles.need.admin);
+      expect(denial?.textContent).not.toContain(en.nav.settings);
+    },
+  );
+
   it("does not open an administrator's staged upload from a member bookmark", async () => {
     const path = "/plugins?staging=staged-upload";
     resetNavigation(path);

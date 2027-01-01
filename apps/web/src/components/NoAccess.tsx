@@ -14,7 +14,7 @@ export type Need = Exclude<OrgRole, "guest"> | "superAdmin";
  * The one no-access state (web-order spec §9, R2): what the page is, which role it needs and
  * who to ask; never a retry. Drawn by the gates' `noAccess` result (`useWorkspace()`, `useAdmin()`).
  */
-export function NoAccess({ need }: { need: Need }) {
+export function NoAccess({ need, resource }: { need: Need; resource?: string }) {
   const t = useTranslations();
   const pathname = usePathname();
   const superAdmin = need === "superAdmin";
@@ -23,7 +23,9 @@ export function NoAccess({ need }: { need: Need }) {
   const section = personalizePageOf(pathname);
   const key = navMessageKey(section ?? activeNavOf(pathname));
   let page: string | undefined;
-  if (superAdmin) {
+  if (resource !== undefined) {
+    page = resource;
+  } else if (superAdmin) {
     page = t("nav.admin");
   } else if (key !== undefined) {
     page = t(`nav.${key}` as "nav.agents");

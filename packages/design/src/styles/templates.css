@@ -1420,10 +1420,10 @@ a.cb-item-list-title:hover {
 }
 .cb-list-end-error {
   min-width: 0;
-  overflow: hidden;
+  padding-block: var(--cb-space-2);
   color: var(--cb-fail);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .cb-list-more {
   display: flex;
