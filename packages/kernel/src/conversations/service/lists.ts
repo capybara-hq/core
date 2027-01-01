@@ -17,6 +17,7 @@ import {
   visibleConversations,
 } from "../conversation-lists.js";
 import { TARGET_POINT } from "../external/external-calls.js";
+import { attachLocalProcesses } from "../external/local-processes.js";
 import { attachSidebarHints } from "../list-actions.js";
 import { attachUnread } from "../read-positions.js";
 import { toUsage, toView, usageSums } from "./sql-helpers.js";
@@ -120,6 +121,8 @@ export async function listMineConversations(
   };
   // No further I/O after projecting the remaining lifetime of a live hint.
   if (opts.locationKey) await attachSidebarHints(host.db, scope, opts, result);
+  else if (opts.interactive)
+    await attachLocalProcesses(host.db, scope, conversations, opts.observations, false);
   return result;
 }
 

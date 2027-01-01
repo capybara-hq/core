@@ -18,7 +18,7 @@ import { RailPlanning } from "./working-line";
 export type ProcessIcon = { name: IconName } | { src: string };
 
 export type ProcessBlockProps = {
-  state: "running" | "waiting" | "finished" | "stopped" | "failed";
+  state: "unknown" | "running" | "waiting" | "finished" | "stopped" | "failed";
   /** A split run can close blocks before its end. Keep their statuses empty until
    * the final block can announce and the others fall silent. Defaults to announce. */
   completion?: "pending" | "silent" | "announce";
@@ -92,12 +92,13 @@ function foldLabelKey(live: boolean, allStepsOpen: boolean) {
 
 function buildSummaryParts(
   completed: boolean,
+  unknown: boolean,
   duration: string | null,
   summary: ProcessBlockProps["summary"],
   t: ReturnType<typeof useDesignT>,
 ): string[] {
   const parts: string[] = [];
-  if (!completed) {
+  if (!completed && !unknown) {
     parts.push(
       duration === null
         ? t("process.workedNoTime")
@@ -201,7 +202,7 @@ function ProcessIdleLine({
   parts,
   errors,
 }: {
-  state: "finished" | "stopped" | "failed";
+  state: "unknown" | "finished" | "stopped" | "failed";
   kinds: ProcessBlockProps["kinds"];
   open: boolean;
   railId: string;
@@ -421,7 +422,7 @@ export function ProcessBlock({
   const completed =
     state === "finished" && summary.tools > 0 && summary.errors === 0 && summary.allDone !== false;
   const duration = elapsedMs === null ? null : formatDuration(elapsedMs, locale);
-  const parts = buildSummaryParts(completed, duration, summary, t);
+  const parts = buildSummaryParts(completed, state === "unknown", duration, summary, t);
 
   const errorLabel =
     summary.errors === 1

@@ -1,4 +1,4 @@
-import type { ConversationEvent, ExternalConversationState } from "./conversations";
+import type { ConversationEvent, ExternalDisplayState } from "./conversations";
 import type { ProcessEntry, ThreadEntry } from "./process";
 import type { ExternalRequestItem, TimelineEntry, TimelineTool } from "./timeline";
 
@@ -266,10 +266,39 @@ function applyExternalEvent(
   }
 }
 
+function orderTurnEnds(events: ConversationEvent[]) {
+  const inputs = new Map<string, number>();
+  const ends = new Map<number, ConversationEvent[]>();
+  let last: string | undefined;
+  let first: number | undefined;
+  for (const [index, event] of events.entries()) {
+    if (event.type === "external_user_message") {
+      first ??= index;
+      if (last) inputs.set(last, index);
+      last = event.payload.messageId;
+    }
+    if (event.type !== "external_turn" || !event.payload.turnId) continue;
+    // The older input may already be outside the loaded history window.
+    if (event.payload.turnId === last) continue;
+    const before = inputs.get(event.payload.turnId) ?? first;
+    if (before === undefined) continue;
+    const batch = ends.get(before) ?? [];
+    batch.push(event);
+    ends.set(before, batch);
+  }
+  if (!ends.size) return events;
+  const moved = new Set([...ends.values()].flat());
+  return events.flatMap((event, index) =>
+    moved.has(event) ? [] : [...(ends.get(index) ?? []), event],
+  );
+}
+
 /** The timeline of an external conversation's log (no drafts, see {@link withExternalDrafts}). */
 export function buildExternalTimeline(
   events: readonly ConversationEvent[],
   localAgent?: string,
+  display?: ExternalDisplayState,
+  readOnly = false,
 ): TimelineEntry[] {
   // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
   const ordered = events.toSorted((a, b) => a.seq - b.seq);
@@ -284,7 +313,17 @@ export function buildExternalTimeline(
     redundant,
     localAgent,
   };
-  for (const e of ordered) applyExternalEvent(e, state);
+  // An attributed end replayed after a new input cannot settle the new
+  // activity. Keep it in history with its original input when both are loaded.
+  const projecting =
+    localAgent && (display === "running" || display === "unknown" || display === "stopped");
+  for (const e of projecting ? orderTurnEnds(ordered) : ordered) applyExternalEvent(e, state);
+  if (display === "unknown" || display === "stopped") {
+    for (const { row } of state.activities.values()) {
+      if (row.status === "running") row.status = display === "unknown" ? "unknown" : "cancelled";
+    }
+  }
+  if (readOnly) for (const item of state.requests.values()) item.readOnly = true;
   return state.out;
 }
 
@@ -321,7 +360,7 @@ export function withExternalDrafts(
  */
 export function settleExternalBlocks(
   entries: readonly ThreadEntry[],
-  state: ExternalConversationState,
+  state: ExternalDisplayState,
 ): ThreadEntry[] {
   const lastAt = entries.findLastIndex((e) => e.kind === "process");
   return entries.map((e, i): ThreadEntry => {
@@ -336,7 +375,8 @@ export function settleExternalBlocks(
     const live = i === lastAt && (state === "running" || state === "waiting");
     const block: ProcessEntry = { ...e, state: "finished", durationMs, clock: null };
     // Without a turn event, the last activity can finish before the target settles the turn.
-    if (!live) block.completion = i === lastAt ? "announce" : "silent";
+    if (!live) block.completion = i === lastAt && state !== "unknown" ? "announce" : "silent";
+    if (i === lastAt && (state === "stopped" || state === "unknown")) block.state = state;
     // The conversation state can lag the final activity event.
     if (live && (state === "waiting" || rows.some((r) => r.row.status === "running"))) {
       block.state = state === "waiting" ? "waiting" : "running";

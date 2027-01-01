@@ -5,9 +5,9 @@ import type {
   ConversationListActions,
   ConversationListItem,
 } from "@capybara-hq/design";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useRouter } from "../i18n/navigation";
 import { avatarValue } from "../lib/agents";
 import { targetAvatar } from "../lib/conversation-targets";
@@ -19,12 +19,15 @@ import {
   type ExternalConversationView,
   type LocationDevice,
 } from "../lib/conversations";
+import { ObservationClock } from "../lib/observation-clock";
 import { retryOnMountOf } from "../lib/query/client";
 import { renameWithRow } from "../lib/query/conversation";
 import { devicesQuery } from "../lib/query/devices";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
+import { observeQuery } from "../lib/query/observations";
 import { HOME_PATH } from "../lib/routes";
+import { useLocalActivity } from "./shell/use-local-activity";
 import { useDeviceName } from "./use-device-name";
 
 /** Extracts the active conversation id from a `/chat/<id>` pathname. */
@@ -53,8 +56,23 @@ export function useTargetIdentity() {
 export function useConversationRows(
   rows: ConversationListRow[],
   orgId: string,
+  queryKey: readonly unknown[],
+  refetch: (options: { cancelRefetch: false }) => Promise<unknown>,
   groups: ConversationGroup[] = [],
 ): ConversationListItem[] {
+  const qc = useQueryClient();
+  const version = hashKey(queryKey);
+  const { clock, hash } = useMemo(
+    () => ({ clock: new ObservationClock(), hash: version }),
+    [version],
+  );
+  useLayoutEffect(() => observeQuery(qc, hash, clock), [qc, hash, clock]);
+  const live = rows.filter((row) => row.localTurn?.state === "running");
+  const activity = useLocalActivity(clock, live, () => refetch({ cancelRefetch: false }));
+  const hasLive = live.length > 0;
+  useEffect(() => {
+    if (hasLive && !clock.started) void refetch({ cancelRefetch: false });
+  }, [clock, hasLive, refetch]);
   const identity = useTargetIdentity();
   const devicesById = new Map(
     groups.flatMap(({ location }) =>
@@ -82,6 +100,10 @@ export function useConversationRows(
         })
       : { name: ext.label, avatar: targetAvatar(ext.icon) };
   }
+  function displayActivity(c: ConversationListRow) {
+    if (!c.localTurn) return c.activity;
+    return activity(c)?.state === "running" ? ("running" as const) : null;
+  }
   return rows.map((c) => ({
     id: c.id,
     title: c.title,
@@ -89,7 +111,7 @@ export function useConversationRows(
     updatedAt: c.updatedAt,
     href: `/chat/${encodeURIComponent(c.id)}`,
     agent: agentOf(c),
-    activity: c.activity,
+    activity: displayActivity(c),
   }));
 }
 

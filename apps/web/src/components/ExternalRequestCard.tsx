@@ -56,6 +56,8 @@ function resolveQuestionState(args: {
       pairs: [[args.item.title, args.labelOf(args.item.answered.optionId)]],
     };
   }
+  if (args.item.readOnly && !args.item.closed)
+    return { kind: "cancelled", label: args.t("signedOut") };
   if (args.item.closed !== null || args.lateClose) {
     return closedQuestionState(args.item.closed, args.t);
   }

@@ -147,15 +147,24 @@ export const conversationListQuery = (
 ) =>
   defineQuery({
     key: keys.org(orgId).conversationList(listParams(search, after)),
-    fn: () =>
-      listConversations(orgId, {
-        limit: CONVERSATION_PAGE,
-        ...(search.q?.trim() ? { q: search.q } : {}),
-        ...(search.agentId ? { agentId: search.agentId } : {}),
-        ...(search.target ? { target: search.target } : {}),
-        ...(search.deviceId ? { deviceId: search.deviceId } : {}),
-        ...(after !== undefined ? { after } : { withTotal: true, withFacets: true }),
-      }),
+    keep: keepObservationPage,
+    fn: ({ client, signal }) => {
+      const clock = mountedClock(client, keys.org(orgId).conversationList(listParams(search)));
+      const load = () =>
+        listConversations(
+          orgId,
+          {
+            limit: CONVERSATION_PAGE,
+            ...(search.q?.trim() ? { q: search.q } : {}),
+            ...(search.agentId ? { agentId: search.agentId } : {}),
+            ...(search.target ? { target: search.target } : {}),
+            ...(search.deviceId ? { deviceId: search.deviceId } : {}),
+            ...(after !== undefined ? { after } : { withTotal: true, withFacets: true }),
+          },
+          signal,
+        );
+      return clock ? clock.read(load, signal, after === undefined ? "first" : "more") : load();
+    },
     freshness: "live",
   });
 
@@ -167,7 +176,12 @@ export const conversationListQuery = (
 export const drawerRecentQuery = (orgId: string) =>
   defineQuery({
     key: keys.org(orgId).conversationList("recent"),
-    fn: () => listConversations(orgId, { limit: CONVERSATION_PAGE }),
+    keep: keepObservationPage,
+    fn: ({ client, signal }) => {
+      const clock = mountedClock(client, keys.org(orgId).conversationList("recent"));
+      const load = () => listConversations(orgId, { limit: CONVERSATION_PAGE }, signal);
+      return clock ? clock.read(load, signal) : load();
+    },
     freshness: "live",
   });
 

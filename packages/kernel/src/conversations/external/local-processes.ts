@@ -3,8 +3,8 @@ import { LOCAL_SERVICE } from "../../device-access/host-decisions.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentStore } from "../../infra/database/transaction-host.js";
 import type { Scope, SidebarOptions } from "../conversation-lists.js";
-import type { ConversationListRow } from "../service/types.js";
-import { currentCeiling, enrolled } from "./external-actions.js";
+import type { ConversationListRow, ConversationView } from "../service/types.js";
+import { currentCeiling, enrolled, externalActions } from "./external-actions.js";
 
 // The outer launch l is the latest admission. Only a live binding must also
 // match its original scope. Stopped rows can outlive binding cleanup.
@@ -54,58 +54,153 @@ export function currentLaunchAuthority(scope = sql``) {
   `;
 }
 
-type Terminal = {
+type DisplayRow = ConversationView & Pick<ConversationListRow, "localProcess">;
+type Evidence = {
   id: string;
-  epoch: string;
+  signed_out: boolean;
+  epoch: string | null;
   consent: unknown;
-  consent_revision: number;
-  resume: Extract<ConversationListRow["localProcess"], { state: "stopped" }>["resume"];
+  consent_revision: number | null;
+  binding_id: string | null;
+  resume: Extract<ConversationListRow["localProcess"], { state: "stopped" }>["resume"] | null;
+  terminal: boolean;
+  stopped: boolean;
+  open: boolean;
 };
 
-/** Read the latest reservation, never historical bindings (pruned after stop).
- * Match the exact admission grants even if a compatible successor now exists.
- * The caller has already excluded archived and non-interactive requests. */
+// Pick the input before matching the claim. A later unclaimed input must never
+// inherit an earlier turn's end, even on the same tree. A proven non-dispatch
+// cannot supersede the previous turn. Scan backwards from the indexed log tail.
+const turn = sql`
+  LEFT JOIN LATERAL (
+    SELECT input.seq,input.payload->>'messageId' AS turn_id
+    FROM capybara.conversation_events input
+    WHERE input.org_id=c.org_id AND input.conversation_id=c.id AND input.type='external_user_message'
+      AND NOT EXISTS (SELECT 1 FROM capybara.local_stop_intents dropped
+        WHERE dropped.org_id=c.org_id AND dropped.conversation_id=c.id
+          AND dropped.message_seq=input.seq AND dropped.undispatched)
+    ORDER BY input.seq DESC LIMIT 1
+  ) latest ON true
+  LEFT JOIN capybara.device_host_decisions msg ON msg.org_id=c.org_id
+    AND msg.account_id=c.account_id AND msg.device_id=c.device_id AND msg.conversation_id=c.id
+    AND msg.kind='message' AND msg.turn_id=latest.turn_id
+    AND msg.placement_id=l.placement_id AND msg.tree_id=l.tree_id
+    AND msg.dispatched_at IS NOT NULL AND msg.decision->>'outcome'='accepted'
+  LEFT JOIN LATERAL (
+    SELECT true AS present,e.payload->>'code'='stopped' AS stopped
+    FROM capybara.conversation_events e
+    WHERE e.org_id=c.org_id AND e.conversation_id=c.id AND e.seq>latest.seq
+      AND e.type='external_turn' AND e.payload->>'treeId'=l.tree_id
+      AND e.payload->>'turnId'=msg.turn_id
+    ORDER BY e.seq LIMIT 1
+  ) done ON true`;
+
+async function evidence(db: KernelDb, scope: Scope, ids: string[]) {
+  // Preserve the owner's logout marker even when revocation removed launch
+  // authority. Never project a historical receipt through that outer join.
+  const { rows } = await sql<Evidence>`
+    SELECT v.id, d.logged_out_at IS NOT NULL AS signed_out, proof.*
+    FROM capybara.conversations v
+    JOIN capybara.devices d ON d.org_id=v.org_id AND d.id=v.device_id
+      AND d.owner_kind='personal' AND d.owner_account_id=v.account_id AND d.deleted_at IS NULL
+    LEFT JOIN LATERAL (
+      SELECT authority.epoch,authority.consent,authority.consent_revision,l.binding_id,
+        CASE WHEN NOT (l.death_reported OR l.stop_acknowledged) THEN NULL
+          WHEN c.external_delivered_seq = -1 THEN 'new_conversation'
+          WHEN l.death_reported AND l.resume IN ('attempt','new_conversation') THEN l.resume
+          ELSE 'unknown' END AS resume,
+        msg.id IS NOT NULL AND (l.death_reported OR l.stop_acknowledged OR done.present) AS terminal,
+        done.stopped, msg.id IS NOT NULL AND msg.closed_at IS NULL AS open
+      FROM capybara.device_local_launches l
+      ${launchContext}
+      ${turn}
+      WHERE l.org_id=v.org_id AND l.account_id=v.account_id AND l.conversation_id=v.id
+        AND l.service=${LOCAL_SERVICE} AND l.outcome='accepted' AND ${currentLaunchAuthority()}
+      OFFSET 0
+    ) proof ON true
+    WHERE v.org_id=${scope.orgId} AND v.account_id=${scope.accountId}
+      AND v.kind='external' AND v.external->>'extension'='local-agents'
+      AND v.deleted_at IS NULL AND v.id=ANY(${ids}::text[])
+  `.execute(db.db);
+  return new Map(rows.map((row) => [row.id, row]));
+}
+
+function projectTurn(row: DisplayRow, proof: Evidence | undefined, location: boolean) {
+  const active = row.external?.state === "running" || row.external?.state === "waiting";
+  if (active) row.localTurn = { state: "unknown" };
+  if (!proof?.binding_id || !currentCeiling(proof)) return;
+  if (location && proof.resume) row.localProcess = { state: "stopped", resume: proof.resume };
+  if (proof.terminal) {
+    if (active || proof.stopped) row.localTurn = { state: "stopped" };
+    return;
+  }
+  // A delayed idle frame from a previous tree cannot hide fresh work.
+  if (proof.open && row.external?.state !== "ended") return proof.binding_id;
+}
+
+/** Shared by interactive detail, history and location pages. Process lifetime
+ * is independent of turn lifetime. Only location pages expose process hints. */
 export async function attachLocalProcesses(
   db: KernelDb,
   scope: Scope,
-  conversations: ConversationListRow[],
-  observations?: SidebarOptions["observations"],
+  conversations: DisplayRow[],
+  observations: SidebarOptions["observations"],
+  location: boolean,
+  pending?: ReadonlySet<string>,
 ) {
   if (!scope.serving.includes("local-agents")) return;
-  const page = new Map(
-    conversations.filter((c) => c.external?.extension === "local-agents").map((c) => [c.id, c]),
-  );
-  if (!page.size) return;
-  const ids = [...page.keys()];
-  // Keep the page as the outer input. Under RLS a flat join can start with every
-  // conversation at the location and rescan it for each machine and consent.
-  // OFFSET 0 preserves parameterized primary-key lookups in the single statement.
-  const { rows } = await sql<Terminal>`
-    SELECT c.id,authority.epoch,authority.consent,authority.consent_revision,
-      CASE WHEN c.external_delivered_seq = -1 THEN 'new_conversation'
-        WHEN l.death_reported AND l.resume IN ('attempt','new_conversation') THEN l.resume
-        ELSE 'unknown' END AS resume
-    FROM capybara.device_local_launches l
-    ${launchContext}
-    WHERE l.org_id=${scope.orgId} AND l.account_id=${scope.accountId}
-      AND l.conversation_id=ANY(${ids}::text[]) AND l.service=${LOCAL_SERVICE}
-      AND l.outcome='accepted' AND (l.death_reported OR l.stop_acknowledged)
-      AND ${currentLaunchAuthority()}
-  `.execute(db.db);
-  for (const row of rows) {
-    const conversation = page.get(row.id);
-    if (conversation && currentCeiling(row))
-      conversation.localProcess = { state: "stopped", resume: row.resume };
+  const page = conversations.filter((c) => c.external?.extension === "local-agents");
+  if (!page.length) return;
+  const ids = page.map((c) => c.id);
+  const actions =
+    pending ??
+    new Set(
+      (
+        await externalActions(
+          db,
+          scope.orgId,
+          scope.accountId,
+          ["local-agents"],
+          sql`SELECT id,id AS display_id,''::text AS group_key FROM unnest(${ids}::text[]) AS page(id)`,
+        )
+      ).map((r) => r.display_id),
+    );
+  const proofs = await evidence(db, scope, ids);
+  const expected = new Map<string, string>();
+  const eligible: DisplayRow[] = [];
+  for (const row of page) {
+    const proof = proofs.get(row.id);
+    if (proof?.signed_out) row.localReadOnly = true;
+    else if (row.localStartReview || actions.has(row.id)) {
+      if (row.external?.state === "running") row.localTurn = { state: "unknown" };
+      continue;
+    }
+    const binding = projectTurn(row, proof, location);
+    if (binding) expected.set(row.id, binding);
+    if (!row.localReadOnly && !row.localProcess && (location || binding)) eligible.push(row);
   }
+  if (!observations || currentStore() || !eligible.length) return;
+  const live = await observations.read(
+    db,
+    scope,
+    eligible.map((row) => row.id),
+    expected,
+  );
+  applyLiveHints(eligible, live, expected, location);
+}
 
-  // The projection needs independent snapshots on either side of the Redis read.
-  if (!observations || currentStore()) return;
-  const eligible = ids.filter((id) => !page.get(id)?.localProcess);
-  if (!eligible.length) return;
-  const live = await observations.read(db, scope, eligible);
-  for (const id of eligible) {
-    const row = page.get(id);
-    const hint = live.get(id);
-    if (row && hint) row.localProcess = hint;
+function applyLiveHints(
+  eligible: DisplayRow[],
+  live: Awaited<ReturnType<NonNullable<SidebarOptions["observations"]>["read"]>>,
+  expected: ReadonlyMap<string, string>,
+  location: boolean,
+) {
+  for (const row of eligible) {
+    const hint = live.get(row.id);
+    if (!hint) continue;
+    if (hint.state === "running" && expected.has(row.id))
+      row.localTurn = { state: "running", remainingMs: hint.remainingMs };
+    if (location && (hint.state === "idle" || !row.localTurn || row.localTurn.state === "running"))
+      row.localProcess = hint;
   }
 }

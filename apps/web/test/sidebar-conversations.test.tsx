@@ -672,6 +672,24 @@ describe("local process evidence", () => {
     },
   );
 
+  it("does not promote unknown or stopped turns to running from a stale process", async () => {
+    const rows = ["unknown", "stopped", "running"].map((state) => ({
+      ...observed(state),
+      localTurn: { state, remainingMs: 1000 },
+    }));
+    stubApi({
+      [url]: () =>
+        json(200, { groups: [{ ...mac, total: rows.length, conversations: rows }], next: null }),
+    });
+    show("o1");
+    await screen.findByRole("link", { name: "unknown" });
+    await vi.waitFor(() => expect(observedStates()).toEqual(["running"]));
+    for (const name of ["unknown", "stopped"])
+      expect(
+        screen.getByRole("link", { name }).querySelector('[data-activity="running"]'),
+      ).toBeNull();
+  });
+
   it("keeps unverified local turns filterable without announcing them as running", async () => {
     const running = { ...local("Local"), activity: "running" };
     const rows = [

@@ -2034,6 +2034,7 @@
     "copyLink": "复制链接",
     "copied": "已复制",
     "status": {
+      "unknown": "状态未知",
       "sending": "正在发送",
       "running": "运行中",
       "waiting": "等待处理",
@@ -2042,6 +2043,8 @@
       "idle": "空闲"
     },
     "external": {
+      "stopUnconfirmed": "无法确认任务是否已停止。",
+      "signedOut": "设备已退出登录，仅可查看历史记录。",
       "startReview": "启动本地智能体服务需你批准。",
       "ended": "已结束",
       "modelLocked": "本地智能体沿用自己的模型和强度",

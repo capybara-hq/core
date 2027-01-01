@@ -103,8 +103,10 @@ export async function attachSidebarHints(
   await attachLocalProcesses(
     db,
     scope,
-    conversations.filter((c) => !c.localStartReview && !c.pendingActions?.length),
+    conversations,
     opts.observations,
+    true,
+    new Set(byId.keys()),
   );
   const cost = elapsed();
   for (const target of [...groups, ...conversations]) ageStartReview(target, cost);

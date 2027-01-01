@@ -19,6 +19,7 @@ import {
 import { SidebarObservations } from "../../src/conversations/sidebar-observations.js";
 import { decideAnswer, mirrorDecision } from "../../src/device-access/host-decisions.js";
 import { confirmTree } from "../../src/devices/grant-lifecycle.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { AccountsService } from "../../src/identity/accounts.js";
@@ -27,6 +28,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_BUS, REDIS } from "../../src/infra/tokens.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { QuestionsService } from "../../src/tools/questions.service.js";
 import { hostCeiling } from "../device-access/host-fixture.js";
 import {
@@ -677,6 +679,130 @@ it("shows only the owner's latest accepted terminal launch on grouped and overfl
   } finally {
     for (const spy of spies) spy.mockRestore();
     await holder.disconnect();
+  }
+});
+
+it("projects only the accepted current turn on both replicas across loss, recovery and logout", async () => {
+  const fixture = await withOrgScope(orgId, () => localLaunch(db, orgId, accountId));
+  const { id, who, launch, messageId, treeId, turnId, placement_id } = fixture;
+  const spies: { mockRestore(): void }[] = [serveLocal(a, orgId), serveLocal(b, orgId)];
+  const live = new Map<string, { state: "running"; remainingMs: number }>();
+  const observers = [a, b].map((k) => {
+    const points = k.app.get(ExtensionPointDefaults);
+    const serves = points.serves.bind(points);
+    spies.push(
+      vi
+        .spyOn(points, "serves")
+        .mockImplementation(
+          async (org, point, name) =>
+            (org === orgId && point === TARGET_POINT && name === "local-agents") ||
+            serves(org, point, name),
+        ),
+    );
+    return vi.spyOn(k.app.get(SidebarObservations).projection, "read").mockResolvedValue(live);
+  });
+  const url = `/api/v1/orgs/${orgId}/conversations`;
+  const check = async (state: string, readOnly = false) => {
+    for (const read of [readA, readB]) {
+      const res = await read({ method: "GET", url: `${url}/${id}` });
+      expect(res.statusCode).toBe(200);
+      const history = await read({ method: "GET", url });
+      const rows = [
+        res.json().conversation,
+        (await sidebar(read, id)).row,
+        history.json().conversations.find((c: { id: string }) => c.id === id),
+      ];
+      for (const row of rows) {
+        expect(row).toMatchObject({ external: { state: "running" }, localTurn: { state } });
+        expect(!!row.localReadOnly).toBe(readOnly);
+        expect(JSON.stringify(row)).not.toContain(treeId);
+        expect(JSON.stringify(row)).not.toContain(turnId);
+      }
+    }
+  };
+  try {
+    await withOrgScope(orgId, async () => {
+      const conversation = () => db.updateTable("conversations").where("id", "=", id);
+      const event = async (seq: number, type: string, payload: Record<string, unknown>) => {
+        await db
+          .insertInto("conversation_events")
+          .values({
+            org_id: orgId,
+            conversation_id: id,
+            seq: String(seq),
+            type,
+            payload: JSON.stringify(payload),
+          })
+          .execute();
+      };
+      const accepted = JSON.stringify({ outcome: "accepted" });
+      await conversation().set({ external_state: "running" }).execute();
+      await event(1, "external_user_message", { messageId: turnId, deliverySeq: 1 });
+      await db
+        .updateTable("device_host_decisions")
+        .where("id", "=", messageId)
+        .set({ decision: accepted })
+        .execute();
+      await launch().set({ outcome: "accepted" }).execute();
+      // The last authenticated observation is still valid through a transient gap.
+      live.set(id, { state: "running", remainingMs: 1200 });
+      await check("running");
+      live.clear();
+      await check("unknown");
+      live.set(id, { state: "running", remainingMs: 1000 });
+      await check("running");
+      const turn = { treeId, turnId, state: "failed", code: "stopped" };
+      await event(2, "external_turn", { ...turn, treeId: randomUUID() });
+      await check("running");
+      await event(3, "external_turn", turn);
+      await event(4, "external_turn", turn);
+      await check("stopped");
+      const next = randomUUID();
+      await event(5, "external_user_message", { messageId: next, deliverySeq: 2 });
+      await conversation().set({ external_delivered_seq: 2 }).execute();
+      await db
+        .insertInto("device_host_decisions")
+        .values({
+          id: randomUUID(),
+          org_id: orgId,
+          conversation_id: id,
+          device_id: who.deviceId,
+          account_id: accountId,
+          kind: "message",
+          tree_id: treeId,
+          turn_id: next,
+          placement_id,
+          dispatched_at: new Date(),
+          scope: "{}",
+          decision: accepted,
+        })
+        .execute();
+      await event(6, "external_turn", turn);
+      await check("running");
+      live.clear();
+      await launch().set({ stop_acknowledged: true }).execute();
+      await check("stopped");
+      await launch().set({ stop_acknowledged: false }).execute();
+      const notify = vi.spyOn(a.app.get(InvalidationHints), "publishAfterCommit");
+      spies.push(notify);
+      expect(
+        await a.app
+          .get(DialInMachines)
+          .logOut({ orgId, accountId, deviceId: who.deviceId, machineId: fixture.machineId }),
+      ).toBe(true);
+      expect(notify).toHaveBeenCalledWith(expect.any(Array), { kind: "conversation-state" });
+      await check("unknown", true);
+      const other = await session(b, "other");
+      const hidden = await other({ method: "GET", url: `${url}/${id}` });
+      expect(hidden.statusCode).toBe(404);
+      expect(hidden.json().error.code).toBe("conversation.not_found");
+      expect((await sidebar(other, id)).row).toBeUndefined();
+      expect(
+        await a.app.get(ConversationsService).getWithOwner(orgId, id, accountId),
+      ).not.toHaveProperty("localTurn");
+    });
+  } finally {
+    for (const spy of [...spies, ...observers]) spy.mockRestore();
   }
 });
 

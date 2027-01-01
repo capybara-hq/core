@@ -214,6 +214,7 @@ export type SendResult =
 
 export type ConversationState = {
   localStartReview?: boolean;
+  localTurn?: "running" | "unknown" | "stopped" | undefined;
   state: ChatState;
   /** The cached window of the log (its latest part; earlier pages once loaded). */
   events: ConversationEvent[];
@@ -442,6 +443,8 @@ export function useConversation(
         !disposed &&
         after &&
         (!!after.localStartReview !== !!before.localStartReview ||
+          after.localTurn?.state !== before.localTurn?.state ||
+          after.localReadOnly !== before.localReadOnly ||
           after.title !== before.title ||
           after.external?.state !== before.external?.state)
       ) {
@@ -660,7 +663,7 @@ export function useConversation(
   const stopState = useStopUnderWay(conversationId, state.events, catchUp);
   const interrupted = archiveChange === conversationId || stopState.requested || log.isError;
   const input = interrupted || Object.keys(externalFrames).length ? undefined : events;
-  const localStartReview = useDetailReview(orgId, conversationId, accountId, row, input);
+  const evidence = useDetailReview(orgId, conversationId, accountId, row, input);
   const { begin: beginStop, release: releaseStop } = stopState;
   // The run's terminal event arrives through the stream: nothing to invalidate.
   const abort = useAppMutation({
@@ -687,7 +690,6 @@ export function useConversation(
     mutateAbort(undefined);
   }, [beginStop, mutateAbort]);
 
-  // A row the caller got from a write (a rename) is the new state: it replaces the cached one.
   const replaceConversation = useCallback(
     (c: Conversation) => {
       void qc.cancelQueries({ queryKey: rowQ.queryKey });
@@ -780,7 +782,7 @@ export function useConversation(
     readsSettled:
       row.isSuccess && log.isSuccess && row.fetchStatus === "idle" && log.fetchStatus === "idle",
     conversation: row.data,
-    localStartReview,
+    ...evidence,
     compaction,
     suggestion,
     running: state.running,

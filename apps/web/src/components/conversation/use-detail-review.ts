@@ -3,7 +3,7 @@
 import { hashKey, type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { Conversation, ConversationEvent } from "../../lib/conversations";
-import { ObservationClock, reviewing } from "../../lib/observation-clock";
+import { activityOf, ObservationClock, reviewing } from "../../lib/observation-clock";
 import { invalidateLive } from "../../lib/query/client";
 import { keys } from "../../lib/query/keys";
 import { observeQuery } from "../../lib/query/observations";
@@ -43,6 +43,7 @@ export function useDetailReview(
   const first = events?.[0];
   const discover =
     eligible &&
+    !data.localReadOnly &&
     data.external?.state === "idle" &&
     data.external.unconfirmedMode === undefined &&
     data.external.archivedMode === undefined &&
@@ -55,7 +56,9 @@ export function useDetailReview(
     );
   useDiscovery(clock, !!discover, !!data?.localStartReview, refresh);
   useLayoutEffect(() => {
-    clock.watch([], () => refresh({ cancelRefetch: false }));
+    clock.watch(eligible && data.localTurn?.state === "running" ? [data] : [], () =>
+      refresh({ cancelRefetch: false }),
+    );
     clock.watchReviews(eligible && data.localStartReview ? [data] : []);
   });
   useEffect(() => {
@@ -79,7 +82,11 @@ export function useDetailReview(
     };
   }, [clock, local, client, id, orgId, accountId, row.isEnabled]);
   const visible = useSyncExternalStore(clock.subscribe, clock.snapshot, () => undefined);
-  return eligible && reviewing(visible, data);
+  const localStartReview = eligible && !data.localReadOnly && reviewing(visible, data);
+  let localTurn = data?.localTurn?.state;
+  if (localTurn === "running" && !(eligible && visible && activityOf(visible, data)))
+    localTurn = "unknown";
+  return { localStartReview, localTurn };
 }
 
 // The worker can commit after both streams open, and a missed account hint

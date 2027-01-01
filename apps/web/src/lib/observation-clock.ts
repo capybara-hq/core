@@ -6,6 +6,7 @@ export type ReviewSubject = Review & ({ id: string } | { key: string });
 export interface ObservationRow extends Review {
   id: string;
   localProcess?: { state: string; remainingMs?: number };
+  localTurn?: { state: string; remainingMs?: number };
 }
 type Activity = { state: "running" | "idle" };
 export type ReviewGroup = Review & { key: string; conversations: readonly ObservationRow[] };
@@ -61,7 +62,7 @@ export function keepObservationPage(_old: unknown, next: unknown) {
 
 /** Bind evidence to its conversation, even if an optimistic edit copies the row. */
 export function activityOf(snapshot: Snapshot, row: ObservationRow): Activity | undefined {
-  const sample = row.localProcess;
+  const sample = row.localProcess ?? row.localTurn;
   if (!sample) return;
   const stamp = snapshot.get(sample);
   if (
@@ -158,7 +159,7 @@ export class ObservationClock {
   }
 
   private record(row: ObservationRow, start: Time, duration: number) {
-    const sample = row.localProcess;
+    const sample = row.localProcess ?? row.localTurn;
     if (!sample || typeof sample !== "object" || this.seen.has(sample) || this.seen.has(row))
       return;
     this.seen.add(row);
@@ -236,7 +237,7 @@ export class ObservationClock {
 
   private *samples() {
     for (const row of this.rows) {
-      const sample = row.localProcess;
+      const sample = row.localProcess ?? row.localTurn;
       if (!sample) continue;
       const stamp = this.stamps.get(sample);
       if (

@@ -71,6 +71,23 @@ one launch. Do not sort UUIDs or accept a reporter's choice of the latest tree.
    stream recovery and tab resume. A stale response cannot overwrite a newer state.
    Do not start a polling loop per conversation. When offline, suppress positive evidence.
 
+## Current turn display
+
+Amendment (2027-01-01, #2410). Interactive owner details and lists share a read-time
+`localTurn` hint. Match the latest input that could have been dispatched to its accepted
+message claim and the latest accepted launch under the authority above. Only an exact
+turn end after that input or an exact tree death or stop acknowledgement can settle a
+stale active turn. A normal idle session remains idle. Preserve the reported activity
+for search and the process mark for its separate restart semantics.
+
+A fresh running observation on the matching open claim can show work for its remaining
+lifetime. Reuse observation expiry, connection invalidation and foreground revalidation.
+A gap between reports does not shorten a valid receipt. A lost lease, sign-out, missing
+support or insufficient evidence leaves unconfirmed work unknown. Stop both clocks and
+explain the uncertainty. Preserve actionable decisions and safe stop controls. Hide
+device actions on sign-out (`localReadOnly`) and recheck after sign-in. Never probe,
+replay a write, edit history or end the session to settle a display.
+
 ## Restart disposition
 
 A terminal report may describe the next authorized send as an attempt to resume, requiring

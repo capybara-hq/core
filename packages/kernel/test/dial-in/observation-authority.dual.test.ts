@@ -368,6 +368,59 @@ it("projects a live receipt across replicas and drops it on withdrawal during th
       expect(history.conversations.find((r: { id: string }) => r.id === id)).not.toHaveProperty(
         "localProcess",
       );
+      const turnId = randomUUID();
+      await db
+        .updateTable("conversations")
+        .set({ external_state: "running" })
+        .where("id", "=", id)
+        .execute();
+      await db
+        .insertInto("conversation_events")
+        .values({
+          org_id: orgId,
+          conversation_id: id,
+          seq: "1",
+          type: "external_user_message",
+          payload: JSON.stringify({ messageId: turnId, deliverySeq: 1 }),
+        })
+        .execute();
+      await db
+        .insertInto("device_host_decisions")
+        .values({
+          id: randomUUID(),
+          org_id: orgId,
+          account_id: accountId,
+          device_id: service.deviceId,
+          conversation_id: id,
+          tree_id: row.treeId,
+          placement_id: service.placementId,
+          turn_id: turnId,
+          kind: "message",
+          scope: "{}",
+          decision: JSON.stringify({ outcome: "accepted" }),
+          dispatched_at: new Date(),
+        })
+        .execute();
+      const turn = async () =>
+        (await get(location)).conversations.find((r: { id: string }) => r.id === id).localTurn;
+      expect(await turn()).toEqual({ state: "unknown" });
+      const report = {
+        type: "report",
+        generation: f.generation,
+        incarnation: f.incarnation,
+        challenge,
+        seq: 2,
+        rows: [{ treeId: row.treeId, state: "running" }],
+      } as const;
+      await writer.accept(c, service, { ...report, rows: [...report.rows] }, [row]);
+      const observed = await turn();
+      expect(observed).toMatchObject({ state: "running" });
+      // No new frame and a duplicate cannot renew or withdraw the original receipt.
+      await writer.accept(c, service, { ...report, rows: [...report.rows] }, [row]);
+      expect((await turn()).remainingMs).toBeLessThanOrEqual(observed.remainingMs);
+      expect(await projection.read(reader, viewer(), [id], new Map([[id, randomUUID()]]))).toEqual(
+        new Map(),
+      );
       let withdrawn = false;
       const during = new LocalObservationProjection({
         async read(s, bindings) {
@@ -382,6 +435,7 @@ it("projects a live receipt across replicas and drops it on withdrawal during th
       });
       expect(await during.read(reader, viewer(), [id])).toEqual(new Map());
       expect(withdrawn).toBe(true);
+      expect(await turn()).toEqual({ state: "unknown" });
       const after = await get(location);
       expect(after.conversations.find((r: { id: string }) => r.id === id)).not.toHaveProperty(
         "localProcess",

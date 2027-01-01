@@ -16,6 +16,7 @@ import { audit } from "../../identity/audit.js";
 import { afterCommit } from "../../infra/database/after-commit.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
+import { type HintPublisher, publishConversationState } from "../../invalidation/audiences.js";
 import type { KernelLogger } from "../../log.js";
 import type { PermissionCeilingWrites } from "../../sandbox/permission-ceiling-writes.js";
 import type { ServiceNetworks } from "../../sandbox/service-networks.js";
@@ -36,6 +37,7 @@ import {
 } from "./types.js";
 
 export interface MachineLifecycleDeps {
+  hints: HintPublisher | undefined;
   networks: ServiceNetworks;
   db: KernelDb;
   relay: Pick<DialInRelay, "stop">;
@@ -215,13 +217,16 @@ export async function recordConnectInTx(
   await deps.networks.invalidate(machine.org_id, machine.device_id);
   // a machine connected with its credential ends the device's logged-out state (a sign-in
   // confirmed on the web whose credential never reached a program leaves it)
-  await deps.db
+  const restored = await deps.db
     .updateTable("devices")
     .set({ logged_out_at: null })
     .where("id", "=", machine.device_id)
     .where("org_id", "=", machine.org_id)
     .where("logged_out_at", "is not", null)
-    .execute();
+    .returning("owner_account_id")
+    .executeTakeFirst();
+  if (deps.hints && restored?.owner_account_id)
+    publishConversationState(deps.hints, restored.owner_account_id);
   const owed = await deps.db
     .selectFrom("device_host_services")
     .select(owedMarkMicros.as("mark"))
@@ -328,6 +333,7 @@ export async function logOutInTx(
     .where("id", "=", deviceId)
     .where("org_id", "=", orgId)
     .execute();
+  if (deps.hints) publishConversationState(deps.hints, machine.accountId);
   await deps.networks.invalidate(orgId, deviceId);
   await oweHostServicesStopOnDevices(deps.db.db, deps.outbox, { orgId, deviceIds: [deviceId] });
   await audit(deps.db.db, {

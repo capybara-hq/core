@@ -15,6 +15,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
@@ -91,10 +92,12 @@ export class DialInMachines {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** The consent a hello reports ({@link recordConnect}). */
     @Inject(MachineConsents) private readonly consents: Pick<MachineConsents, "record">,
+    @Inject(InvalidationHints) private readonly hints?: InvalidationHints,
   ) {}
 
   private lifecycleDeps(): MachineLifecycleDeps {
     return {
+      hints: this.hints,
       networks: this.networks,
       db: this.db,
       relay: this.relay,

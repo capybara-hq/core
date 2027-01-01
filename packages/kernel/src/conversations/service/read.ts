@@ -6,9 +6,12 @@ import { rootConversationOf } from "../../runtime/subagents/child.js";
 import { parentReachable } from "../access.js";
 import { type AgentTreeNode, readAgentTree } from "../agent-tree.js";
 import { agentIdOf } from "../conversation-agent.js";
+import type { SidebarOptions } from "../conversation-lists.js";
 import type { ConversationEvent } from "../events.js";
 import { TARGET_POINT } from "../external/external-calls.js";
-import { localStartReviews } from "../external/local-start-reviews.js";
+import { attachLocalProcesses } from "../external/local-processes.js";
+import { ageStartReview, localStartReviews } from "../external/local-start-reviews.js";
+import { pageClock } from "../external/page-clock.js";
 import { conversationTree } from "../tree.js";
 import { toTargetView, toUsage, usageSums, viewColumns } from "./sql-helpers.js";
 import {
@@ -176,6 +179,18 @@ export async function getWithOwnerTx(
     if (remainingMs) conversation.localStartReview = { remainingMs };
   }
   return { ...conversation, owner };
+}
+
+export async function attachLocalDetail(
+  host: ConversationsHost,
+  view: ConversationView,
+  observations: SidebarOptions["observations"],
+) {
+  const { orgId, accountId } = view;
+  const scope = { orgId, accountId, serving: ["local-agents"] };
+  const elapsed = pageClock();
+  await attachLocalProcesses(host.db, scope, [view], observations, false);
+  ageStartReview(view, elapsed());
 }
 
 export async function writableConversation(

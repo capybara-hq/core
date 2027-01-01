@@ -27,7 +27,12 @@ import { MentionableConnectorsService } from "../tools/mentionable-connectors.js
 import { QuestionsService } from "../tools/questions.service.js";
 import { ConversationAccess } from "./access.js";
 import type { AgentTreeNode } from "./agent-tree.js";
-import type { GroupOptions, GroupsPage, HistoryPage } from "./conversation-lists.js";
+import type {
+  GroupOptions,
+  GroupsPage,
+  HistoryPage,
+  SidebarOptions,
+} from "./conversation-lists.js";
 import { ConversationLocations, type LocationRef } from "./conversation-locations.js";
 import { EventLog } from "./event-log.js";
 import { peopleOfEvents } from "./event-people.js";
@@ -68,6 +73,7 @@ import {
   writeMessageTx,
 } from "./service/messages.js";
 import {
+  attachLocalDetail,
   getConversation,
   getWithOwnerTx,
   listConversationEvents,
@@ -399,13 +405,28 @@ export class ConversationsService {
     return ownedConversation(this.host(), orgId, conversationId, accountId);
   }
 
-  @Transactional({ accessMode: "read only" })
   async getWithOwner(
     orgId: string,
     conversationId: string,
     viewerAccountId: string,
     interactive = false,
+    observations?: SidebarOptions["observations"],
   ): Promise<ConversationView & { owner: PersonRef | null }> {
+    const view = await this.ownerSnapshot(orgId, conversationId, viewerAccountId, interactive);
+    // Observation reads need independent database snapshots around Redis.
+    if (interactive && view.external?.extension === "local-agents") {
+      await attachLocalDetail(this.host(), view, observations);
+    }
+    return view;
+  }
+
+  @Transactional({ accessMode: "read only" })
+  private async ownerSnapshot(
+    orgId: string,
+    conversationId: string,
+    viewerAccountId: string,
+    interactive: boolean,
+  ) {
     return getWithOwnerTx(this.host(), orgId, conversationId, viewerAccountId, interactive);
   }
 

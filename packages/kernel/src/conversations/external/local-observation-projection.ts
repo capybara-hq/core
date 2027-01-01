@@ -135,6 +135,7 @@ async function project(
   scope: Scope,
   ids: string[],
   elapsed: () => number,
+  expected?: ReadonlyMap<string, string>,
 ): Promise<Page> {
   const first = await snapshot(db, scope, ids);
   const pending = await collect(split(first), elapsed, async (batch) => ({
@@ -145,7 +146,10 @@ async function project(
   if (!pending.length || elapsed() >= BUDGET_MS) return result;
   const current = await snapshot(db, scope, ids);
   await collect(pending.values(), elapsed, async ({ batch, finalize }) => {
-    const authorized = intersect(batch, current);
+    const authorized = intersect(batch, current).filter(
+      ({ conversationId, bindingId }) =>
+        !expected?.has(conversationId) || expected.get(conversationId) === bindingId,
+    );
     if (!authorized.length) return;
     const evidence = await finalize(authorized);
     for (const { conversationId, treeId } of authorized) {
@@ -170,7 +174,12 @@ async function project(
 export class LocalObservationProjection {
   private active = 0;
   constructor(private readonly reader: Reader) {}
-  async read(db: KernelDb, scope: Scope, conversationIds: readonly string[]): Promise<Page> {
+  async read(
+    db: KernelDb,
+    scope: Scope,
+    conversationIds: readonly string[],
+    expected?: ReadonlyMap<string, string>,
+  ): Promise<Page> {
     const org = currentScope();
     if (
       org?.kind !== "org" ||
@@ -185,7 +194,7 @@ export class LocalObservationProjection {
     this.active++;
     // One deadline across all services. Keep the slot until outstanding I/O
     // drains, so a stalled backend cannot accumulate abandoned reads.
-    const work = project(this.reader, db, scope, [...new Set(conversationIds)], elapsed)
+    const work = project(this.reader, db, scope, [...new Set(conversationIds)], elapsed, expected)
       .catch(() => new Map<string, Positive>())
       .finally(() => {
         this.active--;

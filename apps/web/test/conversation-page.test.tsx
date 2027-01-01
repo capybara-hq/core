@@ -2877,6 +2877,141 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       ...extra,
     });
   type ConversationEventLike = ReturnType<typeof ev>;
+  const projected = (state: "unknown" | "stopped" | "running", loggedOut = false) => {
+    const data = external("running");
+    return {
+      conversation: {
+        ...data.conversation,
+        localTurn: state === "running" ? { state, remainingMs: 20000 } : { state },
+        ...(loggedOut && { localReadOnly: true }),
+      },
+    };
+  };
+
+  it.each([
+    ["zh", "状态未知", "无法确认任务是否已停止", "设备已退出登录"],
+    ["en", "Status unknown", "Cannot confirm whether the task has stopped", "Device signed out"],
+  ] as const)(
+    "keeps signed-out history readable across reloads in %s",
+    async (locale, label, hint, reason) => {
+      const m = locale === "zh" ? zh : en;
+      for (let i = 0; i < 2; i++) {
+        apiExternal("running", [log[0] as never, log[1] as never, log[5] as never], {
+          [`GET ${BASE}`]: () => json(200, projected("unknown", true)),
+        });
+        const { container } = await renderChat(locale);
+        await screen.findByText("fix the bug");
+        expect(screen.getByText(new RegExp(`Claude Code .*${label}`))).toBeTruthy();
+        expect(container.textContent).toContain(hint);
+        expect(container.textContent).toContain(reason);
+        expect(container.querySelector('[data-state="running"]')).toBeNull();
+        expect(screen.queryByRole("button", { name: m.chat.stop })).toBeNull();
+        expect(screen.queryByRole("button", { name: m.chat.send })).toBeNull();
+        expect(
+          screen.queryByRole("button", { name: locale === "zh" ? "允许" : "Allow" }),
+        ).toBeNull();
+        cleanup();
+      }
+    },
+  );
+
+  it("withdraws retry on sign-out without losing an unconfirmed message", async () => {
+    let signedOut = false;
+    apiExternal("running", log.slice(0, 2), {
+      [`GET ${BASE}`]: () => json(200, projected("unknown", signedOut)),
+      [`POST ${BASE}/messages`]: () => {
+        throw new TypeError("Connection reset");
+      },
+    });
+    await renderChat("en");
+    await screen.findByText("fix the bug");
+    sendComposer("draft");
+    await screen.findByText(en.chat.deliveryUnknown);
+    const retry = () => screen.queryByRole("button", { name: en.common.retry });
+    expect(retry()).toBeTruthy();
+    signedOut = true;
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await screen.findByText(en.chat.external.signedOut);
+    expect(retry()).toBeNull();
+    expect(screen.getByText("draft")).toBeTruthy();
+    expect(screen.getByText(en.chat.deliveryUnknown)).toBeTruthy();
+  });
+
+  it("keeps a safe stop and an unanswered request when status is unknown", async () => {
+    apiExternal("running", log, {
+      [`GET ${BASE}`]: () => json(200, projected("unknown")),
+    });
+    const { container } = await renderChat("en");
+    await screen.findByRole("button", { name: "Allow" });
+    expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
+    expect(container.querySelector('[data-part="run-announce"]')?.textContent).toContain(
+      "Status unknown",
+    );
+  });
+
+  it("settles an unfinished process after a confirmed stop without ending the conversation", async () => {
+    apiExternal("running", log.slice(0, 2), {
+      [`GET ${BASE}`]: () => json(200, projected("stopped")),
+    });
+    const { container } = await renderChat("en");
+    await screen.findByText("fix the bug");
+    expect(container.querySelector('[data-entry="process"]')?.getAttribute("data-state")).toBe(
+      "stopped",
+    );
+    expect(container.querySelector('[data-part="run-announce"]')?.textContent).toBe(
+      en.chat.status.stopped,
+    );
+    expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+    expect(input()).toBeTruthy();
+  });
+
+  it("rechecks a mounted turn after a reconnect without replaying a write", async () => {
+    let state = projected("unknown");
+    const calls = apiExternal("running", log.slice(0, 2), {
+      [`GET ${BASE}`]: () => json(200, state),
+    });
+    const { container } = await renderChat("en");
+    await screen.findByText("fix the bug");
+    const status = () => container.querySelector('[data-part="run-announce"]')?.textContent;
+    expect(status()).toBe("Status unknown");
+    for (const next of ["running", "stopped"] as const) {
+      state = projected(next);
+      act(() => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await waitFor(() => expect(status()).toBe(en.chat.status[next]));
+    }
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
+  it.each([true, false])(
+    "does not let a late end cancel new activity with previous input loaded %s",
+    async (loaded) => {
+      apiExternal(
+        "running",
+        [
+          ...(loaded ? [log[0] as never] : []),
+          x(2, "external_user_message", { messageId: "u2", deliverySeq: 2, text: "Next" }),
+          x(3, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
+          x(4, "external_turn", { treeId: "old", turnId: "u1", state: "failed", code: "stopped" }),
+        ],
+        {
+          [`GET ${BASE}`]: () => json(200, projected("running")),
+        },
+      );
+      const { container } = await renderChat("en");
+      await waitFor(() =>
+        expect(container.querySelector('[data-entry="process"]')?.getAttribute("data-state")).toBe(
+          "running",
+        ),
+      );
+      expect(
+        container.querySelector('[data-entry="process"]')?.getAttribute("data-tool-status"),
+      ).toBe("running");
+    },
+  );
 
   describe("last-response context", () => {
     function delayResponse() {

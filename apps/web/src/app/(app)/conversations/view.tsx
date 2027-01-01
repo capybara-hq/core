@@ -86,7 +86,7 @@ function Conversations({ orgId }: { orgId: string }) {
   const rows = dedupe(pages.rows);
   const groupsQ = conversationGroupsQuery(orgId);
   const groups = useQuery({ ...groupsQ, retryOnMount: retryOnMountOf(groupsQ.queryKey) }).data;
-  const items = useConversationRows(rows, orgId, groups?.groups);
+  const items = useConversationRows(rows, orgId, query.queryKey, read.refetch, groups?.groups);
   const agents = useAgentChips(orgId, read.isError ? [] : (read.data?.facets ?? []));
   const actions = useConversationRowActions(orgId, pathname, (e) => toast.error(errorMessage(e)));
   if (read.error?.status === 404) return <NotFound />;

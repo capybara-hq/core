@@ -229,9 +229,7 @@ export class ConversationsController {
     const interactive = p.via === "session" && !!p.sessionId;
     return this.conversations.listMine(org.orgId, p.account.id, {
       interactive,
-      ...(interactive &&
-        q.locationKey &&
-        !q.archived && { observations: this.observations.projection }),
+      ...(interactive && !q.archived && { observations: this.observations.projection }),
       limit: q.limit,
       total: q.withTotal === "true" && q.after === undefined,
       facets: q.withFacets === "true",
@@ -278,7 +276,13 @@ export class ConversationsController {
     const p = requireUser(principal);
     const interactive = p.via === "session" && !!p.sessionId;
     return {
-      conversation: await this.conversations.getWithOwner(org.orgId, id, p.account.id, interactive),
+      conversation: await this.conversations.getWithOwner(
+        org.orgId,
+        id,
+        p.account.id,
+        interactive,
+        this.observations.projection,
+      ),
     };
   }
 

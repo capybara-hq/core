@@ -2034,6 +2034,7 @@
     "copyLink": "Copy link",
     "copied": "Copied",
     "status": {
+      "unknown": "Status unknown",
       "sending": "Sending",
       "running": "Running",
       "waiting": "Waiting for you",
@@ -2042,6 +2043,8 @@
       "idle": "Idle"
     },
     "external": {
+      "stopUnconfirmed": "Cannot confirm whether the task has stopped.",
+      "signedOut": "Device signed out. This conversation is read-only.",
       "startReview": "Waiting for your approval to start the local agent service.",
       "ended": "Ended",
       "modelLocked": "A local agent keeps its own model and effort",
