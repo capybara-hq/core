@@ -40,6 +40,7 @@ import {
 } from "./shared.js";
 
 export interface ExternalMessage {
+  interactive?: true;
   text: string;
   interrupt: boolean;
   clientMessageId?: string;
@@ -97,11 +98,7 @@ async function resolveLocalSendAuthority(
   live: LiveExternalRow,
   expected: number | undefined,
 ): Promise<LocalSendAuthority> {
-  if (
-    !live.device_id ||
-    !(await readEnrollment(db.db, { orgId, deviceId: live.device_id, accountId }))
-  )
-    throw closed();
+  if (!live.device_id) throw closed();
   const active = await db
     .selectFrom("device_work_bindings as b")
     .select([
@@ -163,6 +160,11 @@ export async function sendInTx(
   if (live.account_id !== accountId) throw notFound();
   const expected = input.expectedLocalModeRevision;
   if (expected !== undefined && live.external?.extension !== "local-agents") throw closed();
+  const enrollment =
+    live.external?.extension === "local-agents" && live.device_id
+      ? await readEnrollment(deps.db.db, { orgId, deviceId: live.device_id, accountId })
+      : undefined;
+  if (live.external?.extension === "local-agents" && !enrollment) throw closed();
   const localAuthority =
     live.external?.extension === "local-agents"
       ? await resolveLocalSendAuthority(deps.db, orgId, conversationId, accountId, live, expected)
@@ -194,6 +196,17 @@ export async function sendInTx(
   ]);
   const event = r.events[0] as ConversationEvent;
   const fresh = r.fresh[0] === true;
+  if (fresh && input.interactive && enrollment && Number(live.external_delivered_seq) > 0) {
+    // Derive the deadline from the exact stored timestamp, once per idempotent input.
+    await sql`
+      INSERT INTO capybara.local_send_windows
+        (org_id,conversation_id,delivery_seq,message_seq,message_id,machine_id,epoch,expires_at)
+      SELECT org_id, conversation_id, ${seq}, seq, payload->>'messageId',
+        ${enrollment.machineId}, ${enrollment.ceiling.epoch}, created_at + interval '10 minutes'
+      FROM capybara.conversation_events
+      WHERE org_id=${orgId} AND conversation_id=${conversationId} AND seq=${event.seq}
+    `.execute(deps.db.db);
+  }
   if (fresh) await deps.outbox.add(externalCallJob({ orgId, conversationId, call: "send", seq }));
   return { event, fresh };
 }

@@ -684,6 +684,19 @@ export interface ConversationOutputReadsTable {
 }
 
 /** 0315: one Stop position per clicked local message, independent of outbox delivery. */
+export interface LocalSendWindowsTable {
+  org_id: string;
+  conversation_id: string;
+  delivery_seq: Int8;
+  message_seq: Int8;
+  message_id: string;
+  machine_id: string;
+  epoch: string;
+  expires_at: Date;
+  state: Generated<"queued" | "waiting" | "claimed" | "closed">;
+  wake_at: Date | null;
+}
+
 export interface LocalStopIntentsTable {
   org_id: string;
   conversation_id: string;
@@ -3043,6 +3056,7 @@ export interface KernelDatabase {
   agent_members: AgentMembersTable;
   conversations: ConversationsTable;
   conversation_events: ConversationEventsTable;
+  local_send_windows: LocalSendWindowsTable;
   local_stop_intents: LocalStopIntentsTable;
   conversation_local_read_slots: ConversationLocalReadSlotsTable;
   conversation_output_reads: ConversationOutputReadsTable;

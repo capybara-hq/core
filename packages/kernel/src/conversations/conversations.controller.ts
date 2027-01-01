@@ -543,6 +543,7 @@ export class ConversationsController {
         );
       return {
         event: await this.external.send(org.orgId, id, p.account.id, {
+          interactive: true,
           text: body.text,
           interrupt: body.interrupt ?? false,
           ...(body.expectedLocalModeRevision !== undefined && {

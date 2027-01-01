@@ -250,6 +250,23 @@ differently on mobile, makes `@` mentions and search reach into the device).
   mentions read the mirrored messages; deletion owes `deleted` (the plugin ends the session and
   deletes the device log) next to today's device notice.
 
+### Offline sends in an existing session (#2410, 2027-01-01)
+
+For an interactive owner's follow-up to the official local target, preserve the original
+message, enrollment, authority and order. Before calling the target, an offline device puts
+the message on hold. Show one cancellable wait under that input across refreshes and clients.
+Bound wakes by the database creation time plus ten minutes. Never extend this deadline.
+On recovery recheck all authority and binding rules. Sign-out, replacement, revocation,
+archive and deletion close the wait permanently. First starts and unattended calls are unchanged.
+
+Serialize cancellation, expiry and admission on the conversation and message in the existing
+device lock order. Recheck database time at the claim. The first valid committed transition
+wins. Fence late calls to proven unsent messages and advance only in delivery order. Record
+one non-delivery result on expiry and let the person decide whether to resend. Cancelling
+one message leaves other turns untouched. After claim, report that delivery started and
+leave Stop available. Never replay uncertain dispatches or report them as undelivered.
+Recovery on the client only refreshes reads. Keep the device protocol unchanged.
+
 ### Part 3: peers (core + plugin)
 
 - **Tools** (Capybara side, plugin tools; local side, the same names through MCP): `peers_list`,

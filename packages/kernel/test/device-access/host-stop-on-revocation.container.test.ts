@@ -4241,3 +4241,88 @@ it("matches an admitted local launch after a replacement seals it", async () => 
     ),
   ).rejects.toBe(rollback);
 });
+
+async function offlineSession() {
+  const start = await localStart();
+  await approveExchange(start);
+  const { conversationId, first, second, url, redeliver, received } = start;
+  const path = `${url}/${conversationId}`;
+  // Run committed jobs explicitly, including duplicates and late wakes.
+  const worker = b.app.get(ExternalConversationsService);
+  const deliver = worker.deliver.bind(worker);
+  const jobs = vi.spyOn(worker, "deliver").mockImplementation(async (job, last, signal) => {
+    if (job.conversationId !== conversationId) await deliver(job, last, signal);
+  });
+  let online = false;
+  const probes = [a, b].map((k) =>
+    vi.spyOn(k.app.get(DialInRelay), "online").mockImplementation(async () => online),
+  );
+  const send = async (text: string, clientMessageId = randomUUID()) => {
+    const r = await first({
+      method: "POST",
+      url: `${path}/messages`,
+      payload: { text, clientMessageId, interrupt: true },
+    });
+    expect(r.statusCode, r.body).toBe(202);
+    return r.json().event.payload.messageId as string;
+  };
+  const detail = async () => (await second({ method: "GET", url: path })).json().conversation;
+  const cancel = async (id: string) => {
+    const r = await second({ method: "POST", url: `${path}/local-sends/${id}/cancel` });
+    expect(r.statusCode, r.body).toBe(200);
+    return r.json().result;
+  };
+  const age = async (minutes: number) => {
+    await sql`UPDATE capybara.local_send_windows SET expires_at=clock_timestamp()+make_interval(secs => ${(10 - minutes) * 60})
+      WHERE org_id=${orgId} AND conversation_id=${conversationId}`.execute(db);
+  };
+  const replay = (seq: number) =>
+    withOrgScope(orgId, () =>
+      deliver({ orgId, conversationId, seq, call: "send" }, true, AbortSignal.timeout(10000)),
+    );
+  const events = async () =>
+    db
+      .selectFrom("conversation_events")
+      .select(["type", "payload"])
+      .where("conversation_id", "=", conversationId)
+      .orderBy("seq")
+      .execute();
+  return {
+    ...start,
+    path,
+    send,
+    detail,
+    cancel,
+    age,
+    replay,
+    events,
+    redeliver,
+    received,
+    online: () => {
+      online = true;
+    },
+    restore: () => {
+      jobs.mockRestore();
+      for (const probe of probes) probe.mockRestore();
+    },
+  };
+}
+
+describe("offline follow-ups", () => {
+  it("keeps one input and the original ten-minute window on replay", async () => {
+    const s = await offlineSession();
+    try {
+      const key = randomUUID();
+      const id = await s.send("follow up", key);
+      expect(await s.send("follow up", key)).toBe(id);
+      const { rows } = await sql<{
+        duration: number;
+      }>`SELECT extract(epoch FROM w.expires_at-e.created_at)::int AS duration
+        FROM capybara.local_send_windows w JOIN capybara.conversation_events e ON e.org_id=w.org_id AND e.conversation_id=w.conversation_id AND e.seq=w.message_seq
+        WHERE w.org_id=${orgId} AND w.conversation_id=${s.conversationId}`.execute(db);
+      expect(rows).toEqual([{ duration: 600 }]);
+    } finally {
+      s.restore();
+    }
+  });
+});
