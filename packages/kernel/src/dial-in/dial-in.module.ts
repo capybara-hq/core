@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { DeviceProviderSelectionModule } from "../devices/device-provider-selection.module.js";
 import { ExtensionRegistryModule } from "../extensions/registry.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { ServiceNetworksModule } from "../sandbox/service-networks.js";
@@ -20,6 +21,7 @@ import { DialInRelayModule } from "./relay.module.js";
  */
 @Module({
   imports: [
+    InvalidationHintsModule,
     ServiceNetworksModule,
     DialInRelayModule,
     DeviceProviderSelectionModule,

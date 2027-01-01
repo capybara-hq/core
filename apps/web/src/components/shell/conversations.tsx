@@ -44,7 +44,12 @@ import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, locationConversationPath } from "../../lib/routes";
 import { useMobileShell } from "../../lib/shell";
 import { isVisibleReturn, onForeground } from "../../lib/sse";
-import { activeIdFrom, useConversationRowActions, useConversationRows } from "../conversation-rows";
+import {
+  activeIdFrom,
+  displayActivity,
+  useConversationRowActions,
+  useConversationRows,
+} from "../conversation-rows";
 import { useDeviceName } from "../use-device-name";
 import { useLocationPages } from "./location-pages";
 import { useLocalActivity, useLocalStartReviews } from "./use-local-activity";
@@ -409,7 +414,7 @@ export function useConversationGroups(
       title: c.title,
       startedAt: new Date(c.createdAt),
       href: `/chat/${encodeURIComponent(c.id)}`,
-      activity: c.activity,
+      activity: displayActivity(c),
       suppressRunning: c.kind === "external" && c.external?.extension === "local-agents",
       // a touch device's row warms its conversation when it first scrolls into view (mobile spec
       // §7.3); a pointer device warms on hover and press only, so a desktop reload reads nothing

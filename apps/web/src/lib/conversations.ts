@@ -108,6 +108,7 @@ export type {
   ConversationSearch,
   ExternalConversationState,
   ExternalConversationView,
+  ExternalDisplayState,
   SubagentView,
 } from "./conversations/views";
 export type {

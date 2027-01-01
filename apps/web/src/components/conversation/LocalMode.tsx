@@ -233,7 +233,7 @@ export function useLocalMode(
   const toast = useToast();
   const qc = useQueryClient();
   const external = conversation?.external;
-  const owner = conversation?.accountId === accountId;
+  const owner = !conversation?.localReadOnly && conversation?.accountId === accountId;
   const deviceId = conversation?.deviceId;
   const agent = external?.targetKey;
   const revision = external?.modeRevision;

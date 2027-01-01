@@ -10,6 +10,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { OrgRole } from "../orgs/roles.js";
 import { DeviceReports } from "../sandbox/device-reports.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -68,6 +69,7 @@ export { cancelProposalsOrRefuse, dialInProviderUnavailable, RECENT_POLICY_CHANG
 @Injectable()
 export class DevicesService {
   constructor(
+    @Inject(InvalidationHints) private readonly hints: InvalidationHints,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(KernelConfigService)
@@ -108,6 +110,7 @@ export class DevicesService {
   private host(): DevicesHost {
     const self = this;
     return {
+      hints: this.hints,
       get db() {
         return self.db.db;
       },

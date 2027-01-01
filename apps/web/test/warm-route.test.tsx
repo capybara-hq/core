@@ -1,13 +1,14 @@
 // Touch prefetch (mobile spec §7.3): a link warms its route's queries on pointerdown, a
 // conversation row does it when it scrolls into view, each at most once while fresh.
 import { Sidebar, useDesignLink } from "@capybara-hq/design";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { DesignRoot } from "../src/components/design-root";
 import { useConversationGroups } from "../src/components/shell/conversations";
+import { conversationQuery } from "../src/lib/query/conversation";
 import { meQuery } from "../src/lib/query/shell";
 import { warmRoute } from "../src/lib/query/warm";
 import { json, stubApi } from "./support/api";
@@ -68,6 +69,38 @@ function seeded() {
 }
 
 describe("warmRoute on pointerdown", () => {
+  it("retains running on hover prefetch and first paint without a process sample", async () => {
+    const client = seeded();
+    const conversation = {
+      ...CONV,
+      kind: "external",
+      accountId: "a1",
+      deviceId: "mac",
+      external: { extension: "local-agents", state: "running" },
+    };
+    stubApi({ ...chatRoutes(), "GET /api/v1/orgs/o1/conversations/c1": hit({ conversation }) });
+    await warmRoute(client, "/chat/c1", {
+      params: {},
+      search: new URLSearchParams(),
+      me: ME,
+      locale: "en",
+      orgId: "o1",
+      cookie: () => undefined,
+      now: Date.now(),
+    });
+    function FirstPaint() {
+      const { data } = useQuery(conversationQuery("o1", "c1"));
+      return <span>{data?.localTurn?.state ?? data?.external?.state}</span>;
+    }
+    render(
+      <QueryClientProvider client={client}>
+        <FirstPaint />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("running")).toBeTruthy();
+    expect(screen.queryByText("unknown")).toBeNull();
+  });
+
   it("warms /chat/c1 once; a second pointerdown within freshness reads nothing", async () => {
     const calls = stubChat();
     const client = seeded();

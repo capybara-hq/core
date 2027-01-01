@@ -2,7 +2,11 @@
 
 import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import type { Conversation } from "../../lib/conversations";
+import type {
+  Conversation,
+  ConversationGroupsPage,
+  ConversationListPage,
+} from "../../lib/conversations";
 import { HINT_KINDS, type HintKind, openMeStream } from "../../lib/me-stream";
 import { invalidateLive } from "../../lib/query/client";
 import { inboxChangeKeys } from "../../lib/query/inbox";
@@ -63,6 +67,50 @@ function invalidate(qc: QueryClient, queryKeys: (readonly unknown[])[]): void {
   for (const queryKey of queryKeys) invalidateLive(qc, queryKey);
 }
 
+// Archived groups omit turn overrides by design. First pages use
+// groupsViewKey, continuations carry [version, search] after the page kind.
+function archivedGroups(key: readonly unknown[], offset: number) {
+  const view = key[offset];
+  if (view === "more") {
+    const params = key[offset + 2];
+    return typeof params === "string" && JSON.parse(params)[1]?.archived === true;
+  }
+  return typeof view === "string" && view.startsWith("[true,");
+}
+
+// A heartbeat may age out without a conversation event. Compare the shell's
+// existing page refresh with mounted detail and reread only changed overrides.
+// The page itself never replaces a detail or starts a per-conversation poll.
+function refreshChangedTurns(qc: QueryClient, orgId: string, data: unknown) {
+  const page = data as ConversationGroupsPage | ConversationListPage | undefined;
+  if (!page) return;
+  const items =
+    "groups" in page ? page.groups.flatMap((group) => group.conversations) : page.conversations;
+  if (!items?.length) return;
+  const changed = new Map(
+    items.filter((row) => row?.external?.extension === "local-agents").map((row) => [row.id, row]),
+  );
+  if (!changed.size) return;
+  // query-exempt: only mounted detail rows, never prefetch or archived list data.
+  const details = qc.getQueryCache().findAll({
+    queryKey: keys.org(orgId).conversationsAll(),
+    type: "active",
+    predicate: (q) => isConversationKey(orgId, q.queryKey, (c) => c.row(), true),
+  });
+  for (const detail of details) {
+    const current = detail.state.data as Conversation | undefined;
+    if (current?.external?.extension !== "local-agents" || detail.state.fetchStatus !== "idle")
+      continue;
+    const next = changed.get(current.id);
+    if (
+      next &&
+      (current.localTurn?.state !== next.localTurn?.state ||
+        (!current.localReadOnly && next.localReadOnly))
+    )
+      invalidateLive(qc, detail.queryKey);
+  }
+}
+
 /** Account hints carry no id. Only active local conversations need another
  * detail read. When the first request has no answer yet, defer that decision
  * until its kind is known and withdraw any overtaken evidence before paint. */
@@ -73,7 +121,16 @@ function localDetailRefresh(qc: QueryClient, orgId: string) {
     if (row?.kind === "external" && row.external?.extension === "local-agents")
       invalidateLive(qc, queryKey);
   };
+  const prefix = keys.org(orgId).conversationGroupsAll();
   const close = qc.getQueryCache().subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.action.type === "success" &&
+      !event.action.manual &&
+      prefix.every((part, i) => event.query.queryKey[i] === part) &&
+      !archivedGroups(event.query.queryKey, prefix.length)
+    )
+      refreshChangedTurns(qc, orgId, event.query.state.data);
     if (
       event.type !== "updated" ||
       event.query.state.fetchStatus !== "idle" ||

@@ -18,15 +18,22 @@ import {
 } from "../../src/conversations/external/local-observation-bindings.js";
 import { SidebarObservations } from "../../src/conversations/sidebar-observations.js";
 import { decideAnswer, mirrorDecision } from "../../src/device-access/host-decisions.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
 import { confirmTree } from "../../src/devices/grant-lifecycle.js";
+import { deviceLeaseKey } from "../../src/dial-in/keys.js";
+import { DialInMachines } from "../../src/dial-in/machines.js";
+import { DialInRelay } from "../../src/dial-in/relay.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { AccountsService } from "../../src/identity/accounts.js";
+import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_BUS, REDIS } from "../../src/infra/tokens.js";
+import { acctTopic } from "../../src/invalidation/hints.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { QuestionsService } from "../../src/tools/questions.service.js";
 import { hostCeiling } from "../device-access/host-fixture.js";
 import {
@@ -679,6 +686,371 @@ it("shows only the owner's latest accepted terminal launch on grouped and overfl
     await holder.disconnect();
   }
 });
+
+function serveLocalViews() {
+  const spies: { mockRestore(): void }[] = [serveLocal(a, orgId), serveLocal(b, orgId)];
+  for (const k of [a, b]) {
+    const points = k.app.get(ExtensionPointDefaults);
+    const serves = points.serves.bind(points);
+    spies.push(
+      vi
+        .spyOn(points, "serves")
+        .mockImplementation(
+          async (org, point, name) =>
+            (org === orgId && point === TARGET_POINT && name === "local-agents") ||
+            serves(org, point, name),
+        ),
+    );
+  }
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+  };
+}
+
+async function checkLocal(id: string, state?: string, readOnly = false) {
+  const url = `/api/v1/orgs/${orgId}/conversations`;
+  for (const read of [readA, readB]) {
+    const res = await read({ method: "GET", url: `${url}/${id}` });
+    expect(res.statusCode).toBe(200);
+    const history = await read({ method: "GET", url });
+    const rows = [
+      res.json().conversation,
+      (await sidebar(read, id)).row,
+      history.json().conversations.find((c: { id: string }) => c.id === id),
+    ];
+    for (const row of rows) {
+      expect(row).toMatchObject({ external: { state: "running" } });
+      expect(row.localTurn).toEqual(state ? { state } : undefined);
+      expect(!!row.localReadOnly).toBe(readOnly);
+    }
+  }
+}
+
+const program = { version: "0.1.0", os: "linux", arch: "x64" };
+async function enroll(deviceId: string) {
+  const machines = a.app.get(DialInMachines);
+  const { machineId } = await a.app.get(TransactionHost).run(() =>
+    machines.issue({
+      orgId,
+      accountId,
+      deviceId,
+      name: "Laptop",
+      os: "linux",
+      arch: "x64",
+      programVersion: program.version,
+    }),
+  );
+  await machines.recordConnect(machineId, program, hostCeiling);
+  return { orgId, accountId, deviceId, machineId };
+}
+
+it("keeps unobserved work active across heartbeat gaps, checks only stale leases and recovers", () =>
+  withOrgScope(orgId, async () => {
+    const restore = serveLocalViews();
+    const { id, who, treeId, launch, messageId, machineId } = await localLaunch(
+      db,
+      orgId,
+      accountId,
+    );
+    const deviceId = who.deviceId;
+    const redis = a.app.get(REDIS);
+    const holder = new TestHolder(redis, a.app.get(KERNEL_BUS), deviceId);
+    const relay = a.app.get(DialInRelay);
+    const online = vi.spyOn(relay, "online");
+    try {
+      const machines = a.app.get(DialInMachines);
+      await machines.recordConnect(machineId, program);
+      await holder.connect();
+      const external = a.app.get(ExternalConversationsService);
+      const event = await external.send(orgId, id, accountId, {
+        text: "Run the long task",
+        interrupt: false,
+      });
+      if (event.type !== "external_user_message") throw Error("Missing turn");
+      const turnId = event.payload.messageId;
+      await external.setExternalState(
+        "local-agents",
+        { orgId, conversationId: id, state: "running" },
+        () => {},
+      );
+      await checkLocal(id);
+      await db
+        .updateTable("device_host_decisions")
+        .set({ turn_id: turnId, decision: JSON.stringify({ outcome: "accepted" }) })
+        .where("id", "=", messageId)
+        .execute();
+      await launch().set({ outcome: "accepted" }).execute();
+      await checkLocal(id);
+      await holder.disconnect();
+      const age = (seconds: number) =>
+        db
+          .updateTable("device_machines")
+          .set({ last_seen_at: sql<Date>`now() - make_interval(secs => ${seconds})` })
+          .where("id", "=", machineId)
+          .execute();
+      await age(120);
+      await checkLocal(id);
+      expect(online).not.toHaveBeenCalledWith(deviceId);
+      await holder.connect();
+      await age(600);
+      await checkLocal(id);
+      expect(online).toHaveBeenCalledWith(deviceId);
+      const second = await externalConversation(db, orgId, accountId, "local-agents", deviceId);
+      await db
+        .updateTable("conversations")
+        .set({ external_state: "waiting" })
+        .where("id", "=", second.id)
+        .execute();
+      online.mockClear();
+      const list = await readA({ method: "GET", url: `/api/v1/orgs/${orgId}/conversations` });
+      expect(list.statusCode).toBe(200);
+      expect(online.mock.calls.filter(([key]) => key === deviceId)).toHaveLength(1);
+      // Block the real lease reader on its own connection. A late negative
+      // answer must not change a returned view. Release via the other replica.
+      const blocker = randomUUID();
+      await holder.disconnect();
+      const blocked = redis.blpop(blocker, 10);
+      try {
+        const view = await a.app
+          .get(ConversationsService)
+          .getWithOwner(orgId, id, accountId, true, relay);
+        expect(view.localTurn).toBeUndefined();
+      } finally {
+        await b.app.get(REDIS).lpush(blocker, "release");
+        await blocked;
+      }
+      await holder.connect();
+      await holder.disconnect();
+      await checkLocal(id, "unknown");
+      // A Redis error is not negative evidence.
+      await redis.lpush(deviceLeaseKey(deviceId), "bad-type");
+      try {
+        await checkLocal(id);
+      } finally {
+        await redis.del(deviceLeaseKey(deviceId));
+      }
+      await holder.connect();
+      await machines.recordConnect(machineId, program);
+      await checkLocal(id);
+      await external.appendExternal(
+        "local-agents",
+        {
+          orgId,
+          conversationId: id,
+          events: [{ type: "external_turn", payload: { state: "ended", treeId, turnId } }],
+        },
+        () => {},
+      );
+      await checkLocal(id, "idle");
+    } finally {
+      await holder.disconnect();
+      online.mockRestore();
+      restore();
+    }
+  }));
+
+it("matches exact turn outcomes without observations on both replicas and isolates delayed ends", () =>
+  withOrgScope(orgId, async () => {
+    const restore = serveLocalViews();
+    const { id, who, launch, messageId, treeId, turnId, placement_id, machineId } =
+      await localLaunch(db, orgId, accountId);
+    const holder = new TestHolder(a.app.get(REDIS), a.app.get(KERNEL_BUS), who.deviceId);
+    const event = (seq: number, type: string, payload: Record<string, unknown>) =>
+      db
+        .insertInto("conversation_events")
+        .values({
+          org_id: orgId,
+          conversation_id: id,
+          seq: String(seq),
+          type,
+          payload: JSON.stringify(payload),
+        })
+        .execute();
+    const online = vi.spyOn(a.app.get(DialInRelay), "online");
+    const accepted = JSON.stringify({ outcome: "accepted" });
+    try {
+      await holder.connect();
+      await a.app.get(DialInMachines).recordConnect(machineId, program);
+      await db
+        .updateTable("conversations")
+        .set({ external_state: "running" })
+        .where("id", "=", id)
+        .execute();
+      await event(1, "external_user_message", { messageId: turnId, deliverySeq: 1 });
+      await checkLocal(id);
+      await db
+        .updateTable("device_host_decisions")
+        .where("id", "=", messageId)
+        .set({ decision: accepted })
+        .execute();
+      await launch().set({ outcome: "accepted" }).execute();
+      await checkLocal(id);
+      await db
+        .updateTable("device_machines")
+        .where("id", "=", machineId)
+        .set({ last_seen_at: sql<Date>`now()-interval '1 hour'` })
+        .execute();
+      const stop = { treeId, turnId, state: "failed", code: "stopped" };
+      await event(2, "external_turn", { ...stop, treeId: randomUUID() });
+      await checkLocal(id);
+      await event(3, "external_turn", { treeId, turnId, state: "ended" });
+      online.mockClear();
+      await checkLocal(id, "idle");
+      expect(online).not.toHaveBeenCalledWith(who.deviceId);
+      let seq = 3;
+      for (const [outcome, expected] of [
+        ["failed", "failed"],
+        ["stopped", "stopped"],
+        ["ack", "stopped"],
+        ["death", "stopped"],
+      ] as const) {
+        const next = randomUUID();
+        await event(++seq, "external_user_message", { messageId: next, deliverySeq: seq });
+        await launch().set({ stop_acknowledged: false, death_reported: false }).execute();
+        await checkLocal(id);
+        await db
+          .insertInto("device_host_decisions")
+          .values({
+            id: randomUUID(),
+            org_id: orgId,
+            conversation_id: id,
+            device_id: who.deviceId,
+            account_id: accountId,
+            kind: "message",
+            tree_id: treeId,
+            turn_id: next,
+            placement_id,
+            dispatched_at: new Date(),
+            scope: "{}",
+            decision:
+              outcome === "stopped" ? JSON.stringify({ outcome: "already_handled" }) : accepted,
+          })
+          .execute();
+        await event(++seq, "external_turn", stop);
+        await checkLocal(id);
+        if (outcome === "ack") await launch().set({ stop_acknowledged: true }).execute();
+        else if (outcome === "death") await launch().set({ death_reported: true }).execute();
+        else {
+          const end = {
+            ...stop,
+            turnId: next,
+            code: outcome === "failed" ? "start_failed" : "stopped",
+          };
+          await event(++seq, "external_turn", end);
+          await event(++seq, "external_turn", end);
+        }
+        online.mockClear();
+        await checkLocal(id, expected);
+        expect(online).not.toHaveBeenCalledWith(who.deviceId);
+      }
+      expect(
+        await a.app
+          .get(DialInMachines)
+          .logOut({ orgId, accountId, machineId, deviceId: who.deviceId }),
+      ).toBe(true);
+      await checkLocal(id, "stopped", true);
+      expect(online).not.toHaveBeenCalledWith(who.deviceId);
+    } finally {
+      online.mockRestore();
+      await holder.disconnect();
+      restore();
+    }
+  }));
+
+it("preserves real approvals, withdraws device actions and notifies only the owner on logout, return and deletion", () =>
+  withOrgScope(orgId, async () => {
+    const restore = serveLocalViews();
+    const { id, who, ask, machineId, launch } = await localLaunch(db, orgId, accountId);
+    const { deviceId } = who;
+    const machines = a.app.get(DialInMachines);
+    const online = vi.spyOn(a.app.get(DialInRelay), "online");
+    const hints = vi.spyOn(a.app.get(InvalidationHints), "publishAfterCommit");
+    const notified = () =>
+      expect(hints).toHaveBeenCalledWith([acctTopic(accountId)], { kind: "conversation-state" });
+    const url = `/api/v1/orgs/${orgId}/conversations`;
+    try {
+      await machines.recordConnect(machineId, program);
+      await launch().set({ outcome: "accepted" }).execute();
+      await db
+        .updateTable("conversations")
+        .set({ external_state: "running" })
+        .where("id", "=", id)
+        .execute();
+      await ask("review", "approval", "allow");
+      online.mockClear();
+      await checkLocal(id, "waiting");
+      expect(online).not.toHaveBeenCalledWith(deviceId);
+      hints.mockClear();
+      expect(await machines.logOut({ orgId, accountId, deviceId, machineId })).toBe(true);
+      notified();
+      online.mockClear();
+      await checkLocal(id, "unknown", true);
+      expect(online).not.toHaveBeenCalledWith(deviceId);
+      const abort = async () =>
+        expect((await readA({ method: "POST", url: `${url}/${id}/abort` })).statusCode).toBe(202);
+      await abort();
+      const other = await session(b, "other");
+      const role = (value: "member" | "admin") =>
+        db
+          .updateTable("memberships")
+          .set({ role: value })
+          .where("org_id", "=", orgId)
+          .where("account_id", "=", otherId)
+          .execute();
+      try {
+        for (const value of ["member", "admin"] as const) {
+          await role(value);
+          expect((await other({ method: "GET", url: `${url}/${id}` })).statusCode).toBe(404);
+          expect((await sidebar(other, id)).row).toBeUndefined();
+        }
+      } finally {
+        await role("member");
+      }
+      const { token } = await b.app
+        .get(ApiTokenService)
+        .createPersonal(accountId, { name: "local-turn" });
+      for (const suffix of [`/${id}`, "", "/groups"]) {
+        const pat = await b.http.inject({
+          method: "GET",
+          url: url + suffix,
+          headers: { authorization: `Bearer ${token}` },
+        });
+        expect(pat.statusCode).toBe(200);
+        expect(pat.body).toContain(id);
+        expect(pat.body).not.toMatch(/localTurn|localReadOnly/);
+      }
+      hints.mockClear();
+      const replacement = await enroll(deviceId);
+      await db
+        .updateTable("device_machines")
+        .where("id", "=", replacement.machineId)
+        .set({ last_seen_at: sql<Date>`now()-interval '1 hour'` })
+        .execute();
+      notified();
+      online.mockClear();
+      await checkLocal(id, "unknown");
+      expect(online).not.toHaveBeenCalledWith(deviceId);
+      hints.mockClear();
+      await a.app.get(DevicesService).remove(orgId, accountId, deviceId);
+      notified();
+      online.mockClear();
+      await checkLocal(id, "unknown", true);
+      expect(online).not.toHaveBeenCalledWith(deviceId);
+      await abort();
+      await db
+        .updateTable("conversations")
+        .set({ external_state: "idle" })
+        .where("id", "=", id)
+        .execute();
+      expect(
+        (await readB({ method: "GET", url: `${url}/${id}` })).json().conversation,
+      ).toMatchObject({ localReadOnly: true });
+    } finally {
+      online.mockRestore();
+      hints.mockRestore();
+      restore();
+    }
+  }));
 
 it("forgets a repeated death when a mixed-version writer reserves a replacement", async () => {
   const spies = [

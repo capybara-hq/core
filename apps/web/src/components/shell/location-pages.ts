@@ -41,6 +41,7 @@ function unique(page: Page): Page {
 function shape(page: Page | ConversationListPage) {
   return JSON.stringify(page, (key, value) => {
     if (key === "localProcess" && value?.state !== "stopped") return undefined;
+    if (key === "localTurn") return value?.state;
     if (key === "localStartReview") return !!value;
     if (key === "unread") return undefined;
     return value;

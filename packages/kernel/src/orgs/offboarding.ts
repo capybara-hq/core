@@ -20,7 +20,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
-import type { HintPublisher } from "../invalidation/audiences.js";
+import { type HintPublisher, publishConversationState } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
@@ -424,7 +424,7 @@ export class Offboarding {
         .execute();
     }
 
-    if (devices.length)
+    if (devices.length) {
       await this.db
         .updateTable("devices")
         .set({ deleted_at: sql<Date>`now()`, updated_at: sql<Date>`now()` })
@@ -435,6 +435,8 @@ export class Offboarding {
           devices.map((d) => d.id),
         )
         .execute();
+      publishConversationState(this.hints, accountId);
+    }
     for (const d of devices) {
       await oweDeviceDestroy(this.outbox, d.id, orgId);
       // its loopback port grants end with it (browser loopback port grants design §4)

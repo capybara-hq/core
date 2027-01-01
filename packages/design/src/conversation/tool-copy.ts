@@ -67,7 +67,14 @@ export function verbGroup(kind: ToolKind): ToolVerbGroup {
  * A call's status (§6.16.9). `streaming`: the model is still writing the call's input; nothing runs
  * yet (streaming tool input spec §6.4).
  */
-export type ToolStatus = "streaming" | "pending" | "running" | "done" | "failed" | "cancelled";
+export type ToolStatus =
+  | "unknown"
+  | "streaming"
+  | "pending"
+  | "running"
+  | "done"
+  | "failed"
+  | "cancelled";
 
 /**
  * A streaming call's progress (§6.16.9): the lines of the text being written when the input view

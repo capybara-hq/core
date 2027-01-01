@@ -71,6 +71,30 @@ one launch. Do not sort UUIDs or accept a reporter's choice of the latest tree.
    stream recovery and tab resume. A stale response cannot overwrite a newer state.
    Do not start a polling loop per conversation. When offline, suppress positive evidence.
 
+## Current turn display
+
+Amendment (2027-01-01, #2410). Interactive owner detail and list reads default to
+`external_state`. The observation contract above governs sidebar process marks only.
+A missing observation, an idle driver or a slow observation read never downgrades a turn.
+Return `localTurn` only to override a reported running or waiting turn.
+
+- Preserve actionable approvals and questions as waiting. On sign-out or deletion keep
+  history readable and hide device actions (`localReadOnly`), even when the session is idle.
+- Match the newest potentially dispatched input to its message claim on the latest
+  accepted launch. An exact turn end takes precedence over subsequent cleanup. Show
+  normal completion as idle, errors as failed and a stop as stopped. Exact tree death or
+  stop acknowledgement also settles that matching turn. A delayed end may settle only
+  its own activity. Never read a historical process grant to restore access.
+- Without such proof, sign-out, deletion or a replacement enrollment means unknown.
+  For the same enrollment, check the existing online lease only when the last heartbeat
+  is over three minutes old. Deduplicate by device and bound the whole page outside the
+  transaction. Only a definite offline result means unknown. Keep the reported state
+  on a live connection, timeout, error or absent timestamp.
+- Stop clocks for unknown and terminal turns. Explain uncertainty and preserve the safe
+  stop action on enrolled devices. Recheck on account invalidation, changed sidebar
+  results, reconnect and foreground return. Never probe the device, replay writes,
+  change stored events or end the session to settle the display.
+
 ## Restart disposition
 
 A terminal report may describe the next authorized send as an attempt to resume, requiring

@@ -4,6 +4,7 @@ import { type TitleBarMenuItem, useToast } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
+import type { ExternalDisplayState } from "../../../lib/conversations";
 import { compactConversation } from "../../../lib/conversations";
 import { renameWithRow } from "../../../lib/query/conversation";
 import { keys as queryKeys } from "../../../lib/query/keys";
@@ -60,7 +61,7 @@ export function useProjectInspect() {
 
 export function resolveStatusText(opts: {
   isExternal: boolean;
-  externalState: "idle" | "running" | "waiting" | "ended";
+  externalState: ExternalDisplayState;
   running: boolean;
   waiting: boolean;
   delivery: string | null;

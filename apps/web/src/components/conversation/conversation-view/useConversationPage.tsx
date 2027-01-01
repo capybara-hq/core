@@ -13,7 +13,7 @@ import { useLocale, useTranslations } from "next-intl";
 import type { ReactNode, RefObject } from "react";
 import { type Agent, avatarValue } from "../../../lib/agents";
 import { targetAvatar } from "../../../lib/conversation-targets";
-import type { ExternalConversationView } from "../../../lib/conversations";
+import type { ExternalConversationView, ExternalDisplayState } from "../../../lib/conversations";
 import type { Device } from "../../../lib/devices";
 import { agentsQuery } from "../../../lib/query/agents";
 import { retryOnMountOf } from "../../../lib/query/client";
@@ -164,7 +164,7 @@ function ConversationThread({
   conv: ReturnType<typeof useConversation>;
   agent: Agent | undefined;
   external: ExternalConversationView | null;
-  externalState: "idle" | "running" | "waiting" | "ended";
+  externalState: ExternalDisplayState;
   isExternal: boolean;
   ownerDevice: string | null;
   reviewing: boolean;
@@ -216,11 +216,15 @@ function ConversationThread({
           // a sub-agent conversation's trajectory is gated on the parent's agent: no link
           trajectory: !conv.conversation?.parentConversationId && !isExternal,
         }}
-        {...(tl.active ? {} : { onRetry })}
+        {...(tl.active || conv.conversation?.localReadOnly ? {} : { onRetry })}
         {...(slotThread ?? {})}
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
-      <PendingBubbles items={tl.pending.shown} composer={composer} />
+      <PendingBubbles
+        items={tl.pending.shown}
+        composer={composer}
+        readOnly={conv.conversation?.localReadOnly}
+      />
       {tl.delivery ? (
         // The page's persistent status region announces this line once.
         <div aria-hidden="true">
@@ -338,7 +342,9 @@ export function useConversationPage(
   const isExternal = conv.conversation?.kind === "external";
   const external = conv.conversation?.external ?? null;
   const reviewing = waitingForLocalStart(conv);
-  const externalState = reviewing ? "waiting" : (external?.state ?? "idle");
+  const externalState = reviewing
+    ? "waiting"
+    : (conv.conversation?.localTurn?.state ?? external?.state ?? "idle");
   const path = usePagePath("org", ...titlePathTail(agent, external));
   // The agent's segment leads with its avatar (16, spec §6.30), from the cached agents.
   const avatar = titleAvatar(agent, external, orgId);
@@ -404,7 +410,9 @@ export function useConversationPage(
     externalState,
   });
   const ownerDevice =
-    conv.conversation?.accountId === viewerId ? (conv.conversation.deviceId ?? null) : null;
+    !conv.conversation?.localReadOnly && conv.conversation?.accountId === viewerId
+      ? (conv.conversation.deviceId ?? null)
+      : null;
   const actions = useConversationActions({
     orgId,
     conversationId,
@@ -436,7 +444,9 @@ export function useConversationPage(
     last: tl.stats.last,
     t,
   });
-  const statusFailed = !isExternal && !tl.active && tl.stats.last === "failed";
+  const statusFailed = isExternal
+    ? externalState === "failed"
+    : !tl.active && tl.stats.last === "failed";
   // The shell's `run=` token and the client events (client extensions spec §7.3, §7.5).
   usePublishRunState(
     conversationId,
@@ -521,6 +531,7 @@ export function useConversationPage(
         ownerDevice={ownerDevice}
         isExternal={isExternal}
         isRoot={tl.isRoot}
+        uncertain={externalState === "unknown"}
         active={tl.active}
         delivering={tl.delivery !== null}
         waitHint={reviewing ? "hold" : tl.waitHint}

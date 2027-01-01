@@ -5,7 +5,7 @@ import type {
   ExtensionContext,
   MachineConsent,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { oweHostServicesStopOnDevice } from "../device-access/host-service-stop.js";
 import type { DebtSnapshot } from "../devices/debt-settlement.js";
@@ -15,6 +15,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ServiceNetworks } from "../sandbox/service-networks.js";
@@ -91,10 +92,12 @@ export class DialInMachines {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** The consent a hello reports ({@link recordConnect}). */
     @Inject(MachineConsents) private readonly consents: Pick<MachineConsents, "record">,
+    @Optional() @Inject(InvalidationHints) private readonly hints?: InvalidationHints,
   ) {}
 
   private lifecycleDeps(): MachineLifecycleDeps {
     return {
+      hints: this.hints,
       networks: this.networks,
       db: this.db,
       relay: this.relay,

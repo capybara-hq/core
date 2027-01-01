@@ -1,6 +1,13 @@
 "use client";
 
-import { AgentsChip, type PickerProps, QuickActions, Stack } from "@capybara-hq/design";
+import {
+  AgentsChip,
+  Button,
+  type PickerProps,
+  QuickActions,
+  Stack,
+  Text,
+} from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import type { ReactNode, RefObject } from "react";
 import type { Agent } from "../../../lib/agents";
@@ -26,6 +33,7 @@ export function ConversationComposer({
   isExternal,
   isRoot,
   active,
+  uncertain,
   delivering,
   waitHint,
   error,
@@ -58,6 +66,7 @@ export function ConversationComposer({
   isExternal: boolean;
   isRoot: boolean;
   active: boolean;
+  uncertain: boolean;
   delivering: boolean;
   waitHint: ReturnType<typeof composerWait>;
   error: string | undefined;
@@ -83,6 +92,12 @@ export function ConversationComposer({
 }) {
   const t = useTranslations("chat");
   const session = useSession();
+  if (conversation?.localReadOnly)
+    return (
+      <Text variant="prose" tone="muted">
+        {t("external.signedOut")}
+      </Text>
+    );
 
   const isForeignOwner =
     conversation === undefined ||
@@ -103,6 +118,11 @@ export function ConversationComposer({
     <Stack gap={8}>
       {error !== undefined && <FormError message={error} />}
       {permissionNotice}
+      {uncertain && !active && (
+        <Button variant="secondary" onClick={stop} disabled={stopping}>
+          {t("stop")}
+        </Button>
+      )}
       <ComposerBar
         orgId={orgId}
         sendDisabled={sendDisabled}

@@ -4,7 +4,11 @@ import { formatDuration, RunRow, Text, useNow } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { Link } from "../../../i18n/navigation";
-import type { ExternalConversationView, ProjectState } from "../../../lib/conversations";
+import type {
+  ExternalConversationView,
+  ExternalDisplayState,
+  ProjectState,
+} from "../../../lib/conversations";
 import { automationQuery } from "../../../lib/query/automations";
 import { retryOnMountOf } from "../../../lib/query/client";
 import { type RunStats, workedMsAt } from "../../../lib/timeline";
@@ -34,13 +38,14 @@ export function ExternalMeta({
 }: {
   external: ExternalConversationView;
   deviceLabel: string | null;
-  externalState: "idle" | "running" | "waiting" | "ended";
+  externalState: ExternalDisplayState;
 }) {
   const t = useTranslations("chat");
   const stateLabel = externalState === "ended" ? t("external.ended") : t(`status.${externalState}`);
   return (
     <Text variant="small" tone="muted" data-part="external-meta">
       {[external.label, deviceLabel, stateLabel].filter((x) => x !== null).join(" · ")}
+      {externalState === "unknown" && ` · ${t("external.stopUnconfirmed")}`}
     </Text>
   );
 }

@@ -177,6 +177,37 @@ describe("/conversations", () => {
     expect(screen.getByRole("radio", { name: "Code · Studio" })).toBeTruthy();
   });
 
+  it("uses reported activity in history unless overridden", async () => {
+    const rows = ["unknown", "stopped", "running"].map((state) => ({
+      ...conv(state, "local", state, TODAY, "running"),
+      kind: "external",
+      external: {
+        extension: "local-agents",
+        label: "Code",
+        targetKey: "code",
+        icon: null,
+        state: "running",
+      },
+      ...(state !== "running" && { localTurn: { state } }),
+    }));
+    await renderRouteEmptyCache("/conversations", {
+      ...ROUTES,
+      [`GET ${O}/conversations`]: () =>
+        json(200, { ...FIRST, conversations: rows, next: null, total: rows.length }),
+      [`GET ${O}/devices`]: () => json(200, { items: [] }),
+    });
+    await screen.findByText("unknown");
+    await vi.waitFor(() =>
+      expect(list().querySelectorAll('[data-part="convlist-state"]')).toHaveLength(1),
+    );
+    expect(
+      within(list())
+        .getByText("running")
+        .closest("li")
+        ?.querySelector('[data-part="convlist-state"]'),
+    ).toBeTruthy();
+  });
+
   it("a first render from the hydrated cache makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/conversations", ROUTES);

@@ -64,6 +64,10 @@ export interface ConversationView {
    * The remaining lifetime is a positive integer up to 600000 ms. It grants no authority.
    */
   localStartReview?: { remainingMs: number };
+  /** Interactive owner display only. The target's stored session state stays unchanged. */
+  localTurn?: { state: "idle" | "failed" | "stopped" | "unknown" | "waiting" };
+  /** The personal device has signed out or been deleted. History remains readable. */
+  localReadOnly?: true;
   accountId: string;
   title: string | null;
   /** Who wrote `title`: the title job, a rename, or nobody yet (UI refresh B). */
