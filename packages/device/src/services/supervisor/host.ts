@@ -160,11 +160,16 @@ export function evaluateCutScope(
 
 export function recoverPlacementStops(placements: Placements, name: string): void {
   const b = placements.requireExit(name);
+  let pending = false;
   for (const treeId of b.pending) {
     const tree = { service: name, placementId: b.placementId, treeId };
-    if (!placements.fence(tree) && !placements.recover(tree))
-      throw Error("Host tree cleanup pending");
+    try {
+      if (!placements.fence(tree) && !placements.recover(tree)) pending = true;
+    } catch {
+      pending = true;
+    }
   }
+  if (pending) throw Error("Host tree cleanup pending");
 }
 
 // The gateway authenticates machineId before delivery. Only the installed

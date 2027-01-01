@@ -15,6 +15,8 @@ import {
   needsReconcile,
   operationOpen,
   type RunHandle,
+  receiptAdvice,
+  recoverLogoutReceipts,
 } from "../logout-confirmation.js";
 import { hasStores, inspectStores } from "../logout-evidence.js";
 import {
@@ -380,6 +382,35 @@ async function disposeAndFinishRun(
   if (run !== undefined) await finishRun(run, failures);
 }
 
+/** The logout CLI has its own final gate. Direct start must explain a blocked logout here. */
+function localLogoutResult(
+  target: OwnershipTarget,
+  dir: string,
+  directError?: StartDeps["err"],
+): Served | undefined {
+  const raw = readOperations(target.machineDir, target.deviceId);
+  if (typeof raw === "string" || raw.logout?.phase !== "pending") return;
+  const left = recoverLogoutReceipts(target);
+  const local = left.outstanding.filter((o) => o.receiptService);
+  if (local.length) {
+    directError?.(
+      [
+        `The credential of ${target.deviceId} was kept.`,
+        ...local.map((o) => o.item),
+        receiptAdvice(target.deviceId),
+      ].join("\n"),
+    );
+    return { code: 1, open: true };
+  }
+  if (
+    !directError &&
+    !left.outstanding.length &&
+    !left.indeterminate.length &&
+    !pendingHostEvents(dir)
+  )
+    return { code: 0, open: true };
+}
+
 const EVENT_SETTLE_MS = 3000;
 
 function startSettleMonitor(
@@ -496,6 +527,11 @@ async function serveStaged(
   // first is seen there, one that opens later finds the run and stops it
   const settleOnly = run === undefined;
   if (settleOnly) {
+    const result = localLogoutResult(ctx.target, cred.dir, deps.onRevoked ? undefined : err);
+    if (result) {
+      await disposeAndFinishRun(device, run, err);
+      return result;
+    }
     try {
       device.drainTarget?.().lifecycle.beginDrain();
     } catch {

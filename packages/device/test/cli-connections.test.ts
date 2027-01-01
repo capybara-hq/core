@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -31,8 +32,15 @@ import { writePid } from "../src/pid.js";
 import { needsUninstall, pendingUninstallPath } from "../src/service/installed.js";
 import { plistPath } from "../src/service/launchd.js";
 import { unitPath, unitWantsLink } from "../src/service/systemd.js";
+import { Placements } from "../src/services/placements.js";
 import type { StagedDevice } from "../src/staged-device.js";
-import { type Credential, credentialPath, readCredential, writeCredential } from "../src/state.js";
+import {
+  type Credential,
+  credentialPath,
+  deviceDir,
+  readCredential,
+  writeCredential,
+} from "../src/state.js";
 
 let home: string;
 let out: string[];
@@ -946,6 +954,96 @@ describe("logout phases", () => {
       expect(phase()?.outcome).toBe(online ? "acknowledged" : "offline");
     },
   );
+
+  it("names missing local proof immediately and accepts only a late exact receipt on retry", async () => {
+    const a = connect("dev-a");
+    const root = deviceDir(machine(), "dev-a");
+    const service = "local-agents.agents";
+    const tree = { service, placementId: "p", treeId: "missing-23" };
+    const store = new Placements(root);
+    store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+    const token = "c".repeat(32);
+    store.begin(service, "p", token);
+    store.reserve(tree);
+    store.fence(tree);
+    store.confirmExit(service, token);
+    const hash = (id: string) => createHash("sha256").update(id).digest("hex");
+    const path = join(root, "svc-host", service, ".cap-tree-stops", hash("p"), hash(tree.treeId));
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, JSON.stringify({ ...tree, placementId: "q" }), { mode: 0o600 });
+    const g = giveUps();
+    let sessions = 0;
+    const retry = () =>
+      logout(
+        conn(),
+        deps({
+          fetch: g.fetch,
+          connectStaged: () => {
+            sessions++;
+            return { done: Promise.resolve(1), drain: () => {}, stop: () => {} };
+          },
+        }),
+      );
+    expect(await retry()).toBe(1);
+    expect(sessions).toBe(0);
+    const detail = err.join("\n");
+    expect(detail).toContain("missing local stop receipt");
+    expect(detail).toContain(service);
+    expect(detail).toContain(tree.treeId);
+    expect(detail).toContain("was kept");
+    expect(detail).toContain("logout --cancel -c dev-a");
+    expect(detail).toContain("does not clear");
+    expect(detail).not.toContain("still to report");
+    expect(store.read(service)?.pending).toEqual([tree.treeId]);
+    expect(phase()?.phase).toBe("pending");
+    expect(g.sent).toHaveLength(0);
+    expect(readCredential(a)).toEqual(cred("dev-a"));
+    writeFileSync(path, JSON.stringify(tree));
+    expect(await retry()).toBe(0);
+    expect(sessions).toBe(0);
+    expect(store.read(service)?.pending).toEqual([]);
+    expect(g.sent).toHaveLength(1);
+    expect(readCredential(a)).toBeUndefined();
+  });
+
+  it("recovers an unsent reservation without dialing a new session", async () => {
+    connect("dev-a");
+    const service = "ext.agents";
+    const store = new Placements(deviceDir(machine(), "dev-a"));
+    store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+    store.reserve({ service, placementId: "p", treeId: "unsent" }, true);
+    const g = giveUps();
+    const connectStaged = () => {
+      throw Error("nothing to report");
+    };
+    expect(await logout(conn(), deps({ fetch: g.fetch, connectStaged }))).toBe(0);
+    expect(store.read(service)?.stopped).toEqual(["unsent"]);
+    expect(g.sent).toHaveLength(1);
+  });
+
+  it("distinguishes an outstanding report from missing stop proof", async () => {
+    const a = connect("dev-a");
+    const debt = join(a, `debt-${"a".repeat(64)}`);
+    mkdirSync(debt);
+    writeFileSync(join(debt, `${"b".repeat(64)}.json`), JSON.stringify({ pending: true }));
+    const g = giveUps();
+    expect(
+      await logout(
+        conn(),
+        deps({
+          fetch: g.fetch,
+          connectStaged: () => ({
+            done: Promise.resolve(1),
+            drain: () => {},
+            stop: () => {},
+          }),
+        }),
+      ),
+    ).toBe(1);
+    expect(err.join("\n")).toContain("still to report");
+    expect(err.join("\n")).not.toContain("unconfirmed here");
+    expect(g.sent).toEqual([]);
+  });
 
   it("logout phases: known or possible /8 dependency keeps the credential", async () => {
     const a = connect("dev-a");

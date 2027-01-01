@@ -252,3 +252,12 @@ work for crash recovery. No timeout supplies evidence. The CLI still waits five 
 If numbered frames remain at pending logout, use the existing settle-only path,
 preserving service and sequence. Allow up to three seconds for events alone.
 Failure to report events warns but never blocks offline logout or relaxes either gate.
+
+### Amendment (2027-01-01, #2410): missing local proof
+
+Under runtime exclusion, recheck fenced trees of exited or never-launched placements
+without a launcher record using the existing unsent and exact-receipt rules. The
+cold reader remains read-only. If proof is still missing, identify the service and
+tree immediately, keep the credential and explain retry and pre-give-up cancellation.
+A settle-only connection cannot produce local proof. Cancelling only reopens ordinary
+admission and neither clears debt nor guarantees reuse of the placement.

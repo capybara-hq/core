@@ -8,7 +8,7 @@ import {
   readFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { deviceExecTagTime } from "@capybara-hq/plugin-sdk";
+import { DEVICE_SERVICE_ID_RE, deviceExecTagTime } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "./boot-id.js";
 import { connectionDir } from "./connections.js";
 import { digest } from "./exec/operation-types.js";
@@ -25,6 +25,8 @@ export interface Outstanding {
   item: string;
   settleable: boolean;
   reportOnly?: true;
+  /** Verified launcher exit with no remaining launcher record. Only local recovery can help. */
+  receiptService?: string;
 }
 
 /** What the cold reader found: either list non-empty blocks logout. */
@@ -280,14 +282,29 @@ function inspectPlacements(
   owe: OweFn,
 ): void {
   const placements = join(deviceDir(machineDir, deviceId), "placements");
+  const records = new Set(
+    list(join(connectionDir(machineDir, deviceId), HOST_RECORD_DIR_NAME), found),
+  );
   for (const file of list(placements, found)) {
     if (!file.endsWith(".json")) continue;
     const b = parse(join(placements, file), found) as
       | { pending?: string[]; stopping?: string[]; launch?: unknown }
       | undefined;
     if (b === undefined) continue;
+    const service = file.slice(0, -5);
+    const exited =
+      (b.launch === "exited" || b.launch === "never") &&
+      !records.has(file) &&
+      DEVICE_SERVICE_ID_RE.test(service) &&
+      !found.indeterminate.length;
     for (const id of new Set([...(b.pending ?? []), ...(b.stopping ?? [])])) {
-      owe(`the stop of host tree ${id} (${file}) is owed`, true);
+      if (exited) {
+        found.outstanding.push({
+          item: `missing local stop receipt for service ${service}, tree ${JSON.stringify(id)}`,
+          settleable: false,
+          receiptService: service,
+        });
+      } else owe(`the stop of host tree ${id} (${file}) is owed`, true);
     }
     if (typeof b.launch === "object" && b.launch !== null) {
       owe(`the host launch of ${file} has no confirmed exit`, true);

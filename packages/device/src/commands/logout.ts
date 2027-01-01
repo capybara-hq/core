@@ -3,7 +3,12 @@ import { type FetchFn, giveUpAtDeployment } from "../api.js";
 import { connectionDir, DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
 import type { OrphanProcesses } from "../exec/mac-orphans.js";
 import { legacyWorkLeft } from "../legacy-settlement.js";
-import { needsReconcile, readConfirmation } from "../logout-confirmation.js";
+import {
+  needsReconcile,
+  readConfirmation,
+  receiptAdvice,
+  recoverLogoutReceipts,
+} from "../logout-confirmation.js";
 import { hasStores, inspectLogout } from "../logout-evidence.js";
 import {
   ConnectionBusy,
@@ -65,12 +70,14 @@ export class LogoutBlocked extends Error {
   constructor(
     readonly local: readonly string[],
     readonly report: readonly string[],
+    advice?: string,
   ) {
     super(
       [
         "Retry logout after the original work has stopped and its evidence is verified.",
         ...local.map((l) => `  unconfirmed here: ${l}`),
         ...report.map((r) => `  still to report to the deployment: ${r}`),
+        ...(advice ? [advice] : []),
       ].join("\n"),
     );
   }
@@ -93,20 +100,28 @@ export function checkLogout(
   const now = selectPinned(dir);
   if ("refused" in now || !samePin(now.pin, pin))
     local.push(`the credential is not the one this logout pinned (${phase})`);
-  if (readConfirmation(owner, opts) === undefined)
-    local.push("the last run is not confirmed stopped");
-  const found = inspectLogout(
-    owner.target.machineDir,
-    pin,
-    readOperations(owner.target.machineDir, owner.target.deviceId),
-  );
+  const raw = readOperations(owner.target.machineDir, owner.target.deviceId);
+  const found = inspectLogout(owner.target.machineDir, pin, raw);
+  const missing = found.outstanding.some((o) => o.receiptService);
+  const confirmed = readConfirmation(owner, opts);
   for (const o of found.outstanding) {
     // revoked for good: a report owed to the deployment can no longer be made, nor is it needed
     if (opts.revoked && o.reportOnly) continue;
-    (o.settleable ? report : local).push(o.item);
+    (o.reportOnly ? report : local).push(o.item);
   }
   local.push(...found.indeterminate);
-  if (local.length > 0 || report.length > 0) throw new LogoutBlocked(local, report);
+  if (!confirmed && !missing && (local.length || !report.length))
+    local.push("the last run is not confirmed stopped");
+  if (local.length || report.length) {
+    const cancellable =
+      typeof raw !== "string" &&
+      (raw.logout?.phase === "pending" || raw.logout?.phase === "stopped");
+    throw new LogoutBlocked(
+      local,
+      report,
+      missing && cancellable && !opts.revoked ? receiptAdvice(pin.deviceId) : undefined,
+    );
+  }
 }
 
 /**
@@ -163,7 +178,9 @@ function cancelLogoutAttempt(
     const { logout: _closed, ...rest } = r ?? { revision: 0 };
     return rest as OperationRecord;
   });
-  out(`Cancelled the logout of ${deviceId}; the connection can start again.`);
+  out(
+    `Cancelled the logout of ${deviceId}. Ordinary start is permitted again. This does not clear outstanding work, restart services or restore permissions.`,
+  );
   return 0;
 }
 
@@ -300,7 +317,7 @@ async function logoutOwned(
     try {
       crash("after stop");
       // a session that could not settle everything leaves it to the gate below to name
-      revoked = (await settle(conn, deps, owner, stopped, pin, pinned)).revoked;
+      revoked = (await settle(conn, deps, owner, stopped, pinned)).revoked;
     } finally {
       stopped.release();
     }
@@ -453,16 +470,16 @@ async function settle(
   deps: LogoutDeps,
   owner: LogoutOwner,
   runtime: RuntimeOwner,
-  pin: CredentialPin,
   pinned: () => Credential | undefined,
 ): Promise<{ code: number; revoked?: LogoutRecord["forget"] }> {
   const { machineDir, deviceId } = owner.target;
   const raw = readOperations(machineDir, deviceId);
-  const owed = inspectLogout(machineDir, pin, raw).outstanding.some((o) => o.settleable);
   const cred = pinned();
-  const events = cred && pendingHostEvents(cred.dir);
+  if (!cred) return { code: 1 };
+  const owed = recoverLogoutReceipts(owner.target).outstanding.some((o) => o.settleable);
+  const events = pendingHostEvents(cred.dir);
   if (!needsReconcile(raw, hasStores(machineDir, deviceId)) && !owed && !events) return { code: 0 };
-  if (cred === undefined || deps.createStaged === undefined) return { code: 1 };
+  if (deps.createStaged === undefined) return { code: 1 };
   const result = await settleConnection(
     {
       stateDir: conn.stateDir,

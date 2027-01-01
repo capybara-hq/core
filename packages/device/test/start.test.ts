@@ -809,6 +809,22 @@ describe("runs: reconciliation before dispatch", () => {
     }
   });
 
+  it("does not start a settlement session for an exited host with missing proof", async () => {
+    writeCredential(dir, cred);
+    const pin = pinCredential(dir) as CredentialPin;
+    seed({ logout: { id: "l", pin, phase: "pending" } });
+    const service = "ext.agents";
+    const store = new Placements(deviceDir(m, "e1"));
+    store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+    store.reserve({ service, placementId: "p", treeId: "owed" });
+    const s = serve();
+    expect(await s.p).toBe(1);
+    expect(s.seen.map((x) => x.phase)).toEqual(["recover"]);
+    expect(s.err.join("\n")).toContain("missing local stop receipt");
+    expect(s.err.join("\n")).toContain("logout --cancel -c e1");
+    expect(s.launched()).toBe(0);
+  });
+
   it("a record-less connection is reconciled", async () => {
     writeCredential(dir, cred);
     writeFileSync(join(dir, "operation-journal-v9-x.json"), "{}");
