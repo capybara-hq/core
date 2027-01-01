@@ -8029,6 +8029,7 @@
   "plugins": {
     "title": "Plugins",
     "description": "The plugins the platform offers this organization and the ones it asked for. Open one to turn it on or off, set up its extension and see its components.",
+    "memberDescription": "Open a plugin to see its components and status. Only organization admins can enable or disable plugins and configure extensions.",
     "empty": "The platform has not offered any plugins to this organization yet.",
     "state": {
       "on": "On",
@@ -8446,7 +8447,7 @@
       "label": "Filter by owner",
       "all": "All",
       "platform": "Platform",
-      "org": "Created by organizations"
+      "org": "Org-owned"
     },
     "empty": {
       "skill": "No skills yet. They appear here once a plugin that brings skills is installed.",
@@ -8455,6 +8456,9 @@
       "theme": "No themes yet. They appear here once a plugin that brings themes is installed."
     },
     "emptyTab": {
+      "skill": "No skills match this owner filter.",
+      "connector_template": "No connector templates match this owner filter.",
+      "theme": "No themes match this owner filter.",
       "agent_template": "No agent templates under this tab."
     },
     "columns": {

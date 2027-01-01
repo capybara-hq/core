@@ -55,3 +55,33 @@ test("a super admin can dismiss organization limits, reopen from the row and sav
       .getByRole("cell", { name: "17", exact: true }),
   ).toBeVisible();
 });
+
+test.describe("compact template lists", () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 640 } });
+
+  test("English owner filters keep every label and count visible", async ({ page, baseURL }) => {
+    await signIn(page, { org: false });
+    if (!baseURL) throw new Error("The Web test requires a base URL");
+    await page.context().addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL }]);
+    for (const path of ["/admin/agents/templates", "/admin/connectors/templates"]) {
+      await page.goto(path);
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      const filters = page.locator('[data-part="segmented"]').getByRole("radio");
+      await expect(filters).toHaveCount(3);
+
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      for (const filter of await filters.all()) {
+        await filter.tap();
+        await expect(filter).toBeChecked();
+        await expect(filters).toHaveText([/^All \d+$/, /^Platform \d+$/, /^Org-owned \d+$/]);
+        for (const option of await filters.all()) {
+          const label = option.locator("span");
+          await expect(label).toBeVisible();
+          expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(
+            0,
+          );
+        }
+      }
+    }
+  });
+});

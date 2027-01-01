@@ -54,7 +54,7 @@ function Plugins({ orgId, me, staging }: { orgId: string; me: Me; staging: strin
   const header = {
     path: [...scope, pw("plugins")],
     title: t("title"),
-    description: t("description"),
+    description: manage ? t("description") : t("memberDescription"),
     // Upload (spec §14): a .tgz plugin package, or a skill .zip (org admins)
     ...(manage
       ? {

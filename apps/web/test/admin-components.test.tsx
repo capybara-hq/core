@@ -176,6 +176,19 @@ const LONG =
   "Use when a meeting ends.\nIt writes the minutes, lists the decisions and the follow-ups, and names who owns each one, so nothing said in the room is lost on the way out of it.";
 
 describe("admin component lists", () => {
+  it("distinguishes a filtered skill list from an empty deployment", async () => {
+    await open("/admin/skills", {
+      "GET /api/v1/admin/components?kind=skill": () =>
+        json(200, { components: SKILLS.filter((s) => s.owner.kind === "platform") }),
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: new RegExp(`^${C.tabs.org}`) }));
+    expect(screen.queryByText(C.empty.skill)).toBeNull();
+    expect(screen.getByText(C.emptyTab.skill)).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: new RegExp(`^${C.tabs.all}`) }));
+    expect(screen.getByText("web-research")).toBeTruthy();
+  });
+
   it("/admin/skills: name, 来自, 归属, 范围, 版本 and the orgs using it; a first render makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/admin/skills", base);

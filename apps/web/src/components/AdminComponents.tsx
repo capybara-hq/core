@@ -134,11 +134,13 @@ export function ComponentsTable({
   rows,
   platformDefault = null,
   resetKey,
+  hasComponents,
 }: {
   kind: PlatformComponentKind;
   rows: PlatformComponent[] | null;
   platformDefault?: string | null;
   resetKey?: string;
+  hasComponents: boolean;
 }) {
   const paged = useClientPaging(rows ?? [], resetKey === undefined ? {} : { resetKey });
   const t = useTranslations("adminComponents");
@@ -223,7 +225,7 @@ export function ComponentsTable({
       rowKey={(c) => c.id}
       {...(marked ? { rowHeight: "roomy" as const } : {})}
       state={rows === null ? "loading" : "ready"}
-      empty={{ title: t(`empty.${kind}`) }}
+      empty={{ title: hasComponents ? t(`emptyTab.${kind}`) : t(`empty.${kind}`) }}
     />
   );
 }
