@@ -975,9 +975,15 @@ test.describe("narrow trace labels", () => {
         await waits.evaluateAll((labels) => labels.every((el) => el.scrollWidth <= el.clientWidth)),
       ).toBe(true);
       const rows = tree.getByRole("treeitem");
+      await expect(rows.first()).toBeVisible();
       expect(
         await rows.evaluateAll((items) =>
-          items.every((row) => row.offsetHeight === 44 && row.scrollWidth <= row.clientWidth),
+          items.every(
+            (row) =>
+              row instanceof HTMLElement &&
+              row.offsetHeight === 44 &&
+              row.scrollWidth <= row.clientWidth,
+          ),
         ),
       ).toBe(true);
     }
