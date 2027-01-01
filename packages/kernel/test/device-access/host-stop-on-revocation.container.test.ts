@@ -45,6 +45,7 @@ import {
   prepareGatewayReadGuard,
   prepareServingLocalRead,
 } from "../../src/conversations/external/service/local-reads.js";
+import { deliveryLockKey } from "../../src/conversations/external/service/shared.js";
 import { sendInTx, stopInTx } from "../../src/conversations/external/service/writes.js";
 import { TITLE_QUEUE, type TitleJob } from "../../src/conversations/titles.js";
 import { busChannel } from "../../src/ctx/bus.js";
@@ -4321,6 +4322,208 @@ async function sendSession() {
 }
 
 describe("offline follow-ups", () => {
+  it("settles a late lease rejection after a successful timeout fallback", async () => {
+    const s = await sendSession();
+    let fail!: (reason: Error) => void;
+    const late = new Promise<boolean>((_, reject) => {
+      fail = reject;
+    });
+    const spy = vi.spyOn(b.app.get(DialInRelay), "online").mockReturnValueOnce(late);
+    const error = new Error("late lease failure");
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      await s.send("normal");
+      await waitFor(() => s.delivered(2));
+      expect(spy).toHaveBeenCalledWith(s.deviceId);
+      fail(error);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(unhandled.mock.calls.some(([reason]) => reason === error)).toBe(false);
+      expect(s.received).toHaveLength(2);
+      expect(await s.windows()).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+      spy.mockRestore();
+    }
+  });
+
+  it("delivers a waiting suffix behind a head without an enrollment marker", async () => {
+    const s = await sendSession();
+    await pauseCalls();
+    const first = await s.send("hold");
+    const old = await s.send("old worker");
+    const tail = await s.send("later");
+    await sql`UPDATE capybara.conversation_events SET payload=payload-'localEnrollment'
+      WHERE org_id=${orgId} AND conversation_id=${s.conversationId} AND type='external_user_message'
+      AND payload->>'messageId'=${old}`.execute(db);
+    await s.offline();
+    await resumeCalls();
+    expect((await s.waiting(2)).map((w) => w.messageId)).toEqual([first, tail]);
+    await pauseCalls();
+    expect(await s.cancel(first)).toBe("cancelled");
+    expect(await s.delivered(2)).toBe(true);
+    await s.reconnect();
+    await resumeCalls();
+    await waitFor(() => s.delivered(4));
+    expect(s.received.slice(1).map((r) => "messageId" in r.action && r.action.messageId)).toEqual([
+      old,
+      tail,
+    ]);
+    expect(await s.windows()).toEqual([]);
+  });
+
+  it.each(["archived", "other target"])("hides cancellation on %s conversations", async (kind) => {
+    const s = await sendSession();
+    await s.offline();
+    const id = await s.send("private");
+    await s.waiting();
+    if (kind === "archived") {
+      const response = await s.first({ method: "PATCH", url: s.path, payload: { archived: true } });
+      expect(response.statusCode).toBe(200);
+    } else {
+      await sql`UPDATE capybara.conversations SET external=jsonb_set(external,'{extension}','"other"')
+        WHERE org_id=${orgId} AND id=${s.conversationId}`.execute(db);
+    }
+    const r = await s.first({ method: "POST", url: `${s.path}/local-sends/${id}/cancel` });
+    expect(r.statusCode).toBe(404);
+  });
+
+  it.each(["online", "resumed", "returned"])(
+    "backs off repeated unsent receipts (%s)",
+    async (mode) => {
+      const s = await sendSession();
+      if (mode === "resumed") await s.offline();
+      if (mode === "returned") {
+        const provider = await withOrgScope(orgId, () =>
+          b.app
+            .get(ExtensionPointDefaults)
+            .providerOf<ConversationTarget>(orgId, "conversation-target", "local-agents"),
+        );
+        if (!provider) throw Error("missing local target");
+        const send = provider.impl.send.bind(provider.impl);
+        const target = vi.spyOn(provider.impl, "send").mockImplementation(async (call) => {
+          try {
+            await send(call);
+          } catch {
+            /* The target can present the refusal and return normally. */
+          }
+        });
+        onTestFinished(() => {
+          target.mockRestore();
+        });
+      }
+      const admissions = b.app.get(LocalAdmissions);
+      const prepare = admissions.prepare.bind(admissions);
+      let refused = 0;
+      const spy = vi.spyOn(admissions, "prepare").mockImplementation(async (...args) => {
+        const result = await prepare(...args);
+        if (
+          !result ||
+          result.admission.conversationId !== s.conversationId ||
+          args[5]?.messageId !== id
+        )
+          return result;
+        await admissions.finish(result, undefined, true);
+        refused++;
+        throw new Error("definitely not sent");
+      });
+      onTestFinished(() => {
+        spy.mockRestore();
+      });
+      await pauseCalls();
+      const id = await s.send("retry");
+      const queue = b.app.get<Queue>(getQueueToken("cap-external-calls"));
+      const key = `ext-send-${s.conversationId}-2${mode === "resumed" ? "-resume" : ""}`;
+      await resumeCalls();
+      if (mode === "resumed") {
+        await s.waiting();
+        await s.reconnect();
+      }
+      for (let attempt = 1; attempt < 10; attempt++) {
+        const job = await waitFor(async () => {
+          const j = await queue.getJob(key);
+          if (refused > attempt) throw new Error("retried before promotion");
+          return j?.attemptsMade === attempt && (await j.isDelayed()) ? j : undefined;
+        });
+        expect(job.delay).toBe(2000 * 2 ** (attempt - 1));
+        expect(refused).toBe(attempt);
+        expect(await s.delivered(1)).toBe(true);
+        expect(await queue.getJob(`ext-send-${s.conversationId}-2-tail`)).toBeUndefined();
+        if (mode === "resumed") {
+          await s.remaining(-1);
+          await s.wake("expiry");
+          await job.promote();
+          await waitFor(async () => !(await queue.getJob(key)));
+          await s.wake("expiry");
+          expect(await s.results()).toEqual([{ messageId: id, outcome: "expired" }]);
+          expect(s.received).toHaveLength(1);
+          expect(refused).toBe(1);
+          return;
+        }
+        if (attempt === 1) {
+          // A due retry can lose the delivery lock to an out-of-order job.
+          // It must survive without spending a dispatch attempt.
+          const lock = await a.app
+            .get(LockService)
+            .acquire(deliveryLockKey(s.conversationId), { ttlMs: 10000 });
+          if (!lock) throw Error("missing delivery lock");
+          try {
+            await job.promote();
+            const blocked = await waitFor(async () => {
+              const current = await queue.getJob(key);
+              if (!current) throw Error("lost retry on contention");
+              return current.attemptsStarted > job.attemptsStarted && (await current.isDelayed())
+                ? current
+                : undefined;
+            });
+            expect(blocked.attemptsMade).toBe(attempt);
+            expect(refused).toBe(attempt);
+          } finally {
+            await lock.release();
+          }
+          await pauseCalls();
+          await s.send("later");
+          const added = vi.spyOn(a.app.get(OutboxService), "add");
+          try {
+            await backdate(s.conversationId, 700);
+            await a.app.get(ExternalConversationsService).resumeStalled();
+            expect(added.mock.calls.some(([j]) => j.jobId.startsWith(`${key}-stall`))).toBe(false);
+            await s.redeliver(3);
+            expect(added.mock.calls.some(([j]) => j.jobId === `${key}-tail`)).toBe(false);
+          } finally {
+            added.mockRestore();
+            await resumeCalls();
+          }
+        }
+        // Inspect real BullMQ delays, then advance each job without sleeping for 17 minutes.
+        await job.promote();
+      }
+      await waitFor(() => s.delivered(3));
+      expect(refused).toBe(10);
+      expect(s.received).toHaveLength(2);
+      expect((await firstTurnEvidence(s.conversationId)).turns).toHaveLength(1);
+    },
+  );
+
+  it("never reclaims an open refusal", async () => {
+    const s = await sendSession();
+    const admissions = b.app.get(LocalAdmissions);
+    const prepare = admissions.prepare.bind(admissions);
+    const spy = vi.spyOn(admissions, "prepare").mockImplementationOnce(async (...args) => {
+      const result = await prepare(...args);
+      if (!result) throw Error("missing admission");
+      await sql`UPDATE capybara.device_host_decisions SET decision='{"outcome":"unsent"}'
+       WHERE org_id=${orgId} AND id=${result.id} AND closed_at IS NULL`.execute(db);
+      throw Error("unconfirmed");
+    });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    await s.send("open");
+    await waitFor(() => s.delivered(2));
+    expect(s.received).toHaveLength(1);
+  });
+
   it("measures online send costs", async () => {
     const s = await sendSession();
     const hints = stateHints();

@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useState } from "react";
 import type { Conversation } from "../../lib/conversations";
 import { invalidateLive } from "../../lib/query/client";
-import { sendTimeLeft } from "../../lib/query/conversation";
+import { catchUpEvents, sendTimeLeft } from "../../lib/query/conversation";
 import { keys } from "../../lib/query/keys";
 import { onForeground } from "../../lib/sse";
 
@@ -26,8 +26,30 @@ export function useLocalSendWaits(
       ? data.localSendWaits
       : undefined;
   const [visible, setVisible] = useState<{ source: NonNullable<typeof waits>; ids: string[] }>();
+  const [expired, setExpired] = useState<{
+    orgId: string;
+    id: string;
+    accountId: string;
+    ids: string[];
+  }>();
+  // The browser can reach the deadline before the worker commits. Read once
+  // more if needed, even when the new detail no longer carries the wait.
+  useLayoutEffect(() => {
+    if (!expired || expired.orgId !== orgId || expired.id !== id || expired.accountId !== accountId)
+      return;
+    invalidateLive(client, keys.org(orgId).conversation(id).row());
+    const pending = new Set(expired.ids);
+    void catchUpEvents(client, orgId, id, (event) => {
+      if (event.type === "external_send_result") pending.delete(event.payload.messageId);
+    }).catch(() => {});
+    const retry = setTimeout(() => {
+      if (pending.size) void catchUpEvents(client, orgId, id).catch(() => {});
+    }, 2000);
+    return () => clearTimeout(retry);
+  }, [client, orgId, id, accountId, expired]);
   useLayoutEffect(() => {
     if (!waits?.length) return;
+    let shown: string[] | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const update = () => {
       clearTimeout(timer);
@@ -41,11 +63,15 @@ export function useLocalSendWaits(
         }
       }
       setVisible({ source: waits, ids });
-      if (ids.length)
-        timer = setTimeout(() => {
-          update();
-          invalidateLive(client, keys.org(orgId).conversation(id).row());
-        }, Math.ceil(next));
+      if (shown && ids.length < shown.length)
+        setExpired({
+          orgId,
+          id,
+          accountId,
+          ids: shown.filter((messageId) => !ids.includes(messageId)),
+        });
+      shown = ids;
+      if (ids.length) timer = setTimeout(update, Math.ceil(next));
     };
     update();
     const disconnect = onForeground(update);
@@ -53,6 +79,6 @@ export function useLocalSendWaits(
       clearTimeout(timer);
       disconnect();
     };
-  }, [waits, orgId, id, client]);
+  }, [waits, orgId, id, accountId]);
   return visible && visible.source === waits ? visible.ids : undefined;
 }

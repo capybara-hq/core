@@ -100,6 +100,8 @@ export async function localReceipt(
   if (row.decision === null && row.recent) return "pending";
   const outcome = (row.decision as { outcome?: string } | null)?.outcome;
   if (outcome === "accepted" || outcome === "already_handled") return outcome;
+  // An open decision is not proof of non-execution, even if it names a refusal.
+  if (row.closed_at === null) return "uncertain";
   const recovery = await recoverMessage(db.db, row);
   return typeof recovery === "string" ? recovery : "retry";
 }
@@ -341,7 +343,9 @@ export async function classifyLocalMessageError(
   // Retain the cursor. Normal delivery checks the claim and authority again.
   const proof = receipt === "approved" ? skippedStart : undefined;
   const restarting = err instanceof DeviceAccessError && err.code === "host_service_restarting";
-  if (receipt === "pending" || receipt === "retry") return "done";
+  if (receipt === "pending") return "done";
+  // Only follow-ups spend a BullMQ attempt. Starts keep their approval and rotation wakes.
+  if (receipt === "retry") return d.call === "send" ? "continue" : "done";
   if (
     (!receipt || receipt === "approved") &&
     restarting &&

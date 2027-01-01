@@ -5442,7 +5442,8 @@
           "lifecycle": "Lifecycle notices",
           "pushDeliver": "Push delivery",
           "connectorTools": "Connector tool lists",
-          "templateConnectors": "Template connectors"
+          "templateConnectors": "Template connectors",
+          "localSendWakes": "Offline message wake-ups"
         },
         "connections": {
           "channels": "Channels",

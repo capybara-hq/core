@@ -14,6 +14,7 @@ import {
 import { ApiError } from "../../../errors.js";
 import type { PointProvider } from "../../../extensions/point-defaults.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
+import { EXTERNAL_CALL_OPTS } from "../../../infra/outbox/job-options.js";
 import { linkSignals } from "../../../linked-signal.js";
 import type { KernelLogger } from "../../../log.js";
 import { untilAborted } from "../../../until-aborted.js";
@@ -150,19 +151,33 @@ export interface ExternalUserMessagePayload {
   localAuthority?: { modeId?: string; bindingId?: string; revision?: number };
 }
 
+// An older queued input can still have a live BullMQ retry. Do not let a later
+// job's tail or a stall sweep cut across it. A lost retry remains recoverable
+// once even the longest interval since the last closed refusal has elapsed.
+const longestRetryMs = EXTERNAL_CALL_OPTS.backoff.delay * 2 ** (EXTERNAL_CALL_OPTS.attempts - 2);
+export const recentSendRefusal = sql<boolean>`EXISTS (
+  SELECT 1 FROM capybara.device_host_decisions refusal
+  WHERE refusal.org_id=e.org_id AND refusal.conversation_id=e.conversation_id
+    AND refusal.kind='message' AND refusal.turn_id=e.payload->>'messageId'
+    AND refusal.closed_at > now() - ${longestRetryMs} * interval '1 millisecond'
+    AND refusal.decision->>'outcome' IN ('unsent','tree_gone','placement_sealed','reconciliation_pending')
+)`;
+
 /** The `external_user_message` of `deliverySeq`, as the target receives it. */
 export async function findUserMessage(
   db: KernelDb,
   orgId: string,
   conversationId: string,
   deliverySeq: number,
+  skipBackoff = false,
 ): Promise<ExternalUserMessagePayload | undefined> {
   const row = await db
-    .selectFrom("conversation_events")
+    .selectFrom("conversation_events as e")
+    .$if(skipBackoff, (q) => q.where(sql<boolean>`NOT ${recentSendRefusal}`))
     .select([
       "payload",
       sql<boolean>`EXISTS(SELECT 1 FROM capybara.local_stop_intents s
-       WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId} AND s.message_seq=conversation_events.seq
+       WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId} AND s.message_seq=e.seq
          AND s.undispatched)`.as("undispatched"),
     ])
     .where("conversation_id", "=", conversationId)

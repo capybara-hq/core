@@ -236,6 +236,7 @@ async function reclaimMessageDecision(
     .where("turn_id", "=", messageId)
     .forUpdate()
     .executeTakeFirstOrThrow();
+  if (old.closed_at === null) throw reject();
   const recovery = await recoverMessage(db, old);
   if (
     typeof recovery === "string" ||

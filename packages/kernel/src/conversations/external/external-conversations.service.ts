@@ -426,9 +426,11 @@ export class ExternalConversationsService {
   private async offline(deviceId: string) {
     let timer: NodeJS.Timeout | undefined;
     try {
+      const check = this.relay.online(deviceId);
+      check.catch(() => {}); // Observe a late failure even after the timeout wins.
       return (
         (await Promise.race([
-          this.relay.online(deviceId),
+          check,
           new Promise<undefined>((resolve) => {
             timer = setTimeout(() => resolve(undefined), 250);
           }),
@@ -481,12 +483,9 @@ export class ExternalConversationsService {
     return stopInTx(this.db, this.outbox, this.eventLog, orgId, conversationId);
   }
 
-  // ---- delivery (the worker's `ExternalCallsProcessor`) ----
-
   /**
-   * One owed call. `start` / `send` go one at a time per conversation (a lock, only tried: a
-   * delivery that finds it held ends at once without spending an attempt; the holder looks again
-   * after releasing it and owes the next message as a `-tail` job), and only when their
+   * One owed call. A busy lock is reported to the processor. The holder checks the
+   * tail on release. Starts and sends run one at a time, only when their
    * `deliverySeq` is the next after the conversation's cursor: an earlier one is a repeat (done),
    * a later one waits (the delivery of the one before owes it again; the stall sweep backs that
    * up). `answer` and `stop` wait for the start. Only `deleted` goes to a deleted conversation or
@@ -494,7 +493,11 @@ export class ExternalConversationsService {
    * fails the job (retried); on the `last` attempt the call is dropped (logged) and, but for
    * `deleted`, the log gets an `external_turn` `failed` ({@link dropIn}).
    */
-  async deliver(d: ExternalCallJobData, last: boolean, signal: AbortSignal): Promise<void> {
+  async deliver(
+    d: ExternalCallJobData,
+    last: boolean,
+    signal: AbortSignal,
+  ): Promise<undefined | "busy"> {
     if (d.call !== "start" && d.call !== "send") {
       await this.deliverOne(d, last, signal);
       return;
@@ -504,9 +507,7 @@ export class ExternalConversationsService {
       waitMs: 0,
       signal,
     });
-    // A holder that found this same head offline will not owe it again.
-    if (!lock && d.resume && !last) throw new Error("Waiting for the offline check to release");
-    if (!lock) return;
+    if (!lock) return "busy";
     // the processor's stop outlives this delivery: a linked signal, detached in the finally
     const delivery = linkSignals([signal, lock.lost]);
     let held = false;
@@ -523,6 +524,7 @@ export class ExternalConversationsService {
       (orgId, conversationId, seq, suffix) => this.oweMessage(orgId, conversationId, seq, suffix),
       held,
     );
+    return undefined;
   }
 
   /** Owes the delivery of message `seq` (the start for seq 1) under the given id suffix. */
@@ -621,7 +623,7 @@ export class ExternalConversationsService {
       return;
     }
     signal.throwIfAborted();
-    await finalizeDeliverySuccess(this.deliveryOutcomeDeps(), d, plan);
+    await finalizeDeliverySuccess(this.deliveryOutcomeDeps(), d, plan, last);
   }
 
   @Transactional()

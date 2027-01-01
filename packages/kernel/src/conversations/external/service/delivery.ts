@@ -28,6 +28,7 @@ import {
   type ExternalUserMessagePayload,
   errMsg,
   findUserMessage,
+  recentSendRefusal,
   STALL_BATCH,
   START_DROPPED_SEQ,
   startDropped,
@@ -96,7 +97,8 @@ export async function oweTailIfDeliverable(
   if (conv.archived_at && conv.external?.extension === "local-agents") return;
   const next = Number(conv.external_delivered_seq) + 1;
   if (held && next === d.seq) return;
-  if (!(await findUserMessage(db, d.orgId, d.conversationId, next))) return;
+  const later = next > 1 && next < (d.seq ?? 0) && conv.external?.extension === "local-agents";
+  if (!(await findUserMessage(db, d.orgId, d.conversationId, next, later))) return;
   await oweMessage(d.orgId, d.conversationId, next, "tail");
 }
 
@@ -146,6 +148,7 @@ export async function resumeStalledDeliveries(
           WHERE e.conversation_id = c.id AND e.org_id = c.org_id
             AND e.type = 'external_user_message'
             AND (e.payload->>'deliverySeq')::bigint = c.external_delivered_seq + 1
+            AND NOT (c.external_delivered_seq>0 AND c.external->>'extension'='local-agents' AND ${recentSendRefusal})
             AND e.created_at < now() - make_interval(secs => ${EXTERNAL_STALL_MS / 1000}))
       ORDER BY c.id
       LIMIT ${STALL_BATCH}`.execute(db.db),
@@ -457,6 +460,7 @@ export async function finalizeDeliverySuccess(
   deps: DeliveryOutcomeDeps,
   d: ExternalCallJobData,
   plan: DeliveryPlan,
+  last: boolean,
 ): Promise<void> {
   const { ext, seq, localMessage, startedApproved } = plan;
   if (ext.extension === "local-agents" && d.call === "answer" && d.decisionId)
@@ -465,7 +469,11 @@ export async function finalizeDeliverySuccess(
     // A target result is presentation, never proof of acceptance or a safe retry.
     const receipt = await localReceipt(deps.db, d, localMessage);
     if (receipt === "approved" && !startedApproved) return;
-    if (receipt === "pending" || receipt === "retry") return;
+    if (receipt === "pending") return;
+    if (receipt === "retry") {
+      if (d.call === "start") return;
+      if (!last) throw new Error("Local message refused before execution");
+    }
     if (receipt !== "accepted" && receipt !== "already_handled") {
       await deps.dropAndNotify(d, seq);
       return;
