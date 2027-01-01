@@ -2905,6 +2905,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         const { container } = await renderChat(locale);
         await screen.findByText("fix the bug");
         expect(screen.getByText(new RegExp(`Claude Code .*${label}`))).toBeTruthy();
+        expect(container.querySelector('[data-part="process-head"]')?.textContent).toContain(label);
         expect(container.textContent).toContain(hint);
         expect(container.textContent).toContain(reason);
         expect(container.querySelector('[data-state="running"]')).toBeNull();
