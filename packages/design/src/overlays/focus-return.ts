@@ -1,9 +1,31 @@
 import { useRef } from "react";
 
+// WebKit can dispatch a button click without focusing the button. Keep its origin
+// only for overlays opened by this click, never for a later programmatic opening.
+let clickedButton: HTMLButtonElement | null = null;
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "click",
+    (event) => {
+      clickedButton = null;
+      if (event.detail === 0 || document.activeElement !== document.body) return;
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest("button");
+      if (!button || button.disabled) return;
+      clickedButton = button;
+      setTimeout(() => {
+        if (clickedButton === button) clickedButton = null;
+      }, 0);
+    },
+    true,
+  );
+}
+
 // Menu items disappear when their action opens an overlay. Follow the labelled-by
 // links across portalled submenus while the original trigger is still identifiable.
 function focusOrigin() {
-  const active = document.activeElement;
+  let active = document.activeElement;
+  if (active === document.body && clickedButton?.isConnected) active = clickedButton;
   if (!(active instanceof HTMLElement)) return null;
   let menu = active.closest('[data-cap-part="menu"]');
   const seen = new Set<Element>();

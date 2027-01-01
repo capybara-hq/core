@@ -2801,22 +2801,19 @@ button.cb-property-row {
     height: 36px;
   }
 
-  /* The input owns the full touch row. Only its painted frame is shorter. */
+  /* The 44px hit area extends into the menu padding and the gap below
+     the 32px frame, leaving the first option unobstructed. */
   .cb-select-filter {
     display: block;
     position: relative;
     flex: none;
-    height: var(--cb-touch-hit);
-    margin-bottom: var(--cb-space-1);
+    height: var(--cb-space-7);
+    margin-bottom: var(--cb-space-2);
   }
   .cb-select-filter::before {
     content: "";
     position: absolute;
     inset: 0;
-    margin: auto;
-    box-sizing: border-box;
-    height: var(--cb-space-7);
-    max-height: 100%;
     border: 1px solid var(--cb-line);
     border-radius: var(--cb-radius-sm);
     background: var(--cb-bg);
@@ -2826,10 +2823,11 @@ button.cb-property-row {
     border-color: var(--cb-accent);
   }
   .cb-select-filter > .cb-cmenu-filter {
-    position: relative;
-    display: block;
-    height: 100%;
+    position: absolute;
+    top: calc(-1 * var(--cb-space-1));
+    height: var(--cb-touch-hit);
     margin-bottom: 0;
+    padding-bottom: var(--cb-space-1);
     border-color: transparent;
     background: transparent;
   }
@@ -2843,32 +2841,67 @@ button.cb-property-row {
     width: var(--cb-select-width);
   }
   [data-select-split] > .cb-cmenu[data-anchored="true"] {
+    /* Hide the page and trigger ring behind the keyboard-constrained picker.
+       A shadow preserves outside taps and the existing focus scope. */
+    box-shadow: 0 0 0 100vmax var(--cb-bg);
     display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
     grid-template-rows: minmax(0, 1fr);
-    align-items: center;
     gap: var(--cb-space-2);
     width: 100%;
     min-width: 0;
     max-width: none;
     height: var(--cb-select-height);
     max-height: none;
-    /* Give up the frame before shrinking either touch target. */
-    --cb-select-frame: calc((var(--cb-select-height) - var(--cb-touch-hit)) / 2);
-    padding-block: clamp(0px, var(--cb-select-frame) - 1px, var(--cb-space-1));
-    border-block-width: clamp(0px, var(--cb-select-frame), 1px);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--cb-bg);
   }
-  [data-select-split] .cb-cmenu-item {
-    min-height: min(var(--cb-touch-hit), var(--cb-select-height));
+  [data-select-rows] > .cb-cmenu[data-anchored="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: var(--cb-space-1);
   }
   [data-select-split] .cb-select-filter {
+    align-self: center;
     max-height: 100%;
     min-width: 0;
     margin-bottom: 0;
   }
+  [data-select-split] .cb-select-filter > .cb-cmenu-filter {
+    top: 50%;
+    translate: 0 -50%;
+    padding-bottom: 0;
+  }
   [data-select-split] .cb-cmenu-list {
+    display: flex;
+    align-items: center;
+    gap: var(--cb-space-1);
     min-width: 0;
-    max-height: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  [data-select-split] .cb-cmenu-item {
+    flex: 1 0 auto;
+    justify-content: center;
+    max-width: 100%;
+    min-height: 100%;
+    border: 1px solid var(--cb-line);
+    border-radius: var(--cb-radius-md);
+  }
+  [data-select-split] .cb-cmenu-grow {
+    display: none;
+  }
+  [data-select-split] .cb-cmenu-label {
+    flex: none;
+    padding-block: 0;
+  }
+  [data-select-split] .cb-cmenu-sep {
+    flex: none;
+    width: 1px;
+    height: 50%;
   }
 
   /* Dock the same Radix menu at the viewport edge so focus and dismissal stay menu-native. */
