@@ -118,23 +118,26 @@ function AdminOrgs({ initial }: { initial: PagedUrl<AdminOrgFilters> }) {
   };
 
   const columns: Column<AdminOrg>[] = [
-    { key: "name", header: t("columns.name"), cell: (o) => o.name },
-    { key: "slug", header: t("columns.slug"), tone: "muted", cell: (o) => o.slug },
+    { key: "name", minWidth: 128, header: t("columns.name"), cell: (o) => o.name },
+    { key: "slug", minWidth: 96, header: t("columns.slug"), tone: "muted", cell: (o) => o.slug },
     { key: "members", header: t("columns.members"), align: "right", cell: (o) => o.memberCount },
     {
       key: "run",
+      wrap: true,
       header: t("columns.runConcurrency"),
       align: "right",
       cell: (o) => orDefault(s?.runConcurrencyOverrides[o.id], defaults?.runConcurrency),
     },
     {
       key: "cpu",
+      wrap: true,
       header: t("columns.cpu"),
       align: "right",
       cell: (o) => orDefault(s?.sandboxLimitOverrides[o.id]?.cpu, defaults?.sandbox.cpu),
     },
     {
       key: "memory",
+      wrap: true,
       header: t("columns.memory"),
       align: "right",
       cell: (o) =>
@@ -144,6 +147,7 @@ function AdminOrgs({ initial }: { initial: PagedUrl<AdminOrgFilters> }) {
     },
     {
       key: "subagentTokens",
+      wrap: true,
       header: t("columns.subagentTokens"),
       align: "right",
       cell: (o) =>

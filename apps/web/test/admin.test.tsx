@@ -2073,7 +2073,7 @@ describe("/admin/orgs（ListPage）", () => {
     expect("memberHint" in zh.admin.orgs).toBe(false);
   });
 
-  it.each(LOCALES)("显示覆盖值；设置运行并发与沙箱限额 → PUT settings（%s）", async (locale) => {
+  it.each(LOCALES)("shows defaults and updates org limits (%s)", async (locale) => {
     const o = msgs[locale].admin.orgs;
     const calls = stubApi({
       "GET /api/v1/admin/orgs": () =>
@@ -2099,12 +2099,11 @@ describe("/admin/orgs（ListPage）", () => {
     expect(within(beta).getByText("3")).toBeTruthy();
     expect(within(beta).getByText("2")).toBeTruthy();
     const acme = within(table).getByText("Acme").closest("tr") as HTMLElement;
-    // an org without overrides shows the deployment defaults, grouped
-    expect(
-      ["10", "1", "2,048 MB", "5,000,000"].map(
-        (v) => within(acme).getAllByText(fill(o.defaultValue, { value: v })).length,
-      ),
-    ).toEqual([1, 1, 1, 1]);
+    // Default values need room to wrap, including the memory unit and token count.
+    for (const value of ["10", "1", "2,048 MB", "5,000,000"]) {
+      const cell = within(acme).getByText(fill(o.defaultValue, { value })).closest("td");
+      expect(cell?.getAttribute("data-wrap")).toBe("true");
+    }
 
     const user = userEvent.setup();
     await user.click(within(acme).getByRole("button", { name: ROW_ACTIONS[locale] }));
