@@ -5498,6 +5498,7 @@
       "inspectorTitle": "详情",
       "truncated": "只显示最新的事项。处理一些后可以看到其余的。",
       "filtered": "只显示：{type}",
+      "noMatches": "没有符合此类型的事项。",
       "clearFilter": "显示全部",
       "open": "前往处理",
       "org": "组织",

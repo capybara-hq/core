@@ -2796,21 +2796,67 @@ describe("/admin/inbox?type=（按类型过滤）", () => {
     "GET /api/v1/admin/inbox/count": () => json(200, { total: 3 }),
   });
 
-  it.each(LOCALES)("只列出该类型的事项，并能清除过滤（%s）", async (locale) => {
-    const I = msgs[locale].admin.inbox;
-    const types = msgs[locale].admin.overview.attention.inboxTypes;
-    stubApi(routes());
-    await renderRouteWithCache("/admin/inbox?type=scope_sync_failed", lastStubRoutes(), {
-      locale,
+  it.each(LOCALES)(
+    "keeps the type and a reset link when the filter matches nothing (%s)",
+    async (locale) => {
+      const I = msgs[locale].admin.inbox;
+      const types = msgs[locale].admin.overview.attention.inboxTypes;
+      stubApi(routes());
+      await renderRouteWithCache("/admin/inbox?type=permission_confirmation", lastStubRoutes(), {
+        locale,
+      });
+      expect(screen.queryByText(I.empty)).toBeNull();
+      expect(
+        screen.getByText(fill(I.filtered, { type: types.permission_confirmation })),
+      ).toBeTruthy();
+      expect(screen.getByText(I.noMatches)).toBeTruthy();
+      expect(screen.getByRole("link", { name: I.clearFilter }).getAttribute("href")).toBe(
+        "/admin/inbox",
+      );
+    },
+  );
+
+  it("explains when matches are outside the most recent inbox items", async () => {
+    const I = en.admin.inbox;
+    stubApi({
+      ...routes(),
+      "GET /api/v1/admin/inbox": () =>
+        json(200, {
+          items: [TRANSFERRED],
+          truncated: true,
+          total: 2,
+          byType: { scope_sync_failed: 1, ownership_transferred: 1 },
+        }),
     });
-    const table = await screen.findByRole("list", { name: I.listLabel });
-    expect(within(table).getAllByRole("listitem")).toHaveLength(2);
-    expect(within(table).queryByText("transferred-skill")).toBeNull();
-    expect(screen.getByText(fill(I.filtered, { type: types.scope_sync_failed }))).toBeTruthy();
-    expect(screen.getByRole("link", { name: I.clearFilter }).getAttribute("href")).toBe(
-      "/admin/inbox",
-    );
+    await renderRouteWithCache("/admin/inbox?type=scope_sync_failed", lastStubRoutes(), {
+      locale: "en",
+    });
+    expect(screen.getByText(I.truncated)).toBeTruthy();
+    expect(screen.queryByText(I.empty)).toBeNull();
+    expect(screen.getByRole("link", { name: I.clearFilter })).toBeTruthy();
   });
+
+  it.each(LOCALES)(
+    "shows only matching items and keeps the reset link above the list (%s)",
+    async (locale) => {
+      const I = msgs[locale].admin.inbox;
+      const types = msgs[locale].admin.overview.attention.inboxTypes;
+      stubApi(routes());
+      await renderRouteWithCache("/admin/inbox?type=scope_sync_failed", lastStubRoutes(), {
+        locale,
+      });
+      const table = await screen.findByRole("list", { name: I.listLabel });
+      expect(within(table).getAllByRole("listitem")).toHaveLength(2);
+      expect(
+        screen.getByRole("link", { name: I.clearFilter }).closest('[data-part="rail"]'),
+      ).toBeTruthy();
+      expect(within(table).queryByText("transferred-skill")).toBeNull();
+      expect(screen.getByText(fill(I.filtered, { type: types.scope_sync_failed }))).toBeTruthy();
+      expect(screen.getByRole("link", { name: I.clearFilter }).getAttribute("href")).toBe(
+        "/admin/inbox",
+      );
+    },
+  );
 
   it("未知类型被忽略：列出全部，没有过滤提示", async () => {
     const I = zh.admin.inbox;

@@ -5510,6 +5510,7 @@
       "inspectorTitle": "Details",
       "truncated": "Only the newest items are shown. Handle some to see the rest.",
       "filtered": "Showing only: {type}",
+      "noMatches": "No items match this type.",
       "clearFilter": "Show all",
       "open": "Open",
       "org": "Organization",
