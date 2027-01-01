@@ -145,14 +145,21 @@ export function SpanWaterfall({
             data-open={open ? "true" : undefined}
             onClick={() => activate(s.id)}
           >
-            <div className="cb-waterfall-name" style={{ paddingLeft: d * 16 }}>
+            <div
+              className="cb-waterfall-name"
+              style={{ paddingLeft: `calc(${d} * var(--cb-waterfall-indent, 16px))` }}
+            >
               <span className="cb-waterfall-kind">
                 {labels.kinds?.[s.kind] ?? t(`waterfall.kind.${s.kind}`)}
               </span>
               <span className="cb-waterfall-label" title={s.label}>
                 {s.label}
               </span>
-              {s.meta !== undefined ? <span className="cb-waterfall-meta">{s.meta}</span> : null}
+              {s.meta !== undefined ? (
+                <span className="cb-waterfall-meta" title={s.meta}>
+                  {s.meta}
+                </span>
+              ) : null}
             </div>
             <div className="cb-waterfall-track" aria-hidden="true">
               <span className="cb-waterfall-bar" style={{ left: pct(left), width: pct(width) }} />

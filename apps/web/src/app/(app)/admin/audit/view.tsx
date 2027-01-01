@@ -140,6 +140,7 @@ function Candidates({ onClose }: { onClose: () => void }) {
             meta={<DateTime value={item.abandonedAt} />}
           >
             <KeyValue
+              wrap
               keyWidth="14ch"
               rows={[
                 { k: t("reason"), v: t(`reasons.${item.reason}`) },

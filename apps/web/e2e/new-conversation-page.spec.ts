@@ -130,6 +130,12 @@ test.describe("compact new conversation", () => {
         expect(chip.right).toBeLessThanOrEqual(width);
       }
       expect(chips[1].left).toBeGreaterThan(chips[0].right);
+      // Both columns can use the tray width without covering the mascot.
+      const tray = await page.locator('[data-part="new-composer"]').boundingBox();
+      const mascot = await page.locator(".cb-lake-mascot").boundingBox();
+      if (!tray || !mascot) throw new Error("Missing tray or mascot");
+      expect(chips[1].right).toBeCloseTo(tray.x + tray.width, 0);
+      expect(chips.every((chip) => chip.bottom <= mascot.y)).toBe(true);
     }
     const moon = page.locator(".cb-lake-moon");
     await expect(moon).toBeAttached();

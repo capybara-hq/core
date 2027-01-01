@@ -50,8 +50,10 @@ const POLICIES = ["allow", "ask", "deny"] as const;
  * layout prefetched that page on a first load). Edits on several pages stay in one draft.
  */
 export default function SecuritySettingsView({ initial }: { initial: PagedUrl<NoFilters> }) {
+  const t = useTranslations("orgSecurity");
   const workspace = useWorkspace({ min: "admin" });
-  if (workspace.kind === "noAccess") return <NoAccess need={workspace.need} />;
+  if (workspace.kind === "noAccess")
+    return <NoAccess need={workspace.need} resource={t("title")} />;
   if (workspace.kind !== "ok") return null;
   return <SecuritySettings key={workspace.orgId} orgId={workspace.orgId} initial={initial} />;
 }
@@ -336,8 +338,12 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
           <TextLink href="/settings/sandbox">{t("network")}</TextLink>
         </Stack>
       </FormSection>
-      <FormSection id="org-security-git" title={t("git")} description={t("gitHelp")}>
-        <Field label={t("git")} {...(invalidTargets && { error: t("gitInvalid") })}>
+      <FormSection id="org-security-git" title={t("git")}>
+        <Field
+          label={t("repositories")}
+          help={t("gitHelp")}
+          {...(invalidTargets && { error: t("gitInvalid") })}
+        >
           <Textarea
             rows={4}
             disabled={busy || stale}

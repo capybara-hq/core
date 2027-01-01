@@ -1234,6 +1234,22 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(browser).toEqual([]);
   });
 
+  it("/admin/marketplace: clearing empty results drops both the initial source and query", async () => {
+    const path = "/admin/marketplace?sourceId=official&q=missing&keep=1#results";
+    window.history.replaceState(null, "", path);
+    await renderRouteWithCache(path, {
+      ...ROUTES,
+      "GET /api/v1/admin/marketplaces/entries": () => json(200, { items: [] }),
+    });
+    const browser = stubApi(ROUTES);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: en.common.paging.clearFilters }));
+    expect(await screen.findByText("crm")).toBeTruthy();
+    expect(browser.map((call) => call.url)).toEqual(["/api/v1/admin/marketplaces/entries"]);
+    expect(window.location.search + window.location.hash).toBe("?keep=1#results");
+  });
+
   it("/admin/marketplace: typing in the search reads in the browser, its own cache entry", async () => {
     const { client } = await renderRouteWithCache("/admin/marketplace", ROUTES);
     const browser = stubApi({
@@ -1244,6 +1260,15 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       expect(browser.map((c) => c.url)).toEqual(["/api/v1/admin/marketplaces/entries?q=zzz"]),
     );
     expect(await screen.findByText(en.catalog.admin.entries.noResults)).toBeTruthy();
+    const clear = screen.getByRole("button", { name: en.common.paging.clearFilters });
+    clear.focus();
+    const matches = clear.matches.bind(clear);
+    vi.spyOn(clear, "matches").mockImplementation((s) => s === ":focus-visible" || matches(s));
+    await userEvent.setup().keyboard("{Enter}");
+    const search = screen.getByRole("searchbox");
+    expect(document.activeElement).toBe(search);
+    expect((search as HTMLInputElement).value).toBe("");
+    expect(screen.getByText("crm")).toBeTruthy();
     // the unfiltered entries stay in their own entry
     expect(
       (client.getQueryData(["deployment", "marketplaceEntries", "", ""]) as { items: unknown[] })

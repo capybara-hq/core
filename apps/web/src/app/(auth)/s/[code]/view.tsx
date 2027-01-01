@@ -63,6 +63,7 @@ export default function ShareView({ code }: { code: string }) {
     return (
       <SharedFilePage name={t("sharedFile")} badge="" meta="" state="ready">
         <LoadFailed
+          inset
           name={t("sharedFile")}
           reason={errorMessage(failure)}
           onRetry={() => void meta.refetch()}

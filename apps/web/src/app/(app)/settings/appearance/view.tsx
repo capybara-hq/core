@@ -56,9 +56,10 @@ const FOLLOW = "platform";
  * (the page), the theme components and the arrangement (sections).
  */
 export default function AppearanceSettingsView() {
+  const t = useTranslations("appearance");
   const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
-  if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
+  if (ws.kind === "noAccess") return <NoAccess need={ws.need} resource={t("title")} />;
   return <AppearanceSettings orgId={ws.orgId} />;
 }
 

@@ -669,6 +669,29 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A linked identity must fit beside its status, including the extension identifier. */
+.cb-table-compact-title > .cb-text-link {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.cb-table-compact-title > .cb-text-link :is(.cb-cell-title-name, .cb-cell-title-desc) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cb-table-compact-text:has(.cb-cell-title) :is(.cb-table-compact-subtitle, .cb-table-compact-meta) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cb-table-compact-text
+  :is(.cb-table-compact-title, .cb-table-compact-meta):has(.cb-text-link:focus-visible) {
+  overflow: visible;
+}
+.cb-table-compact-meta .cb-text-link {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .cb-table-compact-title {
   color: var(--cb-ink);
   font-weight: 500;

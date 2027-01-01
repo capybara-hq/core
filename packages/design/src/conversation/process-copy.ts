@@ -35,6 +35,7 @@ export const processEn = {
   "process.hideEarlier1": "Hide 1 earlier step",
   "process.sectionSteps": "{n} steps",
   "process.sectionSteps1": "1 step",
+  "process.unknown": "Status unknown",
   "process.stopped": "Stopped",
   "process.background": "{n} background tasks still running",
   "process.background1": "1 background task still running",

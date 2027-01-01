@@ -28,6 +28,7 @@ import {
 } from "../lib/audit-filters";
 import { addDays, dayIn, startOfDay } from "../lib/automation-calendar";
 import type { PagedQuery } from "../lib/query/paged";
+import { restoreFilterFocus } from "./paged-table";
 
 function actorLabel(e: AuditEvent, t: ReturnType<typeof useTranslations<"admin.audit">>) {
   const name =
@@ -359,6 +360,7 @@ export function useAuditFilterBar<F extends AuditFilters & { orgId?: string }>({
     setFilters({ ...filters, q: text.trim(), ...patch });
   };
   const clear = () => {
+    restoreFilterFocus(tf("search"));
     clearTimeout(timer.current);
     setText("");
     setFilters(blank);
