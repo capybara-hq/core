@@ -145,16 +145,29 @@ function applyExternalActivity(
   }
 }
 
+function isStop(payload: ExternalTurnEvent["payload"]) {
+  return (
+    payload.state === "failed" &&
+    (payload.code === "stopped" ||
+      (payload.code === undefined &&
+        payload.error === "The agent process stopped. Please resend the message."))
+  );
+}
+
+function incompleteStop(payload: ExternalTurnEvent["payload"]) {
+  return isStop(payload) && (!payload.turnId?.trim() || !payload.treeId?.trim());
+}
+
 function externalTurnOutcome(payload: ExternalTurnEvent["payload"], localAgent?: string) {
   if (payload.state === "ended") return { status: "ok" as const };
-  if (payload.code === "stopped") {
-    return { status: "stopped" as const, byAccountId: null, unhandled: true as const };
-  }
-  if (
-    payload.code === undefined &&
-    payload.error === "The agent process stopped. Please resend the message."
-  ) {
-    return { status: "stopped" as const, byAccountId: null };
+  if (isStop(payload)) {
+    // A local turn can stop after side effects. Only a separate delivery
+    // result can establish that the message never ran.
+    return {
+      status: "stopped" as const,
+      byAccountId: null,
+      ...(!localAgent && payload.code === "stopped" && { unhandled: true as const }),
+    };
   }
   return {
     status: "failed" as const,
@@ -279,6 +292,15 @@ function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState):
       return;
     }
     case "external_turn":
+      if (localAgent && incompleteStop(e.payload)) {
+        out.push({
+          kind: "external-notice",
+          key: `ext-turn:${e.seq}`,
+          code: "local_send",
+          outcome: "uncertain",
+        });
+        return;
+      }
       // the turn is over: an activity still running never ended
       for (const t of activities.values()) {
         if (t.row.status === "running") t.row.status = "cancelled";
@@ -339,12 +361,57 @@ function queuedBeforeWork(events: ConversationEvent[], index: number) {
   return events[previous]?.type === "external_user_message";
 }
 
+// Activities carry no turn ID. Preserve the prior tool boundary for an
+// early queue, but never pull a different turn's approval or work forward.
+function queuedWork(
+  events: ConversationEvent[],
+  start: number,
+  end: number,
+  owner: ExternalTurnEvent["payload"],
+) {
+  const work: ConversationEvent[] = [];
+  for (let i = start; i <= end; i++) {
+    const event = events[i];
+    if (event?.type === "external_request") {
+      const { turnId, treeId } = event.payload;
+      if ((turnId && turnId !== owner.turnId) || (treeId && treeId !== owner.treeId)) break;
+      work.push(event);
+    } else if (event?.type === "external_activity") work.push(event);
+  }
+  return work;
+}
+
 function orderTurnEnds(events: ConversationEvent[]) {
   const inputs = new Map<string, number>();
   const ends = new Map<number, ConversationEvent[]>();
   let last: string | undefined;
   let first: number | undefined;
   let lastWork = -1;
+  let workStart = 0;
+
+  function placeEnd(event: ExternalTurnEvent, index: number) {
+    const { turnId } = event.payload;
+    const stop = isStop(event.payload);
+    if (!turnId && !stop) return;
+    if (turnId && turnId === last) return;
+    // Keep an off-page or unattributed stop above all visible inputs.
+    const before = (turnId ? inputs.get(turnId) : undefined) ?? first;
+    if (before === undefined) return;
+    const queued = queuedBeforeWork(events, before);
+    if (!stop && queued && turnId) {
+      inputs.set(turnId, index + 1);
+      return;
+    }
+    // Preserve launch diagnostics when no later work could be settled.
+    if (!stop && lastWork < before) return;
+    const batch = ends.get(before) ?? [];
+    if (queued && stop && !batch.length && !incompleteStop(event.payload)) {
+      batch.push(...queuedWork(events, Math.max(before, workStart), lastWork, event.payload));
+    }
+    batch.push(event);
+    ends.set(before, batch);
+  }
+
   for (const [index, event] of events.entries()) {
     if (event.type === "external_user_message") {
       first ??= index;
@@ -352,22 +419,10 @@ function orderTurnEnds(events: ConversationEvent[]) {
       last = event.payload.messageId;
     }
     if (event.type === "external_activity" || event.type === "external_request") lastWork = index;
-    if (event.type !== "external_turn" || !event.payload.turnId) continue;
-    // The older input may already be outside the loaded history window.
-    if (event.payload.turnId === last) continue;
-    const before = inputs.get(event.payload.turnId) ?? first;
-    if (before === undefined) continue;
-    if (queuedBeforeWork(events, before)) {
-      // Keep the first end after its own tools. A repeated end belongs
-      // beside it, never after the next tool starts.
-      inputs.set(event.payload.turnId, index + 1);
-      continue;
+    if (event.type === "external_turn") {
+      placeEnd(event, index);
+      workStart = index + 1;
     }
-    // Preserve launch diagnostics when no later work could be settled.
-    if (lastWork < before) continue;
-    const batch = ends.get(before) ?? [];
-    batch.push(event);
-    ends.set(before, batch);
   }
   if (!ends.size) return events;
   const moved = new Set([...ends.values()].flat());

@@ -635,6 +635,8 @@ type EventBody =
   | {
       type: "external_request";
       payload: {
+        treeId?: string;
+        turnId?: string;
         requestId: string;
         purpose?: "question" | "approval";
         title: string;

@@ -489,9 +489,10 @@ it.each([{ state: "ended" }, { state: "failed", code: "stopped" }])(
     );
     expect(rows).toMatchObject([
       { kind: "user", text: "Build" },
-      { kind: "user", text: "Test next" },
+      ...(end.state === "ended" ? [{ kind: "user", text: "Test next" }] : []),
       { kind: "tools", rows: [{ row: { status: "cancelled" } }] },
       { kind: "run", status: end.state === "ended" ? "ok" : "stopped" },
+      ...(end.state === "failed" ? [{ kind: "user", text: "Test next" }] : []),
       { kind: "tools", rows: [{ row: { status: "running" } }] },
     ]);
   },
@@ -527,4 +528,105 @@ it("keeps a repeated first end off the follow-up after a queued start", () => {
     "running",
   );
   expect(rows.at(-1)).toMatchObject({ kind: "tools", rows: [{ row: { status: "running" } }] });
+});
+
+describe("local stop attribution", () => {
+  const first = user(1, "a", "First");
+  const second = user(3, "b", "Second");
+  const stop = ev(7, "external_turn", {
+    state: "failed",
+    code: "stopped",
+    treeId: "tree",
+    turnId: "a",
+  });
+  it("keeps cancellation, non-delivery and uncertainty with their own queued inputs", () => {
+    const rows = buildExternalTimeline(
+      [
+        first,
+        act(2, "build", "Build", "running"),
+        second,
+        user(4, "c", "Third"),
+        user(5, "d", "Fourth"),
+        ev(6, "external_send_result", { messageId: "c", outcome: "cancelled" }),
+        stop,
+        ev(8, "external_send_result", { messageId: "b", outcome: "expired" }),
+        ev(9, "external_send_result", { messageId: "d", outcome: "uncertain" }),
+      ],
+      "codex",
+      "idle",
+      false,
+      ["b", "c", "d"],
+    );
+    expect(rows).toMatchObject([
+      { kind: "user" },
+      { kind: "tools" },
+      { kind: "run", status: "stopped" },
+      { kind: "user", localSend: { messageId: "b", status: "expired" } },
+      { kind: "user", localSend: { messageId: "c", status: "cancelled" } },
+      { kind: "user", localSend: { messageId: "d", status: "uncertain" } },
+    ]);
+    expect(rows[2]).not.toHaveProperty("unhandled");
+  });
+
+  it("keeps the stop above the next input before and after loading the older page", () => {
+    const page = [second, stop];
+    for (const events of [page, [...page, first]]) {
+      const rows = buildExternalTimeline(events, "claude", "running", false, ["b"]);
+      expect(rows.slice(-2)).toMatchObject([
+        { kind: "run", status: "stopped" },
+        { kind: "user", text: "Second", localSend: { status: "waiting" } },
+      ]);
+    }
+  });
+
+  it.each([{ turnId: "a" }, { treeId: "tree" }, {}])(
+    "never applies an incomplete stop to subsequent work (%j)",
+    (ids) => {
+      const rows = buildExternalTimeline(
+        [
+          first,
+          second,
+          act(4, "work", "Work", "running"),
+          ev(5, "external_turn", { state: "failed", code: "stopped", ...ids }),
+        ],
+        "codex",
+        "running",
+      );
+      expect(rows[ids.turnId ? 1 : 0]).toMatchObject({
+        kind: "external-notice",
+        outcome: "uncertain",
+      });
+      expect(rows.slice(-2)).toMatchObject([
+        { kind: "user", text: "Second" },
+        { kind: "tools", rows: [{ row: { status: "running" } }] },
+      ]);
+    },
+  );
+});
+
+it("leaves an approval for the next turn with that input when a stop arrives late", () => {
+  const rows = buildExternalTimeline(
+    [
+      user(1, "first", "Build"),
+      user(2, "next", "Test"),
+      ev(3, "external_request", {
+        requestId: "q1",
+        treeId: "new",
+        turnId: "next",
+        title: "Run tests?",
+        options: [],
+      }),
+      act(4, "test", "Test", "running"),
+      ev(5, "external_turn", { state: "failed", code: "stopped", treeId: "old", turnId: "first" }),
+    ],
+    "codex",
+    "waiting",
+  );
+  expect(rows).toMatchObject([
+    { kind: "user" },
+    { kind: "run", status: "stopped" },
+    { kind: "user", text: "Test" },
+    { kind: "external-request" },
+    { kind: "tools", rows: [{ row: { status: "running" } }] },
+  ]);
 });

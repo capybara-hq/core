@@ -8,6 +8,7 @@ conversation. Let the owner cancel individual waiting messages from any signed-i
 Retry a follow-up with exponential backoff only when a closed device receipt confirms
 it was not executed. Refresh delivery results when the event stream is disconnected.
 
+Show a stopped turn beside its own message without suggesting a potentially duplicate resend.
 Stop a running local turn before delivering queued messages, even when the send worker
 has yet to pick them up. If startup fails, report waiting messages as undelivered.
 Retry a pending stop on reconnect and show its status to the owner. A stop reply can
