@@ -44,6 +44,10 @@ for (const { layout, width, height } of [
     const code = 'iframe[data-part="embed-frame"][src="/plugin-ui/file-preview/code"]';
     // A ready plugin can still be inside a zero-height frame.
     await expect(detail.frameLocator(code).locator('[data-state="ready"]')).toBeAttached();
+    const label = detail.getByText(zh.files.facts.referencedBy, { exact: true });
+    await expect(label).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     const frame = detail.locator(code);
     await expect
       .poll(() => frame.evaluate((el) => Math.min(el.clientWidth, el.clientHeight)))

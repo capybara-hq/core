@@ -307,6 +307,18 @@ describe("DataTable selection", () => {
 });
 
 describe("DataTable wrapping columns", () => {
+  it("reserves space for an identity column without fitting its longest value", () => {
+    plain({
+      columns: [
+        { key: "name", header: "Name", cell: (r) => r.name, minWidth: 128 },
+        { key: "n", header: "Count", cell: (r) => r.n },
+      ],
+    });
+    expect(screen.getByRole("columnheader", { name: "Name" }).style.minWidth).toBe("128px");
+    expect(screen.getByRole("columnheader", { name: "Count" }).style.minWidth).toBe("");
+    expect(screen.getByText("Alpha").closest("td")?.hasAttribute("data-fit")).toBe(false);
+  });
+
   it("a wrap column's cells wrap onto more lines instead of an ellipsis; others stay one line", () => {
     const { container } = plain({
       columns: [

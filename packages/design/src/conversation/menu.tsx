@@ -233,7 +233,10 @@ function AnchoredContent({
       aria-describedby={countId}
       autoComplete="off"
       spellCheck={false}
-      onChange={(e) => setQuery(e.target.value)}
+      onChange={(e) => {
+        if (wasSplit.current && listRef.current) listRef.current.scrollLeft = 0;
+        setQuery(e.target.value);
+      }}
       onKeyDown={onFilterKey}
     />
   ) : null;

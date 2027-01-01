@@ -1,13 +1,13 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 import { isTouchPointer } from "../shell/pointer";
-import { clickedOpener } from "./quiet-focus";
+import { clickedOpener, isPageFocus } from "./quiet-focus";
 
 // Menu items disappear when their action opens an overlay. Follow the labelled-by
 // links across portalled submenus while the original trigger is still identifiable.
 function focusOrigin() {
-  const active = document.activeElement;
-  if (active === document.body) return clickedOpener();
-  if (!(active instanceof HTMLElement)) return null;
+  let active = document.activeElement;
+  if (isPageFocus(active)) active = clickedOpener() ?? active;
+  if (!(active instanceof HTMLElement) || active === document.body) return null;
   let menu = active.closest('[data-cap-part="menu"]');
   const seen = new Set<Element>();
   while (menu && !seen.has(menu)) {

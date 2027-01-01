@@ -189,7 +189,10 @@ async function renderHeld(path: string, held: string, routes: Routes = ROUTES) {
   return { ...r, release: () => act(async () => release()) };
 }
 
-beforeEach(() => resetNavigation("/evals"));
+beforeEach(() => {
+  resetNavigation("/evals");
+  window.history.replaceState(null, "", "/evals");
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

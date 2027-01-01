@@ -17,7 +17,7 @@ const customizePages = [...ORG_CUSTOMIZE_RESOURCES, ...ORG_CAPABILITY_SECTIONS];
 export const ORG_CUSTOMIZE_HREFS = ["/capabilities", ...customizePages.map(({ href }) => href)];
 
 /** The most specific Customize page for an address, including package and extension details. */
-export function orgCustomizePageOf(pathname: string): string | undefined {
+export function orgCustomizePageOf(pathname: string) {
   return activeCapabilitySection(pathname, customizePages)?.id;
 }
 

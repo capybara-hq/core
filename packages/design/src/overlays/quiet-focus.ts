@@ -12,7 +12,11 @@ let keyboardLast = false;
 let listening = false;
 let clicked: WeakRef<HTMLElement> | undefined;
 
-// WebKit leaves focus on the body when a pointer activates a button. Keep
+export function isPageFocus(element: Element | null) {
+  return element === document.body || element?.matches('main[tabindex="-1"]');
+}
+
+// WebKit can leave focus on the page when a pointer activates a button. Keep
 // that opener across an async open, until focus or a new interaction supersedes it.
 export function clickedOpener() {
   const opener = clicked?.deref();
@@ -38,10 +42,11 @@ function listen() {
   document.addEventListener(
     "click",
     (event) => {
-      if (document.activeElement !== document.body || !event.detail) return;
+      forget();
+      if (!isPageFocus(document.activeElement) || !event.detail) return;
       if (!(event.target instanceof Element)) return;
       const button = event.target.closest<HTMLElement>('button, [role="button"]');
-      if (!button) return;
+      if (!button || button.matches(':disabled, [aria-disabled="true"]')) return;
       clicked = new WeakRef(button);
     },
     true,

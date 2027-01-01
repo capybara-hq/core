@@ -34,10 +34,27 @@ export default function ChangePasswordView() {
 
   // The inline error can push the focused button below a short viewport.
   useLayoutEffect(() => {
+    if (pending) {
+      if (!keyboardSubmit.current) return;
+      // A deliberate interaction supersedes the original focus, even if it ends on the body.
+      const cancel = () => {
+        keyboardSubmit.current = null;
+      };
+      document.addEventListener("focusin", cancel, true);
+      document.addEventListener("pointerdown", cancel, true);
+      return () => {
+        document.removeEventListener("focusin", cancel, true);
+        document.removeEventListener("pointerdown", cancel, true);
+      };
+    }
     const button = keyboardSubmit.current;
     keyboardSubmit.current = null;
-    if (pending || error === undefined || !button || button !== document.activeElement) return;
-    if (button.getBoundingClientRect().bottom > window.innerHeight) {
+    if (error === undefined || !button) return;
+    // The busy button is disabled during a save. Restore only focus lost to the document.
+    if (document.activeElement === document.body) button.focus({ preventScroll: true });
+    if (button !== document.activeElement) return;
+    const rect = button.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > window.innerHeight) {
       button.scrollIntoView({ block: "nearest" });
     }
   }, [error, pending]);
@@ -105,7 +122,10 @@ export default function ChangePasswordView() {
             density="prominent"
             loading={pending}
             onClick={(event) => {
-              keyboardSubmit.current = event.detail === 0 ? event.currentTarget : null;
+              keyboardSubmit.current =
+                event.detail === 0 && document.activeElement === event.currentTarget
+                  ? event.currentTarget
+                  : null;
             }}
           >
             {t("submit")}

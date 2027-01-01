@@ -11,6 +11,8 @@ export function FullAccessDisclosureSection({ disclosure }: { disclosure: FullAc
     <ContentSection title={t("title")}>
       <Stack gap={12}>
         <KeyValue
+          wrap
+          keyWidth="12ch"
           rows={[
             { k: t("revision"), v: versionLabel(disclosure.approvedRevision.version) },
             {

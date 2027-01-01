@@ -408,11 +408,41 @@ function ErrorProbe({ error }: { error: unknown }) {
 
 describe("handoff error copy", () => {
   const MSGS = { en, zh } as const;
+  it.each(["en", "zh"] as const)(
+    "explains how to recover when the handoff owner is unnamed (%s)",
+    (locale) => {
+      const expected =
+        locale === "en"
+          ? "Sign in with the account that started authorization, or go back to the app and start again."
+          : "请用发起授权时使用的账号登录，或回到应用重新发起。";
+      for (const details of [
+        [],
+        [{ login: null, email: null, displayName: null }],
+        [{ login: "  " }],
+      ]) {
+        const error = new ApiClientError(403, "handoff.account_mismatch", "x", [], details);
+        render(pageElement(<ErrorProbe error={error} />, { locale }));
+        expect(screen.getByText(expected)).toBeTruthy();
+        cleanup();
+      }
+    },
+  );
+
   it.each(["en", "zh"] as const)("the three handoff errors read their own copy (%s)", (locale) => {
     const h = MSGS[locale].errors.handoff;
     const cases: [ApiClientError, string][] = [
       [new ApiClientError(400, "handoff.scheme_not_allowed", "x"), h.scheme_not_allowed],
       [new ApiClientError(410, "handoff.invalid", "x"), h.invalid],
+      [
+        new ApiClientError(
+          403,
+          "handoff.account_mismatch",
+          "x",
+          [],
+          [{ login: "   ", displayName: "Alice Wong", email: "alice@corp.example" }],
+        ),
+        h.account_mismatch.replace("{login}", "alice@corp.example"),
+      ],
       [
         new ApiClientError(
           403,

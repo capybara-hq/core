@@ -14,12 +14,19 @@ import {
   ObjectRow,
   type TablePaging,
 } from "../src/index";
+import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
 
 // Infinite scroll on compact lists (mobile interaction model spec §3 "Infinite scroll", D6; design
 // spec §6.17, §6.34, §6.6, §6.60): a list with more pages reads the next one as its end comes
 // into view (an IntersectionObserver sentinel), shows a skeleton row while it loads and an inline
 // retry row on a failure; from 600 up the list keeps its Load more button.
+
+it("wraps the full paging error beside Retry in compact lists", () => {
+  const rule = parseCss(css("templates.css")).find((r) => r.selector === ".cb-list-end-error");
+  expect(rule?.decls["white-space"]).toBe("normal");
+  expect(rule?.decls["overflow-wrap"]).toBe("anywhere");
+});
 
 class FakeObserver {
   static all: FakeObserver[] = [];
