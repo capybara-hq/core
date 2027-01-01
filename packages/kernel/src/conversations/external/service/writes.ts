@@ -9,11 +9,13 @@ import {
 } from "../../../device-access/host-decisions.js";
 import { lockHostDevice } from "../../../device-access/host-gate.js";
 import { endLocalTree } from "../../../device-access/local-admissions.js";
+import { enrollmentKey } from "../../../device-access/local-send-claim.js";
 import { readEnrollment } from "../../../devices/owner-consent.js";
 import { ApiError } from "../../../errors.js";
 import type { ExtensionPointDefaults } from "../../../extensions/point-defaults.js";
 import { audit } from "../../../identity/audit.js";
 import type { InboxItemsService } from "../../../inbox/inbox-items.service.js";
+import { afterCommit } from "../../../infra/database/after-commit.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
 import type { OutboxService } from "../../../infra/outbox/outbox.service.js";
 import type { PermissionAuthorityLock } from "../../../sandbox/permission-authority-lock.js";
@@ -28,6 +30,7 @@ import {
 } from "../external-calls.js";
 import { dropDeliveryTx } from "./delivery.js";
 import { stoppedTurnFinishedAt } from "./delivery-local.js";
+import { openWindows } from "./send-window.js";
 import {
   externalEnded,
   findUserMessage,
@@ -40,6 +43,7 @@ import {
 } from "./shared.js";
 
 export interface ExternalMessage {
+  interactive?: true;
   text: string;
   interrupt: boolean;
   clientMessageId?: string;
@@ -56,7 +60,7 @@ export interface LocalModeChangeBody {
 
 export interface SendTxDeps {
   db: KernelDb;
-  eventLog: Pick<EventLog, "appendInReport">;
+  eventLog: Pick<EventLog, "appendInReport" | "publishChanged">;
   outbox: Pick<OutboxService, "add">;
 }
 
@@ -97,11 +101,7 @@ async function resolveLocalSendAuthority(
   live: LiveExternalRow,
   expected: number | undefined,
 ): Promise<LocalSendAuthority> {
-  if (
-    !live.device_id ||
-    !(await readEnrollment(db.db, { orgId, deviceId: live.device_id, accountId }))
-  )
-    throw closed();
+  if (!live.device_id) throw closed();
   const active = await db
     .selectFrom("device_work_bindings as b")
     .select([
@@ -163,14 +163,27 @@ export async function sendInTx(
   if (live.account_id !== accountId) throw notFound();
   const expected = input.expectedLocalModeRevision;
   if (expected !== undefined && live.external?.extension !== "local-agents") throw closed();
+  const enrollment =
+    live.external?.extension === "local-agents" && live.device_id
+      ? await readEnrollment(deps.db.db, { orgId, deviceId: live.device_id, accountId })
+      : undefined;
+  if (live.external?.extension === "local-agents" && !enrollment) throw closed();
   const localAuthority =
     live.external?.extension === "local-agents"
       ? await resolveLocalSendAuthority(deps.db, orgId, conversationId, accountId, live, expected)
       : undefined;
 
-  const { max } = await deps.db
+  const localEnrollment =
+    input.interactive && enrollment && Number(live.external_delivered_seq) > 0
+      ? enrollmentKey(enrollment.machineId, enrollment.ceiling.epoch)
+      : undefined;
+  const { max, waiting } = await deps.db
     .selectFrom("conversation_events")
-    .select(sql<string | null>`max((payload->>'deliverySeq')::bigint)`.as("max"))
+    .select([
+      sql<string | null>`max((payload->>'deliverySeq')::bigint)`.as("max"),
+      sql<boolean>`EXISTS (SELECT 1 FROM capybara.local_send_windows WHERE org_id=${orgId} AND conversation_id=${conversationId}
+        AND delivery_seq>${live.external_delivered_seq} AND state='waiting')`.as("waiting"),
+    ])
     .where("conversation_id", "=", conversationId)
     .where("org_id", "=", orgId)
     .where("type", "=", "external_user_message")
@@ -189,12 +202,17 @@ export async function sendInTx(
         interrupt: input.interrupt,
         deliverySeq: seq,
         ...(localAuthority && { localAuthority }),
+        ...(localEnrollment && { localEnrollment }),
       },
     },
   ]);
   const event = r.events[0] as ConversationEvent;
   const fresh = r.fresh[0] === true;
-  if (fresh) await deps.outbox.add(externalCallJob({ orgId, conversationId, call: "send", seq }));
+  if (fresh && waiting && localEnrollment && live.device_id) {
+    await openWindows(deps, { orgId, conversationId, deviceId: live.device_id }, seq - 1);
+    afterCommit(() => deps.eventLog.publishChanged(conversationId, "external_state"));
+  } else if (fresh)
+    await deps.outbox.add(externalCallJob({ orgId, conversationId, call: "send", seq }));
   return { event, fresh };
 }
 
@@ -386,7 +404,8 @@ export async function stopInTx(
     FOR NO KEY UPDATE OF d
   `.execute(db.db);
   const live = await lockLiveConversation(db, orgId, conversationId);
-  const { lastSeq: seq, external } = live;
+  const { external } = live;
+  let seq = live.lastSeq;
   if (external?.extension === "local-agents") {
     if (startDropped(live)) return null;
     if (Number(live.external_delivered_seq) === 0) {
@@ -413,6 +432,16 @@ export async function stopInTx(
         );
       }
     }
+    // Freeze the boundary now. Re-evaluating a wait when Stop runs could hit a later turn.
+    const wait = await db
+      .selectFrom("local_send_windows")
+      .select(sql<string | null>`min(message_seq)`.as("first"))
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("state", "=", "waiting")
+      .where("delivery_seq", ">", live.external_delivered_seq)
+      .executeTakeFirst();
+    if (wait?.first) seq = Number(wait.first) - 1;
     // Prune only proven completions under the conversation lock. Stop may target a
     // queued interrupt before its admission exists, or be retried after another click.
     // A dropped message must stay excluded from delayed retries, even when

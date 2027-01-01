@@ -16,6 +16,7 @@ import type {
   ExternalTurnFailureCode,
   HandoffTarget,
   InputForm,
+  LocalSendResult,
   MessageAttachment,
   MessageToken,
   ModelRef,
@@ -342,6 +343,7 @@ export interface StepRef {
 export type TimelineEntry =
   | {
       kind: "user";
+      localSend?: { messageId: string; status: "waiting" | LocalSendResult };
       key: string;
       seq: number;
       /** What the person typed (an invocation's arguments). */
@@ -483,6 +485,7 @@ export type TimelineEntry =
   /** A local agent's request (an external conversation): its options as buttons. */
   | { kind: "external-request"; key: string; item: ExternalRequestItem }
   | { kind: "external-notice"; key: string; code: ExternalNoticeCode }
+  | { kind: "external-notice"; key: string; code: "local_send"; outcome: LocalSendResult }
   | {
       kind: "card";
       key: string;

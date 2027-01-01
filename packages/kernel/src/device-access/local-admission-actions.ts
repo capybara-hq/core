@@ -15,6 +15,7 @@ import {
   requireTakeover,
 } from "./host-decisions.js";
 import { firstConsent } from "./host-intents.js";
+import { claimHeldSend } from "./local-send-claim.js";
 import type { HostInvocation } from "./person-handles.js";
 
 export type LocalWorkBinding = Selectable<KernelDatabase["device_work_bindings"]>;
@@ -299,6 +300,7 @@ export async function prepareMessageAction(
   id: string;
   action: ServiceAdmission["action"];
   initialMode: string | undefined;
+  held: boolean;
 }> {
   const { key, b, person, scope, placement, req, agent, mode, root, initiator, invocation } =
     params;
@@ -312,7 +314,13 @@ export async function prepareMessageAction(
   // A queued message is bound to the exact decision at ingress, never a clock comparison.
   const message = await db
     .selectFrom("conversation_events")
-    .select("payload")
+    .select([
+      "payload",
+      sql<boolean>`EXISTS (SELECT 1 FROM capybara.local_send_windows
+      WHERE org_id=${orgId} AND conversation_id=${conversationId} AND message_id=${req.messageId})`.as(
+        "held",
+      ),
+    ])
     .where("conversation_id", "=", conversationId)
     .where("org_id", "=", orgId)
     .where("type", "=", "external_user_message")
@@ -390,5 +398,6 @@ export async function prepareMessageAction(
       reject,
     );
   }
-  return { id, action, initialMode };
+  if (message?.held) await claimHeldSend(db, key, placement, req.messageId, reject);
+  return { id, action, initialMode, held: !!message?.held };
 }

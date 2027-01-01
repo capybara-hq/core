@@ -2043,6 +2043,17 @@
       "idle": "Idle"
     },
     "external": {
+      "send": {
+        "waiting": "Waiting for your computer to come online",
+        "cancel": "Cancel send",
+        "cancelled": "Send cancelled",
+        "expired": "The 10-minute delivery window expired. The message was not delivered. Resend it if needed.",
+        "started": "Delivery has started and cannot be cancelled. You can still stop the task.",
+        "archived": "The conversation was archived. The message was not delivered.",
+        "signed_out": "The computer signed out. The message was not delivered.",
+        "unavailable": "The device or its permissions changed. The message was not delivered. Check the device and its permissions.",
+        "uncertain": "Delivery could not be confirmed. Check the task on your computer before resending."
+      },
       "stopUnconfirmed": "Cannot confirm whether the task has stopped.",
       "signedOut": "Device signed out or deleted. This conversation is read-only.",
       "deviceUnavailable": "Device signed out or deleted",

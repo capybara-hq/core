@@ -77,7 +77,12 @@ function recoveredHostApproval(events: readonly ConversationEvent[]) {
   for (let i = 2; i < events.length; i++) {
     const e = events[i];
     if (e?.seq !== i + 1 || e.conversationId !== first.conversationId) return;
-    if (e.type === "external_notice" || e.type === "external_activity") continue;
+    if (
+      e.type === "external_send_result" ||
+      e.type === "external_notice" ||
+      e.type === "external_activity"
+    )
+      continue;
     if (e.type === "external_message") {
       if (!e.payload.messageId?.trim() || e.payload.role !== "assistant") return;
       answered ||= e.payload.text.trim() !== "";
@@ -163,29 +168,69 @@ function externalTurnOutcome(payload: ExternalTurnEvent["payload"], localAgent?:
   };
 }
 
-function applyExternalEvent(
-  e: ConversationEvent,
-  state: {
-    out: TimelineEntry[];
-    notices: Map<string, ExternalNoticeEntry>;
-    activities: Map<string, TimelineTool>;
-    requests: Map<string, ExternalRequestItem>;
-    redundant: ConversationEvent | undefined;
-    localAgent?: string | undefined;
-  },
-): void {
-  const { out, notices, activities, requests, redundant, localAgent } = state;
-  switch (e.type) {
-    case "external_user_message":
+type ExternalTimelineState = {
+  out: TimelineEntry[];
+  notices: Map<string, ExternalNoticeEntry>;
+  inputs: Map<string, Extract<TimelineEntry, { kind: "user" }>>;
+  waiting: Set<string>;
+  activities: Map<string, TimelineTool>;
+  requests: Map<string, ExternalRequestItem>;
+  redundant: ConversationEvent | undefined;
+  localAgent?: string | undefined;
+};
+
+function applyExternalNotice(
+  e: Extract<ConversationEvent, { type: "external_notice" | "external_send_result" }>,
+  state: ExternalTimelineState,
+) {
+  const { out, notices } = state;
+  if (e.type === "external_send_result") {
+    const { messageId: noticeId } = e.payload;
+    // A durable result wins over a stale detail response. If the input is
+    // outside the loaded page, keep the notice until history catches up.
+    const input = state.inputs.get(noticeId);
+    if (input) input.localSend = { messageId: noticeId, status: e.payload.outcome };
+    else
       out.push({
+        kind: "external-notice",
+        key: `local-send:${noticeId}`,
+        code: "local_send",
+        outcome: e.payload.outcome,
+      });
+    return;
+  }
+  const { noticeId, code } = e.payload;
+  const existing = notices.get(noticeId);
+  if (existing) existing.code = code;
+  else {
+    const entry: ExternalNoticeEntry = {
+      kind: "external-notice",
+      key: `ext-notice:${noticeId}`,
+      code,
+    };
+    notices.set(noticeId, entry);
+    out.push(entry);
+  }
+}
+
+function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState): void {
+  const { out, activities, requests, redundant, localAgent } = state;
+  switch (e.type) {
+    case "external_user_message": {
+      const { messageId } = e.payload;
+      const input: Extract<TimelineEntry, { kind: "user" }> = {
         kind: "user",
         key: `ext-user:${e.payload.messageId}`,
         seq: e.seq,
         text: e.payload.text,
         files: [],
         attachments: [],
-      });
+      };
+      if (state.waiting.has(messageId)) input.localSend = { messageId, status: "waiting" };
+      state.inputs.set(messageId, input);
+      out.push(input);
       return;
+    }
     case "external_message":
       out.push({
         kind: "prose",
@@ -198,21 +243,10 @@ function applyExternalEvent(
         at: Date.parse(e.createdAt),
       });
       return;
-    case "external_notice": {
-      const { noticeId, code } = e.payload;
-      const existing = notices.get(noticeId);
-      if (existing) existing.code = code;
-      else {
-        const entry: ExternalNoticeEntry = {
-          kind: "external-notice",
-          key: `ext-notice:${noticeId}`,
-          code,
-        };
-        notices.set(noticeId, entry);
-        out.push(entry);
-      }
+    case "external_send_result":
+    case "external_notice":
+      applyExternalNotice(e, state);
       return;
-    }
     case "external_activity":
       applyExternalActivity(e, activities, out);
       return;
@@ -296,7 +330,11 @@ function queuedBeforeWork(events: ConversationEvent[], index: number) {
   const input = events[index];
   if (input?.type !== "external_user_message" || input.payload.interrupt !== false) return false;
   let previous = index - 1;
-  while (events[previous]?.type === "external_notice") previous--;
+  while (
+    events[previous]?.type === "external_notice" ||
+    events[previous]?.type === "external_send_result"
+  )
+    previous--;
   return events[previous]?.type === "external_user_message";
 }
 
@@ -343,6 +381,7 @@ export function buildExternalTimeline(
   localAgent?: string,
   display?: ExternalDisplayState,
   readOnly = false,
+  waits?: readonly string[],
 ): TimelineEntry[] {
   // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
   const ordered = events.toSorted((a, b) => a.seq - b.seq);
@@ -352,6 +391,8 @@ export function buildExternalTimeline(
   const state = {
     out: [] as TimelineEntry[],
     notices: new Map<string, ExternalNoticeEntry>(),
+    inputs: new Map<string, Extract<TimelineEntry, { kind: "user" }>>(),
+    waiting: new Set(localAgent && !readOnly ? waits : undefined),
     activities: new Map<string, TimelineTool>(),
     requests: new Map<string, ExternalRequestItem>(),
     redundant,

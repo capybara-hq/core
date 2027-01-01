@@ -11,11 +11,14 @@ import {
   EXTERNAL_CALLS_QUEUE,
   type ExternalCall,
   type ExternalCallJobData,
+  LOCAL_SEND_QUEUE,
 } from "./external-calls.js";
 import {
   ExternalConversationsModule,
   ExternalConversationsService,
 } from "./external-conversations.service.js";
+
+import type { SendWake } from "./service/send-wake.js";
 
 /** Concurrent target calls per worker replica. */
 const CALL_CONCURRENCY = 8;
@@ -102,6 +105,33 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
   }
 }
 
+// Keep offline checks and deadlines out of the eight interactive call slots.
+@Injectable()
+@Processor(LOCAL_SEND_QUEUE, { autorun: false, concurrency: 2 })
+export class LocalSendProcessor extends WorkerHost<Worker<SendWake>> {
+  constructor(
+    @Inject(ExternalConversationsService)
+    private readonly external: Pick<ExternalConversationsService, "wakeSend">,
+    @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
+  ) {
+    super();
+  }
+  async process(job: Job<SendWake>) {
+    if (job.name !== "local-send-wake" || !job.data.orgId || !job.data.conversationId) return;
+    await runJob(LOCAL_SEND_QUEUE, job, () => this.external.wakeSend(job.data));
+  }
+  start() {
+    void this.worker.run().catch((err) => this.error(err));
+  }
+  @OnWorkerEvent("error")
+  error(err: Error) {
+    this.log.error("local send wake error", { err });
+  }
+  async close() {
+    await this.worker.close();
+  }
+}
+
 /** The stall sweep's scheduler key and lock (no `:`). */
 export const EXTERNAL_CALLS_SWEEP_JOB = "external-calls-sweep";
 
@@ -133,7 +163,7 @@ export class ExternalCallsSweepJob {
 /** The external calls' consumer and stall sweep; imported only by the worker role (`WorkerModule`). */
 @Module({
   imports: [ExternalConversationsModule],
-  providers: [ExternalCallsProcessor, ExternalCallsSweepJob],
-  exports: [ExternalCallsProcessor],
+  providers: [LocalSendProcessor, ExternalCallsProcessor, ExternalCallsSweepJob],
+  exports: [LocalSendProcessor, ExternalCallsProcessor],
 })
 export class ExternalCallWorkersModule {}

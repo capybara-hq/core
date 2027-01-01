@@ -716,6 +716,13 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
     opts: EXTERNAL_CALL_OPTS,
   },
+  "local-send-wake": {
+    queue: "cap-local-send-wakes",
+    idempotent:
+      "The conversation lock serializes waiting rows, deadlines and dispatch claims. The cursor and message id fence repeats.",
+    processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
+    opts: EXTERNAL_CALL_OPTS,
+  },
   "external-send": {
     queue: "cap-external-calls",
     idempotent:

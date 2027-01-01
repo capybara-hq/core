@@ -12,6 +12,7 @@ import { TARGET_POINT } from "../external/external-calls.js";
 import { ageStartReview, localStartReviews } from "../external/local-start-reviews.js";
 import { attachLocalTurns } from "../external/local-turns.js";
 import { pageClock } from "../external/page-clock.js";
+import { visibleWaits } from "../external/service/send-window.js";
 import { conversationTree } from "../tree.js";
 import { toTargetView, toUsage, usageSums, viewColumns } from "./sql-helpers.js";
 import {
@@ -42,6 +43,13 @@ async function readableExternal(
     .where("account_id", "=", viewerAccountId)
     .where("deleted_at", "is", null)
     .where("kind", "=", "external")
+    .select(
+      sql<boolean>`EXISTS (SELECT 1 FROM capybara.local_send_windows w
+      WHERE w.org_id=${orgId} AND w.conversation_id=${conversationId}
+        AND w.delivery_seq>conversations.external_delivered_seq AND w.state='waiting')`.as(
+        "hasWaits",
+      ),
+    )
     .executeTakeFirst();
   if (
     !row ||
@@ -86,6 +94,7 @@ export async function getConversation(
   orgId: string,
   conversationId: string,
   viewerAccountId: string,
+  interactive = false,
 ): Promise<ConversationView> {
   const row = await readableConversation(host, orgId, conversationId, viewerAccountId);
   const view = await toTargetView(host.targetIcons, row);
@@ -95,6 +104,10 @@ export async function getConversation(
     if (choices.effort !== undefined) view.external.effort = choices.effort;
   }
   if (view.external?.extension === "local-agents") {
+    if (interactive && row.archived_at === null && "hasWaits" in row && row.hasWaits) {
+      const waits = await visibleWaits(host.db, { orgId, conversationId });
+      if (waits.length) view.localSendWaits = waits;
+    }
     // Archive markers copy even rejected or delegated choices. Check the last non-marker
     // decision and tree settlement in the same snapshot as the revision shown to the owner.
     const latest = await host.db
@@ -162,7 +175,13 @@ export async function getWithOwnerTx(
   viewerAccountId: string,
   interactive: boolean,
 ): Promise<ConversationView & { owner: PersonRef | null }> {
-  const conversation = await host.get(orgId, conversationId, viewerAccountId);
+  const conversation = await getConversation(
+    host,
+    orgId,
+    conversationId,
+    viewerAccountId,
+    interactive,
+  );
   const owner = await host.person(conversation.accountId);
   if (
     interactive &&

@@ -15,6 +15,7 @@ import type { OutboxJob } from "../../infra/outbox/outbox.service.js";
 export const TARGET_POINT = "conversation-target";
 
 /** The queue of the owed target calls (one consumer, `ExternalCallsProcessor`). */
+export const LOCAL_SEND_QUEUE = "cap-local-send-wakes";
 export const EXTERNAL_CALLS_QUEUE = "cap-external-calls";
 
 /** The target methods the kernel calls through the outbox. */
@@ -44,6 +45,7 @@ export interface ExternalCallJobData {
   optionId?: string;
   decisionId?: string;
   answerAttempt?: number;
+  resume?: true;
 }
 
 /** A part of a job id taken from a target's own id: kept when plain, else a digest (no `:`). */
@@ -63,6 +65,7 @@ export function externalCallJob(
   d: ExternalCallJobData,
   suffix?:
     | "next"
+    | "resume"
     | "tail"
     | `stall${number}`
     | `consent-${string}`
@@ -74,7 +77,7 @@ export function externalCallJob(
     queue: EXTERNAL_CALLS_QUEUE,
     name: EXTERNAL_CALL_JOBS[d.call],
     jobId: `ext-${d.call}-${d.conversationId}-${key}${suffix === undefined ? "" : `-${suffix}`}`,
-    data: d,
+    data: suffix === "resume" ? { ...d, resume: true } : d,
     orgId: d.orgId,
   };
 }

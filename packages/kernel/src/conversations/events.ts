@@ -25,6 +25,7 @@ import {
   externalRequestAnsweredEvent,
   externalRequestClosedEvent,
   externalRequestEvent,
+  externalSendResultEvent,
   externalTurnEvent,
   externalUserMessageEvent,
 } from "./events/external.js";
@@ -293,6 +294,7 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
   runAbortedEvent,
   externalUserMessageEvent,
   externalMessageEvent,
+  externalSendResultEvent,
   externalNoticeEvent,
   externalActivityEvent,
   externalRequestEvent,

@@ -145,6 +145,8 @@ export interface ExternalUserMessagePayload {
   messageId: string;
   text: string;
   interrupt: boolean;
+  localEnrollment?: string;
+  undispatched?: boolean;
   localAuthority?: { modeId?: string; bindingId?: string; revision?: number };
 }
 
@@ -157,13 +159,20 @@ export async function findUserMessage(
 ): Promise<ExternalUserMessagePayload | undefined> {
   const row = await db
     .selectFrom("conversation_events")
-    .select("payload")
+    .select([
+      "payload",
+      sql<boolean>`EXISTS(SELECT 1 FROM capybara.local_stop_intents s
+       WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId} AND s.message_seq=conversation_events.seq
+         AND s.undispatched)`.as("undispatched"),
+    ])
     .where("conversation_id", "=", conversationId)
     .where("org_id", "=", orgId)
     .where("type", "=", "external_user_message")
     .where(sql<number>`(payload->>'deliverySeq')::bigint`, "=", deliverySeq)
     .executeTakeFirst();
-  return row?.payload as ExternalUserMessagePayload | undefined;
+  if (!row) return;
+  const message = row.payload as ExternalUserMessagePayload;
+  return row.undispatched ? { ...message, undispatched: true } : message;
 }
 
 /** The targets of one provider's answer that parse, each key once. */

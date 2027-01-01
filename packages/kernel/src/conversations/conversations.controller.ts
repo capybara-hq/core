@@ -114,7 +114,7 @@ export class ConversationsController {
     @Inject(ExternalConversationsService)
     private readonly external: Pick<
       ExternalConversationsService,
-      "targets" | "find" | "send" | "stop" | "answer" | "changeLocalMode"
+      "targets" | "find" | "send" | "cancelSend" | "stop" | "answer" | "changeLocalMode"
     >,
   ) {}
 
@@ -549,6 +549,7 @@ export class ConversationsController {
         );
       return {
         event: await this.external.send(org.orgId, id, p.account.id, {
+          interactive: true,
           text: body.text,
           interrupt: body.interrupt ?? false,
           ...(body.expectedLocalModeRevision !== undefined && {
@@ -708,6 +709,20 @@ export class ConversationsController {
       return { runId: null };
     }
     return { runId: await this.conversations.abort(org.orgId, id, p.account.id) };
+  }
+
+  @Post(":id/local-sends/:messageId/cancel")
+  @SessionOnly()
+  @HttpCode(200)
+  @OrgAction("agents.use")
+  async cancelLocalSend(
+    @CurrentPrincipal() principal: Principal,
+    @CurrentOrg() org: OrgContext,
+    @Param("id") id: string,
+    @Param("messageId") messageId: string,
+  ) {
+    const p = requireUser(principal);
+    return { result: await this.external.cancelSend(org.orgId, id, p.account.id, messageId) };
   }
 
   @Post(":id/local-mode")

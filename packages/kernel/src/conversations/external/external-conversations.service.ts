@@ -8,6 +8,7 @@ import { Inject, Injectable, Module } from "@nestjs/common";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { DevicesModule } from "../../devices/devices.module.js";
+import { DialInRelay } from "../../dial-in/relay.js";
 import { DialInRelayModule } from "../../dial-in/relay.module.js";
 import { DeviceTargets } from "../../dial-in/targets.js";
 import { ApiError } from "../../errors.js";
@@ -45,6 +46,7 @@ import {
   conversationIdOf,
   EXTERNAL_CALLS_QUEUE,
   type ExternalCallJobData,
+  LOCAL_SEND_QUEUE,
   type OwnedExternal,
   ownedExternal,
 } from "./external-calls.js";
@@ -85,6 +87,8 @@ import {
   parseExternalEventBatch,
   setExternalStateTx,
 } from "./service/mirror.js";
+import type { SendWake } from "./service/send-wake.js";
+import { checkSendTx } from "./service/send-window.js";
 import {
   assertTextFits,
   DELIVERY_LOCK_TTL_MS,
@@ -168,6 +172,7 @@ export class ExternalConversationsService {
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
     @Inject(DeviceTargets) private readonly targetsByDevice: DeviceTargets,
+    @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "online">,
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
     @Inject(InvalidationHints) private readonly hints: InvalidationHints,
     @Inject(ConversationLocations) private readonly locations: ConversationLocations,
@@ -393,6 +398,77 @@ export class ExternalConversationsService {
     );
   }
 
+  async cancelSend(orgId: string, conversationId: string, accountId: string, messageId: string) {
+    const owned = await ownedExternal(this.db.db, this.points, orgId, conversationId, accountId);
+    if (owned?.extension !== "local-agents" || !owned.deviceId)
+      throw new ApiError("conversation.not_found", "Conversation not found");
+    const result = await this.checkSend({
+      orgId,
+      conversationId,
+      deviceId: owned.deviceId,
+      accountId,
+      messageId,
+      kind: "cancel",
+    });
+    if (result === "proceed" || result === "advanced" || result === "held")
+      throw new ApiError("conversation.not_found", "Conversation not found");
+    return result;
+  }
+
+  @Transactional()
+  private async checkSend(check: Parameters<typeof checkSendTx>[1]) {
+    return checkSendTx(
+      { db: this.db, eventLog: this.eventLog, outbox: this.outbox, authority: this.authority },
+      check,
+    );
+  }
+
+  private async offline(deviceId: string) {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return (
+        (await Promise.race([
+          this.relay.online(deviceId),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), 250);
+          }),
+        ])) === false
+      );
+    } catch {
+      // A failed lease read is not evidence of disconnection.
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async wakeSend(wake: SendWake) {
+    const offline = wake.reason !== "expiry" && (await this.offline(wake.deviceId));
+    await this.checkSend({ ...wake, kind: "wake", offline });
+  }
+
+  private async checkDelivery(
+    d: ExternalCallJobData,
+    deviceId: string,
+    held: boolean,
+    signal: AbortSignal,
+  ) {
+    const offline = await this.offline(deviceId);
+    signal.throwIfAborted();
+    if (!offline && !held) return "proceed";
+    const result = await this.checkSend({
+      kind: "delivery",
+      orgId: d.orgId,
+      conversationId: d.conversationId,
+      deviceId,
+      seq: d.seq ?? 0,
+      offline,
+    });
+    signal.throwIfAborted();
+    if (result === "held" || result === "advanced") return result;
+    return "proceed";
+  }
+
   /** Stop (`POST …/abort` on an external conversation): `stop` owed. */
   async stop(orgId: string, conversationId: string, accountId: string): Promise<void> {
     await writableExternal(this.db, this.points, orgId, conversationId, accountId);
@@ -428,19 +504,24 @@ export class ExternalConversationsService {
       waitMs: 0,
       signal,
     });
-    // another delivery of the conversation holds it: that one looks again once it releases it
+    // A holder that found this same head offline will not owe it again.
+    if (!lock && d.resume && !last) throw new Error("Waiting for the offline check to release");
     if (!lock) return;
     // the processor's stop outlives this delivery: a linked signal, detached in the finally
     const delivery = linkSignals([signal, lock.lost]);
+    let held = false;
     try {
-      // A delayed start already owes the next delivery. Do not enqueue an immediate tail.
-      if ((await this.deliverOne(d, last, delivery.signal)) === "held") return;
+      held = (await this.deliverOne(d, last, delivery.signal)) === "held";
+      if (held && d.call === "start") return;
     } finally {
       delivery.dispose();
       await lock.release();
     }
-    await oweTailIfDeliverable(this.db, d, (orgId, conversationId, seq, suffix) =>
-      this.oweMessage(orgId, conversationId, seq, suffix),
+    await oweTailIfDeliverable(
+      this.db,
+      d,
+      (orgId, conversationId, seq, suffix) => this.oweMessage(orgId, conversationId, seq, suffix),
+      held,
     );
   }
 
@@ -486,7 +567,10 @@ export class ExternalConversationsService {
     last: boolean,
     signal: AbortSignal,
   ): Promise<"held" | undefined> {
-    const prepared = await prepareDelivery(this.db, this.log, d);
+    const prepared = await prepareDelivery(this.db, this.log, d, (deviceId, held) =>
+      this.checkDelivery(d, deviceId, held, signal),
+    );
+    if (prepared.kind === "held") return "held";
     if (prepared.kind === "done") return;
     if (prepared.kind === "mark_delivered") {
       await this.markDelivered(d, prepared.seq);
@@ -524,11 +608,19 @@ export class ExternalConversationsService {
           "external call reaches no device as its owner: its rows changed",
           plan.fields,
         );
+      signal.throwIfAborted();
       await dispatchTargetCall(this.db, this.config, provider, d, plan, authority, signal);
     } catch (err) {
+      signal.throwIfAborted();
+      if (plan.localMessage && plan.message?.localEnrollment && plan.conv.device_id) {
+        const check = await this.checkDelivery(d, plan.conv.device_id, !!plan.conv.held, signal);
+        if (check === "held") return "held";
+        if (check === "advanced") return;
+      }
       await handleDeliveryError(this.deliveryOutcomeDeps(), d, plan, err, last);
       return;
     }
+    signal.throwIfAborted();
     await finalizeDeliverySuccess(this.deliveryOutcomeDeps(), d, plan);
   }
 
@@ -660,7 +752,10 @@ export type ExternalConversationsBackend = Pick<
   "appendExternal" | "setExternalState" | "authorizeDraft"
 >;
 
-const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUEUE);
+const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(
+  EXTERNAL_CALLS_QUEUE,
+  LOCAL_SEND_QUEUE,
+);
 
 /**
  * External conversations on every role: the service (routes, the ctx mirror through

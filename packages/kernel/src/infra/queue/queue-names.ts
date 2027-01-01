@@ -20,6 +20,7 @@ export const KERNEL_QUEUES = [
   "cap-connector-tools",
   "cap-template-connectors",
   "cap-device-service-events",
+  "cap-local-send-wakes",
   "cap-external-calls",
   "cap-extension-db-reconcile",
   "cap-client-kill-exposure",
