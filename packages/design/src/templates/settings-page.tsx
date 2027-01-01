@@ -104,7 +104,10 @@ export function SettingsPage({
   };
   children?: ReactNode;
 }) {
-  const frame = useSettingsActionFocus(actionRow !== undefined);
+  const frame = useSettingsActionFocus(
+    actionRow !== undefined,
+    actionRow?.primary.loading === true,
+  );
   const { tabs, activeTab, ...base } = header;
   // Object summaries use PageHeader's measured disclosure. Section help follows the tabs.
   const entity = header.avatar != null && header.avatar !== false;
@@ -160,9 +163,22 @@ export function SettingsPage({
 }
 
 /** A draft can disappear on Cancel or Save. Restore only focus lost with its action row. */
-function useSettingsActionFocus(shown: boolean) {
+function useSettingsActionFocus(shown: boolean, saving: boolean) {
   const frame = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement | null>(null);
+  const retry = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (saving) return;
+    const button = retry.current;
+    retry.current = null;
+    if (
+      shown &&
+      button?.isConnected &&
+      button.ownerDocument.activeElement === button.ownerDocument.body
+    ) {
+      button.focus();
+    }
+  }, [saving, shown]);
   useLayoutEffect(() => {
     const root = frame.current;
     if (!root) return;
@@ -175,11 +191,23 @@ function useSettingsActionFocus(shown: boolean) {
     }
     const row = root.querySelector<HTMLElement>('[data-part="action-row"]');
     if (!row) return;
+    const clear = () => {
+      origin.current = null;
+      retry.current = null;
+    };
+    const leave = (event: PointerEvent) => {
+      if (event.target instanceof Node && !row.contains(event.target)) clear();
+    };
     const track = (event: FocusEvent) => {
       if (!(event.target instanceof Node) || !row.contains(event.target)) {
-        origin.current = null;
+        clear();
         return;
       }
+      retry.current =
+        event.target instanceof HTMLButtonElement &&
+        event.target.closest('[data-part="action-primary"]')
+          ? event.target
+          : null;
       const from = event.relatedTarget;
       if (from instanceof HTMLElement && !row.contains(from)) {
         origin.current = root.contains(from) && from.closest(".cb-settings-content") ? from : null;
@@ -190,12 +218,14 @@ function useSettingsActionFocus(shown: boolean) {
       if (event.target.matches(":disabled")) return;
       // Chromium can also blur the button during removal. Wait for that commit to finish.
       queueMicrotask(() => {
-        if (row.isConnected && doc.activeElement === doc.body) origin.current = null;
+        if (row.isConnected && doc.activeElement === doc.body) clear();
       });
     };
+    doc.addEventListener("pointerdown", leave, true);
     doc.addEventListener("focusin", track);
     row.addEventListener("focusout", release);
     return () => {
+      doc.removeEventListener("pointerdown", leave, true);
       doc.removeEventListener("focusin", track);
       row.removeEventListener("focusout", release);
     };

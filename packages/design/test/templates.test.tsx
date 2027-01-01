@@ -806,6 +806,47 @@ describe("其他模板行为", () => {
     expect(document.activeElement).toBe(name);
   });
 
+  it("keeps Save available for a keyboard retry unless focus moved during the request", async () => {
+    const view = (loading: boolean) => (
+      <DesignProvider locale="en">
+        <SettingsPage
+          header={header}
+          nav={[]}
+          activeNav="profile"
+          actionRow={{ primary: { label: "Save", loading, onSelect: () => {} } }}
+        >
+          <input aria-label="Name" />
+        </SettingsPage>
+      </DesignProvider>
+    );
+    const { rerender } = render(view(false));
+    const save = screen.getByRole("button", { name: "Save" });
+    const field = screen.getByLabelText("Name");
+    const submit = async () => {
+      field.focus();
+      save.focus();
+      rerender(view(true));
+      // jsdom ignores blur() on disabled buttons. Simulate the browser's loss of focus.
+      save.removeAttribute("disabled");
+      save.addEventListener("blur", () => save.setAttribute("disabled", ""), { once: true });
+      save.blur();
+      await Promise.resolve();
+      expect(save.hasAttribute("disabled")).toBe(true);
+      expect(document.activeElement).toBe(document.body);
+    };
+    await submit();
+    rerender(view(false));
+    expect(document.activeElement).toBe(save);
+    await submit();
+    field.focus();
+    rerender(view(false));
+    expect(document.activeElement).toBe(field);
+    await submit();
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    rerender(view(false));
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("SettingsPage 当前导航项 aria-current", () => {
     zh(
       <SettingsPage
