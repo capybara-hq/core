@@ -1,8 +1,9 @@
-import { expect, test } from "@playwright/test";
+import { expect } from "@playwright/test";
 import en from "../messages/en.json" with { type: "json" };
 import zh from "../messages/zh.json" with { type: "json" };
 import { browserKillReport, browserKillSummary } from "../src/dev/catalog/browser-kill-fixture";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 for (const [locale, messages] of [
   ["en", en],

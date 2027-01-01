@@ -68,6 +68,26 @@
           }
         }
       }
+    },
+    {
+      "includes": ["apps/web/visual/**/*.spec.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@playwright/test": {
+                    "importNames": ["test"],
+                    "message": "Import `test` from ./test: it fixes the browser's date, so baselines do not change with the calendar."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   ],
   "javascript": {

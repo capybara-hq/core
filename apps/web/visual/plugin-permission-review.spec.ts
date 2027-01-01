@@ -1,7 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import en from "../messages/en.json" with { type: "json" };
 import zh from "../messages/zh.json" with { type: "json" };
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 async function open(page: Page, locale: string, width: number, baseURL: string) {
   await page.context().addCookies([{ name: "NEXT_LOCALE", value: locale, url: baseURL }]);

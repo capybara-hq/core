@@ -1,5 +1,6 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 test.use({ locale: "en-US" });
 

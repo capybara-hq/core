@@ -1,5 +1,6 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator } from "@playwright/test";
 import { openInteractive } from "./reference-page";
+import { test } from "./test";
 
 const filters = '[data-part="list-filters"]';
 const toolbar = '[data-part="table-toolbar"]';

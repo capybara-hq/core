@@ -130,6 +130,9 @@ pnpm --filter @capybara-hq/web e2e        # real-stack e2e (Testcontainers, need
                                           # build, CAPYBARA_E2E_WEB=dev runs next dev
 ```
 
+Visual specs import `test` from `apps/web/visual/test.ts` (lint enforces it): it loads every page on
+2026-12-31, the fixtures' year, so baselines do not change with the calendar.
+
 The `design` and `web` vitest projects run in the `vmForks` pool (part of `pnpm verify --fast`):
 `window` is jsdom's real global, so `window.location` and `window.top` cannot be stubbed or spied.
 A test that needs another URL or a frame uses `withPageUrl` / `insideFrame` from
