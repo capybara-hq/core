@@ -472,3 +472,59 @@ it.each(["running", "waiting", "unknown"] as const)(
     expect(rows.at(-1)?.kind).toBe("tools");
   },
 );
+
+it.each([{ state: "ended" }, { state: "failed", code: "stopped" }])(
+  "settles the first tool when a follow-up queued before any activity (%j)",
+  (end) => {
+    const rows = buildExternalTimeline(
+      [
+        user(1, "first", "Build"),
+        user(2, "second", "Test next"),
+        act(3, "build", "Build", "running"),
+        ev(4, "external_turn", { turnId: "first", treeId: "tree", ...end }),
+        act(5, "test", "Test", "running"),
+      ],
+      "claude",
+      "running",
+    );
+    expect(rows).toMatchObject([
+      { kind: "user", text: "Build" },
+      { kind: "user", text: "Test next" },
+      { kind: "tools", rows: [{ row: { status: "cancelled" } }] },
+      { kind: "run", status: end.state === "ended" ? "ok" : "stopped" },
+      { kind: "tools", rows: [{ row: { status: "running" } }] },
+    ]);
+  },
+);
+
+it("does not settle new work after the previous input already produced activity", () => {
+  const rows = buildExternalTimeline(
+    [
+      user(1, "first", "Build"),
+      act(2, "build", "Build", "done"),
+      user(3, "second", "Test"),
+      act(4, "test", "Test", "running"),
+      ev(5, "external_turn", { turnId: "first", treeId: "old", state: "ended" }),
+    ],
+    "claude",
+    "running",
+  );
+  expect(rows.at(-1)).toMatchObject({ kind: "tools", rows: [{ row: { status: "running" } }] });
+});
+
+it("keeps a repeated first end off the follow-up after a queued start", () => {
+  const first = { turnId: "first", treeId: "tree", state: "ended" };
+  const rows = buildExternalTimeline(
+    [
+      user(1, "first", "Build"),
+      user(2, "second", "Test"),
+      act(3, "build", "Build", "running"),
+      ev(4, "external_turn", first),
+      act(5, "test", "Test", "running"),
+      ev(6, "external_turn", first),
+    ],
+    "claude",
+    "running",
+  );
+  expect(rows.at(-1)).toMatchObject({ kind: "tools", rows: [{ row: { status: "running" } }] });
+});

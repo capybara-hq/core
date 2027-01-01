@@ -290,6 +290,16 @@ function currentTurnEvents(events: ConversationEvent[], display?: ExternalDispla
   );
 }
 
+// A non-interrupting follow-up before work starts is queued. Notices
+// between the two inputs do not establish an activity boundary.
+function queuedBeforeWork(events: ConversationEvent[], index: number) {
+  const input = events[index];
+  if (input?.type !== "external_user_message" || input.payload.interrupt !== false) return false;
+  let previous = index - 1;
+  while (events[previous]?.type === "external_notice") previous--;
+  return events[previous]?.type === "external_user_message";
+}
+
 function orderTurnEnds(events: ConversationEvent[]) {
   const inputs = new Map<string, number>();
   const ends = new Map<number, ConversationEvent[]>();
@@ -307,9 +317,15 @@ function orderTurnEnds(events: ConversationEvent[]) {
     // The older input may already be outside the loaded history window.
     if (event.payload.turnId === last) continue;
     const before = inputs.get(event.payload.turnId) ?? first;
-    // A queued message alone does not start work. Keep launch diagnostics
-    // in log order unless a later activity or approval would be settled.
-    if (before === undefined || lastWork < before) continue;
+    if (before === undefined) continue;
+    if (queuedBeforeWork(events, before)) {
+      // Keep the first end after its own tools. A repeated end belongs
+      // beside it, never after the next tool starts.
+      inputs.set(event.payload.turnId, index + 1);
+      continue;
+    }
+    // Preserve launch diagnostics when no later work could be settled.
+    if (lastWork < before) continue;
     const batch = ends.get(before) ?? [];
     batch.push(event);
     ends.set(before, batch);

@@ -67,6 +67,17 @@ function invalidate(qc: QueryClient, queryKeys: (readonly unknown[])[]): void {
   for (const queryKey of queryKeys) invalidateLive(qc, queryKey);
 }
 
+// Archived groups omit turn overrides by design. First pages use
+// groupsViewKey, continuations carry [version, search] after the page kind.
+function archivedGroups(key: readonly unknown[], offset: number) {
+  const view = key[offset];
+  if (view === "more") {
+    const params = key[offset + 2];
+    return typeof params === "string" && JSON.parse(params)[1]?.archived === true;
+  }
+  return typeof view === "string" && view.startsWith("[true,");
+}
+
 // A heartbeat may age out without a conversation event. Compare the shell's
 // existing page refresh with mounted detail and reread only changed overrides.
 // The page itself never replaces a detail or starts a per-conversation poll.
@@ -116,7 +127,8 @@ function localDetailRefresh(qc: QueryClient, orgId: string) {
       event.type === "updated" &&
       event.action.type === "success" &&
       !event.action.manual &&
-      prefix.every((part, i) => event.query.queryKey[i] === part)
+      prefix.every((part, i) => event.query.queryKey[i] === part) &&
+      !archivedGroups(event.query.queryKey, prefix.length)
     )
       refreshChangedTurns(qc, orgId, event.query.state.data);
     if (
