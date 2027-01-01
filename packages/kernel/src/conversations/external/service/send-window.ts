@@ -41,7 +41,7 @@ type Wait = {
 };
 
 // Only a *closed* negative receipt proves the host did not execute the message.
-const refused = sql<boolean>`m.closed_at IS NOT NULL AND m.decision->>'outcome' IN
+export const refused = sql<boolean>`m.closed_at IS NOT NULL AND m.decision->>'outcome' IN
  ('tree_gone','placement_sealed','reconciliation_pending','unsent')`;
 
 // Conversation lock held. Every new row has its own expiration even behind a slow head.

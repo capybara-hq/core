@@ -319,10 +319,7 @@ export async function appendExternalTx(
     written,
     events,
   );
-  if (
-    extension === "local-agents" &&
-    events.some((e) => e.type === "external_turn" || e.type === "tree_ended")
-  )
+  if (extension === "local-agents" && events.some((e) => e.type === "external_turn"))
     await clearStops(deps, { orgId, conversationId });
   fence();
   return { toSeq: written.length === 0 ? null : Math.max(...written.map((e) => e.seq)), limited };

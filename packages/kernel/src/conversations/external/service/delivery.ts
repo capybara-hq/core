@@ -448,7 +448,11 @@ export async function handleDeliveryError(
     }
   }
   if (!last) throw err;
-  if (localStop) return;
+  if (localStop) {
+    if (!d.stopRecovery)
+      deps.log.warn("local stop delivery exhausted its attempts", { ...fields, seq });
+    return;
+  }
   deps.log.error("external call dropped after its retries", {
     ...fields,
     seq,

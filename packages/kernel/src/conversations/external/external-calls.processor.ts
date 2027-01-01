@@ -45,6 +45,9 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 @Processor(EXTERNAL_CALLS_QUEUE, { autorun: false, concurrency: CALL_CONCURRENCY })
 export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobData>> {
   private readonly stopping = new AbortController();
+  // Per-worker capacity only. All work, ownership and retry state stay in
+  // BullMQ and Postgres. Slow automatic stops may use two of the eight slots.
+  private recovering = 0;
 
   constructor(
     @Inject(ExternalConversationsService)
@@ -73,6 +76,19 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
     }
     const last = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
     return runJob(EXTERNAL_CALLS_QUEUE, job, async () => {
+      if (d.call === "stop" && d.stopRecovery) {
+        if (this.recovering < 2) {
+          this.recovering++;
+          try {
+            if ((await this.external.deliver(job.data, true, this.stopping.signal)) !== "busy")
+              return;
+          } finally {
+            this.recovering--;
+          }
+        }
+        await job.moveToDelayed(Date.now() + 1000, token);
+        throw new DelayedError();
+      }
       const result = await this.external.deliver(job.data, last, this.stopping.signal);
       // The holder can skip an offline or backing-off head. Retain that job's
       // attempt count when contention prevented dispatch, even on the last try.
@@ -123,7 +139,6 @@ export class LocalSendProcessor extends WorkerHost<Worker<SendWake | StopWake>> 
   ) {
     super();
   }
-  private readonly stopping = new AbortController();
   async process(job: Job<SendWake | StopWake>, token?: string) {
     if (
       job.name === "local-stop-wake" &&
@@ -133,16 +148,12 @@ export class LocalSendProcessor extends WorkerHost<Worker<SendWake | StopWake>> 
     ) {
       const wake = job.data;
       return runJob(LOCAL_SEND_QUEUE, job, async () => {
-        const result = await this.external.wakeStop(wake, this.stopping.signal);
+        const result = await this.external.wakeStop(wake);
         // Keep one delayed job per click. Duplicate clicks and blocked sends
         // must not start parallel chains with separate retry budgets.
-        if (wake.reason === "retry" && result && wake.attempt < 10) {
+        if (wake.reason === "retry" && result && wake.attempt < 9) {
           await job.updateData({ ...wake, attempt: wake.attempt + 1 });
           await job.moveToDelayed(Date.now() + 60_000, token);
-          throw new DelayedError();
-        }
-        if (wake.reason === "ready" && result === "busy") {
-          await job.moveToDelayed(Date.now() + 1_000, token);
           throw new DelayedError();
         }
       });
@@ -169,7 +180,6 @@ export class LocalSendProcessor extends WorkerHost<Worker<SendWake | StopWake>> 
     this.log.error("local send wake error", { err });
   }
   async close() {
-    this.stopping.abort();
     await this.worker.close();
   }
 }

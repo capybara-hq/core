@@ -7,7 +7,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
-import { clearConfirmedTreeStops } from "../conversations/external/service/stop-recovery.js";
+import { clearStops } from "../conversations/external/service/stop-recovery.js";
 import { HostPlacements } from "../device-access/host-placements.js";
 import { acknowledgeLocalStop } from "../device-access/local-launches.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
@@ -295,10 +295,20 @@ export class GrantWorker {
   private async prepare(job: Extract<GrantJob, { kind: "stop" }>) {
     return this.stopTarget(job);
   }
-  private async stopTarget(job: Extract<GrantJob, { kind: "stop" }>) {
+  private async stopTarget(job: Extract<GrantJob, { kind: "stop" }>, sent?: Binding) {
     const { orgId, deviceId } = job;
     const device = await this.lock(job);
     if (!device) return;
+    // Receipt and mirror both take the conversation before its binding.
+    if (sent?.conversation_id && sent.service === "local-agents.agents") {
+      await this.db
+        .selectFrom("conversations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", sent.conversation_id)
+        .forUpdate()
+        .executeTakeFirst();
+    }
     const b = await this.binding(job);
     if (
       !b ||
@@ -368,11 +378,12 @@ export class GrantWorker {
     const { instance_id: instance, machine_id: machineId } = sent;
     // The provider call ran outside our transaction. Recheck the entire target
     // under lock before the reply can settle any stop evidence.
-    const result = await this.stopTarget(job);
+    const result = await this.stopTarget(job, sent);
     if (!result) return;
     const { b } = result;
     if (
       !isDeepStrictEqual(result.handle, handle) ||
+      b.conversation_id !== sent.conversation_id ||
       b.account_id !== sent.account_id ||
       b.instance_id !== instance ||
       b.machine_id !== machineId ||
@@ -435,11 +446,9 @@ export class GrantWorker {
       await settleStop(this.db.db, treeStopTarget(b));
       await acknowledgeLocalStop(this.db.db, b, this.hints);
       if (b.conversation_id && b.tree_id && b.service === "local-agents.agents")
-        await clearConfirmedTreeStops(
+        await clearStops(
           { db: this.db, outbox: this.outbox },
-          job.orgId,
-          b.device_id,
-          [b.tree_id],
+          { orgId: job.orgId, conversationId: b.conversation_id },
         );
     }
     await this.db

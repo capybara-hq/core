@@ -47,6 +47,8 @@ export interface ExternalCallJobData {
   answerAttempt?: number;
   resume?: true;
   stopDeviceId?: string;
+  /** A wake gets one call. Only the last periodic wake exhausts recovery. */
+  stopRecovery?: "wake" | "last";
 }
 
 /** A part of a job id taken from a target's own id: kept when plain, else a digest (no `:`). */
@@ -65,6 +67,7 @@ const idPart = (s: string): string =>
 export function externalCallJob(
   d: ExternalCallJobData,
   suffix?:
+    | `wake-${string}`
     | "next"
     | "after-stop"
     | "resume"

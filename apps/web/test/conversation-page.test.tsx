@@ -4179,6 +4179,46 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
+  it.each(["success", "fallback"])(
+    "refreshes the local stop detail on %s without a stream event",
+    async (phase) => {
+      let pending = false;
+      apiExternal("running", [log[0] as never], {
+        [`GET ${BASE}`]: () =>
+          json(200, {
+            conversation: {
+              ...external("running").conversation,
+              ...(pending && { localStop: "offline" }),
+            },
+          }),
+        [`POST ${BASE}/abort`]: () => {
+          pending = phase === "success";
+          return json(202, { runId: null });
+        },
+      });
+      await renderChat("en");
+      const stop = await screen.findByRole("button", { name: en.chat.stop });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        await act(async () => {
+          stop.click();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        if (phase === "fallback") {
+          pending = true;
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(15000);
+          });
+        }
+        await vi.waitFor(() =>
+          expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy(),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("Stop posts the abort route", async () => {
     const calls = apiExternal("running", [log[0] as never], {
       [`POST ${BASE}/abort`]: () => json(202, { runId: null }),

@@ -8,9 +8,11 @@ import type { TransactionHost } from "../../../infra/database/transaction-host.j
 import type { LockService } from "../../../infra/lock/lock.service.js";
 import type { OutboxService } from "../../../infra/outbox/outbox.service.js";
 import { linkSignals } from "../../../linked-signal.js";
+import type { KernelLogger } from "../../../log.js";
 import type { EventLog } from "../../event-log.js";
 import { type ExternalCallJobData, externalCallJob } from "../external-calls.js";
 import { stoppedTurnFinishedAt } from "./delivery-local.js";
+import { refused } from "./send-window.js";
 import { DELIVERY_LOCK_TTL_MS } from "./shared.js";
 
 type Scope = { orgId: string; conversationId: string };
@@ -20,6 +22,7 @@ type Services = {
   eventLog?: Pick<EventLog, "publishChanged">;
 };
 type Runtime = Services & {
+  log: Pick<KernelLogger, "warn">;
   txHost: TransactionHost;
   locks: Pick<LockService, "acquire">;
   relay: Pick<DialInRelay, "online">;
@@ -45,27 +48,6 @@ export async function deviceOffline(relay: Runtime["relay"], deviceId: string) {
   }
 }
 
-// Closing an accepted claim when fencing a tree was not completion proof.
-// Revisit it in the exact receipt transaction, under the device lock. The
-// receipt path publishes its own state hint. Only pending clicks need a lock.
-export async function clearConfirmedTreeStops(
-  deps: Pick<Services, "db" | "outbox">,
-  orgId: string,
-  deviceId: string,
-  treeIds: readonly string[],
-) {
-  const { rows } = await sql<{ id: string }>`
-    SELECT c.id FROM capybara.conversations c
-    WHERE c.org_id=${orgId} AND c.device_id=${deviceId}
-      AND EXISTS(SELECT 1 FROM capybara.local_stop_intents s
-        WHERE s.org_id=c.org_id AND s.conversation_id=c.id AND s.pending_enrollment IS NOT NULL)
-      AND EXISTS(SELECT 1 FROM capybara.device_work_bindings b
-        WHERE b.org_id=c.org_id AND b.device_id=c.device_id AND b.conversation_id=c.id
-          AND b.tree_id=ANY(${treeIds}::text[]) AND b.stopped_at IS NOT NULL)
-    ORDER BY c.id FOR UPDATE OF c`.execute(deps.db.db);
-  for (const { id } of rows) await clearStops(deps, { orgId, conversationId: id });
-}
-
 // The caller holds the conversation. A settlement is permission to deliver
 // the next input, never a synthetic end or an indication of process death.
 export async function clearStops(deps: Services, d: Scope, seq?: number) {
@@ -87,7 +69,7 @@ export async function clearStops(deps: Services, d: Scope, seq?: number) {
     SELECT c.external_delivered_seq+1 AS seq FROM capybara.conversations c
     JOIN capybara.conversation_events e ON e.org_id=c.org_id AND e.conversation_id=c.id
       AND e.type='external_user_message' AND (e.payload->>'deliverySeq')::bigint=c.external_delivered_seq+1
-    WHERE c.org_id=${orgId} AND c.id=${conversationId} AND c.archived_at IS NULL AND c.deleted_at IS NULL
+    WHERE c.org_id=${orgId} AND c.id=${conversationId} AND c.archived_at IS NULL AND c.deleted_at IS NULL AND c.external_delivered_seq>0
       AND NOT EXISTS (SELECT 1 FROM capybara.local_stop_intents s WHERE s.org_id=c.org_id
         AND s.conversation_id=c.id AND s.pending_enrollment IS NOT NULL AND s.click_seq<e.seq)
     LIMIT 1`.execute(db.db);
@@ -97,23 +79,15 @@ export async function clearStops(deps: Services, d: Scope, seq?: number) {
     );
 }
 
-async function inspect(deps: Runtime, d: ExternalCallJobData, ack: boolean) {
+async function inspect(deps: Runtime, d: ExternalCallJobData, lock: boolean) {
   const { db } = deps;
   const { orgId, conversationId, seq } = d;
   const c = await db
     .selectFrom("conversations")
-    .select([
-      "account_id",
-      "device_id",
-      "deleted_at",
-      "archived_at",
-      "external_state",
-      "external_delivered_seq",
-      "external",
-    ])
+    .select(["account_id", "device_id", "deleted_at", "archived_at", "external"])
     .where("org_id", "=", orgId)
     .where("id", "=", conversationId)
-    .forUpdate()
+    .$if(lock, (q) => q.forUpdate())
     .executeTakeFirst();
   if (c?.external?.extension !== "local-agents") return d.stopDeviceId ? null : "ordinary";
   if (seq === undefined) return null;
@@ -130,7 +104,7 @@ async function inspect(deps: Runtime, d: ExternalCallJobData, ack: boolean) {
       ON m.org_id=e.org_id AND m.conversation_id=e.conversation_id AND m.kind='message'
         AND m.turn_id=e.payload->>'messageId'
       WHERE e.org_id=s.org_id AND e.conversation_id=s.conversation_id
-        AND e.type='external_user_message' AND e.seq>s.click_seq
+        AND e.type='external_user_message' AND e.seq>s.click_seq AND (${refused}) IS NOT TRUE
         AND (s.pending_enrollment IS NOT NULL OR NOT EXISTS(
           SELECT 1 FROM capybara.local_stop_intents dropped
           WHERE dropped.org_id=e.org_id AND dropped.conversation_id=e.conversation_id
@@ -144,20 +118,12 @@ async function inspect(deps: Runtime, d: ExternalCallJobData, ack: boolean) {
    FROM capybara.local_stop_intents s WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId}
      AND s.click_seq=${seq}`.execute(db.db);
   if (!intent?.pending_enrollment) {
-    if (
-      !d.stopDeviceId &&
-      intent &&
-      !intent.finished &&
-      !intent.later &&
-      !c.deleted_at &&
-      (c.external_state === "idle" || Number(c.external_delivered_seq) === 0 || c.archived_at)
-    )
+    if (!d.stopDeviceId && intent && !intent.finished && !intent.later && !c.deleted_at)
       return "ordinary";
     return null;
   }
   const deviceId = c.device_id;
   if (
-    !ack &&
     deviceId &&
     (!d.stopDeviceId || d.stopDeviceId === deviceId) &&
     !c.deleted_at &&
@@ -173,7 +139,6 @@ async function inspect(deps: Runtime, d: ExternalCallJobData, ack: boolean) {
     )
       return deviceId;
   }
-  await clearStops(deps, d, seq);
   return null;
 }
 
@@ -197,25 +162,54 @@ export async function deliverStop(
   });
   if (!lock) return "busy";
   const linked = linkSignals([signal, lock.lost]);
-  const review = (ack = false) => deps.txHost.run(() => inspect(deps, d, ack));
+  const review = () =>
+    deps.txHost.run(async () => {
+      const destination = await inspect(deps, d, true);
+      if (!destination && d.seq !== undefined) await clearStops(deps, d, d.seq);
+      return destination;
+    });
   try {
     const deviceId = await review();
     if (!deviceId) return;
-    if (deviceId === "ordinary") {
-      await dispatch(linked.signal);
-      return;
-    }
-    if (await deviceOffline(deps.relay, deviceId)) return "pending";
+    if (deviceId !== "ordinary" && (await deviceOffline(deps.relay, deviceId))) return;
     linked.signal.throwIfAborted();
-    const guard = {
-      stopFinished: async () => linked.signal.aborted || (await review()) !== deviceId,
-      stopAcknowledged: async () => {
-        linked.signal.throwIfAborted();
-        await review(true);
-      },
-    };
-    await dispatch(linked.signal, guard);
-    return (await review()) ? "pending" : undefined;
+    let invalidated = false;
+    let acknowledged = false;
+    try {
+      await dispatch(linked.signal, {
+        // The gate holds the placement. Never acquire a conversation lock
+        // here. The pending click fences later claims until settlement.
+        stopFinished: async () => {
+          if (linked.signal.aborted) return true;
+          invalidated = (await inspect(deps, d, false)) !== deviceId;
+          return invalidated;
+        },
+        stopAcknowledged: async () => {
+          linked.signal.throwIfAborted();
+          if (deviceId === "ordinary") return;
+          await deps.txHost.run(async () => {
+            await deps.db
+              .selectFrom("conversations")
+              .select("id")
+              .where("org_id", "=", d.orgId)
+              .where("id", "=", d.conversationId)
+              .forUpdate()
+              .executeTakeFirst();
+            await clearStops(deps, d, d.seq);
+          });
+          acknowledged = true;
+        },
+      });
+      if (d.stopRecovery === "last" && !acknowledged && !invalidated)
+        deps.log.warn("local stop recovery exhausted without a device reply", {
+          conversationId: d.conversationId,
+          seq: d.seq,
+        });
+    } finally {
+      // A rejected gate rolls back its own transaction. Revalidate under the
+      // conversation lock before retiring an obsolete click.
+      if (invalidated) await review();
+    }
   } finally {
     linked.dispose();
     await lock.release();

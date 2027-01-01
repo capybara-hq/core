@@ -31,16 +31,12 @@ export async function stoppedTurnFinished(db: KernelDb, d: ExternalCallJobData):
   return rows[0]?.finished === true;
 }
 
-// Share the same completion proof with read admission, which checks all owed
-// stops in a single query. A missing click position cannot establish completion.
-export function stoppedTurnFinishedAt(
+export function clickedMessage(
   orgId: string,
   conversationId: string,
   seq: number | RawBuilder<unknown>,
 ) {
-  return sql<boolean>`EXISTS (
-    SELECT 1 FROM (
-      SELECT input.payload->>'messageId' AS message_id
+  return sql`SELECT input.payload->>'messageId' AS message_id
       FROM capybara.conversation_events input
       WHERE input.org_id=${orgId} AND input.conversation_id=${conversationId}
         AND input.type='external_user_message' AND input.seq<=${seq}
@@ -51,8 +47,18 @@ export function stoppedTurnFinishedAt(
           WHERE dropped.org_id=input.org_id AND dropped.conversation_id=input.conversation_id
             AND dropped.message_seq=input.seq AND dropped.undispatched
         )
-      ORDER BY input.seq DESC LIMIT 1
-    ) clicked
+      ORDER BY input.seq DESC LIMIT 1`;
+}
+
+// Share the same completion proof with read admission. A missing click
+// position cannot establish completion.
+export function stoppedTurnFinishedAt(
+  orgId: string,
+  conversationId: string,
+  seq: number | RawBuilder<unknown>,
+) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM (${clickedMessage(orgId, conversationId, seq)}) clicked
     WHERE EXISTS (
       SELECT 1 FROM capybara.conversation_events terminal
       WHERE terminal.org_id=${orgId} AND terminal.conversation_id=${conversationId}
@@ -64,6 +70,14 @@ export function stoppedTurnFinishedAt(
             AND claim.kind='message' AND claim.turn_id=clicked.message_id
             AND claim.tree_id IS DISTINCT FROM terminal.payload->>'treeId'
         )
+    ) OR EXISTS (
+      -- A confirmed death covers every claim on this exact tree, even a lost reply.
+      SELECT 1 FROM capybara.device_host_decisions msg
+      JOIN capybara.device_work_bindings b ON b.org_id=msg.org_id AND b.device_id=msg.device_id
+        AND b.conversation_id=msg.conversation_id AND b.tree_id=msg.tree_id
+        AND b.placement_id=msg.placement_id AND b.status='stopped' AND b.stopped_at IS NOT NULL
+      WHERE msg.org_id=${orgId} AND msg.conversation_id=${conversationId}
+        AND msg.kind='message' AND msg.turn_id=clicked.message_id
     ) OR EXISTS (
       -- The daily display limit can omit the terminal. An unsent claim can be reclaimed.
       SELECT 1 FROM capybara.device_host_decisions msg

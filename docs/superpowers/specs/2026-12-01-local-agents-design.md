@@ -275,16 +275,19 @@ readiness wake the conversation through the outbox. A separate queue runs stagge
 and expiration. A closed refusal can return to waiting under the original deadline. Stop targets
 the turn preceding waiting inputs. The display-only `external_send_result` event never ends it.
 
-A Stop on a started, unfinished local turn freezes the click position and enrollment
-in the write transaction. Later messages wait under their own deadlines, including while
-online. Repeated clicks keep the boundary. The kernel releases them on a matching terminal,
-a confirmed service reply to Stop or a live service status reporting it is not running.
+A Stop on a claimed, unfinished local turn freezes the click position and enrollment
+in the write transaction, even before the first cursor or activity update. A closed refusal
+keeps a waiting input beyond that boundary. An uncertain claim counts as dispatched.
+Later messages wait under their own deadlines, including while online. Repeated clicks
+keep the boundary. The kernel releases messages on a matching terminal, confirmed death of
+the exact bound tree, a service reply to Stop or live service status reporting it is not running.
 An accepted claim closed while the tree is stopping without confirmation is insufficient.
 A plugin return alone proves nothing. Release does not assert that a turn stopped.
 
 The initial call runs immediately. Reconnect and readiness wake pending stops independently
-of waiting messages and UI notifications. A single delayed job checks at one-minute intervals
-up to ten times. A new click, reconnect or blocked input can restart recovery. Recheck the
+of waiting messages and UI notifications. The wake queue hands calls to the external
+worker, which runs at most two automatic stop recoveries concurrently per replica.
+Check at one-minute intervals up to ten times. A new click, reconnect or blocked input can restart recovery. Recheck the
 enrollment, authority and absence of later claims under lock before dispatch. Only the owner
 sees the pending state. Keep archive cleanup independent of turn delivery.
 

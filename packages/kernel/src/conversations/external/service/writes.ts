@@ -29,8 +29,8 @@ import {
   requestItemKey,
 } from "../external-calls.js";
 import { dropDeliveryTx } from "./delivery.js";
-import { stoppedTurnFinishedAt } from "./delivery-local.js";
-import { openWindows } from "./send-window.js";
+import { clickedMessage, stoppedTurnFinishedAt } from "./delivery-local.js";
+import { openWindows, refused } from "./send-window.js";
 import {
   externalEnded,
   findUserMessage,
@@ -190,7 +190,7 @@ export async function sendInTx(
     .where("type", "=", "external_user_message")
     .executeTakeFirstOrThrow();
   const localEnrollment =
-    (input.interactive || pending) && enrollment && Number(live.external_delivered_seq) > 0
+    (pending || (input.interactive && Number(live.external_delivered_seq) > 0)) && enrollment
       ? enrollmentKey(enrollment.machineId, enrollment.ceiling.epoch)
       : undefined;
   const seq = Number(max ?? 0) + 1;
@@ -447,7 +447,7 @@ export async function stopInTx(
     }
     const existing = await db
       .selectFrom("local_stop_intents")
-      .select("click_seq")
+      .select(["click_seq", sql<string>`pg_current_xact_id()::text`.as("tx")])
       .where("org_id", "=", orgId)
       .where("conversation_id", "=", conversationId)
       .where("pending_enrollment", "is not", null)
@@ -461,25 +461,29 @@ export async function stopInTx(
       };
       await oweStopCheck(outbox, click);
       await outbox.add(
-        externalCallJob({
-          orgId,
-          conversationId,
-          call: "stop",
-          seq: click.seq,
-          stopDeviceId: live.device_id,
-        }),
+        externalCallJob(
+          {
+            orgId,
+            conversationId,
+            call: "stop",
+            seq: click.seq,
+            stopDeviceId: live.device_id,
+          },
+          `wake-${existing.tx}`,
+        ),
       );
       return null;
     }
     // Freeze the boundary now. Re-evaluating a wait when Stop runs could hit a later turn.
-    const wait = await db
-      .selectFrom("local_send_windows")
-      .select(sql<string | null>`min(message_seq)`.as("first"))
-      .where("org_id", "=", orgId)
-      .where("conversation_id", "=", conversationId)
-      .where("state", "=", "waiting")
-      .where("delivery_seq", ">", live.external_delivered_seq)
-      .executeTakeFirst();
+    const {
+      rows: [wait],
+    } = await sql<{ first: string | null }>`
+      SELECT min(w.message_seq) AS first FROM capybara.local_send_windows w
+      LEFT JOIN capybara.device_host_decisions m ON m.org_id=w.org_id AND m.conversation_id=w.conversation_id
+        AND m.kind='message' AND m.turn_id=w.message_id
+      WHERE w.org_id=${orgId} AND w.conversation_id=${conversationId}
+        AND w.delivery_seq>${live.external_delivered_seq} AND ((w.state='waiting' AND m.id IS NULL) OR (${refused}))
+    `.execute(db.db);
     if (wait?.first) seq = Number(wait.first) - 1;
     // Prune only proven completions under the conversation lock. Stop may target a
     // queued interrupt before its admission exists, or be retried after another click.
@@ -496,29 +500,30 @@ export async function stopInTx(
       WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId}
         AND NOT s.undispatched AND ${stoppedTurnFinishedAt(orgId, conversationId, sql`s.click_seq`)}
     `.execute(db.db);
-    const enrollment =
-      live.device_id &&
-      Number(live.external_delivered_seq) > 0 &&
-      (live.external_state === "running" || live.external_state === "waiting")
-        ? await readEnrollment(db.db, {
-            orgId,
-            deviceId: live.device_id,
-            accountId: live.account_id,
-          })
-        : undefined;
+    const enrollment = live.device_id
+      ? await readEnrollment(db.db, {
+          orgId,
+          deviceId: live.device_id,
+          accountId: live.account_id,
+        })
+      : undefined;
     const key = enrollment ? enrollmentKey(enrollment.machineId, enrollment.ceiling.epoch) : null;
-    const { rows } = await sql`
+    const { rows } = await sql<{ pending_enrollment: string | null }>`
       INSERT INTO capybara.local_stop_intents (org_id, conversation_id, message_seq, click_seq,pending_enrollment)
-      SELECT org_id, conversation_id, seq, ${seq},${key}
+      SELECT org_id, conversation_id, seq, ${seq},CASE WHEN EXISTS (
+        SELECT 1 FROM (${clickedMessage(orgId, conversationId, seq)}) clicked
+        JOIN capybara.device_host_decisions m ON m.org_id=${orgId} AND m.conversation_id=${conversationId}
+          AND m.kind='message' AND m.turn_id=clicked.message_id
+      ) THEN ${key}::text END
       FROM capybara.conversation_events
       WHERE org_id=${orgId} AND conversation_id=${conversationId}
         AND type='external_user_message' AND seq<=${seq}
         AND NOT ${stoppedTurnFinishedAt(orgId, conversationId, seq)}
       ORDER BY seq DESC LIMIT 1
       ON CONFLICT (org_id, conversation_id, message_seq) DO UPDATE SET click_seq=excluded.click_seq,pending_enrollment=excluded.pending_enrollment
-      RETURNING message_seq
+      RETURNING pending_enrollment
     `.execute(db.db);
-    if (rows.length && key && live.device_id) {
+    if (rows[0]?.pending_enrollment && live.device_id) {
       stopDeviceId = live.device_id;
       await oweStopCheck(outbox, { orgId, conversationId, deviceId: live.device_id, seq });
       afterCommit(() => eventLog.publishChanged(conversationId, "external_state"));

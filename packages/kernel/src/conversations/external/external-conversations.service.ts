@@ -98,7 +98,7 @@ import {
   EXTERNAL_TITLE_CHARS,
 } from "./service/shared.js";
 import { deliverStop, deviceOffline, type StopGuard } from "./service/stop-recovery.js";
-import type { StopWake } from "./service/stop-wake.js";
+import { handOffStop, type StopWake } from "./service/stop-wake.js";
 import {
   type ConversationTargetItem,
   listTargetsForAccount,
@@ -457,18 +457,15 @@ export class ExternalConversationsService {
     return stopInTx(this.db, this.outbox, this.eventLog, orgId, conversationId);
   }
 
-  async wakeStop(wake: StopWake, signal: AbortSignal) {
-    const { orgId, conversationId, deviceId, seq } = wake;
-    return this.runStop(
-      { orgId, conversationId, seq, call: "stop", stopDeviceId: deviceId },
-      true,
-      signal,
-    );
+  @Transactional()
+  async wakeStop(wake: StopWake) {
+    return handOffStop(this.db, this.outbox, wake);
   }
 
   private runStop(d: ExternalCallJobData, last: boolean, signal: AbortSignal) {
     return deliverStop(
       {
+        log: this.log,
         db: this.db,
         txHost: this.txHost,
         outbox: this.outbox,
@@ -489,8 +486,7 @@ export class ExternalConversationsService {
     signal: AbortSignal,
   ): Promise<undefined | "busy"> {
     if (d.call === "stop") {
-      await this.runStop(d, last, signal);
-      return;
+      return this.runStop(d, last, signal);
     }
     if (d.call !== "start" && d.call !== "send") {
       await this.deliverOne(d, last, signal);

@@ -13,5 +13,7 @@ and show its status to the owner. A stop reply can release messages without repo
 that the previous turn stopped. Apply migration 0327 and upgrade workers first.
 
 During a rolling update, older workers still follow their original delivery and retry policy.
-The offline deadline applies once all workers have upgraded. Refresh older browser tabs to see
+Stop-before-send ordering and offline deadlines are only guaranteed after all workers have
+upgraded. Older replicas reject org erasure batches against the new schema. Resume erasure
+with upgraded replicas. Refresh older browser tabs to see
 waiting messages and their results.
