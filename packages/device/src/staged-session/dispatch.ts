@@ -129,7 +129,7 @@ async function waitForReductionsBeforeAnswer(
   signal: AbortSignal,
 ): Promise<void> {
   let controls = activeReductions(state);
-  while (controls.length && !signal.aborted && !state.draining) {
+  while (controls.length && !signal.aborted && !state.draining && !state.exiting) {
     let cancel!: () => void;
     const cancelled = new Promise<void>((resolve) => {
       cancel = resolve;
@@ -188,7 +188,7 @@ function dispatchServiceOp(
       const signal = AbortSignal.any([ctl.signal, launches.signal]);
       await waitForReductionsBeforeAnswer(state, signal);
       const currentSocket = socket.readyState === socket.OPEN && state.current === deliverHere;
-      if (signal.aborted || !currentSocket || state.draining)
+      if (signal.aborted || !currentSocket || state.draining || state.exiting)
         return {
           ok: false,
           error: {
@@ -300,12 +300,13 @@ export function handleRequestEnvelope(
     op?: string;
     admission?: { action?: { kind?: unknown } };
   } | null;
-  if (state.exiting && request?.op === "service.request") {
+  const signedAnswer =
+    request?.op === "service.request" && request.admission?.action?.kind === "answer";
+  // Signed answers need the original socket's proof of non-delivery during exit.
+  if (state.exiting && request?.op === "service.request" && !signedAnswer) {
     refuse(envelope.id, "denied", "The device is shutting down");
     return;
   }
-  const signedAnswer =
-    request?.op === "service.request" && request.admission?.action?.kind === "answer";
   // Only tree admissions need the launch fence. Ordinary requests can still
   // answer or stop an existing session while new work is blocked.
   const launch = Boolean(
