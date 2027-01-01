@@ -3,9 +3,11 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useDetailReview } from "../src/components/conversation/use-detail-review";
+import { useLocalSendWaits } from "../src/components/conversation/use-local-send-waits";
 import { useLocalActivity, useLocalStartReviews } from "../src/components/shell/use-local-activity";
 import { ObservationClock } from "../src/lib/observation-clock";
 import { conversationQuery } from "../src/lib/query/conversation";
+import { keys } from "../src/lib/query/keys";
 import { json, stubApi } from "./support/api";
 import { CONV } from "./support/conversation";
 import { testQueryClient } from "./support/render";
@@ -197,4 +199,44 @@ it("rechecks once after a foreground return overtakes the first local detail wit
   } finally {
     visibility.mockRestore();
   }
+});
+
+it("refreshes a delayed expiry result without a stream frame or a resend", async () => {
+  const client = testQueryClient();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(
+      json(200, {
+        conversation: {
+          ...local().conversation,
+          localSendWaits: [{ messageId: "pending", remainingMs: 1000 }],
+        },
+      }),
+    )
+    .mockReturnValue(json(200, local()));
+  const events = keys.org("o1").conversation("c1").events();
+  client.setQueryData(events, { events: [], turnsBefore: 0 });
+  const expired = {
+    seq: 1,
+    type: "external_send_result",
+    payload: { messageId: "pending", outcome: "expired" },
+  };
+  const log = vi
+    .fn()
+    .mockReturnValueOnce(json(200, { events: [] }))
+    .mockImplementation(() => json(200, { events: [expired] }));
+  const calls = stubApi({ [path]: read, [`${path}/events`]: log });
+  const { result } = renderHook(() => useLocalSendWaits("o1", "c1", "a1", useQuery(query).data), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  await tick(50);
+  expect(result.current).toEqual(["pending"]);
+  await tick(1000);
+  expect(result.current ?? []).toEqual([]);
+  await tick(30000);
+  expect(client.getQueryData(events)).toMatchObject({ events: [expired] });
+  expect(log).toHaveBeenCalledTimes(2);
+  expect(calls.every((c) => c.method === "GET")).toBe(true);
 });

@@ -8,6 +8,7 @@ import {
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
+import { wakeDeviceStops } from "../../conversations/external/service/stop-wake.js";
 import { audit } from "../../identity/audit.js";
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../runtime/maintenance-queue.js";
@@ -281,6 +282,9 @@ async function receiveDelivery(
       .returning("decision_id")
       .executeTakeFirstOrThrow();
     await settleRestartWork(db, link, snapshotId, decisionId, reply.treeIds.length);
+    // The restart cursor is held. A source writer may already own the
+    // conversation, so leave the locked evidence check to the worker.
+    await wakeDeviceStops(host.db, host.outbox, orgId, link.deviceId, reply.treeIds);
   } else await recordProgress(host, link, reply, at);
   const lease = await link.current();
   const final = await restartClock(db);

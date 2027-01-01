@@ -14,10 +14,7 @@ import type { OutboxJobSpec } from "./job-spec.js";
 
 export type { OutboxJobSpec } from "./job-spec.js";
 
-/**
- * Every job name added through the outbox. The task that introduces a job name adds its entry; a
- * name without one does not type-check as an `OutboxJobName` (`add` does not check it at runtime).
- */
+/** Every name added through the outbox must be registered here. */
 export const OUTBOX_JOBS = {
   "local-title": {
     queue: "cap-kernel-titles",
@@ -716,6 +713,18 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
     opts: EXTERNAL_CALL_OPTS,
   },
+  "local-stop-wake": {
+    queue: "cap-local-send-wakes",
+    idempotent: "The lock and click guard fence duplicate and stale stops.",
+    processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
+    opts: EXTERNAL_CALL_OPTS,
+  },
+  "local-send-wake": {
+    queue: "cap-local-send-wakes",
+    idempotent: "The conversation lock and cursor fence repeated wakes.",
+    processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
+    opts: EXTERNAL_CALL_OPTS,
+  },
   "external-send": {
     queue: "cap-external-calls",
     idempotent:
@@ -733,7 +742,7 @@ export const OUTBOX_JOBS = {
   "external-stop": {
     queue: "cap-external-calls",
     idempotent:
-      "stopping a turn that is not running is a no-op for the target; the job id is per conversation and last seq",
+      "ordinary stops deduplicate by conversation and click sequence. Pending local stops use a transaction suffix and recheck the frozen boundary under the stop lock. Stopping an idle target is a no-op",
     processedIn: "packages/kernel/src/conversations/external/external-calls.processor.ts",
     opts: EXTERNAL_CALL_OPTS,
   },

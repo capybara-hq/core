@@ -160,6 +160,7 @@ const QUEUE_NAMES = [
   "cap-push-deliver",
   "cap-connector-tools",
   "cap-template-connectors",
+  "cap-local-send-wakes",
 ];
 const HEALTH = {
   kernel: { version: "0.1.0" },

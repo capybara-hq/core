@@ -38,6 +38,11 @@ export const CONVERSATIONS_AND_FILES_EXCLUSIONS: readonly Exclusion[] = [
     reason: "lists the person's local agents for the web new conversation page",
   },
   {
+    route: "POST /api/v1/orgs/:orgId/conversations/:id/local-sends/:messageId/cancel",
+    category: "human-only",
+    reason: "Only the signed-in owner can cancel an individual offline follow-up.",
+  },
+  {
     route: "POST /api/v1/orgs/:orgId/conversations/:id/local-mode",
     category: "human-only",
     reason: "An owner confirms the local agent mode and starting directory in a session.",

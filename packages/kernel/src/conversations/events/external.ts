@@ -37,6 +37,7 @@ export const externalUserMessageEvent = ev(
     text: externalText,
     interrupt: z.boolean(),
     deliverySeq: z.number().int().positive(),
+    localEnrollment: z.string().optional(),
     localAuthority: z
       .union([
         z.object({ modeId: z.string() }),
@@ -196,4 +197,22 @@ export const externalTurnEvent = ev(
         Buffer.byteLength(diagnostic) <= EXTERNAL_EVENT_LIMITS.diagnosticBytes && { diagnostic }),
       ...contextFields(turn, contextWindow),
     })),
+);
+
+// A kernel-only display event. Older timelines ignore unfamiliar event types.
+export const externalSendResultEvent = ev(
+  "external_send_result",
+  z
+    .object({
+      messageId: externalId,
+      outcome: z.enum([
+        "cancelled",
+        "expired",
+        "signed_out",
+        "unavailable",
+        "archived",
+        "uncertain",
+      ]),
+    })
+    .strict(),
 );

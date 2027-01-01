@@ -31,16 +31,12 @@ export async function stoppedTurnFinished(db: KernelDb, d: ExternalCallJobData):
   return rows[0]?.finished === true;
 }
 
-// Share the same completion proof with read admission, which checks all owed
-// stops in a single query. A missing click position cannot establish completion.
-export function stoppedTurnFinishedAt(
+export function clickedMessage(
   orgId: string,
   conversationId: string,
   seq: number | RawBuilder<unknown>,
 ) {
-  return sql<boolean>`EXISTS (
-    SELECT 1 FROM (
-      SELECT input.payload->>'messageId' AS message_id
+  return sql`SELECT input.payload->>'messageId' AS message_id
       FROM capybara.conversation_events input
       WHERE input.org_id=${orgId} AND input.conversation_id=${conversationId}
         AND input.type='external_user_message' AND input.seq<=${seq}
@@ -51,8 +47,18 @@ export function stoppedTurnFinishedAt(
           WHERE dropped.org_id=input.org_id AND dropped.conversation_id=input.conversation_id
             AND dropped.message_seq=input.seq AND dropped.undispatched
         )
-      ORDER BY input.seq DESC LIMIT 1
-    ) clicked
+      ORDER BY input.seq DESC LIMIT 1`;
+}
+
+// Share the same completion proof with read admission. A missing click
+// position cannot establish completion.
+export function stoppedTurnFinishedAt(
+  orgId: string,
+  conversationId: string,
+  seq: number | RawBuilder<unknown>,
+) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM (${clickedMessage(orgId, conversationId, seq)}) clicked
     WHERE EXISTS (
       SELECT 1 FROM capybara.conversation_events terminal
       WHERE terminal.org_id=${orgId} AND terminal.conversation_id=${conversationId}
@@ -65,11 +71,25 @@ export function stoppedTurnFinishedAt(
             AND claim.tree_id IS DISTINCT FROM terminal.payload->>'treeId'
         )
     ) OR EXISTS (
+      -- A confirmed death covers every claim on this exact tree, even a lost reply.
+      SELECT 1 FROM capybara.device_host_decisions msg
+      JOIN capybara.device_work_bindings b ON b.org_id=msg.org_id AND b.device_id=msg.device_id
+        AND b.conversation_id=msg.conversation_id AND b.tree_id=msg.tree_id
+        AND b.placement_id=msg.placement_id AND b.status='stopped' AND b.stopped_at IS NOT NULL
+      WHERE msg.org_id=${orgId} AND msg.conversation_id=${conversationId}
+        AND msg.kind='message' AND msg.turn_id=clicked.message_id
+    ) OR EXISTS (
       -- The daily display limit can omit the terminal. An unsent claim can be reclaimed.
       SELECT 1 FROM capybara.device_host_decisions msg
       WHERE msg.org_id=${orgId} AND msg.conversation_id=${conversationId}
         AND msg.kind='message' AND msg.turn_id=clicked.message_id
         AND msg.decision->>'outcome'='accepted' AND msg.closed_at IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM capybara.device_work_bindings b
+          WHERE b.org_id=msg.org_id AND b.conversation_id=msg.conversation_id
+            AND b.tree_id=msg.tree_id AND b.placement_id=msg.placement_id
+            AND b.status='stopping' AND b.stopped_at IS NULL
+        )
     )
   )`;
 }
@@ -100,6 +120,8 @@ export async function localReceipt(
   if (row.decision === null && row.recent) return "pending";
   const outcome = (row.decision as { outcome?: string } | null)?.outcome;
   if (outcome === "accepted" || outcome === "already_handled") return outcome;
+  // An open decision is not proof of non-execution, even if it names a refusal.
+  if (row.closed_at === null) return "uncertain";
   const recovery = await recoverMessage(db.db, row);
   return typeof recovery === "string" ? recovery : "retry";
 }
@@ -136,6 +158,7 @@ export async function hasValidLocalSendAuthority(
 }
 
 export type LocalMessagePrecheck =
+  | { kind: "delay"; delayUntil: number }
   | { kind: "mark_delivered" }
   | { kind: "done" }
   | { kind: "drop" }
@@ -146,6 +169,7 @@ export async function precheckLocalMessage(
   d: ExternalCallJobData,
   localMessage: string,
   message: ExternalUserMessagePayload | undefined,
+  deviceId: string | null,
 ): Promise<LocalMessagePrecheck> {
   const previous = await localReceipt(db, d, localMessage);
   if (previous === "accepted" || previous === "already_handled") return { kind: "mark_delivered" };
@@ -154,7 +178,31 @@ export async function precheckLocalMessage(
   const valid = await hasValidLocalSendAuthority(db, d, message?.localAuthority);
   if (!valid || previous === "denied" || previous === "exhausted" || previous === "uncertain")
     return { kind: "drop" };
+  // Only defer an unclaimed input. Provider errors still follow normal receipt recovery.
+  if (previous === undefined && d.call === "send" && d.afterStopAt && deviceId) {
+    const delayUntil = await afterStopDelay(db, d.orgId, deviceId, d.afterStopAt);
+    if (delayUntil) return { kind: "delay", delayUntil };
+  }
   return { kind: "proceed", startedApproved };
+}
+
+// A turn can finish just before its tree starts closing, or leave the process alive.
+// Give it a short head start, then match the service-wide fence on the first probe.
+// The normal relay and admission checks still apply after the one-second budget.
+async function afterStopDelay(db: KernelDb, orgId: string, deviceId: string, start: number) {
+  const now = Date.now();
+  const deadline = start + 1000;
+  if (now < start || now >= deadline) return;
+  if (now < start + 300) return start + 300;
+  const closing = await db
+    .selectFrom("device_work_bindings")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("service", "=", LOCAL_SERVICE)
+    .where("status", "=", "stopping")
+    .executeTakeFirst();
+  if (closing) return Math.min(now + 100, deadline);
 }
 
 export async function isLocalAnswerDecisionDeliverable(
@@ -341,7 +389,9 @@ export async function classifyLocalMessageError(
   // Retain the cursor. Normal delivery checks the claim and authority again.
   const proof = receipt === "approved" ? skippedStart : undefined;
   const restarting = err instanceof DeviceAccessError && err.code === "host_service_restarting";
-  if (receipt === "pending" || receipt === "retry") return "done";
+  if (receipt === "pending") return "done";
+  // Only follow-ups spend a BullMQ attempt. Starts keep their approval and rotation wakes.
+  if (receipt === "retry") return d.call === "send" ? "continue" : "done";
   if (
     (!receipt || receipt === "approved") &&
     restarting &&

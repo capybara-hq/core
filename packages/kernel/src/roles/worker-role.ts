@@ -5,7 +5,10 @@ import { ChannelsProcessor } from "../channels/channels.module.js";
 import { ChannelOutbound } from "../channels/outbound.js";
 import { ClientKillExposureProcessor } from "../client/kill-exposure.processor.js";
 import type { KernelConfig } from "../config/schema.js";
-import { ExternalCallsProcessor } from "../conversations/external/external-calls.processor.js";
+import {
+  ExternalCallsProcessor,
+  LocalSendProcessor,
+} from "../conversations/external/external-calls.processor.js";
 import { PromptSuggestionQueue } from "../conversations/prompt-suggestions.js";
 import { TitleQueue } from "../conversations/titles.js";
 import { ServiceEventProcessor } from "../device-access/service-events.js";
@@ -78,6 +81,7 @@ export class WorkerRole {
     private readonly templateConnectorsProcessor: TemplateConnectorsProcessor,
     @Inject(ToolWatchProcessor) private readonly toolWatchProcessor: ToolWatchProcessor,
     @Inject(ServiceEventProcessor) private readonly serviceEventProcessor: ServiceEventProcessor,
+    @Inject(LocalSendProcessor) private readonly localSends: LocalSendProcessor,
     @Inject(ExternalCallsProcessor) private readonly externalCallsProcessor: ExternalCallsProcessor,
     @Inject(ExtensionDbReconcileProcessor)
     private readonly extensionDbReconcileProcessor: ExtensionDbReconcileProcessor,
@@ -109,6 +113,7 @@ export class WorkerRole {
     this.templateConnectorsProcessor.start();
     // device service events, after the extensions registered their handlers
     this.serviceEventProcessor.start();
+    this.localSends.start();
     this.externalCallsProcessor.start();
     // extension login reconciles (`cap-extension-db-reconcile`)
     this.extensionDbReconcileProcessor.start();
@@ -163,6 +168,7 @@ export class WorkerRole {
       this.toolWatchProcessor.close(),
       this.templateConnectorsProcessor.close(),
       this.serviceEventProcessor.close(),
+      this.localSends.close(),
       this.externalCallsProcessor.close(),
       this.extensionDbReconcileProcessor.close(),
     ]);

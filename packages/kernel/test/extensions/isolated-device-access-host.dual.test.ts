@@ -32,7 +32,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { grantIsolatedRevisions } from "../../../testing/src/isolation/kernel.js";
 import { closeKernelApp, kernelAppHttp, kernelAppPort, startKernelApp } from "../../src/app.js";
 import { resolveCapacity, STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
+import { type AppendEvent, EventLog } from "../../src/conversations/event-log.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { stopInTx } from "../../src/conversations/external/service/writes.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ServiceEventProcessor, ServiceEvents } from "../../src/device-access/service-events.js";
@@ -54,8 +56,10 @@ import {
 } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { attachCallScope, endCall, markCallLive } from "../../src/tools/call-scope.js";
@@ -841,42 +845,83 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
         .where("id", "=", conversationId)
         .execute();
       const messageId = randomUUID();
-      const append = (seq: number, type: string, payload: object) =>
-        db
-          .insertInto("conversation_events")
-          .values({
-            org_id: orgId,
-            conversation_id: conversationId,
-            seq,
-            type,
-            payload: JSON.stringify(payload),
-          })
-          .execute();
-      await append(1, "external_user_message", { messageId, deliverySeq: 1, text: "first" });
+      const reader = appA().get(KernelDb);
+      const log = appA().get(EventLog);
+      const tx = appA().get(TransactionHost);
+      const append = async (seq: number, type: AppendEvent["type"], payload: object) => {
+        const [event] = await tx.run(() => log.appendIn(conversationId, [{ type, payload }]));
+        expect(event?.seq).toBe(seq);
+      };
+      // Consume the outbox row in the click transaction so the live workers
+      // cannot race the explicit delivery and retry below.
+      const click = () =>
+        tx.run(async () => {
+          await stopInTx(reader, appA().get(OutboxService), log, orgId, conversationId);
+          const row = await reader
+            .deleteFrom("outbox")
+            .where("org_id", "=", orgId)
+            .where("job_name", "=", "external-stop")
+            .where(sql<string>`data->>'conversationId'`, "=", conversationId)
+            .executeTakeFirst();
+          expect(row.numDeletedRows).toBe(1n);
+        });
+      await append(1, "external_user_message", {
+        messageId,
+        deliverySeq: 1,
+        text: "first",
+        interrupt: false,
+      });
+      await click();
       // A late completion of a different turn does not settle this stop.
       await append(2, "external_turn", { state: "ended", treeId: "tree", turnId: randomUUID() });
       machine.ops.length = 0;
-      const stop = (seq = 1) =>
-        appA()
+      const stop = async (seq = 1) => {
+        await reader
+          .selectFrom("local_stop_intents")
+          .select("message_seq")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .where("click_seq", "=", String(seq))
+          .executeTakeFirstOrThrow();
+        const result = await appA()
           .get(ExternalConversationsService)
           .deliver(
             { orgId, conversationId, call: "stop", seq },
             false,
             new AbortController().signal,
           );
+        expect(result).toBeUndefined();
+      };
       await stop();
       expect(machine.ops).toEqual(["service.status", "service.request"]);
 
       // A retry after this turn completed must not interrupt the next turn.
-      await append(3, "external_turn", { state: "ended", treeId: "tree", turnId: messageId });
+      await append(3, "external_message", {
+        role: "assistant",
+        messageId: randomUUID(),
+        text: "working",
+      });
+      await click();
+      await append(4, "external_turn", { state: "ended", treeId: "tree", turnId: messageId });
       const next = randomUUID();
-      await append(4, "external_user_message", {
+      await append(5, "external_user_message", {
+        interrupt: false,
         messageId: next,
         deliverySeq: 2,
         text: "next",
       });
       machine.ops.length = 0;
       await stop(3);
+      expect(machine.ops).toEqual([]);
+      // Clicks on the same input share a row. Replay the first click with
+      // its own original intent, not the later click that superseded it.
+      await reader
+        .updateTable("local_stop_intents")
+        .set({ click_seq: "1" })
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("message_seq", "=", "1")
+        .execute();
       await stop();
       expect(machine.ops).toEqual([]);
 
@@ -900,7 +945,8 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
         })
         .execute();
       const held = hold(machine, (body) => body.op === "service.status");
-      const inFlight = stop(4);
+      await click();
+      const inFlight = stop(5);
       try {
         await Promise.race([held.arrived, inFlight]);
         await db
@@ -912,12 +958,15 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
       } finally {
         held.release();
       }
-      await inFlight;
+      // The admission gate rejects this now-stale request. The isolated
+      // target propagates that error, so the worker will retry the click.
+      await expect(inFlight).rejects.toMatchObject({ code: "failed" });
       expect(machine.ops).toEqual(["service.status"]);
       machine.ops.length = 0;
-      await stop(4);
+      await stop(5);
       expect(machine.ops).toEqual([]);
-      await append(5, "external_user_message", {
+      await append(6, "external_user_message", {
+        interrupt: false,
         messageId: randomUUID(),
         deliverySeq: 3,
         text: "last",
@@ -930,7 +979,8 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
         .where("device_id", "=", deviceId)
         .execute();
       machine.ops.length = 0;
-      await stop(5);
+      await click();
+      await stop(6);
       expect(machine.ops).toEqual([]);
     });
   });

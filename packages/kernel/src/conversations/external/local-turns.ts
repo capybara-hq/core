@@ -28,6 +28,9 @@ const terminal = sql`
     FROM capybara.conversation_events input
     WHERE l.outcome='accepted' AND input.org_id=c.org_id AND input.conversation_id=c.id
       AND input.type='external_user_message'
+      AND NOT EXISTS (SELECT 1 FROM capybara.local_send_windows w
+        WHERE w.org_id=c.org_id AND w.conversation_id=c.id AND w.message_seq=input.seq
+          AND w.delivery_seq>c.external_delivered_seq AND w.state='waiting')
       AND NOT EXISTS (SELECT 1 FROM capybara.local_stop_intents dropped
         WHERE dropped.org_id=c.org_id AND dropped.conversation_id=c.id
           AND dropped.message_seq=input.seq AND dropped.undispatched)

@@ -2043,6 +2043,20 @@
       "idle": "空闲"
     },
     "external": {
+      "send": {
+        "stopOffline": "已请求停止，等待电脑上线",
+        "stopOnline": "正在停止",
+        "stopping": "等待上一轮停止",
+        "waiting": "等待电脑上线",
+        "cancel": "取消发送",
+        "cancelled": "已取消发送",
+        "expired": "已过 10 分钟送达期限，消息未送达。需要时请重新发送。",
+        "started": "消息已开始投递，无法取消。仍可停止任务。",
+        "archived": "会话已归档，消息未送达。",
+        "signed_out": "电脑已退出登录，消息未送达。",
+        "unavailable": "设备或授权已变更，消息未送达。请检查设备和权限。",
+        "uncertain": "无法确认消息是否送达。请先查看电脑上的任务状态。"
+      },
       "stopUnconfirmed": "无法确认任务是否已停止。",
       "signedOut": "设备已退出登录或被删除，仅可查看历史记录。",
       "deviceUnavailable": "设备已退出登录或被删除",
@@ -5419,7 +5433,8 @@
           "lifecycle": "生命周期通知",
           "pushDeliver": "推送发送",
           "connectorTools": "连接器工具清单",
-          "templateConnectors": "连接器模板补建"
+          "templateConnectors": "连接器模板补建",
+          "localSendWakes": "离线消息唤醒"
         },
         "connections": {
           "channels": "渠道",
