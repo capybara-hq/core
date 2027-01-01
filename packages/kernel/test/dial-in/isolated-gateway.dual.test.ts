@@ -923,7 +923,19 @@ function work(m: Enrollment) {
   );
 }
 
-async function oweTree(m: Enrollment) {
+function grantWorker() {
+  const app = b.app;
+  return new GrantWorker(
+    app.get(KernelDb),
+    app.get(TransactionHost),
+    app.get(OutboxService),
+    app.get(PermissionCeilingWrites),
+    app.get(DeviceProviders),
+    app.get(HostPlacements),
+  );
+}
+
+async function oweTree(m: Enrollment, reason = "withdrawn") {
   const { deviceId, accountId } = m.who;
   const agent = randomUUID(),
     conversationId = randomUUID(),
@@ -979,7 +991,7 @@ async function oweTree(m: Enrollment) {
       );
       const reserved = await reserveTree(tx, outbox, key);
       expect(await confirmTree(tx, key, 1)).toBe(true);
-      await stopTreeBinding(tx, outbox, key, "withdrawn");
+      await stopTreeBinding(tx, outbox, key, reason);
       return reserved;
     }),
   );
@@ -1047,15 +1059,7 @@ it.each(["wrong", "missing", "exact"])(
     expect(holder.draining(id)).toBe(true);
     await expect(work(m)).rejects.toThrow();
     expect(requests(socket)).toEqual([]);
-    const app = b.app;
-    const worker = new GrantWorker(
-      app.get(KernelDb),
-      app.get(TransactionHost),
-      app.get(OutboxService),
-      app.get(PermissionCeilingWrites),
-      app.get(DeviceProviders),
-      app.get(HostPlacements),
-    );
+    const worker = grantWorker();
     const done = scoped(() => worker.process(original.data as GrantJob)).then(
       () => true,
       () => false,
@@ -1304,8 +1308,7 @@ it.each(["abort", "same-run", "new-run", "generation"])(
     expect(await x.cache.hget(x.keys.state(req.id), "ended")).toBe(kind === "abort" ? "1" : null);
     if (kind === "generation") {
       expect(c.signal.aborted).toBe(false);
-      expect(await x.cache.hexists(x.keys.state(req.id), "closed")).toBe(0);
-      c.dispose();
+      expect(await x.cache.hexists(x.keys.state(req.id), "closed")).toBe(1);
     }
     expect(await sent).toSatisfy(isSandboxOperationOutcomeUnknownError);
     expect(requests(x.socket).map((frame) => frame.id)).toEqual([req.id]);
@@ -1332,6 +1335,43 @@ it("rejects a substituted well-formed body before claiming the id", async () => 
   expect(requests(x.socket)).toEqual([]);
   c.dispose();
   expect(isDeviceRequestNotSent(await sent)).toBe(true);
+});
+
+it("ignores a reply before reservation even when dispatch permission has changed", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const id = c.gateway.requestId();
+  const block = barrier(a, "take");
+  const sent = transmit(c);
+  await waitFor(async () => (await x.cache.llen(x.keys.list)) === 1);
+  await advance(x.m);
+  await completedReply(x.socket, id, { ok: true, result: x.debt.pair.expected });
+  expect(await x.cache.hmget(x.keys.state(id), "phase", "closed")).toEqual(["queued", null]);
+  block.release();
+  expect(await sent).toSatisfy(isDeviceRequestNotSent);
+  expect(requests(x.socket)).toEqual([]);
+  c.dispose();
+});
+
+it("rechecks the original admission atomically before closing a dropped reply", async () => {
+  const x = await setup();
+  const c = await x.capture();
+  const poll = barrier(b, "result");
+  const sent = transmit(c);
+  const { id } = await waitFor(async () => requests(x.socket)[0]);
+  await poll.hit;
+  await advance(x.m);
+  const close = barrier(a, "close");
+  const handled = completedReply(x.socket, id, { ok: true, result: x.debt.pair.expected });
+  await close.hit;
+  await x.cache.hset(x.keys.state(id), "mac", "replaced");
+  close.release();
+  await handled;
+  expect(await x.cache.hexists(x.keys.state(id), "closed")).toBe(0);
+  await unanswered(x, id);
+  poll.release();
+  expect(await sent).toSatisfy(isSandboxOperationOutcomeUnknownError);
+  c.dispose();
 });
 
 it("refuses a duplicate reservation and an already taken ordinary id", async () => {
@@ -1861,7 +1901,8 @@ it.each(["consent", "authority"])(
           throw Error("Did not reach gateway");
         }),
       ]);
-      const head = JSON.parse(required(await x.cache.lindex(x.keys.list, 0)));
+      // A ping can reach TAKE before the child has enqueued its frame.
+      const head = JSON.parse(await waitFor(() => x.cache.lindex(x.keys.list, 0)));
       expect(head.id).toBe(id);
       expect(head.pin.dispatchGeneration).toBe("[2,2]");
       expect(head.request.body).toEqual({ op: "lowerCeiling", args: x.debt.pair.lower });
@@ -2137,6 +2178,79 @@ async function instanceStatus(deviceId: string, status: "creating" | "running" |
     .where("device_id", "=", deviceId)
     .execute();
 }
+
+it.each(["service.ensure", "service.request"] as const)(
+  "closes a dispatched %s as unknown when its reply races tree cleanup",
+  async (op) => {
+    const x = await workSetup();
+    const keys = isolatedKeys(x.deviceId, x.socket.ready.connectionId);
+    const name = "local-agents.agents";
+    const probe = { op: "service.ensure", rules: seamRules, spec: { name }, ifRunning: true };
+    const body = op === "service.ensure" ? probe : { op, name, body: "aGk=", timeoutMs: 5000 };
+    const send = async () => {
+      const c = await x.capture(60_000);
+      releases.add(c.dispose);
+      const id = c.gateway.requestId();
+      const frame = { type: "req", id, deadlineMs: 60_000, body };
+      return { id, sent: transmit(c, frame.deadlineMs, { frame }) };
+    };
+    const answer = {
+      ok: true,
+      result: op === "service.ensure" ? seamStatus(name) : { body: "b2s=" },
+    };
+    const first = await send();
+    await waitFor(async () => requests(x.socket).find((r) => r.id === first.id));
+    expect(requests(x.socket)[0]?.body).toEqual(body);
+    const tree = await oweTree(x.m, "tree_ended");
+    await tree.check();
+    const state = keys.state(first.id);
+    const charge = await x.cache.zscore(keys.pending, first.id);
+    expect(charge).not.toBeNull();
+    const notify = vi.spyOn(x.socket.gateway.bus, "publish");
+    // Lose the wake on one path. The result poll must also see the terminal state.
+    if (op === "service.request") notify.mockResolvedValueOnce(undefined);
+    await completedReply(x.socket, first.id, answer);
+    expect(await x.cache.hmget(state, "phase", "closed")).toEqual(["may-have-sent", "1"]);
+    expect(notify).toHaveBeenCalledWith(deviceResTopic(first.id), { id: first.id });
+    let outcome: unknown;
+    void first.sent.then((value) => {
+      outcome = value;
+    });
+    await waitFor(async () => outcome);
+    expect(outcome).toSatisfy(isSandboxOperationOutcomeUnknownError);
+    expect(isDeviceRequestNotSent(outcome)).toBe(false);
+    await completedReply(x.socket, first.id, answer);
+    expect(await x.cache.exists(keys.result(first.id))).toBe(0);
+    expect(await x.cache.zscore(keys.pending, first.id)).toBe(charge);
+    // A new call during the same drain is refused *before* reservation.
+    expect(await (await send()).sent).toSatisfy(isDeviceRequestNotSent);
+    expect(requests(x.socket)).toHaveLength(1);
+
+    const original = await tree.read();
+    const done = scoped(() => grantWorker().process(original.data as GrantJob));
+    const stop = await waitFor(async () => requests(x.socket)[1]);
+    expect(stop.body).toEqual({ op: "stopTree", args: tree.target });
+    reply(x.socket, stop.id, tree.target);
+    await done;
+    await tree.check(true);
+    // Only a subsequent, admissible late answer may free the original slot.
+    await completedReply(x.socket, first.id, answer);
+    expect(await x.cache.zscore(keys.pending, first.id)).toBeNull();
+    expect(await x.cache.exists(keys.result(first.id))).toBe(0);
+    const fresh = await send();
+    await waitFor(async () => requests(x.socket).find((r) => r.id === fresh.id));
+    await completedReply(x.socket, fresh.id, answer);
+    expect(await fresh.sent).toEqual({ type: "res", id: fresh.id, body: answer });
+    await advance(x.m);
+    await completedReply(x.socket, fresh.id, { ok: false });
+    expect(await x.cache.hmget(keys.state(fresh.id), "phase", "closed")).toEqual([
+      "answered",
+      null,
+    ]);
+    expect(JSON.parse(required(await x.cache.get(keys.result(fresh.id)))).body).toEqual(answer);
+    expect(requests(x.socket).map((r) => r.id)).toEqual([first.id, stop.id, fresh.id]);
+  },
+);
 
 it("binds a long service capture to its host timeout and refuses insufficient budgets before send", async () => {
   const x = await workSetup();
@@ -3133,6 +3247,7 @@ it("correlates no answer for an item rewritten in Redis after it was sent (G1)",
   const result = { exitCode: 0, timedOut: false, stdout: "ok", stderr: "", truncated: false };
   await completedReply(q.x.socket, frame.id, { ok: true, result });
   // the gateway handled the answer and stored nothing for the caller
+  expect(await q.x.cache.hexists(q.keys.state(frame.id), "closed")).toBe(0);
   expect(
     await q.x.cache.exists(
       isolatedKeys(q.x.deviceId, q.x.socket.ready.connectionId).result(q.item.id),
