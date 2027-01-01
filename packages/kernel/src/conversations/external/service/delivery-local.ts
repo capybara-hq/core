@@ -75,6 +75,13 @@ export function stoppedTurnFinishedAt(
   )`;
 }
 
+async function startReceipt(db: KernelDb, d: ExternalCallJobData, messageId: string) {
+  if (d.call !== "start") return;
+  const consent = await firstConsent(db.db, d.orgId, d.conversationId, messageId);
+  if (consent?.state === "approved") return consent.live ? "approved" : "denied";
+  if (consent?.state === "pending" || consent?.state === "denied") return consent.state;
+}
+
 export async function localReceipt(
   db: KernelDb,
   d: ExternalCallJobData,
@@ -89,15 +96,7 @@ export async function localReceipt(
     .where("kind", "=", "message")
     .where("turn_id", "=", messageId)
     .executeTakeFirst();
-  if (!row) {
-    if (d.call === "start") {
-      const consent = await firstConsent(db.db, d.orgId, d.conversationId, messageId);
-      if (consent?.state === "approved") return consent.live ? "approved" : "denied";
-      if (consent?.state === "pending") return "pending";
-      if (consent?.state === "denied") return "denied";
-    }
-    return undefined;
-  }
+  if (!row) return startReceipt(db, d, messageId);
   if (row.decision === null && row.recent) return "pending";
   const outcome = (row.decision as { outcome?: string } | null)?.outcome;
   if (outcome === "accepted" || outcome === "already_handled") return outcome;

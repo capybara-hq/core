@@ -4533,6 +4533,7 @@ describe("offline follow-ups: admission fences", () => {
     const prepare = admissions.prepare.bind(admissions);
     const spy = vi.spyOn(admissions, "prepare").mockImplementationOnce(async (...args) => {
       const result = await prepare(...args);
+      if (!result) throw Error("Missing local admission");
       await admissions.finish(result, undefined, true);
       throw Error("not sent");
     });
