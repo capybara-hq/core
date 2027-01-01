@@ -1,5 +1,6 @@
 import * as RD from "@radix-ui/react-dialog";
 import { type ReactNode, useRef, useState } from "react";
+import { overlayKeys } from "../controls/activation";
 import { Button, IconButton } from "../controls/index";
 import { ObjectMark } from "../display/object-mark";
 import { Icon } from "../icons/icon";
@@ -73,6 +74,7 @@ export function Sheet({
       >
         <RD.Portal>
           <RD.Content
+            {...overlayKeys}
             ref={panel}
             className="cb-sheet"
             data-cap-part="dialog"

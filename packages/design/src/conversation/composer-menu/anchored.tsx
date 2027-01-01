@@ -1,4 +1,5 @@
 import { type JSX, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { activationKeys } from "../../controls/activation";
 import { useDesignT } from "../../provider";
 import { menuPlacement } from "../menu";
 import { Footer, Lead, LevelHead, List, LoadingRows, SearchField } from "./list";
@@ -116,6 +117,7 @@ function PickerPanel({
       role="dialog"
       aria-label={title}
       data-part="composer-picker-panel"
+      {...activationKeys}
       onKeyDown={(e) => {
         if (e.key === "Escape" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
           e.preventDefault();

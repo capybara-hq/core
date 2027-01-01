@@ -593,3 +593,32 @@ it("filters a short model list without accepting arbitrary text", async () => {
     expect.objectContaining({ target: expect.objectContaining({ value: "two" }) }),
   );
 });
+
+it("does not accept a held Enter or the final IME key in the filter", async () => {
+  const onChange = vi.fn();
+  zh(<Controlled options={MANY} initial="m30" onChange={onChange} />);
+  await userEvent.setup().click(screen.getByRole("combobox", { name: "模型" }));
+  const field = await screen.findByRole("textbox");
+  fireEvent.compositionEnd(field, { data: "文" });
+  fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.keyDown(field, { key: "Enter", repeat: true });
+  expect(onChange).not.toHaveBeenCalled();
+  expect(screen.getByRole("listbox")).toBeTruthy();
+});
+
+it("pauses Enter when a filter's first result changes under it", async () => {
+  const onChange = vi.fn();
+  const view = (options: typeof MANY) => (
+    <DesignProvider locale="zh">
+      <Controlled options={options} initial="m30" onChange={onChange} />
+    </DesignProvider>
+  );
+  const { rerender } = render(view(MANY));
+  await userEvent.setup().click(screen.getByRole("combobox", { name: "模型" }));
+  const field = await screen.findByRole("textbox");
+  rerender(view(MANY.slice(1)));
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(onChange).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(onChange).toHaveBeenCalledOnce();
+});

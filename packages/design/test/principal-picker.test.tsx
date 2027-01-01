@@ -304,3 +304,39 @@ describe("PrincipalPicker", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 });
+
+it.each([{ keyCode: 229 }, { repeat: true }, {}])(
+  "keeps Enter from activating a choice during composition or repeat %j",
+  async (init) => {
+    const p = mount();
+    await open(userEvent.setup());
+    const field = search();
+    if (!Object.keys(init).length) fireEvent.compositionEnd(field, { data: "林" });
+    fireEvent.keyDown(field, { key: "Enter", ...init });
+    expect(p.onChange).not.toHaveBeenCalled();
+    fireEvent.keyUp(field, { key: "Enter" });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(p.onChange).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("keeps the active identity across refresh and waits before accepting its replacement", async () => {
+  const change = vi.fn();
+  const view = (options: PrincipalOption[]) => (
+    <DesignProvider locale="zh">
+      <PrincipalPicker {...props({ options, onChange: change })} />
+    </DesignProvider>
+  );
+  const { rerender } = render(view(OPTIONS));
+  await open(userEvent.setup());
+  const field = search();
+  const original = screen.getAllByRole("option")[0] as HTMLElement;
+  rerender(view([...OPTIONS].reverse()));
+  expect(field.getAttribute("aria-activedescendant")).toBe(original.id);
+  rerender(view(OPTIONS.slice(1)));
+  fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(change).toHaveBeenCalledWith([OPTIONS[1]?.id]);
+});

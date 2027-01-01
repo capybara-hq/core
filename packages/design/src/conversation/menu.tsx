@@ -8,8 +8,10 @@ import {
   useRef,
   useState,
 } from "react";
+import { overlayKeys } from "../controls/activation";
+import { useActiveOption } from "../controls/active-option";
 import { NATIVE_MENU_ID, useNative, useNativeMenuTrigger } from "../native";
-import { preventDismissDuringComposition } from "../overlays/ime-escape";
+import { useTriggerFallback } from "../overlays/focus-return";
 import { useDesignT } from "../provider";
 import { useSizeClass } from "../shell/size-class";
 import {
@@ -159,17 +161,21 @@ function AnchoredContent({
   const firstItem = () =>
     listRef.current?.querySelector<HTMLElement>(ENABLED_ITEM_SELECTOR) ?? null;
 
+  // The filter always targets the first match. If that implicit target
+  // changes without an edit, require a fresh Enter before picking it.
+  const first = matches.find((m) => !m.disabled);
+  const filterTarget = useActiveOption(query, first ? [first.id] : []);
   const onFilterKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       e.stopPropagation();
       if (listbox) cancelOpenFocus();
+      if (first) filterTarget.choose(first.id);
       firstItem()?.focus();
     } else if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
-      const first = matches.find((m) => !m.disabled);
-      if (first) {
+      if (first && filterTarget.accept()) {
         first.onSelect();
         onClose();
       }
@@ -183,10 +189,8 @@ function AnchoredContent({
   const onContentKeyCapture = (e: KeyboardEvent<HTMLDivElement>) => {
     // Safari can clear isComposing before the confirmation key. Leave IME keys to the
     // browser before either the menu or Radix can move focus or pick an item.
-    if (e.nativeEvent.isComposing || e.keyCode === 229) {
-      e.stopPropagation();
-      return;
-    }
+    overlayKeys.onKeyDownCapture(e);
+    if (e.isPropagationStopped()) return;
     // A Select's list does not trap Tab (Radix menus do): it closes, the value unchanged, and the
     // focus moves on to the next field (Shift+Tab: the previous one), as a native select.
     if (listbox && e.key === "Tab") {
@@ -245,10 +249,9 @@ function AnchoredContent({
       side={side}
       avoidCollisions={!inline}
       collisionPadding={collisionPadding}
-      onEscapeKeyDown={preventDismissDuringComposition}
-      onKeyDownCapture={onContentKeyCapture}
       {...(listbox ? { role: "listbox" } : {})}
       {...shared}
+      onKeyDownCapture={onContentKeyCapture}
     >
       {listbox && filterInput ? <div className="cb-select-filter">{filterInput}</div> : filterInput}
       {filterable ? (
@@ -310,6 +313,7 @@ export function ConvMenu({
   // A listbox left with Tab / Shift+Tab: where the focus goes once it has closed.
   const tabOut = useRef<1 | -1 | 0>(0);
   const isOpen = open ?? own;
+  const fallback = useTriggerFallback(triggerRef, isOpen);
   const setOpen = (o: boolean) => {
     if (open === undefined) setOwn(o);
     onOpenChange?.(o);
@@ -355,8 +359,10 @@ export function ConvMenu({
       return;
     }
     onCloseAutoFocus?.(e);
+    fallback.restore(e);
   };
   const shared = {
+    ...overlayKeys,
     "data-part": "menu",
     "data-compact-sheet": compactSheet ? "true" : undefined,
     "aria-label": label,
@@ -427,7 +433,8 @@ export function ConvMenu({
         onPointerCancel={() => {
           pendingTap.current = false;
         }}
-        onKeyDownCapture={() => {
+        onKeyDownCapture={(e) => {
+          overlayKeys.onKeyDownCapture(e);
           pendingTap.current = false;
           touchOpen.current = false;
         }}

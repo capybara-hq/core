@@ -19,6 +19,7 @@ import {
   type ComposerMenuProps,
   type ComposerSegment,
   DesignProvider,
+  Dialog,
   OVERLAY_HISTORY_MARKER,
   rankComposerMenu,
   useComposerMenu,
@@ -1548,6 +1549,17 @@ describe("panels opened from the add menu", () => {
     fireEvent.click(screen.getByRole("button", { name: "上传文件" }));
     expect(onUpload).toHaveBeenCalledOnce();
   });
+  it("protects the standalone search after composition ends", () => {
+    const { onBack, onSelect } = fixture();
+    const field = screen.getByRole("searchbox");
+    fireEvent.keyDown(field, { key: "Enter", repeat: true });
+    for (const key of ["Enter", "Escape"]) {
+      fireEvent.compositionEnd(field, { data: "语" });
+      fireEvent.keyDown(field, { key });
+    }
+    expect(onBack).not.toHaveBeenCalled();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
   it("uses one page on compact with a path back to the add menu", () => {
     window.matchMedia = matchMediaFor(390).matchMedia;
     const { onBack } = fixture();
@@ -1556,4 +1568,58 @@ describe("panels opened from the add menu", () => {
     fireEvent.click(within(sheet).getByRole("button", { name: messages.zh["composerMenu.back"] }));
     expect(onBack).toHaveBeenCalledOnce();
   });
+});
+
+it("ignores a stationary pointer after keyboard navigation", () => {
+  const picks: Picks = {};
+  wrap(<Harness groups={slashGroups(picks)} />);
+  const first = options()[0] as HTMLElement;
+  fireEvent.mouseMove(first, { clientX: 10, clientY: 12 });
+  key("ArrowDown");
+  fireEvent.mouseMove(first, { clientX: 10, clientY: 12 });
+  key("Enter");
+  expect(picks["fix-issue"]).toHaveBeenCalledOnce();
+});
+
+it("does not pick the fallback after an active result vanishes", () => {
+  const picks: Picks = {};
+  const view = (groups: ComposerMenuGroup[]) => (
+    <DesignProvider locale="zh">
+      <Harness groups={groups} />
+    </DesignProvider>
+  );
+  const groups = slashGroups(picks);
+  const { rerender } = render(view(groups));
+  key("ArrowDown");
+  rerender(view(groups.slice(1)));
+  key("Enter");
+  expect(picks.compact).not.toHaveBeenCalled();
+  key("Enter");
+  expect(picks.compact).toHaveBeenCalledOnce();
+});
+
+it("keeps repeat and the final IME key out of both the menu and send", () => {
+  const picks: Picks = {};
+  const onSend = vi.fn();
+  wrap(<Harness groups={slashGroups(picks)} onSend={onSend} />);
+  key("Enter", { repeat: true });
+  fireEvent.compositionEnd(textarea(), { data: "語" });
+  key("Enter");
+  expect(picks.brainstorming).not.toHaveBeenCalled();
+  expect(onSend).not.toHaveBeenCalled();
+});
+
+it("leaves Escape to the composer's inline menu before its containing dialog", () => {
+  const change = vi.fn();
+  const close = vi.fn();
+  wrap(
+    <Dialog title="Edit" open onOpenChange={change} footer={null}>
+      <Harness groups={slashGroups()} onClose={close} />
+    </Dialog>,
+  );
+  key("Escape");
+  expect(close).toHaveBeenCalledOnce();
+  expect(change).not.toHaveBeenCalled();
+  key("Escape");
+  expect(change).toHaveBeenCalledOnce();
 });

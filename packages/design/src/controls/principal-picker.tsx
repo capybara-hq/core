@@ -16,6 +16,7 @@ import { BottomSheet, BottomSheetFrame } from "../overlays/bottom-sheet";
 import { Popover } from "../overlays/menus";
 import { useDesignT } from "../provider";
 import { ClassForms } from "../shell/class-forms";
+import { movedOverList, useActiveOption } from "./active-option";
 
 // PrincipalPicker (spec §6.70; plugin full pages design §7): a combobox that picks people and
 // agents, one or many. Built from the Popover, the composer picker's search field and list pieces
@@ -111,7 +112,6 @@ function usePicker(p: PrincipalPickerProps): Model {
   const haptics = useHaptics();
   const [open, setOpenState] = useState(false);
   const [query, setQueryState] = useState("");
-  const [activeId, setActiveId] = useState<string | null>(null);
   const groups = arrange(
     p.options,
     p.groups === true,
@@ -121,20 +121,24 @@ function usePicker(p: PrincipalPickerProps): Model {
   const enabled = groups.flatMap((g) =>
     g.items.filter((i) => i.option.disabled !== true).map((i) => i.id),
   );
-  const active = activeId !== null && enabled.includes(activeId) ? activeId : (enabled[0] ?? null);
+  const {
+    active,
+    choose: setActiveId,
+    accept,
+  } = useActiveOption(
+    open ? query : null,
+    enabled,
+    query === "" ? p.value.find((id) => enabled.includes(id)) : undefined,
+  );
 
   const setQuery = (q: string) => {
     setQueryState(q);
-    setActiveId(null);
     p.onSearch?.(q);
   };
   const setOpen = (o: boolean) => {
     if (o && p.disabled === true) return;
     setOpenState(o);
-    if (o) {
-      const chosen = p.value.find((id) => p.options.some((x) => x.id === id && !x.disabled));
-      setActiveId(chosen ?? null);
-    } else if (query !== "") {
+    if (!o && query !== "") {
       setQueryState("");
       p.onSearch?.("");
     }
@@ -188,7 +192,7 @@ function usePicker(p: PrincipalPickerProps): Model {
         return setActiveId(enabled[enabled.length - 1] ?? null);
       case "Enter":
         e.preventDefault();
-        if (active !== null) choose(active);
+        if (active !== null && accept()) choose(active);
     }
   };
   return {
@@ -286,8 +290,8 @@ function List({ model, value, multiple, loading, base, label }: ListProps) {
         aria-describedby={o.hint ? `${id}-hint` : undefined}
         // a press keeps the focus in the search field
         onMouseDown={(e) => e.preventDefault()}
-        onMouseMove={() => {
-          if (!o.disabled) model.setActive(o.id);
+        onMouseMove={(e) => {
+          if (movedOverList(e) && !o.disabled) model.setActive(o.id);
         }}
         onClick={() => model.choose(o.id)}
       >

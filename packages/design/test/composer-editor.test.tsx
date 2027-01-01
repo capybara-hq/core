@@ -858,3 +858,18 @@ describe("ComposerEditor (composer inline tokens spec §2)", () => {
     expect(seen).toHaveBeenLastCalledWith(["a ", expect.objectContaining({ id: "c-slack" }), " b"]);
   });
 });
+
+it("does not submit a held Enter or a key immediately following compositionend", async () => {
+  const onSubmit = vi.fn();
+  const { box, editor } = mount({ over: { onSubmit } });
+  type(editor, "draft");
+  await act(async () => {
+    fireEvent.keyDown(box, { key: "Enter", repeat: true });
+    fireEvent.compositionEnd(box, { data: "文" });
+    fireEvent.keyDown(box, { key: "Enter" });
+  });
+  expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.keyUp(box, { key: "Enter" });
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(onSubmit).toHaveBeenCalledOnce();
+});
