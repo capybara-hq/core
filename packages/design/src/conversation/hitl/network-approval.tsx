@@ -7,6 +7,7 @@ import { useDesignT } from "../../provider";
 import { registrableDomain } from "../registrable";
 import { fillCopy } from "../tool-copy";
 import { ApprovalDenyForm, ScopeChoice } from "./approval-parts";
+import { ApprovalCode, reviewActions, useApprovalText } from "./approval-text";
 import {
   type ApprovalBlockProps,
   type ApprovalScope,
@@ -14,15 +15,7 @@ import {
   type NetworkAsk,
   SCOPE_LABEL,
 } from "./approval-types";
-import {
-  clipCommand,
-  joinDots,
-  plainCopy,
-  richCopy,
-  stackActions,
-  useActionOrder,
-  whoNode,
-} from "./shared";
+import { joinDots, plainCopy, richCopy, stackActions, useActionOrder, whoNode } from "./shared";
 
 /** One host: its registrable domain prominent, the full host in code style (spec §6.4). */
 function HostName({ host }: { host: string }): JSX.Element {
@@ -230,6 +223,7 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
   const actionOrder = useActionOrder();
   const t = useDesignT();
   const hosts = p.network.hosts;
+  const review = useApprovalText(p.network.command);
   const [checked, setChecked] = useState<string[]>(hosts);
   const [denying, setDenying] = useState(p.defaultDeny !== undefined);
   const [reason, setReason] = useState(p.defaultDeny?.reason ?? "");
@@ -272,16 +266,19 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
       data-stack={stackActions(scopes.length + 1)}
     >
       {actionOrder(
-        scopes.map((scope, i) => (
-          <ScopeChoice
-            key={scope}
-            primary={i === 0}
-            disabled={busy || none}
-            label={networkScopeLabel(scope, priv, p.scopeLabels, t)}
-            hint={networkScopeHint(scope, appliesAt, p.scopeHints, t)}
-            onClick={() => p.onApprove?.(scope, picked)}
-          />
-        )),
+        reviewActions(
+          review,
+          scopes.map((scope, i) => (
+            <ScopeChoice
+              key={scope}
+              primary={i === 0}
+              disabled={busy || none}
+              label={networkScopeLabel(scope, priv, p.scopeLabels, t)}
+              hint={networkScopeHint(scope, appliesAt, p.scopeHints, t)}
+              onClick={() => p.onApprove?.(scope, picked)}
+            />
+          )),
+        ),
         <Button key="deny" disabled={busy} onClick={() => setDenying(true)}>
           {t("hitl.network.deny")}
         </Button>,
@@ -312,9 +309,10 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
       {p.network.body === "" ? null : (
         <div data-part="network-body">{networkBodyText(p.network, priv, description, t)}</div>
       )}
-      {p.network.command !== "" ? (
+      {review.long ? <ApprovalCode review={review} /> : null}
+      {!review.long && p.network.command !== "" ? (
         <pre className="cb-hcard-json" data-part="network-command">
-          {clipCommand(p.network.command)}
+          {p.network.command}
         </pre>
       ) : null}
       <NetworkHostsList

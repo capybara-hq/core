@@ -1,4 +1,6 @@
-"use client";
+import type { ApprovalText } from "@capybara-hq/design";
+
+("use client");
 
 import type { Approval, ApprovalScope } from "../../../lib/approvals";
 import { type CatalogRequest, isSetupRequest } from "../../../lib/catalog";
@@ -27,6 +29,10 @@ export interface ResolveInboxDetailParams {
   locale: string;
   active: InboxItem | undefined;
   cachedApproval: Approval | undefined;
+  review: ApprovalText;
+  missing: boolean;
+  reading: boolean;
+  retry(): void;
   scope: ApprovalScope;
   setScope(scope: ApprovalScope): void;
   rejectReason: string;
@@ -177,6 +183,10 @@ export function resolveInboxDetail(p: ResolveInboxDetailParams): Detail | null {
   if (active.type === "tool_approval") {
     return toolApprovalDetail({
       approval: knownApproval(active.approval, p.cachedApproval),
+      review: p.review,
+      missing: p.missing,
+      reading: p.reading,
+      retry: p.retry,
       scope: p.scope,
       setScope: p.setScope,
       pending: pending.approval,

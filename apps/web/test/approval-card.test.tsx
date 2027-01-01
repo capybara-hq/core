@@ -386,7 +386,7 @@ describe("ApprovalCard: a command review ask (auto mode §5.4)", () => {
     );
   });
 
-  it("while the approval read is pending: the event's clipped command, disabled buttons, no session scope", async () => {
+  it("while the approval read is pending: only denial is available", async () => {
     let answer!: (r: Response) => void;
     const read = new Promise<Response>((resolve) => {
       answer = resolve;
@@ -397,13 +397,9 @@ describe("ApprovalCard: a command review ask (auto mode §5.4)", () => {
       <ApprovalCard orgId="o1" item={item({ command: eventCommand({ command: clipped }) })} />,
       { locale: "zh" },
     );
-    // before the authoritative read answers: the log's clipped copy, only one scope, all disabled
-    const once = await screen.findByRole("button", { name: "允许一次" });
-    expect(once).toHaveProperty("disabled", true);
-    expect(screen.queryByRole("button", { name: "本会话允许同类" })).toBeNull();
-    const code = container.querySelector('[data-part="code-block"]') as Element;
-    expect(Array.from(code.textContent ?? "")).toHaveLength(300);
-    expect(code.textContent?.endsWith("…")).toBe(true);
+    expect(await screen.findByText("正在读取审批详情…")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /允许|查看全文/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "拒绝" })).toHaveProperty("disabled", false);
 
     // the read answers: both scopes become offered and the buttons interactive
     await act(async () => {
@@ -412,6 +408,25 @@ describe("ApprovalCard: a command review ask (auto mode §5.4)", () => {
     expect(await screen.findByRole("button", { name: "本会话允许同类" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "允许一次" })).toHaveProperty("disabled", false);
     expect(container.querySelector('[data-part="code-block"]')?.textContent).toBe("rm -rf build");
+  });
+
+  it("never grants from the log after a read error or a missing command, and retries", async () => {
+    const replies = [
+      json(500, {}),
+      json(200, { approval: APPROVAL_COMMAND({ command: null }) }),
+      json(200, { approval: APPROVAL_COMMAND() }),
+    ];
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () => replies.shift() as Response,
+    });
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { locale: "en" });
+    for (let i = 0; i < 2; i++) {
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      expect(screen.queryByRole("button", { name: /Allow/ })).toBeNull();
+      await userEvent.click(retry);
+    }
+    expect(await screen.findByRole("button", { name: "Allow once" })).toBeTruthy();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   it("a viewer who cannot decide waits for the device owner", async () => {
@@ -1070,7 +1085,7 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
     expect(container.querySelector('[data-part="command-reason"]')?.textContent).toBe(
       "Allow writing in ~/code/app for this conversation?",
     );
-    expect(screen.getByRole("button", { name: "Allow for this conversation" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow for this conversation" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
     // never "only this call": the hint names the conversation
     expect(container.querySelector('[data-part="scope-hint"]')?.textContent).toBe(
@@ -1177,6 +1192,22 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       network: { hosts: ["db.internal:5432"], class: "private" },
       ...over,
     });
+
+  it.each([1999, 2000])(
+    "does not grant a network command at the ambiguous %i-unit boundary",
+    async (length) => {
+      stubApi({
+        "GET /api/v1/orgs/o1/approvals/ap1": () =>
+          json(200, {
+            approval: APPROVAL_PRIVATE({ detail: { ...PRIVATE, command: "甲".repeat(length) } }),
+          }),
+      });
+      renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { locale: "en" });
+      expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Allow|Remember|View full/ })).toBeNull();
+      expect(screen.getByRole("button", { name: /Deny/ })).toHaveProperty("disabled", false);
+    },
+  );
 
   it("allows a private browser destination once without remembering", async () => {
     const deviceId = "550e8400-e29b-41d4-a716-446655440000";
@@ -1394,7 +1425,8 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       }),
     });
     renderPage(<ApprovalCard orgId="o1" item={call} />, { locale: "en" });
-    expect(await screen.findByRole("button", { name: "Allow once" })).toBeTruthy();
+    expect(screen.getByText(en.approval.permissionScope.hint)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Allow for this conversation" })).toBeNull();
   });
 
@@ -1429,7 +1461,7 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
     const card = await screen.findByRole("group", {
       name: "允许访问 db.internal:5432？",
     });
-    expect(card.querySelector("button")?.disabled).toBe(true);
+    expect(card.querySelector("button")?.textContent).toBe("拒绝");
   });
 });
 

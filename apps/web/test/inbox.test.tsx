@@ -387,13 +387,14 @@ describe("inbox: command review asks (auto mode spec §5.4)", () => {
       ...over,
     });
 
-  it("shows the question, the reason, the device and the clipped command; never an argument box", async () => {
+  it("shows the question, the reason, the device and gates all scopes on expansion", async () => {
     const command = `rm -rf build ${"x".repeat(400)}`;
     const { container } = await renderInbox({
       [LIST]: () => json(200, inbox([commandApproval({ command: ask({ command }) })])),
     });
-    const rg = await screen.findByRole("radiogroup", { name: en.approval.scopeLabel });
-    expect(rg).toBeTruthy();
+    const expand = await screen.findByRole("button", { name: "View full text" });
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(await screen.findByText(en.approval.command.title)).toBeTruthy();
     // the ask in the UI's language, the rule's own reason under it as detail text
     expect(
@@ -402,8 +403,10 @@ describe("inbox: command review asks (auto mode spec §5.4)", () => {
     expect(screen.getByText("Deletes files outside the workspace")).toBeTruthy();
     expect(screen.getByText("box")).toBeTruthy();
     const code = container.querySelector('[data-part="code-block"]') as Element;
-    expect(Array.from(code.textContent ?? "")).toHaveLength(300);
-    expect(code.textContent?.endsWith("…")).toBe(true);
+    expect(code.textContent).toContain("113 characters omitted");
+    await userEvent.click(expand);
+    expect(screen.getByRole("radiogroup")).toBeTruthy();
+    expect(screen.getByText(command)).toBeTruthy();
     // the empty argument box that let the owner approve blind is gone
     expect(screen.queryByLabelText(en.approval.input)).toBeNull();
   });

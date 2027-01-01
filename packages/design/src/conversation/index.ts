@@ -140,9 +140,7 @@ export {
   type CommandAsk,
   ConnectBlock,
   type ConnectBlockProps,
-  clipCommand,
   middleClip,
-  NETWORK_COMMAND_MAX,
   type NetworkAsk,
   NetworkBlockedFacts,
   type NetworkBlockedFactsProps,
@@ -156,6 +154,7 @@ export {
   safeHttpUrl,
   WORKING_ROOT_MAX,
 } from "./hitl";
+export { ApprovalCode, type ApprovalText, useApprovalText } from "./hitl/approval-text";
 export { ImageViewer, type ImageViewerImage, type ImageViewerProps } from "./image-viewer";
 export {
   ConvMenu,

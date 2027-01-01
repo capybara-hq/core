@@ -2822,6 +2822,16 @@ button.cb-file-card:focus-visible {
 }
 
 /* The command an approval card asks about: the code font role (spec §6.16.11). */
+.cb-hcard-command .cb-code-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--cb-font-code);
+  max-height: var(--cb-approval-command-height, var(--cb-layout-tool-detail));
+  overflow: auto;
+}
+.cb-hcard-command[data-preview] {
+  --cb-approval-command-height: none;
+}
 .cb-hcard-command {
   min-width: 0;
   font-family: var(--cb-font-code);

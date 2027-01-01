@@ -2942,6 +2942,9 @@
     }
   },
   "approval": {
+    "loadingDetail": "Loading approval details…",
+    "missingDetail": "Couldn’t load the full approval details.",
+    "retryDetail": "Retry",
     "reviewUnsure": "The review model wasn't sure, so it's your call.",
     "secureInput": {
       "webOnly": "{count, plural, one {# field} other {# fields}} to fill in on the web"

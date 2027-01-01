@@ -45,8 +45,7 @@ function stringField(input: unknown, key: "description" | "command"): string | u
 
 /**
  * The command review ask of an approval (auto mode spec §5.4): from the approval's detail once
- * read (the full command), else from the log's display-only event field (a clipped copy clipped
- * again to the card's 300 characters); undefined for any other approval.
+ * read (the full command), else from the log's display-only event field (a clipped copy); undefined for any other approval.
  */
 export function commandAskOf(
   item: Pick<ApprovalItem, "command">,
@@ -54,11 +53,11 @@ export function commandAskOf(
 ): CommandAskBlock | undefined {
   // the card's own fields only: the conversation grant is the page's call (`directoryScope`
   // "conversation" from its lead), never the kernel's field passed through
-  const from = view?.kind === "command" ? view.command : item.command;
+  const from = view?.kind === "command" ? (view.command ?? item.command) : item.command;
   if (!from) return undefined;
   return {
     kind: from.kind,
-    command: from.command,
+    command: view?.command?.outsideExec?.command ?? from.command,
     ...(from.path !== undefined ? { path: from.path } : {}),
     reason: from.reason,
   };

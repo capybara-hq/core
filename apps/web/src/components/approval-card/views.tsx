@@ -65,13 +65,12 @@ export function resolveApprovalInput(
   itemInput: unknown,
   view: Approval | null | undefined,
 ): Record<string, unknown> {
-  if (typeof itemInput === "object" && itemInput !== null && !Array.isArray(itemInput)) {
-    return itemInput as Record<string, unknown>;
-  }
-  if (view && typeof view.input === "object" && view.input !== null) {
-    return view.input as Record<string, unknown>;
-  }
-  return {};
+  const event =
+    typeof itemInput === "object" && itemInput !== null && !Array.isArray(itemInput)
+      ? (itemInput as Record<string, unknown>)
+      : {};
+  if (!view || typeof view.input !== "object" || view.input === null) return event;
+  return { ...event, ...view.input };
 }
 
 export function resolveNetworkDisplay(
@@ -463,7 +462,7 @@ export function OutsideExecBanner({ command }: { command: NonNullable<Approval["
           timeout: outside.timeoutMs,
         })}
       </Text>
-      <Text>{outside.command}</Text>
+
       {command.enableOutsideSandbox && (
         <Text tone="warn" variant="prose">
           {t("command.enable")}

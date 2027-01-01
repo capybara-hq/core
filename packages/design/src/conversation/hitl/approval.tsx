@@ -15,6 +15,7 @@ import {
   ScopeHintLines,
   WorkingRoot,
 } from "./approval-parts";
+import { ApprovalCode, type ApprovalText, reviewActions, useApprovalText } from "./approval-text";
 import {
   type ApprovalBlockProps,
   type ApprovalScope,
@@ -191,6 +192,7 @@ function ToolExplicitActions({
 }
 
 function ToolScopeActions({
+  review,
   scopes,
   scopeLabels,
   policy,
@@ -199,6 +201,7 @@ function ToolScopeActions({
   onStartDeny,
 }: {
   scopes: ApprovalScope[];
+  review: ApprovalText;
   scopeLabels?: Partial<Record<ApprovalScope, string>> | undefined;
   policy?: string | undefined;
   busy: boolean;
@@ -214,16 +217,19 @@ function ToolScopeActions({
       data-scope-grid={scopes.length === 3 || undefined}
     >
       {actionOrder(
-        scopes.map((scope, i) => (
-          <ScopeChoice
-            key={scope}
-            primary={i === 0}
-            disabled={busy}
-            label={scopeLabels?.[scope] ?? t(SCOPE_LABEL[scope])}
-            hint={undefined}
-            onClick={() => onApprove?.(scope)}
-          />
-        )),
+        reviewActions(
+          review,
+          scopes.map((scope, i) => (
+            <ScopeChoice
+              key={scope}
+              primary={i === 0}
+              disabled={busy}
+              label={scopeLabels?.[scope] ?? t(SCOPE_LABEL[scope])}
+              hint={undefined}
+              onClick={() => onApprove?.(scope)}
+            />
+          )),
+        ),
         <Button key="deny" disabled={busy} onClick={onStartDeny}>
           {t("hitl.denyEllipsis")}
         </Button>,
@@ -247,6 +253,7 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
   const [showInput, setShowInput] = useState(false);
   const inputId = useId();
   const s = p.state;
+  const review = useApprovalText(typeof p.input.command === "string" ? p.input.command : "");
 
   if (s.kind === "decided") {
     return (
@@ -262,7 +269,7 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
   }
 
   const busy = s.busy === true;
-  const args = approvalArgs(p.input, p.keyArgs);
+  const args = approvalArgs(p.input, p.keyArgs).filter(([k]) => !review.long || k !== "command");
   const title = t("hitl.approvalNeeded");
   let actions: ReactNode;
   if (p.actions) {
@@ -281,6 +288,7 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
   } else {
     actions = (
       <ToolScopeActions
+        review={review}
         scopes={p.scopes}
         scopeLabels={p.scopeLabels}
         policy={p.policy}
@@ -318,10 +326,11 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
       ) : null}
       {p.facts ? <ApprovalFacts facts={p.facts} /> : null}
       {p.workingRoot !== undefined ? <WorkingRoot path={p.workingRoot} /> : null}
+      {review.long && <ApprovalCode review={review} title="command" />}
       <ToolArgsSection
         args={args}
         input={p.input}
-        hasExplicitActions={p.actions !== undefined}
+        hasExplicitActions={p.actions !== undefined || review.long}
         showInput={showInput}
         onToggleInput={() => setShowInput((o) => !o)}
       />

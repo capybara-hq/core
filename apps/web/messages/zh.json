@@ -2930,6 +2930,9 @@
     }
   },
   "approval": {
+    "loadingDetail": "正在读取审批详情…",
+    "missingDetail": "没能读到完整的审批详情。",
+    "retryDetail": "重试",
     "reviewUnsure": "审查模型拿不准，交给你决定。",
     "secureInput": {
       "webOnly": "需要在网页填写 {count} 项"

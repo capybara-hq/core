@@ -285,7 +285,7 @@ export function CodeBlock({ language, text, framed, title, copyable }: CodeBlock
   const [overflow, setOverflow] = useState(false);
   const measure = useCallback(() => {
     const el = pre.current;
-    if (el) setOverflow(el.scrollWidth > el.clientWidth);
+    if (el) setOverflow(el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight);
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: new text can change scrollWidth without resizing the pre
   useEffect(() => measure(), [measure, text]);

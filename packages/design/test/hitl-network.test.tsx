@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApprovalBlock,
   type ApprovalBlockProps,
-  clipCommand,
   DesignProvider,
   NetworkBlockedFacts,
   registrableDomain,
@@ -47,16 +46,6 @@ describe("registrableDomain (a display aid)", () => {
     ["localhost", "localhost"],
   ])("%s → %s", (host, want) => {
     expect(registrableDomain(host)).toBe(want);
-  });
-});
-
-describe("clipCommand", () => {
-  it("keeps a short command and clips a long one to 300 characters", () => {
-    expect(clipCommand("ls")).toBe("ls");
-    const long = "x".repeat(400);
-    const clipped = clipCommand(long);
-    expect(Array.from(clipped)).toHaveLength(300);
-    expect(clipped.endsWith("…")).toBe(true);
   });
 });
 
@@ -125,13 +114,15 @@ describe("ApprovalBlock, network variant (network ask spec §6.5)", () => {
     expect(onDeny).toHaveBeenCalledWith("不需要");
   });
 
-  it("long commands are clipped and model text is never markup", () => {
+  it("long commands need review and model text is never markup", async () => {
     const command = `<b>bold</b>${"a".repeat(400)}`;
     const { container } = wrap(
       <ApprovalBlock {...ask({ network: { hosts: ["x.`y`.com"], command } })} />,
     );
     expect(container.querySelector("b")).toBeNull();
-    expect(container.querySelector('[data-part="network-command"]')?.textContent).toHaveLength(300);
+    expect(screen.queryByRole("button", { name: "这次允许" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "查看全文" }));
+    expect(screen.getByText(command)).toBeTruthy();
   });
 
   it.each([

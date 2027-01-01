@@ -7,12 +7,14 @@ import {
   ListDetailList,
   Stack,
   Text,
+  useApprovalText,
   useTimeZone,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useState } from "react";
 import { PendingConnectorDialog } from "../../../components/agent/PendingConnectorDialog";
+import { approvalSubject } from "../../../components/approval-card/review";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
@@ -35,7 +37,14 @@ import { useWorkspace } from "../../../lib/query/workspace";
 import NotFound from "../not-found";
 import { automationReason, personalItemTexts } from "./inbox-copy";
 import { rowOf } from "./inbox-rows";
-import { type Detail, type Labels, localeKey, subjectOf, waitsForMe } from "./inbox-types";
+import {
+  type Detail,
+  knownApproval,
+  type Labels,
+  localeKey,
+  subjectOf,
+  waitsForMe,
+} from "./inbox-types";
 import { resolveInboxDetail } from "./resolve-detail";
 import { useInboxActions } from "./use-inbox-actions";
 
@@ -149,10 +158,14 @@ function Inbox({
     orgId,
     active?.type === "tool_approval" ? active.approval.id : "",
   );
-  const cachedApproval = useQuery({
+  const approvalRead = useQuery({
     ...approvalQ,
     enabled: false,
-  }).data;
+  });
+  const listed = active?.type === "tool_approval" ? active.approval : undefined;
+  const cachedApproval = approvalRead.data;
+  const subject = approvalSubject(listed && knownApproval(listed, cachedApproval));
+  const review = useApprovalText(subject ?? "", listed?.id);
 
   // Reset approval scope to "once" when switching items
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the selected item changes
@@ -183,6 +196,10 @@ function Inbox({
     locale,
     active,
     cachedApproval,
+    review,
+    missing: subject === undefined,
+    reading: approvalRead.isFetching,
+    retry: () => void approvalRead.refetch(),
     scope,
     setScope,
     rejectReason,
