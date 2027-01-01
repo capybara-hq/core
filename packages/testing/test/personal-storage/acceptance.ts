@@ -65,29 +65,28 @@ function verifyOwner(replica: "A" | "B", report: Report) {
   }
 }
 
+// One reply is held at a time, and only for one report. After the claim the owner keeps its exchange
+// only while it renews 100 ms evidence, so holding the known reply until the pending upload had
+// also sent its DELETE tested the speed of the host (#2537).
 export async function driveReplies(
   { gates, traffic }: Pick<Gateway, "gates" | "traffic">,
   read: () => Promise<Report>,
   stage: MarkStage,
 ) {
-  stage("wait for both DELETE replies");
-  gates.deliverId();
   // Both acknowledgement checks share one deadline. The owner also
   // enforces the earlier deadline measured from its first cancellation.
   const until = performance.now() + REVOCATION_BOUND_MS;
+  stage("wait for known DELETE reply");
   await waitFor(
-    async () => gates.waiting("known") && gates.waiting("pending"),
+    async () => gates.waiting("known"),
     until - performance.now(),
-    "two DELETE replies held",
+    "the known DELETE reply held",
   );
-  stage("check wire");
-  expect(traffic.complete()).toBe(true);
-  stage("check blocked owners");
-  const blocked = await read();
-  stage("check blocked owners", blocked);
-  expect(blocked.uploads.known?.terminal).toBeUndefined();
-  expect(blocked.uploads.pending?.terminal).toBeUndefined();
-  expect(gates.waiting("known") && gates.waiting("pending")).toBe(true);
+  stage("check blocked known");
+  const first = await read();
+  stage("check blocked known", first);
+  expect(first.uploads.known?.terminal).toBeUndefined();
+  expect(gates.waiting("known")).toBe(true);
   stage("confirm known");
   gates.acknowledge("known");
   await waitFor(
@@ -99,8 +98,23 @@ export async function driveReplies(
     until - performance.now(),
     "only the known owner confirmed",
   );
-  expect(performance.now()).toBeLessThanOrEqual(until);
   expect(gates.waiting("known")).toBe(false);
+  // The pending upload still has no ID, so nothing it did can have confirmed the known one.
+  expect(gates.pendingHeld).toBe(true);
+  stage("wait for pending DELETE reply");
+  gates.deliverId();
+  await waitFor(
+    async () => gates.waiting("pending"),
+    until - performance.now(),
+    "the pending DELETE reply held",
+  );
+  stage("check wire");
+  expect(traffic.complete()).toBe(true);
+  stage("check blocked pending");
+  const second = await read();
+  stage("check blocked pending", second);
+  expect(second.uploads.pending?.terminal).toBeUndefined();
+  expect(performance.now()).toBeLessThanOrEqual(until);
   expect(gates.waiting("pending")).toBe(true);
   stage("release pending");
   gates.acknowledge("pending");
@@ -290,9 +304,9 @@ export async function collectEvidence(steps: Observations) {
           const point =
             next === "check pending Create"
               ? "create"
-              : next === "check blocked owners"
+              : next === "check blocked known"
                 ? "known"
-                : next === "confirm known"
+                : next === "check blocked pending"
                   ? "pending"
                   : undefined;
           if (point)
