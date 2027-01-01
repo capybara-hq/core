@@ -33,6 +33,8 @@ export interface HostInvocation {
   call: "start" | "send" | "answer" | "stop" | "deleted";
   messageId?: string | undefined;
   decisionId?: string | undefined;
+  /** Only the host request path can acknowledge a device reply. */
+  stopAcknowledged?: () => Promise<void>;
   /** Recheck the clicked turn after the device status round trip. */
   stopFinished?: () => Promise<boolean>;
   onSkippedStart?: (evidence: SkippedHostStart) => void;

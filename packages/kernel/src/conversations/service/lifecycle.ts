@@ -15,6 +15,7 @@ import { readOrgRetention } from "../../retention/policy.js";
 import { revokeLoopbackGrantsOfConversation } from "../../sandbox/loopback-grant-records.js";
 import { revokeSharesIn } from "../../shares/revoke.js";
 import { externalCallJob, requestItemKey } from "../external/external-calls.js";
+import { archiveSendWindows } from "../external/service/send-window.js";
 import { conversationTree } from "../tree.js";
 import { toTargetView, viewColumns } from "./sql-helpers.js";
 import {
@@ -107,6 +108,7 @@ export async function writeArchiveTx(
     );
   if (archived && deviceId) {
     if (row.external?.extension === "local-agents") {
+      await archiveSendWindows(host, { orgId, conversationId });
       await archiveLocalAgent(host.db.db, host.outbox, {
         orgId,
         deviceId,
@@ -366,6 +368,18 @@ export async function markDeletedTx(
     await host.grantNetworks.invalidate(orgId, subject.deviceId, conversationId);
   }
   await host.runs.oweStopDeletedTree(conversationId, accountId, orgId);
+  await host.db
+    .updateTable("local_stop_intents")
+    .set({ pending_enrollment: null })
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("pending_enrollment", "is not", null)
+    .execute();
+  await host.db
+    .deleteFrom("local_send_windows")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .execute();
   // Queued messages must not start a run on a deleted conversation
   await host.db
     .deleteFrom("conversation_queue")

@@ -15,6 +15,7 @@ import type { OutboxJob } from "../../infra/outbox/outbox.service.js";
 export const TARGET_POINT = "conversation-target";
 
 /** The queue of the owed target calls (one consumer, `ExternalCallsProcessor`). */
+export const LOCAL_SEND_QUEUE = "cap-local-send-wakes";
 export const EXTERNAL_CALLS_QUEUE = "cap-external-calls";
 
 /** The target methods the kernel calls through the outbox. */
@@ -44,6 +45,12 @@ export interface ExternalCallJobData {
   optionId?: string;
   decisionId?: string;
   answerAttempt?: number;
+  resume?: true;
+  /** Fixed at stop settlement, including across worker restarts. */
+  afterStopAt?: number;
+  stopDeviceId?: string;
+  /** A wake gets one call. Only the last periodic wake exhausts recovery. */
+  stopRecovery?: "wake" | "last";
 }
 
 /** A part of a job id taken from a target's own id: kept when plain, else a digest (no `:`). */
@@ -62,19 +69,25 @@ const idPart = (s: string): string =>
 export function externalCallJob(
   d: ExternalCallJobData,
   suffix?:
+    | `wake-${string}`
     | "next"
+    | `after-stop-${string}`
+    | "resume"
     | "tail"
     | `stall${number}`
     | `consent-${string}`
     | `held-${number}`
     | `rotation-${number}`,
 ): OutboxJob<ExternalCallJobData> {
+  let data = d;
+  if (suffix?.startsWith("after-stop-")) data = { ...d, resume: true, afterStopAt: Date.now() };
+  else if (suffix === "resume") data = { ...d, resume: true };
   const key = d.call === "answer" ? idPart(d.requestId ?? "") : String(d.seq ?? 0);
   return {
     queue: EXTERNAL_CALLS_QUEUE,
     name: EXTERNAL_CALL_JOBS[d.call],
     jobId: `ext-${d.call}-${d.conversationId}-${key}${suffix === undefined ? "" : `-${suffix}`}`,
-    data: d,
+    data,
     orgId: d.orgId,
   };
 }

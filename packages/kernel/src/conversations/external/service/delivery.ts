@@ -19,6 +19,8 @@ import {
   precheckLocalMessage,
   stoppedTurnFinished,
 } from "./delivery-local.js";
+import { recordSendResult, refused } from "./send-result.js";
+import { oweWake } from "./send-wake.js";
 import {
   callTargetProvider,
   EXTERNAL_CALL_TIMEOUT_MS,
@@ -26,6 +28,7 @@ import {
   type ExternalUserMessagePayload,
   errMsg,
   findUserMessage,
+  recentSendRefusal,
   STALL_BATCH,
   START_DROPPED_SEQ,
   startDropped,
@@ -34,6 +37,7 @@ import {
 export type OweMessageSuffix = "tail" | `stall${number}`;
 
 export interface DeliveryConversationRow {
+  held?: boolean;
   account_id: string;
   device_id: string | null;
   project_name: string | null;
@@ -52,6 +56,7 @@ export interface DeliveryPlan {
   cursor: number;
   seq: number;
   message: ExternalUserMessagePayload | undefined;
+  stopGuard?: import("./stop-recovery.js").StopGuard;
   localStop: boolean;
   localMessage: string | undefined;
   startedApproved: boolean;
@@ -59,6 +64,8 @@ export interface DeliveryPlan {
 }
 
 export type PreparedDelivery =
+  | { kind: "delay"; delayUntil: number }
+  | { kind: "held" }
   | { kind: "done" }
   | { kind: "mark_delivered"; seq: number }
   | { kind: "drop"; seq: number }
@@ -78,18 +85,22 @@ export async function oweTailIfDeliverable(
     seq: number,
     suffix: OweMessageSuffix,
   ) => Promise<void>,
+  held = false,
 ): Promise<void> {
   const conv = await db
     .selectFrom("conversations")
-    .select(["external_delivered_seq", "external_state"])
+    .select(["external_delivered_seq", "external_state", "archived_at", "external"])
     .where("id", "=", d.conversationId)
     .where("org_id", "=", d.orgId)
     .where("kind", "=", "external")
     .where("deleted_at", "is", null)
     .executeTakeFirst();
   if (!conv || startDropped(conv)) return;
+  if (conv.archived_at && conv.external?.extension === "local-agents") return;
   const next = Number(conv.external_delivered_seq) + 1;
-  if (!(await findUserMessage(db, d.orgId, d.conversationId, next))) return;
+  if (held && next === d.seq) return;
+  const later = next > 1 && next < (d.seq ?? 0) && conv.external?.extension === "local-agents";
+  if (!(await findUserMessage(db, d.orgId, d.conversationId, next, later))) return;
   await oweMessage(d.orgId, d.conversationId, next, "tail");
 }
 
@@ -130,12 +141,16 @@ export async function resumeStalledDeliveries(
       SELECT c.org_id, c.id, c.external_delivered_seq + 1 AS next
       FROM capybara.conversations c
       WHERE c.kind = 'external' AND c.deleted_at IS NULL
+        AND (c.archived_at IS NULL OR c.external->>'extension'<>'local-agents')
+        AND NOT EXISTS (SELECT 1 FROM capybara.local_send_windows w WHERE w.org_id=c.org_id AND w.conversation_id=c.id
+           AND w.delivery_seq=c.external_delivered_seq+1 AND w.state='waiting' AND w.expires_at>clock_timestamp())
         AND c.external_delivered_seq <> ${START_DROPPED_SEQ}
         AND EXISTS (
           SELECT 1 FROM capybara.conversation_events e
           WHERE e.conversation_id = c.id AND e.org_id = c.org_id
             AND e.type = 'external_user_message'
             AND (e.payload->>'deliverySeq')::bigint = c.external_delivered_seq + 1
+            AND NOT (c.external_delivered_seq>0 AND c.external->>'extension'='local-agents' AND ${recentSendRefusal})
             AND e.created_at < now() - make_interval(secs => ${EXTERNAL_STALL_MS / 1000}))
       ORDER BY c.id
       LIMIT ${STALL_BATCH}`.execute(db.db),
@@ -155,10 +170,39 @@ export async function resumeStalledDeliveries(
   return stalled.rows.length;
 }
 
+type SendCheck = (deviceId: string, held: boolean) => Promise<"proceed" | "advanced" | "held">;
+
+async function localPreflight(
+  db: KernelDb,
+  d: ExternalCallJobData,
+  conv: DeliveryConversationRow,
+  message: ExternalUserMessagePayload | undefined,
+  localMessage: string,
+  check: SendCheck | undefined,
+): Promise<
+  Exclude<PreparedDelivery, { kind: "call" }> | { kind: "proceed"; startedApproved: boolean }
+> {
+  const seq = d.seq ?? 0;
+  if (d.call === "send" && message?.localEnrollment && conv.device_id) {
+    if (message.undispatched) return { kind: "mark_delivered", seq };
+    const state = await check?.(conv.device_id, !!conv.held);
+    if (state === "held") return { kind: "held" };
+    if (state === "advanced") return { kind: "done" };
+  }
+  // A pending stop blocks dispatch, but only the lease probe above can establish
+  // that a previously online input now needs an offline deadline.
+  if (message?.stopPending) return { kind: "held" };
+  const result = await precheckLocalMessage(db, d, localMessage, message, conv.device_id);
+  if (result.kind === "proceed" || result.kind === "delay") return result;
+  if (result.kind === "done") return { kind: conv.held ? "held" : "done" };
+  return { kind: result.kind, seq };
+}
+
 export async function prepareDelivery(
   db: KernelDb,
   log: KernelLogger,
   d: ExternalCallJobData,
+  check?: SendCheck,
 ): Promise<PreparedDelivery> {
   const row = await db
     .selectFrom("conversations")
@@ -172,6 +216,8 @@ export async function prepareDelivery(
       "external_state",
       "deleted_at",
       "archived_at",
+      sql<boolean>`EXISTS(SELECT 1 FROM capybara.local_send_windows w WHERE w.org_id=${d.orgId}
+      AND w.conversation_id=${d.conversationId} AND w.delivery_seq=${d.seq ?? 0})`.as("held"),
     ])
     .where("id", "=", d.conversationId)
     .where("org_id", "=", d.orgId)
@@ -194,11 +240,9 @@ export async function prepareDelivery(
   const localMessage = ext.extension === "local-agents" ? loaded.message?.messageId : undefined;
   let startedApproved = false;
   if (localMessage) {
-    const check = await precheckLocalMessage(db, d, localMessage, loaded.message);
-    if (check.kind === "mark_delivered") return { kind: "mark_delivered", seq };
-    if (check.kind === "done") return { kind: "done" };
-    if (check.kind === "drop") return { kind: "drop", seq };
-    startedApproved = check.startedApproved;
+    const preflight = await localPreflight(db, d, conv, loaded.message, localMessage, check);
+    if (preflight.kind !== "proceed") return preflight;
+    startedApproved = preflight.startedApproved;
   }
   if (ext.extension === "local-agents" && d.call === "answer") {
     if (!(await isLocalAnswerDecisionDeliverable(db, d, conv))) return { kind: "done" };
@@ -300,7 +344,7 @@ export async function dispatchTargetCall(
       call: d.call,
       messageId: message?.messageId,
       decisionId: d.decisionId,
-      ...(localStop && { stopFinished: () => stoppedTurnFinished(db, d) }),
+      ...(localStop && (plan.stopGuard ?? { stopFinished: () => stoppedTurnFinished(db, d) })),
       ...(localMessage &&
         d.call === "start" &&
         startedApproved && {
@@ -407,7 +451,11 @@ export async function handleDeliveryError(
     }
   }
   if (!last) throw err;
-  if (localStop && (await stoppedTurnFinished(deps.db, d))) return;
+  if (localStop) {
+    if (!d.stopRecovery)
+      deps.log.warn("local stop delivery exhausted its attempts", { ...fields, seq });
+    return;
+  }
   deps.log.error("external call dropped after its retries", {
     ...fields,
     seq,
@@ -421,21 +469,42 @@ export async function finalizeDeliverySuccess(
   deps: DeliveryOutcomeDeps,
   d: ExternalCallJobData,
   plan: DeliveryPlan,
-): Promise<void> {
+  last: boolean,
+  check: SendCheck,
+): Promise<"held" | undefined> {
   const { ext, seq, localMessage, startedApproved } = plan;
   if (ext.extension === "local-agents" && d.call === "answer" && d.decisionId)
     await deps.holdUnsentAnswer(d);
-  if (localMessage) {
-    // A target result is presentation, never proof of acceptance or a safe retry.
-    const receipt = await localReceipt(deps.db, d, localMessage);
-    if (receipt === "approved" && !startedApproved) return;
-    if (receipt === "pending" || receipt === "retry") return;
-    if (receipt !== "accepted" && receipt !== "already_handled") {
-      await deps.dropAndNotify(d, seq);
-      return;
-    }
+  if (d.call !== "start" && d.call !== "send") return;
+  if (!localMessage) {
+    await deps.markDelivered(d, seq);
+    return;
   }
-  if (d.call === "start" || d.call === "send") await deps.markDelivered(d, seq);
+  // The receipt, not the target's return value, proves acceptance.
+  const receipt = await localReceipt(deps.db, d, localMessage);
+  if (receipt === "accepted" || receipt === "already_handled") {
+    await deps.markDelivered(d, seq);
+    return;
+  }
+  if (receipt === "approved" && !startedApproved) return;
+
+  // A target can handle a refusal and return normally. Only a closed negative
+  // receipt can reopen a claim. The same transaction checks it on both paths.
+  if (
+    plan.message?.localEnrollment &&
+    plan.conv.device_id &&
+    (receipt === "retry" || receipt === "pending" || receipt === "exhausted")
+  ) {
+    const state = await check(plan.conv.device_id, !!plan.conv.held);
+    if (state === "held") return "held";
+    if (state === "advanced") return;
+  }
+  if (receipt === "pending") return;
+  if (receipt === "retry") {
+    if (d.call === "start") return;
+    if (!last) throw new Error("Local message refused before execution");
+  }
+  await deps.dropAndNotify(d, seq);
 }
 
 /**
@@ -455,8 +524,42 @@ export async function markDeliveredTx(
     .where("id", "=", d.conversationId)
     .where("org_id", "=", d.orgId)
     .where("external_delivered_seq", "=", String(seq - 1))
+    .returning(
+      sql<boolean>`EXISTS(SELECT 1 FROM capybara.local_send_windows w WHERE w.org_id=${d.orgId}
+     AND w.conversation_id=${d.conversationId} AND w.delivery_seq<=${seq})`.as("clean"),
+    )
     .executeTakeFirst();
-  if (Number(moved.numUpdatedRows) === 0) return false;
+  if (!moved) return false;
+  if (moved.clean) {
+    await db
+      .deleteFrom("local_send_windows")
+      .where("org_id", "=", d.orgId)
+      .where("conversation_id", "=", d.conversationId)
+      .where("delivery_seq", "<=", String(seq))
+      .execute();
+    // A batch of expirations must not fan out into interactive send jobs.
+    const next = await db
+      .selectFrom("local_send_windows")
+      .select("device_id")
+      .where("org_id", "=", d.orgId)
+      .where("conversation_id", "=", d.conversationId)
+      .where("delivery_seq", "=", String(seq + 1))
+      .executeTakeFirst();
+    if (next) {
+      await oweWake(
+        outbox,
+        {
+          orgId: d.orgId,
+          conversationId: d.conversationId,
+          deviceId: next.device_id,
+          seq: seq + 1,
+          reason: "check",
+        },
+        "next",
+      );
+      return true;
+    }
+  }
   if (await findUserMessage(db, d.orgId, d.conversationId, seq + 1))
     await outbox.add(
       externalCallJob(
@@ -465,6 +568,76 @@ export async function markDeliveredTx(
       ),
     );
   return true;
+}
+
+async function dropSend(
+  db: KernelDb,
+  eventLog: Pick<EventLog, "appendIn">,
+  outbox: Pick<OutboxService, "add">,
+  d: ExternalCallJobData,
+  seq: number,
+) {
+  const c = await db
+    .selectFrom("conversations")
+    .select("external_delivered_seq")
+    .where("org_id", "=", d.orgId)
+    .where("id", "=", d.conversationId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!c || Number(c.external_delivered_seq) !== seq - 1) return null;
+  const w = await db
+    .selectFrom("local_send_windows")
+    .select(["message_id", sql<boolean>`expires_at<=clock_timestamp()`.as("expired")])
+    .where("org_id", "=", d.orgId)
+    .where("conversation_id", "=", d.conversationId)
+    .where("delivery_seq", "=", String(seq))
+    .executeTakeFirst();
+  const receipt = w && (await localReceipt(db, d, w.message_id));
+  if (receipt === "pending" || !(await markDeliveredTx(db, outbox, d, seq))) return null;
+  if (receipt === "accepted" || receipt === "already_handled") return null;
+  await recordUndispatchedSend(db.db, d, { deliverySeq: seq });
+  if (!w) return;
+  if (receipt === "uncertain")
+    return recordSendResult(eventLog, d.conversationId, w.message_id, "uncertain");
+  return recordSendResult(
+    eventLog,
+    d.conversationId,
+    w.message_id,
+    w.expired ? "expired" : "unavailable",
+  );
+}
+
+// The cursor is already -1. Never advance it or schedule another send.
+// Preserve ambiguous claims and use the start failure as the final log notification.
+async function closeDroppedStart(
+  db: KernelDb,
+  eventLog: Pick<EventLog, "appendIn">,
+  d: ExternalCallJobData,
+) {
+  const { orgId, conversationId } = d;
+  await db
+    .updateTable("local_stop_intents")
+    .set({ pending_enrollment: null })
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("pending_enrollment", "is not", null)
+    .execute();
+  const { rows } = await sql<{ message_id: string }>`
+    WITH removed AS (
+      DELETE FROM capybara.local_send_windows WHERE org_id=${orgId} AND conversation_id=${conversationId}
+      RETURNING message_id,state)
+    SELECT e.payload->>'messageId' AS message_id FROM capybara.conversation_events e
+    LEFT JOIN removed w ON w.message_id=e.payload->>'messageId'
+    LEFT JOIN capybara.device_host_decisions m ON m.org_id=e.org_id AND m.conversation_id=e.conversation_id
+      AND m.kind='message' AND m.turn_id=e.payload->>'messageId'
+    WHERE e.org_id=${orgId} AND e.conversation_id=${conversationId} AND e.type='external_user_message'
+      AND (e.payload->>'deliverySeq')::bigint>1 AND e.payload->>'localEnrollment' IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM capybara.local_stop_intents s WHERE s.org_id=e.org_id
+        AND s.conversation_id=e.conversation_id AND s.message_seq=e.seq AND s.undispatched)
+      AND ((w.state IS DISTINCT FROM 'claimed' AND m.id IS NULL) OR (${refused}))
+    ORDER BY e.seq`.execute(db.db);
+  for (const row of rows)
+    await recordSendResult(eventLog, conversationId, row.message_id, "unavailable");
 }
 
 /**
@@ -484,11 +657,13 @@ export async function dropDeliveryTx(
   seq: number,
 ): Promise<number | null> {
   const started = d.call !== "start";
-  if (d.call === "send" && (await markDeliveredTx(db, outbox, d, seq)))
-    await recordUndispatchedSend(db.db, d, { deliverySeq: seq });
+  if (d.call === "send") {
+    const result = await dropSend(db, eventLog, outbox, d, seq);
+    if (result !== undefined) return result;
+  }
   const row = await db
     .selectFrom("conversations")
-    .select("id")
+    .select(["id", "external"])
     .where("id", "=", d.conversationId)
     .where("org_id", "=", d.orgId)
     .where("deleted_at", "is", null)
@@ -506,6 +681,8 @@ export async function dropDeliveryTx(
   const changed = await update.executeTakeFirst();
   // a start delivered meanwhile (a concurrent delivery moved the cursor) is not dropped
   if (!started && Number(changed.numUpdatedRows) === 0) return null;
+  if (!started && row.external?.extension === "local-agents")
+    await closeDroppedStart(db, eventLog, d);
   // Take the conversation lock before closing reviews, as Stop does. Once the
   // start is definitively dropped, even an unexpired review cannot resume it.
   if (!started)

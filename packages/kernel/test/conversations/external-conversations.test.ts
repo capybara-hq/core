@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CONVERSATION_TARGET_EXTENSION_POINT,
+  type ConversationTarget,
   EXTERNAL_EVENT_LIMITS,
   ExtensionPermissionError,
   type ExternalEvent,
@@ -17,6 +18,8 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
@@ -63,6 +66,7 @@ import { drainOutbox } from "../helpers/outbox.js";
 import {
   createOrgWithProviders,
   enableExtensions,
+  gate,
   observeFixtureGrants,
   PW,
   type Req,
@@ -1268,6 +1272,46 @@ describe("later calls", () => {
     expect(callsOf(id, "answer").map((c) => (c.args as { requestId: string }).requestId)).toEqual([
       "req-b",
     ]);
+  });
+
+  it("requeues a busy stop for the next turn of a non-local target", async () => {
+    const id = await startConversation();
+    const target = await withOrgScope(orgId, () =>
+      k.app.get(ExtensionPointDefaults).providerOf<ConversationTarget>(orgId, TARGET_POINT, EXT),
+    );
+    if (!target) throw Error("Missing target");
+    const held = gate();
+    const original = target.impl.stop.bind(target.impl);
+    const spy = vi.spyOn(target.impl, "stop").mockImplementationOnce(async (args) => {
+      await original(args);
+      await held.promise;
+    });
+    const stop = async () => {
+      const r = await owner({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/${id}/abort`,
+      });
+      expect(r.statusCode, r.body).toBe(202);
+    };
+    try {
+      await stop();
+      await waitFor(async () => callsOf(id, "stop").length === 1);
+      expect((await send(id, { text: "next" })).statusCode).toBe(202);
+      await waitFor(async () => (await echoes(id)).length === 2);
+      hold = true;
+      await stop();
+      const [owed] = await owedRows(id);
+      if (!owed) throw Error("Missing second stop");
+      await release();
+      const queue = k.app.get<Queue>(getQueueToken(EXTERNAL_CALLS_QUEUE));
+      await waitFor(async () => (await queue.getJob(owed.job_id))?.isDelayed());
+      expect(callsOf(id, "stop")).toHaveLength(1);
+      held.open();
+      await waitFor(async () => callsOf(id, "stop").length === 2);
+    } finally {
+      held.open();
+      spy.mockRestore();
+    }
   });
 
   it("abort owes stop", async () => {

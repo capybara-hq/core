@@ -77,7 +77,12 @@ function recoveredHostApproval(events: readonly ConversationEvent[]) {
   for (let i = 2; i < events.length; i++) {
     const e = events[i];
     if (e?.seq !== i + 1 || e.conversationId !== first.conversationId) return;
-    if (e.type === "external_notice" || e.type === "external_activity") continue;
+    if (
+      e.type === "external_send_result" ||
+      e.type === "external_notice" ||
+      e.type === "external_activity"
+    )
+      continue;
     if (e.type === "external_message") {
       if (!e.payload.messageId?.trim() || e.payload.role !== "assistant") return;
       answered ||= e.payload.text.trim() !== "";
@@ -140,16 +145,25 @@ function applyExternalActivity(
   }
 }
 
+function isStop(payload: ExternalTurnEvent["payload"]) {
+  return (
+    payload.state === "failed" &&
+    (payload.code === "stopped" ||
+      (payload.code === undefined &&
+        payload.error === "The agent process stopped. Please resend the message."))
+  );
+}
+
 function externalTurnOutcome(payload: ExternalTurnEvent["payload"], localAgent?: string) {
   if (payload.state === "ended") return { status: "ok" as const };
-  if (payload.code === "stopped") {
-    return { status: "stopped" as const, byAccountId: null, unhandled: true as const };
-  }
-  if (
-    payload.code === undefined &&
-    payload.error === "The agent process stopped. Please resend the message."
-  ) {
-    return { status: "stopped" as const, byAccountId: null };
+  if (isStop(payload)) {
+    // A local turn can stop after side effects. Only a separate delivery
+    // result can establish that the message never ran.
+    return {
+      status: "stopped" as const,
+      byAccountId: null,
+      ...(!localAgent && payload.code === "stopped" && { unhandled: true as const }),
+    };
   }
   return {
     status: "failed" as const,
@@ -163,29 +177,76 @@ function externalTurnOutcome(payload: ExternalTurnEvent["payload"], localAgent?:
   };
 }
 
-function applyExternalEvent(
-  e: ConversationEvent,
-  state: {
-    out: TimelineEntry[];
-    notices: Map<string, ExternalNoticeEntry>;
-    activities: Map<string, TimelineTool>;
-    requests: Map<string, ExternalRequestItem>;
-    redundant: ConversationEvent | undefined;
-    localAgent?: string | undefined;
-  },
-): void {
-  const { out, notices, activities, requests, redundant, localAgent } = state;
-  switch (e.type) {
-    case "external_user_message":
+type ExternalTimelineState = {
+  out: TimelineEntry[];
+  notices: Map<string, ExternalNoticeEntry>;
+  inputs: Map<string, Extract<TimelineEntry, { kind: "user" }>>;
+  waitStatus: "waiting" | "stopping" | "sending";
+  waiting: Set<string>;
+  activities: Map<string, TimelineTool>;
+  requests: Map<string, ExternalRequestItem>;
+  redundant: ConversationEvent | undefined;
+  localAgent?: string | undefined;
+};
+
+function applyExternalNotice(
+  e: Extract<ConversationEvent, { type: "external_notice" | "external_send_result" }>,
+  state: ExternalTimelineState,
+) {
+  const { out, notices } = state;
+  if (e.type === "external_send_result") {
+    const { messageId: noticeId } = e.payload;
+    // A durable result wins over a stale detail response. If the input is
+    // outside the loaded page, keep the notice until history catches up.
+    const input = state.inputs.get(noticeId);
+    if (input) input.localSend = { messageId: noticeId, status: e.payload.outcome };
+    else
       out.push({
+        kind: "external-notice",
+        key: `local-send:${noticeId}`,
+        code: "local_send",
+        outcome: e.payload.outcome,
+      });
+    return;
+  }
+  const { noticeId, code } = e.payload;
+  const existing = notices.get(noticeId);
+  if (existing) existing.code = code;
+  else {
+    const entry: ExternalNoticeEntry = {
+      kind: "external-notice",
+      key: `ext-notice:${noticeId}`,
+      code,
+    };
+    notices.set(noticeId, entry);
+    out.push(entry);
+  }
+}
+
+function settleActivities(activities: Map<string, TimelineTool>, status: "unknown" | "cancelled") {
+  for (const { row } of activities.values()) {
+    if (row.status === "running") row.status = status;
+  }
+}
+
+function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState): void {
+  const { out, activities, requests, redundant, localAgent } = state;
+  switch (e.type) {
+    case "external_user_message": {
+      const { messageId } = e.payload;
+      const input: Extract<TimelineEntry, { kind: "user" }> = {
         kind: "user",
         key: `ext-user:${e.payload.messageId}`,
         seq: e.seq,
         text: e.payload.text,
         files: [],
         attachments: [],
-      });
+      };
+      if (state.waiting.has(messageId)) input.localSend = { messageId, status: state.waitStatus };
+      state.inputs.set(messageId, input);
+      out.push(input);
       return;
+    }
     case "external_message":
       out.push({
         kind: "prose",
@@ -198,21 +259,10 @@ function applyExternalEvent(
         at: Date.parse(e.createdAt),
       });
       return;
-    case "external_notice": {
-      const { noticeId, code } = e.payload;
-      const existing = notices.get(noticeId);
-      if (existing) existing.code = code;
-      else {
-        const entry: ExternalNoticeEntry = {
-          kind: "external-notice",
-          key: `ext-notice:${noticeId}`,
-          code,
-        };
-        notices.set(noticeId, entry);
-        out.push(entry);
-      }
+    case "external_send_result":
+    case "external_notice":
+      applyExternalNotice(e, state);
       return;
-    }
     case "external_activity":
       applyExternalActivity(e, activities, out);
       return;
@@ -244,10 +294,7 @@ function applyExternalEvent(
       return;
     }
     case "external_turn":
-      // the turn is over: an activity still running never ended
-      for (const t of activities.values()) {
-        if (t.row.status === "running") t.row.status = "cancelled";
-      }
+      settleActivities(activities, "cancelled");
       if (e.seq === redundant?.seq) return;
       out.push({
         kind: "run",
@@ -296,8 +343,32 @@ function queuedBeforeWork(events: ConversationEvent[], index: number) {
   const input = events[index];
   if (input?.type !== "external_user_message" || input.payload.interrupt !== false) return false;
   let previous = index - 1;
-  while (events[previous]?.type === "external_notice") previous--;
+  while (
+    events[previous]?.type === "external_notice" ||
+    events[previous]?.type === "external_send_result"
+  )
+    previous--;
   return events[previous]?.type === "external_user_message";
+}
+
+// Only requests have an explicit owner. A tool appearing after a queued
+// input could already belong to that input, even before its first approval.
+function queuedRequests(
+  events: ConversationEvent[],
+  before: number,
+  end: number,
+  owner: ExternalTurnEvent["payload"],
+) {
+  const requests: ConversationEvent[] = [];
+  for (let i = before + 1; i <= end; i++) {
+    const event = events[i];
+    if (event?.type === "external_user_message" || event?.type === "external_message") break;
+    if (event?.type !== "external_request") continue;
+    const { turnId, treeId } = event.payload;
+    if (turnId !== owner.turnId || (owner.treeId && treeId !== owner.treeId)) break;
+    requests.push(event);
+  }
+  return requests;
 }
 
 function orderTurnEnds(events: ConversationEvent[]) {
@@ -306,6 +377,30 @@ function orderTurnEnds(events: ConversationEvent[]) {
   let last: string | undefined;
   let first: number | undefined;
   let lastWork = -1;
+  let workStart = 0;
+
+  function placeEnd(event: ExternalTurnEvent, index: number) {
+    const turnId = event.payload.turnId?.trim();
+    if (!turnId || turnId === last) return;
+    const stop = isStop(event.payload);
+    // The earlier input may be outside the loaded page.
+    const before = inputs.get(turnId) ?? first;
+    if (before === undefined) return;
+    const queued = queuedBeforeWork(events, before);
+    if (!stop && queued) {
+      inputs.set(turnId, index + 1);
+      return;
+    }
+    // Preserve launch diagnostics when no later work could be settled.
+    if (!stop && lastWork < before) return;
+    const batch = ends.get(before) ?? [];
+    if (queued && stop && !batch.length && workStart <= before) {
+      batch.push(...queuedRequests(events, before, lastWork, event.payload));
+    }
+    batch.push(event);
+    ends.set(before, batch);
+  }
+
   for (const [index, event] of events.entries()) {
     if (event.type === "external_user_message") {
       first ??= index;
@@ -313,28 +408,17 @@ function orderTurnEnds(events: ConversationEvent[]) {
       last = event.payload.messageId;
     }
     if (event.type === "external_activity" || event.type === "external_request") lastWork = index;
-    if (event.type !== "external_turn" || !event.payload.turnId) continue;
-    // The older input may already be outside the loaded history window.
-    if (event.payload.turnId === last) continue;
-    const before = inputs.get(event.payload.turnId) ?? first;
-    if (before === undefined) continue;
-    if (queuedBeforeWork(events, before)) {
-      // Keep the first end after its own tools. A repeated end belongs
-      // beside it, never after the next tool starts.
-      inputs.set(event.payload.turnId, index + 1);
-      continue;
+    if (event.type === "external_turn") {
+      placeEnd(event, index);
+      workStart = index + 1;
     }
-    // Preserve launch diagnostics when no later work could be settled.
-    if (lastWork < before) continue;
-    const batch = ends.get(before) ?? [];
-    batch.push(event);
-    ends.set(before, batch);
   }
   if (!ends.size) return events;
   const moved = new Set([...ends.values()].flat());
-  return events.flatMap((event, index) =>
-    moved.has(event) ? [] : [...(ends.get(index) ?? []), event],
-  );
+  return events.flatMap((event, index) => [
+    ...(ends.get(index) ?? []),
+    ...(moved.has(event) ? [] : [event]),
+  ]);
 }
 
 /** The timeline of an external conversation's log (no drafts, see {@link withExternalDrafts}). */
@@ -343,6 +427,8 @@ export function buildExternalTimeline(
   localAgent?: string,
   display?: ExternalDisplayState,
   readOnly = false,
+  waits?: readonly string[],
+  waitStatus: "waiting" | "stopping" | "sending" = "waiting",
 ): TimelineEntry[] {
   // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
   const ordered = events.toSorted((a, b) => a.seq - b.seq);
@@ -352,6 +438,9 @@ export function buildExternalTimeline(
   const state = {
     out: [] as TimelineEntry[],
     notices: new Map<string, ExternalNoticeEntry>(),
+    inputs: new Map<string, Extract<TimelineEntry, { kind: "user" }>>(),
+    waitStatus,
+    waiting: new Set(localAgent && !readOnly ? waits : undefined),
     activities: new Map<string, TimelineTool>(),
     requests: new Map<string, ExternalRequestItem>(),
     redundant,
@@ -361,11 +450,8 @@ export function buildExternalTimeline(
   // activity. Keep it in history with its original input when both are loaded.
   for (const e of localAgent ? orderTurnEnds(currentTurnEvents(ordered, display)) : ordered)
     applyExternalEvent(e, state);
-  if (display === "unknown" || display === "stopped" || display === "failed") {
-    for (const { row } of state.activities.values()) {
-      if (row.status === "running") row.status = display === "unknown" ? "unknown" : "cancelled";
-    }
-  }
+  if (display && display !== "running" && display !== "waiting")
+    settleActivities(state.activities, display === "unknown" ? "unknown" : "cancelled");
   if (readOnly) for (const item of state.requests.values()) item.readOnly = true;
   return state.out;
 }
@@ -421,6 +507,9 @@ export function settleExternalBlocks(
     if (!live) block.completion = i === lastAt && state !== "unknown" ? "announce" : "silent";
     if (i === lastAt && (state === "stopped" || state === "unknown" || state === "failed"))
       block.state = state;
+    // Idle can arrive before the final snapshot. Replaying it replaces the provisional cancellation.
+    if ((state === "idle" || state === "ended") && rows.some((r) => r.row.status === "cancelled"))
+      block.state = "stopped";
     // The conversation state can lag the final activity event.
     if (live && (state === "waiting" || rows.some((r) => r.row.status === "running"))) {
       block.state = state === "waiting" ? "waiting" : "running";

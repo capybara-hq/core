@@ -251,6 +251,46 @@ differently on mobile, makes `@` mentions and search reach into the device).
   mentions read the mirrored messages; deletion owes `deleted` (the plugin ends the session and
   deletes the device log) next to today's device notice.
 
+### Offline sends in an existing session (#2410, 2027-01-01)
+
+For an interactive owner's follow-up to the official local target, preserve the original
+message, enrollment, authority and order. Before calling the target, an offline device puts
+the message on hold. Show one cancellable wait under that input across refreshes and clients.
+Bound wakes by the database creation time plus ten minutes. Never extend this deadline.
+On recovery recheck all authority and binding rules. Sign-out, replacement, revocation,
+archive and deletion close the wait permanently. First starts and unattended calls are unchanged.
+
+Serialize cancellation, expiry and admission on the conversation and message in the existing
+device lock order. Recheck database time at the claim. The first valid committed transition
+wins. Fence late calls to proven unsent messages and advance only in delivery order. Record
+one non-delivery result on expiry and let the person decide whether to resend. Cancelling
+one message leaves other turns untouched. After claim, report that delivery started and
+leave Stop available. Never replay uncertain dispatches or report them as undelivered.
+Recovery on the client only refreshes reads. Keep the device protocol unchanged.
+
+A failed or slow lease lookup preserves normal delivery. Only confirmed offline delivery opens
+waits for the outstanding interactive inputs. New inputs join an existing wait at write time.
+Ordinary online messages keep the existing retry policy and have no deadline. Reconnect and transport
+readiness wake the conversation through the outbox. A separate queue runs staggered checks
+and expiration. A closed refusal can return to waiting under the original deadline. Stop targets
+the turn preceding waiting inputs. The display-only `external_send_result` event never ends it.
+
+A Stop on a claimed, unfinished local turn freezes the click position and enrollment
+in the write transaction, even before the first cursor or activity update. A closed refusal
+keeps a waiting input beyond that boundary. An uncertain claim counts as dispatched.
+Later messages cannot pass the stop. An online stop alone imposes no deadline. Repeated clicks
+keep the boundary. The kernel releases messages on a matching terminal, confirmed death of
+the exact bound tree, a service reply to Stop or live service status reporting it is not running.
+An accepted claim closed while the tree is stopping without confirmation is insufficient.
+A plugin return alone proves nothing. Release does not assert that a turn stopped.
+
+The initial call runs immediately. Reconnect and readiness wake pending stops independently
+of waiting messages and UI notifications. The wake queue hands calls to the external
+worker, which runs at most two automatic stop recoveries concurrently per replica.
+Check at one-minute intervals up to ten times. A new click, reconnect or blocked input can restart recovery. Recheck the
+enrollment, authority and absence of later claims under lock before dispatch. Only the owner
+sees the pending state. Keep archive cleanup independent of turn delivery.
+
 ### Part 3: peers (core + plugin)
 
 - **Tools** (Capybara side, plugin tools; local side, the same names through MCP): `peers_list`,

@@ -35,6 +35,7 @@ import { useToolInfo } from "../../../lib/tool-info";
 import { latestPromptOf } from "../latest-prompt";
 import { usePendingSends } from "../PendingBubbles";
 import { useDeviceRefresh } from "../PropertiesSections";
+import { useLocalSendWaits } from "../use-local-send-waits";
 import { useBackgroundLive } from "../useBackgroundLive";
 import type { useConversation } from "../useConversation";
 import { useReadPosition } from "../useReadPosition";
@@ -50,6 +51,7 @@ export function useConversationTimeline(opts: {
   externalState: ExternalDisplayState;
 }) {
   const { orgId, conversationId, conv, accountId, isExternal, external, externalState } = opts;
+  const localSendWaits = useLocalSendWaits(orgId, conversationId, accountId, conv.conversation);
   const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
 
@@ -83,6 +85,7 @@ export function useConversationTimeline(opts: {
   const tree = useTreeLookup(orgId, conversationId, conv.events, ownsRoot);
 
   // The log's timeline is rebuilt when the log changes; a delta frame only adds the drafts (I3).
+  const waitStatus = conv.conversation?.localSendResuming ? "sending" : "waiting";
   const base = useMemo<EventTimeline>(
     () =>
       isExternal
@@ -92,6 +95,8 @@ export function useConversationTimeline(opts: {
               external?.extension === "local-agents" ? external.targetKey : undefined,
               externalState,
               conv.conversation?.localReadOnly,
+              localSendWaits,
+              conv.conversation?.localStop === "online" ? "stopping" : waitStatus,
             ),
             modelOf: () => null,
             info,
@@ -110,6 +115,9 @@ export function useConversationTimeline(opts: {
       conv.events,
       externalState,
       conv.conversation?.localReadOnly,
+      conv.conversation?.localStop,
+      waitStatus,
+      localSendWaits,
       external?.extension,
       external?.targetKey,
       info,

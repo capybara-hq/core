@@ -118,11 +118,13 @@ export function ConversationComposer({
     <Stack gap={8}>
       {error !== undefined && <FormError message={error} />}
       {permissionNotice}
-      {uncertain && !active && (
-        <Button variant="secondary" onClick={stop} disabled={stopping}>
-          {t("stop")}
-        </Button>
-      )}
+      <StopNotice
+        conversation={conversation}
+        uncertain={uncertain}
+        active={active}
+        stop={stop}
+        stopping={stopping}
+      />
       <ComposerBar
         orgId={orgId}
         sendDisabled={sendDisabled}
@@ -188,5 +190,39 @@ export function ConversationComposer({
           : {})}
       />
     </Stack>
+  );
+}
+
+function StopNotice({
+  conversation,
+  active,
+  uncertain,
+  stop,
+  stopping,
+}: {
+  conversation: Conversation | undefined;
+  active: boolean;
+  uncertain: boolean;
+  stop: () => void;
+  stopping: boolean;
+}) {
+  const t = useTranslations("chat");
+  const session = useSession();
+  const status =
+    conversation?.accountId === session.me.account.id ? conversation?.localStop : undefined;
+  const showButton = !active && (uncertain || status);
+  return (
+    <>
+      {status && (
+        <Text variant="small" tone="muted">
+          {status === "offline" ? t("external.send.stopOffline") : t("external.send.stopOnline")}
+        </Text>
+      )}
+      {showButton && (
+        <Button variant="secondary" onClick={stop} disabled={stopping}>
+          {t("stop")}
+        </Button>
+      )}
+    </>
   );
 }

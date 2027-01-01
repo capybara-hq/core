@@ -104,6 +104,7 @@ export function transcriptLine(
     // an external conversation's mirror: such a conversation has no runs and is never compacted
     case "external_user_message":
     case "external_message":
+    case "external_send_result":
     case "external_notice":
     case "external_activity":
     case "external_request":

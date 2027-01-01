@@ -53,7 +53,8 @@ type QueueLabel =
   | "lifecycle"
   | "pushDeliver"
   | "connectorTools"
-  | "templateConnectors";
+  | "templateConnectors"
+  | "localSendWakes";
 
 /** The readable name of each kernel queue (spec §6.2); an unknown queue shows its own name. */
 const QUEUE_LABELS: Record<string, QueueLabel> = {
@@ -70,6 +71,7 @@ const QUEUE_LABELS: Record<string, QueueLabel> = {
   "cap-push-deliver": "pushDeliver",
   "cap-connector-tools": "connectorTools",
   "cap-template-connectors": "templateConnectors",
+  "cap-local-send-wakes": "localSendWakes",
 };
 
 /** Counts as the overview formats them (grouped digits in both locales, spec §8.2). */
