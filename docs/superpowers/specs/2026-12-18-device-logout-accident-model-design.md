@@ -254,13 +254,18 @@ work for crash recovery. No timeout supplies evidence. The CLI still waits five 
 
 If numbered frames remain at pending logout, use the existing settle-only path,
 preserving service and sequence. Allow up to three seconds for events alone.
-Failure to report events warns but never blocks offline logout or relaxes either gate.
+Only warn about missing ACKs for outstanding events after connecting.
+Failure to deliver an event never blocks offline logout or relaxes either gate.
 
 ### Amendment (2027-01-01, #2410): missing local proof
 
-Under runtime exclusion, recheck fenced trees of exited or never-launched placements
+Under runtime exclusion, fence and recheck pending trees of exited or never-launched placements
 without a launcher record using the existing unsent and exact-receipt rules. The
 cold reader remains read-only. If proof is still missing, identify the service and
-tree immediately, keep the credential and explain retry and pre-give-up cancellation.
+tree and retain the credential. Only suggest cancellation before give-up with
+a credential that has not been revoked. Report other pending events or debt
+first in one settle-only session of at most three seconds, then recheck the
+original gates. With no reports to send, return immediately. Unrelated read
+errors still block logout without changing the classification of a readable placement.
 A settle-only connection cannot produce local proof. Cancelling only reopens ordinary
 admission and neither clears debt nor guarantees reuse of the placement.

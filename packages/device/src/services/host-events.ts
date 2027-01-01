@@ -42,7 +42,10 @@ const SEQ_FILE = ".seq";
 
 /** A best-effort reason to reconnect, never evidence about a process or a logout gate. */
 export function pendingHostEvents(deviceDir: string): boolean {
-  const root = join(deviceDir, "svc-host-events");
+  return hasNumberedFrames(join(deviceDir, "svc-host-events"));
+}
+
+function hasNumberedFrames(root: string): boolean {
   try {
     if (!lstatSync(root).isDirectory()) return false;
     return readdirSync(root, { withFileTypes: true }).some(
@@ -251,12 +254,13 @@ export class HostServiceEvents {
   async flush(signal: AbortSignal): Promise<boolean> {
     while (!signal.aborted) {
       if (!this.listeners.size && !this.accepting.size) {
-        if (!this.sink) return false;
+        if (!this.sink) break;
         if (this.kept && ![...this.kept.values()].some((seqs) => seqs.length)) return true;
       }
       await delay(25, undefined, { signal }).catch(() => {});
     }
-    return false;
+    // A socket may never have reached ready, or the deadline may already have passed.
+    return !hasNumberedFrames(this.root);
   }
 
   /** The provider acknowledged the event: it is no longer kept (a missing one is no error). */

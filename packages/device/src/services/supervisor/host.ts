@@ -158,6 +158,8 @@ export function evaluateCutScope(
   return owned ? "owned" : "refused";
 }
 
+export class MissingStopReceipt extends Error {}
+
 export function recoverPlacementStops(placements: Placements, name: string): void {
   const b = placements.requireExit(name);
   let pending = false;
@@ -169,7 +171,7 @@ export function recoverPlacementStops(placements: Placements, name: string): voi
       pending = true;
     }
   }
-  if (pending) throw Error("Host tree cleanup pending");
+  if (pending) throw new MissingStopReceipt("Host tree cleanup pending");
 }
 
 // The gateway authenticates machineId before delivery. Only the installed

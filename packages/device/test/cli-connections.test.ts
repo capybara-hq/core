@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import { type LogoutDeps, logout } from "../src/commands/logout.js";
 import { connectionDir, connectionLine, listConnections } from "../src/connections.js";
@@ -950,8 +950,76 @@ describe("logout phases", () => {
         online ? ["connect", "ack", "give up"] : ["connect", "deadline", "give up"],
       );
       expect(existsSync(frame)).toBe(!online);
+      expect(err.join(" ")).not.toContain("unacknowledged");
       expect(readCredential(a)).toBeUndefined();
       expect(phase()?.outcome).toBe(online ? "acknowledged" : "offline");
+    },
+  );
+
+  it.each(["ack", "offline", "revoked", "debt"])(
+    "reports alongside missing proof within three seconds (%s)",
+    async (mode) => {
+      const a = connect("dev-a");
+      const service = "ext.agents";
+      const store = new Placements(deviceDir(machine(), "dev-a"));
+      store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+      store.reserve({ service, placementId: "p", treeId: "missing" });
+      const debt = mode === "debt";
+      const path = debt
+        ? join(a, `debt-${"a".repeat(64)}`, `${"b".repeat(64)}.json`)
+        : join(cred("dev-a").dir, "svc-host-events", "other.agent", "0000000000000001");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify({ pending: true }));
+      const g = giveUps();
+      const stop = vi.fn();
+      let sessions = 0;
+      let started!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const pending = logout(
+        conn(),
+        deps({
+          fetch: g.fetch,
+          tickMs: 100,
+          connectStaged: (_, opts) => {
+            sessions++;
+            expect(opts?.settleOnly).toBe(true);
+            vi.useFakeTimers();
+            started();
+            if (mode === "revoked") {
+              opts?.onRevoked?.("revoked");
+              return { done: Promise.resolve(1), stop, drain: () => {} };
+            }
+            if (mode === "ack") {
+              opts?.onState?.({ connection: "online" });
+              rmSync(path);
+            }
+            let finish!: () => void;
+            const done = new Promise<number>((r) => {
+              finish = () => r(0);
+            });
+            stop.mockImplementation(finish);
+            return { done, drain: finish, stop };
+          },
+        }),
+      );
+      try {
+        await Promise.race([ready, pending]);
+        expect(sessions).toBe(1);
+        await vi.advanceTimersByTimeAsync(2999);
+        expect(stop).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(stop).toHaveBeenCalledTimes(mode === "offline" || debt ? 1 : 0);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(await pending).toBe(1);
+      expect(phase()?.forget).toBe(mode === "revoked" ? "revoked" : undefined);
+      expect(err.join(" ")).toContain("missing local stop receipt");
+      expect(err.join(" ")).not.toContain("unacknowledged");
+      expect(g.sent).toEqual([]);
+      expect(readCredential(a)).toBeDefined();
     },
   );
 

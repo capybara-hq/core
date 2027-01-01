@@ -480,7 +480,7 @@ async function settle(
   const events = pendingHostEvents(cred.dir);
   if (!needsReconcile(raw, hasStores(machineDir, deviceId)) && !owed && !events) return { code: 0 };
   if (deps.createStaged === undefined) return { code: 1 };
-  const result = await settleConnection(
+  return settleConnection(
     {
       stateDir: conn.stateDir,
       out: deps.out,
@@ -494,9 +494,4 @@ async function settle(
     owner.target,
     runtime,
   );
-  if (events && pendingHostEvents(cred.dir))
-    (deps.err ?? deps.out)(
-      "Host service events remain unacknowledged. The deployment may not show the final task status.",
-    );
-  return result;
 }

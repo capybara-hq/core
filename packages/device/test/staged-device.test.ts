@@ -53,6 +53,7 @@ import { SandboxRuntimeError } from "../src/exec/operation-types.js";
 import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { LEGACY_RESTART_PENDING } from "../src/legacy-settlement.js";
+import { updateOperations } from "../src/operations.js";
 import { HostContainment } from "../src/services/host-containment.js";
 import type { HostServiceEvents } from "../src/services/host-events.js";
 import { serveServiceOp } from "../src/services/ops.js";
@@ -66,7 +67,12 @@ import {
 } from "../src/staged-connect.js";
 import { createStagedDevice, HOST_RECORD_DIR } from "../src/staged-device.js";
 import { PROGRAM_RUN_ID } from "../src/staged-session.js";
-import { type Credential, writeCredential } from "../src/state.js";
+import {
+  type Credential,
+  type CredentialPin,
+  pinCredential,
+  writeCredential,
+} from "../src/state.js";
 import { FakeKernel } from "./fake-kernel.js";
 import { commandTag } from "./helpers/command-tag.js";
 import { legacyJournal, proof } from "./helpers/legacy-journal.js";
@@ -867,6 +873,50 @@ describe("staged connection (W3-M)", () => {
       expect(late).toBe("refused");
       expect(echo.calls).toHaveLength(1);
       expect(svc.status(name).state).toBe("stopped");
+    },
+  );
+
+  it.each([false, true])(
+    "explains missing proof after real disposal without a cleanup failure (events=%s)",
+    async (events) => {
+      const cred = credential();
+      writeCredential(state, cred);
+      const { device } = staged({ cred });
+      const machine = machineDirOfConnection(state);
+      const pin = pinCredential(state) as CredentialPin;
+      updateOperations(machine, "d", () => ({
+        revision: 0,
+        logout: { id: "l", pin, phase: "pending" },
+      }));
+      const store = new Placements(deviceDir);
+      const service = "test.echo";
+      store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+      store.reserve({ service, placementId: "p", treeId: "missing" });
+      if (events) {
+        const dir = join(deviceDir, "svc-host-events", "other.agent");
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "0000000000000001"), "ended");
+      }
+      const err: string[] = [];
+      const connectStaged = vi.fn(() => ({
+        done: Promise.resolve(1),
+        stop: () => {},
+        drain: () => {},
+      }));
+      expect(
+        await start({
+          stateDir: state,
+          env: {},
+          proc: Object.assign(new EventEmitter(), { pid: 4800 }) as never,
+          out: () => {},
+          err: (l) => err.push(l),
+          createStaged: () => device,
+          connectStaged,
+        }),
+      ).toBe(1);
+      expect(err.join(" ")).toContain("missing local stop receipt");
+      expect(err.join(" ")).not.toContain("Cleanup failed");
+      expect(connectStaged).toHaveBeenCalledTimes(events ? 1 : 0);
     },
   );
 

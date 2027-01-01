@@ -587,12 +587,20 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
   }
   function stop(): void {
     if (stopping || exitAfterStop) return;
+    if (settleOnly) {
+      // Nothing was launched here. End reporting at its deadline and let disposal
+      // recheck local evidence under the runtime lock.
+      state.exiting = true;
+      device.services.beginExit();
+      finish({ exit: 0 });
+      return;
+    }
     exitAfterStop = { exit: 0 };
     // Share the ten seconds from the local signal across commands and services. Allow
     // host process grace, then up to two seconds for final ACKs before socket close.
     const deadline = AbortSignal.timeout(14_000);
     void stopOwned(AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS)).then(async () => {
-      if (!settleOnly && ws?.readyState === WebSocket.OPEN) {
+      if (ws?.readyState === WebSocket.OPEN) {
         const signal = AbortSignal.any([deadline, AbortSignal.timeout(2_000)]);
         if (!(await device.services.flushHostEvents(signal)))
           err(

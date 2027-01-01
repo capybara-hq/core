@@ -809,21 +809,33 @@ describe("runs: reconciliation before dispatch", () => {
     }
   });
 
-  it("does not start a settlement session for an exited host with missing proof", async () => {
-    writeCredential(dir, cred);
-    const pin = pinCredential(dir) as CredentialPin;
-    seed({ logout: { id: "l", pin, phase: "pending" } });
-    const service = "ext.agents";
-    const store = new Placements(deviceDir(m, "e1"));
-    store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
-    store.reserve({ service, placementId: "p", treeId: "owed" });
-    const s = serve();
-    expect(await s.p).toBe(1);
-    expect(s.seen.map((x) => x.phase)).toEqual(["recover"]);
-    expect(s.err.join("\n")).toContain("missing local stop receipt");
-    expect(s.err.join("\n")).toContain("logout --cancel -c e1");
-    expect(s.launched()).toBe(0);
-  });
+  it.each(["plain", "revoked", "aaa.broken", "zzz.broken"])(
+    "does not start a settlement session for an exited host with missing proof (%s)",
+    async (mode) => {
+      writeCredential(dir, cred);
+      const pin = pinCredential(dir) as CredentialPin;
+      seed({
+        logout: {
+          id: "l",
+          pin,
+          phase: "pending",
+          ...(mode === "revoked" && { forget: "revoked" as const }),
+        },
+      });
+      const service = "ext.agents";
+      const store = new Placements(deviceDir(m, "e1"));
+      store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+      store.reserve({ service, placementId: "p", treeId: "owed" });
+      if (mode.endsWith(".broken"))
+        writeFileSync(join(deviceDir(m, "e1"), "placements", `${mode}.json`), "{");
+      const s = serve();
+      expect(await s.p).toBe(1);
+      expect(s.seen.map((x) => x.phase)).toEqual(["recover"]);
+      expect(s.err.join("\n")).toContain("missing local stop receipt");
+      expect(s.err.join(" ").includes("logout --cancel -c e1")).toBe(mode !== "revoked");
+      expect(s.launched()).toBe(0);
+    },
+  );
 
   it("a record-less connection is reconciled", async () => {
     writeCredential(dir, cred);

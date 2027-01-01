@@ -282,9 +282,11 @@ function inspectPlacements(
   owe: OweFn,
 ): void {
   const placements = join(deviceDir(machineDir, deviceId), "placements");
+  const errorsBeforeRecords = found.indeterminate.length;
   const records = new Set(
     list(join(connectionDir(machineDir, deviceId), HOST_RECORD_DIR_NAME), found),
   );
+  const recordsReadable = found.indeterminate.length === errorsBeforeRecords;
   for (const file of list(placements, found)) {
     if (!file.endsWith(".json")) continue;
     const b = parse(join(placements, file), found) as
@@ -296,7 +298,7 @@ function inspectPlacements(
       (b.launch === "exited" || b.launch === "never") &&
       !records.has(file) &&
       DEVICE_SERVICE_ID_RE.test(service) &&
-      !found.indeterminate.length;
+      recordsReadable;
     for (const id of new Set([...(b.pending ?? []), ...(b.stopping ?? [])])) {
       if (exited) {
         found.outstanding.push({
