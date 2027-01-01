@@ -2984,6 +2984,22 @@ li:first-child > .cb-ld-row {
   flex-direction: column;
   gap: var(--cb-space-2);
   padding: 0 var(--cb-content-pad) var(--cb-space-3);
+  container: cb-origins / inline-size;
+}
+.cb-library-compact-bar > .cb-segmented[data-fill="true"] > .cb-seg {
+  flex: 1 1 auto;
+}
+/* Keep all four origin names readable without reducing the standard touch padding. */
+@container cb-origins (max-width: 370px) {
+  .cb-library-compact-bar > .cb-segmented:has(> .cb-seg:nth-child(4):last-child) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: var(--cb-control-default);
+    height: auto;
+  }
+  .cb-library-compact-bar > .cb-segmented:has(> .cb-seg:nth-child(4):last-child) > .cb-seg {
+    margin-block: 0;
+  }
 }
 .cb-library-compact-tools {
   display: flex;

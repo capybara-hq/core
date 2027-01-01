@@ -53,6 +53,30 @@ const AGENTS: AgentRowItem[] = [
 ];
 
 describe("Greeting (spec §6.16.25)", () => {
+  it("keeps the subtitle clear of the lake mascot inside a replaceable frame", () => {
+    const sheet = document.createElement("style");
+    sheet.textContent = readFileSync(
+      resolve(import.meta.dirname, "../src/styles/lake.css"),
+      "utf8",
+    );
+    const start = document.createElement("div");
+    start.className = "cb-conv-new";
+    start.innerHTML =
+      '<div class="cb-replaceable"><div class="cb-greeting"><p class="cb-greeting-sub">Start a conversation with E2E agent</p></div></div><div class="cb-lake-mascot"></div>';
+    document.head.append(sheet);
+    document.body.append(start);
+    try {
+      const sub = start.querySelector(".cb-greeting-sub");
+      if (!sub) throw new Error("Missing agent subtitle");
+      expect(getComputedStyle(sub).paddingInlineEnd).toBe("70px");
+      start.querySelector(".cb-lake-mascot")?.remove();
+      expect(getComputedStyle(sub).paddingInlineEnd).not.toBe("70px");
+    } finally {
+      start.remove();
+      sheet.remove();
+    }
+  });
+
   it("greeting types once and shows whole under reduced motion", () => {
     vi.useFakeTimers();
     const text = "早上好，Grant";
