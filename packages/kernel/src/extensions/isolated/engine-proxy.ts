@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { isAbsolute, join } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { writeFileExact } from "../exact-mode.js";
@@ -39,11 +39,6 @@ import {
   sandboxBind,
 } from "./engine-policy.js";
 import {
-  type ReconcileContext,
-  reconcileAfterRecovery,
-  reconcileDeparted,
-} from "./engine-reconcile.js";
-import {
   assertEngineSocket,
   assertEngineSocketDirectory,
   EngineConnectivity,
@@ -55,6 +50,9 @@ import {
 } from "./engine-socket.js";
 import { EngineVaults, VAULT_CLASS_FILE } from "./engine-vaults.js";
 
+const MAX_DEPARTED_INSPECTIONS = 8;
+// Leave room in the supervisor's create request for a real launch after reconciliation.
+const INSPECTION_TIMEOUT_MS = 1_000;
 const MAX_BODY = 16 * 1024;
 const MAX_RESPONSE = 256 * 1024;
 const MAX_INVENTORY_RESPONSE = 4 * 1024 * 1024;
@@ -93,9 +91,7 @@ interface Node {
   launches: LaunchScheduler;
   capacity: GuardCapacity;
   transport: EngineTransport;
-  log: (entry: Record<string, unknown>) => void;
   reconciling?: Promise<void>;
-  recoveryReconciling?: Promise<void>;
 }
 
 /** The guard's own route: the node budget as the calling owner sees it. */
@@ -450,62 +446,43 @@ async function removeContainer(
   }
 }
 
-function reconcileContext(node: Node): ReconcileContext {
-  return {
-    vaults: node.vaults,
-    transport: node.transport,
-    log: node.log,
-    onOverflow: refuse,
-    fetchInventory: () => startupInventory(node.transport),
-  };
-}
-
-function triggerRecoveryReconcile(
-  node: Node,
-  launching: ReadonlySet<string>,
-  removing: Set<string>,
-): Promise<void> {
-  node.recoveryReconciling ??= reconcileAfterRecovery(reconcileContext(node), launching, removing)
-    .catch(() => undefined)
-    .finally(() => {
-      delete node.recoveryReconciling;
-    });
-  return node.recoveryReconciling;
-}
-
-async function reserveForLaunch(
-  node: Node,
-  launching: Set<string>,
-  removing: Set<string>,
-  vault: string,
-  owner: string,
-  name: string,
-  cls: SandboxClass,
-  res: ServerResponse,
-): Promise<"reserved" | "aborted" | "conflict" | "held" | "sandboxes" | "budget"> {
+/** Share a single bounded inspection pass across launches refused by the node.
+ * Only a confirmed container ID can prove absence. Never inspect or remove by a reused name. */
+async function reconcileDeparted(node: Node, launching: Set<string>, removing: Set<string>) {
   const { vaults, transport } = node;
-  let admission = vaults.reserve(vault, owner, cls);
-  if (
-    (admission === "budget" || admission === "sandboxes") &&
-    (node.recoveryReconciling || transport.connectivity.isReconcilePending())
-  ) {
-    await triggerRecoveryReconcile(node, launching, removing);
-    if (res.destroyed) return "aborted";
-    if (launching.has(name) || removing.has(name)) return "conflict";
-    admission = vaults.reserve(vault, owner, cls);
-  }
-  if (admission === "budget" || admission === "sandboxes") {
-    node.reconciling ??= reconcileDeparted(reconcileContext(node), launching, removing).finally(
-      () => {
-        delete node.reconciling;
-      },
-    );
-    await node.reconciling;
-    if (res.destroyed) return "aborted";
-    if (launching.has(name) || removing.has(name)) return "conflict";
-    admission = vaults.reserve(vault, owner, cls);
-  }
-  return admission;
+  const admission = vaults.admission;
+  process.stdout.write(
+    `${JSON.stringify({ event: "sandbox_capacity_pressure", unended: admission.unended() })}\n`,
+  );
+  await Promise.allSettled(
+    admission.departed(MAX_DEPARTED_INSPECTIONS).map(async ({ path, owner, id }) => {
+      const name = basename(path);
+      if (launching.has(name) || removing.has(name)) return;
+      removing.add(name);
+      try {
+        const reply = await docker(
+          transport,
+          "GET",
+          `/containers/${id}/json`,
+          undefined,
+          MAX_RESPONSE,
+          INSPECTION_TIMEOUT_MS,
+        );
+        if (reply.status !== 404) return;
+        await vaults.remove(path);
+        process.stdout.write(
+          `${JSON.stringify({
+            event: "sandbox_reservation_released",
+            sandboxId: id,
+            owner,
+            reason: "session_ended_container_absent",
+          })}\n`,
+        );
+      } finally {
+        removing.delete(name);
+      }
+    }),
+  );
 }
 
 async function handleCreateContainer(
@@ -529,18 +506,20 @@ async function handleCreateContainer(
     return;
   }
   const vault = vaults.path(owner, name);
-  const admission = await reserveForLaunch(
-    node,
-    launching,
-    removing,
-    vault,
-    owner,
-    name,
-    body.class,
-    res,
-  );
-  if (admission === "aborted") return;
-  if (admission === "conflict" || admission === "held") {
+  let admission = vaults.reserve(vault, owner, body.class);
+  if (admission === "budget" || admission === "sandboxes") {
+    node.reconciling ??= reconcileDeparted(node, launching, removing).finally(() => {
+      delete node.reconciling;
+    });
+    await node.reconciling;
+    if (res.destroyed) return;
+    if (launching.has(name) || removing.has(name)) {
+      res.writeHead(409).end();
+      return;
+    }
+    admission = vaults.reserve(vault, owner, body.class);
+  }
+  if (admission === "held") {
     res.writeHead(409).end();
     return;
   }
@@ -729,11 +708,10 @@ export async function createEngineProxy(options: EngineProxyOptions) {
     ![options.socket, options.stateDirectory].every((path) => isAbsolute(path) && path !== "/")
   )
     throw new Error("Invalid Engine proxy settings");
-  const log = options.log ?? writeGuardLog;
   const transport: EngineTransport = {
     socket: options.socket,
     policy: { gid: options.socketGid, ownerUid: options.socketOwnerUid ?? 0 },
-    connectivity: new EngineConnectivity(log),
+    connectivity: new EngineConnectivity(options.log ?? writeGuardLog),
   };
   await assertEngineSocketDirectory(transport.socket);
   await assertEngineSocket(transport.socket, transport.policy);
@@ -750,14 +728,10 @@ export async function createEngineProxy(options: EngineProxyOptions) {
     ),
     capacity,
     transport,
-    log,
   };
   await node.vaults.recover(await startupInventory(transport));
   const launching = new Set<string>();
   const removing = new Set<string>();
-  transport.connectivity.setOnReconnected(() => {
-    void triggerRecoveryReconcile(node, launching, removing);
-  });
   const server = createServer(
     { requestTimeout: EXTENSION_ENGINE_REQUEST_TIMEOUT_MS, maxHeaderSize: 4096 },
     (req, res) => {

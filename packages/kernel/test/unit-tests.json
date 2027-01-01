@@ -150,7 +150,6 @@
   "extensions/isolated-device-wire.test.ts",
   "extensions/isolated-engine-admission.test.ts",
   "extensions/isolated-engine-backend.test.ts",
-  "extensions/isolated-engine-proxy-reconcile.test.ts",
   "extensions/isolated-engine-proxy-socket.test.ts",
   "extensions/isolated-fair-queue.test.ts",
   "extensions/isolated-host-cutover.test.ts",

@@ -191,7 +191,6 @@ export interface NodeBudgetView {
 interface Reservation {
   owner: string;
   bytes: number;
-  token: number;
   confirmed?: { id: string; session: string; ended: boolean };
 }
 
@@ -208,7 +207,6 @@ interface Reservation {
  */
 export class SandboxAdmission {
   private readonly held = new Map<string, Reservation>();
-  private nextToken = 0;
   private cursor = 0;
   /** Owner → its last launch; in first-launch order (a re-launch keeps the owner's position). */
   private readonly launchedAt = new Map<string, number>();
@@ -232,11 +230,7 @@ export class SandboxAdmission {
     if (this.held.has(path)) return "held";
     const refusal = this.refusal(owner, this.capacity.classes[cls].memoryBytes);
     if (refusal) return refusal;
-    this.held.set(path, {
-      owner,
-      bytes: this.capacity.classes[cls].memoryBytes,
-      token: ++this.nextToken,
-    });
+    this.held.set(path, { owner, bytes: this.capacity.classes[cls].memoryBytes });
     // Only an admitted launch makes its owner live: a refused one does not take a floor share
     // (#1838 review L1).
     this.launched(owner);
@@ -282,25 +276,7 @@ export class SandboxAdmission {
 
   /** Records a sandbox found in the Engine inventory at startup (never refused). */
   restore(path: string, owner: string, cls: SandboxClass): void {
-    this.held.set(path, {
-      owner,
-      bytes: this.capacity.classes[cls].memoryBytes,
-      token: ++this.nextToken,
-    });
-  }
-
-  /** Point-in-time snapshot of held reservations with their generation tokens for safe reconciliation. */
-  snapshot(): Array<{ path: string; owner: string; token: number; id?: string }> {
-    const out: Array<{ path: string; owner: string; token: number; id?: string }> = [];
-    for (const [path, { owner, token, confirmed }] of this.held) {
-      out.push({ path, owner, token, ...(confirmed && { id: confirmed.id }) });
-    }
-    return out;
-  }
-
-  /** True while `path` still holds the exact reservation captured in an earlier snapshot. */
-  hasToken(path: string, token: number): boolean {
-    return this.held.get(path)?.token === token;
+    this.held.set(path, { owner, bytes: this.capacity.classes[cls].memoryBytes });
   }
 
   release(path: string): void {
