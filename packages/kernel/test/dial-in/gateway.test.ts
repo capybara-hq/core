@@ -739,6 +739,17 @@ describe("protocol 10 admission", () => {
         .spyOn(bindings, "revalidateObservationBindings")
         .mockResolvedValue([binding]);
       const hints = vi.spyOn(k.app.get(InvalidationHints), "publish");
+      const ownerHint = [[acctTopic(accountId)], { kind: "conversation-state" }];
+      const ownerHints = () =>
+        hints.mock.calls.filter(([, hint]) => hint.kind === "conversation-state");
+      // recordConnect awaits its commit hooks before provider admission. By the
+      // time the client reads ready, observation activation may already have run.
+      let connectionHints: ReturnType<typeof ownerHints> = [];
+      f.onHello.mockImplementationOnce(async () => {
+        connectionHints = ownerHints();
+        hints.mockClear();
+        return { ok: true };
+      });
       const accepted = vi.spyOn(ObservationReceipts.prototype, "accept");
       const reader = new ObservationReceipts(redis);
       const reading = async () =>
@@ -750,6 +761,7 @@ describe("protocol 10 admission", () => {
         const ready = await c.frame();
         expect(ready).toMatchObject({ type: "ready", localObservationV1: true });
         expect(ready).not.toHaveProperty("binaryStreamData");
+        expect(connectionHints).toEqual([ownerHint]);
         const messages: Buffer[] = [];
         c.ws.on("message", (data, binary) => {
           if (binary && Buffer.isBuffer(data)) messages.push(data);
@@ -779,12 +791,9 @@ describe("protocol 10 admission", () => {
         }
         report(1);
         expect((await waitFor(reading)).state).toBe("running");
-        const ownerHints = () =>
-          hints.mock.calls.filter(([, hint]) => hint.kind === "conversation-state");
-        await waitFor(async () => ownerHints().length >= 2);
-        expect(ownerHints()).toEqual(
-          Array(2).fill([[acctTopic(accountId)], { kind: "conversation-state" }]),
-        );
+        // Observation activation and the first changed receipt each invalidate once.
+        await waitFor(async () => ownerHints()[1]);
+        expect(ownerHints()).toEqual([ownerHint, ownerHint]);
         validate.mockImplementationOnce(async () => {
           validating.open();
           await release.promise;
@@ -809,13 +818,13 @@ describe("protocol 10 admission", () => {
         await expect(result).resolves.toEqual(receipt);
         c.ws.close();
         await c.closed;
-        await waitFor(async () => ownerHints().length === 3);
+        await waitFor(async () => ownerHints()[2]);
         expect(await reading()).toBeUndefined();
         release.open();
         // Give the interrupted validation its continuation after the socket is gone.
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(accepted).toHaveBeenCalledTimes(1);
-        expect(ownerHints()).toHaveLength(3);
+        expect(ownerHints()).toEqual([ownerHint, ownerHint, ownerHint]);
         expect(f.onFrame).toHaveBeenCalledTimes(1);
       } finally {
         release.open();
