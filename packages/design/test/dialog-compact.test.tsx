@@ -215,6 +215,22 @@ describe("Full-screen compact Dialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
+  it("restores a tapped opener when WebKit leaves focus on the main landmark", async () => {
+    render(
+      <main tabIndex={-1}>
+        <Confirmation />
+      </main>,
+    );
+    const opener = screen.getByRole("button", { name: "Open containment" });
+    const main = screen.getByRole("main");
+    main.focus();
+    expect(document.activeElement).toBe(main);
+    fireEvent.click(opener, { detail: 1 });
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
   it("traps focus in the full-screen modal and returns it to the opener", async () => {
     render(<Confirmation />);
     const opener = screen.getByRole("button", { name: "Open containment" });

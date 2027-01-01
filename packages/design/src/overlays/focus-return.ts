@@ -1,5 +1,9 @@
 import { useRef } from "react";
 
+function isPageFocus(element: Element | null) {
+  return element === document.body || element?.matches('main[tabindex="-1"]');
+}
+
 // WebKit can dispatch a button click without focusing the button. Keep its origin
 // only for overlays opened by this click, never for a later programmatic opening.
 let clickedButton: HTMLButtonElement | null = null;
@@ -8,7 +12,7 @@ if (typeof document !== "undefined") {
     "click",
     (event) => {
       clickedButton = null;
-      if (event.detail === 0 || document.activeElement !== document.body) return;
+      if (event.detail === 0 || !isPageFocus(document.activeElement)) return;
       if (!(event.target instanceof Element)) return;
       const button = event.target.closest("button");
       if (!button || button.disabled) return;
@@ -25,7 +29,7 @@ if (typeof document !== "undefined") {
 // links across portalled submenus while the original trigger is still identifiable.
 function focusOrigin() {
   let active = document.activeElement;
-  if (active === document.body && clickedButton?.isConnected) active = clickedButton;
+  if (isPageFocus(active) && clickedButton?.isConnected) active = clickedButton;
   if (!(active instanceof HTMLElement)) return null;
   let menu = active.closest('[data-cap-part="menu"]');
   const seen = new Set<Element>();
