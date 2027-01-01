@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { RECORD_ROW_MENU } from "./support/chat";
+import { hydrated } from "./support/nav";
 import { signIn } from "./support/sign-in";
 
 /** 界面文案取自 zh 文案文件，避免与实现重复硬编码。 */
@@ -66,6 +67,7 @@ test.describe("compact template lists", () => {
     for (const path of ["/admin/agents/templates", "/admin/connectors/templates"]) {
       await page.goto(path);
       await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      await hydrated(page);
       const filters = page.locator('[data-part="segmented"]').getByRole("radio");
       await expect(filters).toHaveCount(3);
 
@@ -82,6 +84,57 @@ test.describe("compact template lists", () => {
           );
         }
       }
+      // Use a separate page even when the fixture has no org-owned detail to open.
+      await expect(page).toHaveURL(/[?&]owner=org(?:&|$)/);
+      await page.goto("/admin");
+      await page.goBack();
+      await hydrated(page);
+      await expect(filters.last()).toBeChecked();
+      await page.reload();
+      await hydrated(page);
+      await expect(filters.last()).toBeChecked();
+      await filters.first().tap();
+      await expect(filters.first()).toBeChecked();
+      await expect(page).toHaveURL((url) => !url.searchParams.has("owner"));
     }
+  });
+});
+
+test.describe("compact deployment settings", () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 740 } });
+
+  test("the sticky action row leaves the focused currency and its error readable", async ({
+    page,
+  }) => {
+    await signIn(page, { org: false });
+    await page.goto("/admin/settings");
+    await hydrated(page);
+    const currency = page.getByRole("textbox", { name: A.settings.currency.label, exact: true });
+    const error = page.getByText(A.settings.currency.invalid, { exact: true });
+    await expect(currency).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    // Place the input at the lower edge before editing. Scrolling after validation would
+    // hide the regression, and a viewport intersection alone cannot detect a sticky bar.
+    await currency.evaluate((el) => el.scrollIntoView({ block: "end", behavior: "instant" }));
+    await currency.fill("q1");
+    await expect(currency).toHaveAttribute("aria-invalid", "true");
+    await expect(error).toBeVisible();
+    await expect
+      .poll(() =>
+        currency.or(error).evaluateAll(
+          (parts) =>
+            parts.length === 2 &&
+            parts.every((el) => {
+              const rect = el.getBoundingClientRect();
+              const x = rect.left + rect.width / 2;
+              return [rect.top + 1, rect.bottom - 1].every((y) =>
+                el.contains(document.elementFromPoint(x, y)),
+              );
+            }),
+        ),
+      )
+      .toBe(true);
+    await expect(currency).toBeFocused();
+    await expect(page.getByRole("button", { name: A.settings.save, exact: true })).toBeDisabled();
   });
 });
