@@ -318,6 +318,19 @@ describe("usePagedQuery", () => {
     await waitFor(() => expect(result.current.paging.page).toBe(2));
   });
 
+  it("uses the current address when Back remounts a page with stale server props", async () => {
+    const s = server();
+    const stale = pagedUrlOf(new URLSearchParams("actor=removed&page=3&asOf=s22"), blank);
+    at("?size=50");
+    const qc = testQueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      pageElement(children, { client: qc });
+    const { result } = renderHook(() => usePagedQuery(s.def, stale), { wrapper });
+    await waitFor(() => expect(result.current.state).toBe("ready"));
+    expect(result.current.filters).toEqual(blank);
+    expect(s.calls).toEqual([{ page: 1, size: 50, filters: blank }]);
+  });
+
   it("follows a navigation to another address", async () => {
     const s = server();
     const { result, rerender } = mount(s);

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -204,6 +204,32 @@ describe("Full-screen compact Dialog", () => {
       </DesignProvider>
     );
   }
+
+  it("restores the tapped button when the browser left focus on the body", async () => {
+    render(<Confirmation />);
+    const opener = screen.getByRole("button", { name: "Open containment" });
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(screen.getByText("Open containment"), { detail: 1 });
+    await screen.findByRole("dialog");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
+  it("restores a tapped opener when WebKit leaves focus on the main landmark", async () => {
+    render(
+      <main tabIndex={-1}>
+        <Confirmation />
+      </main>,
+    );
+    const opener = screen.getByRole("button", { name: "Open containment" });
+    const main = screen.getByRole("main");
+    main.focus();
+    expect(document.activeElement).toBe(main);
+    fireEvent.click(opener, { detail: 1 });
+    await screen.findByRole("dialog");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
 
   it("traps focus in the full-screen modal and returns it to the opener", async () => {
     render(<Confirmation />);

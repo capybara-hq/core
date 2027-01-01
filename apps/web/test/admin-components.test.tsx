@@ -176,6 +176,39 @@ const LONG =
   "Use when a meeting ends.\nIt writes the minutes, lists the decisions and the follow-ups, and names who owns each one, so nothing said in the room is lost on the way out of it.";
 
 describe("admin component lists", () => {
+  it.each([
+    ["/admin/skills", "tab", "aria-selected"],
+    ["/admin/themes", "tab", "aria-selected"],
+    ["/admin/agents/templates", "radio", "aria-checked"],
+    ["/admin/connectors/templates", "radio", "aria-checked"],
+  ])(
+    "restores ownership from the address and clears just that filter on %s",
+    async (path, role, attr) => {
+      const user = userEvent.setup();
+      window.history.replaceState(null, "", `${path}?owner=org&keep=1`);
+      await open(path, { "GET /api/v1/admin/settings": () => json(200, { uiTheme: null }) });
+      const option = (label: string) => screen.getByRole(role, { name: new RegExp(`^${label}`) });
+      expect(option(C.tabs.org).getAttribute(attr)).toBe("true");
+      await user.click(option(C.tabs.all));
+      expect(window.location.search).toBe("?keep=1");
+      await user.click(option(C.tabs.platform));
+      expect(new URLSearchParams(window.location.search).get("owner")).toBe("platform");
+    },
+  );
+
+  it("distinguishes a filtered skill list from an empty deployment", async () => {
+    await open("/admin/skills", {
+      "GET /api/v1/admin/components?kind=skill": () =>
+        json(200, { components: SKILLS.filter((s) => s.owner.kind === "platform") }),
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("tab", { name: new RegExp(`^${C.tabs.org}`) }));
+    expect(screen.queryByText(C.empty.skill)).toBeNull();
+    expect(screen.getByText(C.emptyTab.skill)).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: new RegExp(`^${C.tabs.all}`) }));
+    expect(screen.getByText("web-research")).toBeTruthy();
+  });
+
   it("/admin/skills: name, 来自, 归属, 范围, 版本 and the orgs using it; a first render makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/admin/skills", base);

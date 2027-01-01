@@ -95,9 +95,10 @@ function readTokenDraft(value: unknown): TokenDraft | undefined {
 }
 
 export default function TokensView() {
+  const t = useTranslations("tokens");
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
-  if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
+  if (ws.kind === "noAccess") return <NoAccess need={ws.need} resource={t("title")} />;
   return (
     <Tokens
       key={`${ws.me.account.id}:${ws.orgId}`}

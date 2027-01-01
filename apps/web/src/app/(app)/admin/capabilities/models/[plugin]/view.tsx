@@ -104,7 +104,7 @@ function ModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: string |
             <Stack gap={16} align="start">
               <Text variant="prose">{t("admin.detail.orgConfigured", { provider: name })}</Text>
               {extension.configurable && (
-                <Button variant="primary" onClick={openConfig}>
+                <Button variant="default" onClick={openConfig}>
                   {t("admin.detail.configurePlatform")}
                 </Button>
               )}
@@ -120,7 +120,7 @@ function ModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: string |
               {...(provider.error === undefined ? {} : { detail: provider.error })}
             />
             {extension.configurable && (
-              <Button variant="primary" onClick={openConfig}>
+              <Button variant="default" onClick={openConfig}>
                 {t("admin.detail.checkConfig")}
               </Button>
             )}

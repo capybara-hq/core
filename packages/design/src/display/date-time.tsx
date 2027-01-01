@@ -121,12 +121,19 @@ export function formatListTime(
  */
 export function formatRelative(iso: string | Date, locale: string, now: number): string {
   const t = typeof iso === "string" ? Date.parse(iso) : iso.getTime();
-  const s = Math.round((now - t) / 1000);
-  const rtf = new Intl.RelativeTimeFormat(locale === "zh" ? "zh-CN" : "en", { numeric: "auto" });
-  if (s < 60) return rtf.format(0, "second");
-  if (s < 3600) return rtf.format(-Math.floor(s / 60), "minute");
-  if (s < 86400) return rtf.format(-Math.floor(s / 3600), "hour");
-  return rtf.format(-Math.floor(s / 86400), "day");
+  const delta = -Math.round((now - t) / 1000);
+  const seconds = Math.abs(delta);
+  // Match the activity clock's minute precision. Future durations do not identify
+  // a calendar day: even 25 hours can cross two midnights in the viewer's zone.
+  const rtf = new Intl.RelativeTimeFormat(locale === "zh" ? "zh-CN" : "en", {
+    numeric: delta >= 60 ? "always" : "auto",
+  });
+  if (seconds < 60) return rtf.format(0, "second");
+  if (seconds < 3600) return rtf.format(Math.trunc(delta / 60), "minute");
+  if (seconds < 86400 || (delta > 0 && seconds < 172800)) {
+    return rtf.format(Math.trunc(delta / 3600), "hour");
+  }
+  return rtf.format(Math.trunc(delta / 86400), "day");
 }
 
 /**

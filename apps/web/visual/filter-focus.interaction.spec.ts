@@ -47,10 +47,21 @@ async function expectFocusRingToFit(control: Locator) {
     .toEqual([]);
 }
 
+test("platform audit also opens without a filter from the catalog", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/v1/admin/audit") requests.push(request.url());
+  });
+  await openInteractive(page, "/dev/ui/pages/platform-audit");
+  await expect(page.getByRole("table").first()).toBeVisible();
+  await expect(page.locator(filters).getByRole("searchbox")).toBeVisible();
+  expect(requests).toEqual([]);
+});
+
 for (const width of [600, 1280]) {
   test(`audit search and keyboard focus rings fit at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
-    await openInteractive(page, "/dev/ui/pages/platform-audit");
+    await openInteractive(page, "/dev/ui/pages/platform-audit?actor=a1");
 
     const row = page.locator(filters);
     const search = row.getByRole("searchbox");
@@ -95,7 +106,8 @@ for (const [route, selector] of [
 for (const route of ["platform-audit", "org-audit"]) {
   test(`the compact Filter button has room for its outline on ${route}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await openInteractive(page, `/dev/ui/pages/${route}`);
+    const query = route === "platform-audit" ? "?actor=a1" : "";
+    await openInteractive(page, `/dev/ui/pages/${route}${query}`);
     await page.keyboard.press("Tab");
     const button = page.locator('[data-part="body-filter-tools"]').getByRole("button");
     await button.focus();

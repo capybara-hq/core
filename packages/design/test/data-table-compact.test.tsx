@@ -622,3 +622,19 @@ it("keeps summary fields and the trailing status with a compact lead and a row a
   expect(table?.textContent).toContain("ada@x.io");
   expect(table?.textContent).toContain("Active");
 });
+
+it("wraps linked identities and package names inside compact rows", () => {
+  const rules = parseCss(css("table.css"));
+  const identity = ".cb-table-compact-title > .cb-text-link";
+  expect(rules.find((r) => r.selector === identity)?.decls["max-width"]).toBe("100%");
+  for (const selector of [
+    identity,
+    `${identity} :is(.cb-cell-title-name, .cb-cell-title-desc)`,
+    ".cb-table-compact-meta .cb-text-link",
+  ]) {
+    expect(rules.find((r) => r.selector === selector)?.decls).toMatchObject({
+      "white-space": "normal",
+      "overflow-wrap": "anywhere",
+    });
+  }
+});

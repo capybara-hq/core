@@ -362,12 +362,47 @@ describe("the root layout", () => {
     }
   });
 
+  it.each([
+    ["", true, "light"],
+    ["cb-theme=invalid", true, "light"],
+    ["cb-theme=dark", true, "dark"],
+    ["cb-theme=light", false, "light"],
+    [null, true, "light"],
+  ])(
+    "resolves %s on a client-only error page without saving a choice",
+    async (cookie, prefersLight, theme) => {
+      const { ShellEnvironmentHead } = await import("../src/components/ShellEnvironmentHead");
+      vi.spyOn(document, "cookie", "get").mockImplementation(() => {
+        if (cookie === null) throw new DOMException("Cookies blocked", "SecurityError");
+        return cookie;
+      });
+      const save = vi.spyOn(document, "cookie", "set");
+      vi.stubGlobal("matchMedia", () => ({ matches: prefersLight }));
+      const root = document.documentElement;
+      const original = root.dataset.theme;
+      try {
+        root.dataset.theme = "dark";
+        render(<ShellEnvironmentHead />);
+        expect(root.dataset.theme).toBe(theme);
+        expect(save).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        if (original === undefined) delete root.dataset.theme;
+        else root.dataset.theme = original;
+      }
+    },
+  );
+
   it("hydrates the SSR inline <script> without mismatch or console errors", async () => {
     const { ShellEnvironmentHead } = await import("../src/components/ShellEnvironmentHead");
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const host = document.createElement("div");
     host.innerHTML = renderToString(<ShellEnvironmentHead nonce="n0nce" />);
     expect(host.querySelector("script")?.getAttribute("nonce")).toBe("n0nce");
+    const html = document.documentElement;
+    const previous = html.dataset.theme;
+    html.dataset.theme = "light";
+    vi.spyOn(document, "cookie", "get").mockReturnValue("cb-theme=dark");
     document.body.appendChild(host);
     let root: ReturnType<typeof hydrateRoot> | undefined;
     try {
@@ -375,11 +410,14 @@ describe("the root layout", () => {
         root = hydrateRoot(host, <ShellEnvironmentHead nonce="n0nce" />);
       });
       expect(error).not.toHaveBeenCalled();
+      expect(html.dataset.theme).toBe("light");
     } finally {
       act(() => {
         root?.unmount();
       });
       host.remove();
+      if (previous === undefined) delete html.dataset.theme;
+      else html.dataset.theme = previous;
     }
   });
 });

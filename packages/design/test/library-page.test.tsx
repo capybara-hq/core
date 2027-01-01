@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { type ReactElement, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   Card,
@@ -12,6 +12,7 @@ import {
 } from "../src/index";
 import { describeNestedBox, findNestedBoxes } from "../src/reference/index";
 import { type ShellPage, ShellPageContext } from "../src/shell/shell-page";
+import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
 
 // LibraryPage (spec §5.13): the Files page's template in its three size-class forms. Expanded and
@@ -278,6 +279,23 @@ describe("LibraryPage medium (side sheet when two panes do not fit)", () => {
 });
 
 describe("LibraryPage compact", () => {
+  it("allocates the origin bar by label width without shrinking the touch target", () => {
+    const rules = parseCss(css("templates.css"));
+    const bar = ".cb-library-compact-bar";
+    const grid = `${bar} > .cb-segmented:has(> .cb-seg:nth-child(4):last-child)`;
+    expect(rules.find((r) => r.selector === bar)?.decls.container).toBe("cb-origins / inline-size");
+    expect(rules.find((r) => r.selector === grid)).toMatchObject({
+      at: "cb-origins (max-width: 370px)",
+      decls: {
+        display: "grid",
+        "grid-template-columns": "repeat(2, minmax(0, 1fr))",
+        "grid-auto-rows": "var(--cb-control-default)",
+        height: "auto",
+      },
+    });
+    expect(rules.find((r) => r.selector === `${grid} > .cb-seg`)?.decls["margin-block"]).toBe("0");
+  });
+
   it("moves the views into a full-width Segmented and the filters behind one Filter sheet", () => {
     renderAtClass(390, <LibraryPage {...props()} />);
     expect(part("page-header-tabs")).toBeNull();
@@ -326,6 +344,28 @@ describe("LibraryPage compact", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(onChange).toHaveBeenCalledWith("");
     expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "搜索文件" }));
+  });
+
+  it("keeps a deep-linked search focused when cleared by typing, until explicitly closed", () => {
+    function LinkedLibrary() {
+      const [value, onChange] = useState("report");
+      const p = props();
+      return (
+        <LibraryPage
+          {...p}
+          header={{ ...p.header, search: { label: "搜索文件", value, onChange } }}
+        />
+      );
+    }
+    renderAtClass(390, <LinkedLibrary />);
+    const field = screen.getByRole("searchbox", { name: "搜索文件" });
+    expect(document.activeElement).not.toBe(field);
+    field.focus();
+    fireEvent.change(field, { target: { value: "" } });
+    expect(document.activeElement).toBe(field);
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "搜索文件" }));
   });
 
   it("an open file is its own screen: the head gives way, icon actions, the shell's back", () => {

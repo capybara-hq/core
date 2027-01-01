@@ -150,7 +150,7 @@ type ReviewProps = {
   clientFiles?: { path: string; size: number }[] | undefined;
   /** The private endpoint aliases as the deployment configures them (#1536). */
   privateEndpoints?: PrivateEndpointReview | undefined;
-  /** The plugin the aliases must list (the config key to set names it). */
+  /** The plugin identified in the source facts and private endpoint configuration keys. */
   plugin?: string | undefined;
   restoreActions?: { keys: string[]; content: ReactNode } | undefined;
 };
@@ -212,7 +212,8 @@ function ReviewSourceFacts({
   review: { display },
   clientFiles,
   version,
-}: Pick<ReviewProps, "review" | "clientFiles" | "version">) {
+  plugin,
+}: Pick<ReviewProps, "review" | "clientFiles" | "version" | "plugin">) {
   const t = useTranslations("catalog.admin.permissionReview");
   const zh = useLocale().startsWith("zh");
   const clientBytes = (clientFiles ?? []).reduce((n, f) => n + f.size, 0);
@@ -234,6 +235,7 @@ function ReviewSourceFacts({
               },
             ]
           : []),
+        ...(plugin !== undefined ? [{ k: t("pluginKey"), v: plugin, mono: true }] : []),
         ...(version !== undefined ? [{ k: t("versionKey"), v: versionLabel(version) }] : []),
       ]}
     />
@@ -464,7 +466,14 @@ function usePermissionReviewParts({
   parts.push({
     id: "source",
     title: t("sourceTitle"),
-    body: <ReviewSourceFacts review={review} clientFiles={clientFiles} version={version} />,
+    body: (
+      <ReviewSourceFacts
+        review={review}
+        clientFiles={clientFiles}
+        version={version}
+        plugin={plugin}
+      />
+    ),
   });
   return { blocked, parts };
 }

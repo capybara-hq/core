@@ -56,6 +56,17 @@ export type TabsProps = {
   look?: "underline" | "segmented-compact";
 };
 
+// Keep the link and its focus ring clear of the row's space.6 scroll hints (§6.4).
+export function revealRowItem(nav: HTMLElement, link: HTMLElement) {
+  if (nav.scrollWidth <= nav.clientWidth) return;
+  const box = nav.getBoundingClientRect();
+  const item = link.getBoundingClientRect();
+  const fade = 24;
+  if (item.left < box.left + fade || item.right > box.right - fade) {
+    nav.scrollLeft += item.left + item.width / 2 - (box.left + box.width / 2);
+  }
+}
+
 /** Which edges of a sideways-scrolling row hide tabs (none until measured, and in a server render). */
 export type ScrollEdges = { start: boolean; end: boolean };
 
@@ -64,7 +75,11 @@ export type ScrollEdges = { start: boolean; end: boolean };
  * so the row fades there (the scroll hint on a phone, where the tabs do not fit). Updated on
  * scroll and on a resize of the row or its tabs.
  */
-export function useScrollEdges(ref: RefObject<HTMLElement | null>, deps: unknown): ScrollEdges {
+export function useScrollEdges(
+  ref: RefObject<HTMLElement | null>,
+  deps: unknown,
+  revealTab = false,
+): ScrollEdges {
   const [edges, setEdges] = useState<ScrollEdges>({ start: false, end: false });
   // biome-ignore lint/correctness/useExhaustiveDependencies: `deps` re-measures after the tabs change
   useEffect(() => {
@@ -75,16 +90,35 @@ export function useScrollEdges(ref: RefObject<HTMLElement | null>, deps: unknown
       const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
       setEdges((e) => (e.start === start && e.end === end ? e : { start, end }));
     };
-    measure();
+    // A restored URL can select an offscreen tab without focusing it. Recheck after
+    // font and width changes, but let users scroll away to explore adjacent tabs.
+    let width = -1;
+    let contentWidth = -1;
+    const resize = () => {
+      if (revealTab && (width !== el.clientWidth || contentWidth !== el.scrollWidth)) {
+        width = el.clientWidth;
+        contentWidth = el.scrollWidth;
+        const selected = el.querySelector<HTMLElement>(
+          ':scope > [data-state="selected"], :scope > [aria-current="page"]',
+        );
+        // Tabbing through links can move focus without activating a different page.
+        const focus = el.ownerDocument.activeElement;
+        const target =
+          focus instanceof HTMLAnchorElement && focus.parentElement === el ? focus : selected;
+        if (target) revealRowItem(el, target);
+      }
+      measure();
+    };
+    resize();
     el.addEventListener("scroll", measure, { passive: true });
-    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(resize);
     ro?.observe(el);
     for (const child of Array.from(el.children)) ro?.observe(child);
     return () => {
       el.removeEventListener("scroll", measure);
       ro?.disconnect();
     };
-  }, [ref, deps]);
+  }, [ref, deps, revealTab]);
   return edges;
 }
 
@@ -100,7 +134,11 @@ export function Tabs({ items, value, onChange, label, look }: TabsProps) {
   const ref = useRef<HTMLDivElement>(null);
   const navRef = useRef<HTMLElement>(null);
   const hasLinks = items.some((i) => i.href);
-  const edges = useScrollEdges(hasLinks ? navRef : ref, `${hasLinks}:${items.length}`);
+  const edges = useScrollEdges(
+    hasLinks ? navRef : ref,
+    `${hasLinks}:${JSON.stringify(items.map((item) => item.id))}:${value}`,
+    true,
+  );
   // The tab a pointer focused: it draws no ring (spec §2.5), until a key press or a blur. A press
   // only arms it (`pressed`); the mark is set when focus arrives from that press, in the same
   // task. WebKit and Firefox on macOS do not focus a clicked button, so an armed press that gives

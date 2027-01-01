@@ -20,7 +20,7 @@ import { ErrorFrame } from "../../../components/ErrorFrame";
 import { FormError } from "../../../components/form-error";
 import { NoAccess } from "../../../components/NoAccess";
 import { useOrgCapabilityNav } from "../../../components/org-capabilities/navigation";
-import { cardActions, useOnStateLabel } from "../../../components/PluginSwitch";
+import { cardActions, onStateOf, useOnStateLabel } from "../../../components/PluginSwitch";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { useSession } from "../../../components/shell/session";
 import { type OwnerSide, ownerSide } from "../../../lib/catalog";
@@ -39,8 +39,8 @@ import { type SkillUpload, useSkillUpload } from "./use-skill-upload";
 
 /**
  * `/skills` (spec §9): the skills the org can use and the platform skills offered to it (card
- * list). Org-own rows carry 本组织, platform rows 平台 with their state in the org (已启用 · 平台统一 for
- * `all`, 已启用, 未启用, 插件未启用); org admins switch platform skills (启用, 停用 with the preview of the agents
+ * list). Each card shows the origin and state. Platform requirements and defaults lead the
+ * description. Org admins switch optional platform skills (with a preview of the agents
  * using it), upload a .zip (a name a platform skill offered here already has is refused, rule 10)
  * or write one with 新建 (plugin scope phase 3). A plugin filter narrows the rows to one plugin's
  * skills or the org's own (skills default-on spec §10). Members read the page. From the query cache (the
@@ -128,6 +128,11 @@ function SkillRowCard({
   const id = s?.id ?? c?.id ?? "";
   const name = s?.name ?? c?.name ?? "";
   const on = c?.on ?? s !== undefined;
+  // Keep the status short. The policy must be readable without hovering over a narrow card.
+  const policy = c?.on
+    ? onStateOf({ locked: c.locked, platformDefault: c.platformDefault === true })
+    : "on";
+  const description = s?.description ?? c?.description ?? "";
   return (
     <ObjectCard
       avatar={{ image: null }}
@@ -135,12 +140,16 @@ function SkillRowCard({
       mono
       {...(on && s !== undefined ? { href: `/skills/${encodeURIComponent(id)}` } : {})}
       chips={[{ label: ownerLabel(owner) }]}
-      description={s?.description ?? c?.description ?? ""}
+      description={
+        policy === "on"
+          ? description
+          : [t(`policy.${policy}`), description].filter(Boolean).join(" ")
+      }
       meta={[
         skillOriginLabel(tc, s?.plugin ?? c?.plugin, ownerSide(owner, orgId)),
         t("version", { version: s?.currentVersion ?? c?.version ?? "" }),
       ]}
-      state={c !== undefined ? stateOf(c) : onStateLabel("on")}
+      state={c && !c.on ? stateOf(c) : onStateLabel("on")}
       {...(c !== undefined ? cardActions(actionsOf(c)) : {})}
     />
   );

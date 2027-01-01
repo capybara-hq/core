@@ -1,11 +1,4 @@
-import {
-  isValidElement,
-  type ReactNode,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { isValidElement, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button, IconButton } from "../controls/index";
 import {
   EmptyState,
@@ -244,13 +237,20 @@ function CompactSearch({ search }: { search: NonNullable<PageHeaderProps["search
   const t = useDesignT();
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const closing = useRef(false);
   const shown = open || search.value !== "";
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) box.current?.querySelector("input")?.focus();
-  }, [open]);
+    if (!shown && closing.current) {
+      closing.current = false;
+      trigger.current?.focus();
+    }
+  }, [open, shown]);
   if (!shown) {
     return (
       <IconButton
+        ref={trigger}
         label={search.label}
         icon={<Icon name="search" />}
         aria-expanded={false}
@@ -260,11 +260,21 @@ function CompactSearch({ search }: { search: NonNullable<PageHeaderProps["search
   }
   return (
     <div ref={box} className="cb-library-compact-search" data-part="library-compact-search">
-      <HeadSearch search={search} />
+      <HeadSearch
+        search={{
+          ...search,
+          onChange: (value) => {
+            // Editing a query from the URL keeps the field open even after the last character.
+            setOpen(true);
+            search.onChange(value);
+          },
+        }}
+      />
       <IconButton
         label={t("overlay.close")}
         icon={<Icon name="x" />}
         onClick={() => {
+          closing.current = true;
           search.onChange("");
           setOpen(false);
         }}

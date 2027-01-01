@@ -34,7 +34,7 @@ describe("Select on compact", () => {
     expect(options[0]?.decls.height).toBe("36px");
   });
 
-  it("paints a 32px field inside the full touch target of a searchable Select", async () => {
+  it("keeps a compact flush search frame with a full touch target", async () => {
     const user = userEvent.setup();
     renderAtClass(390, <Select aria-label="Model" options={MODELS} searchable />);
     await user.click(screen.getByRole("combobox"));
@@ -46,16 +46,13 @@ describe("Select on compact", () => {
     );
     const style = (selector: string) => rules.find((rule) => rule.selector === selector)?.decls;
     expect(style(".cb-select-filter")).toMatchObject({
-      height: "var(--cb-touch-hit)",
+      height: "var(--cb-space-7)",
       flex: "none",
     });
-    expect(style(".cb-select-filter::before")).toMatchObject({
-      height: "var(--cb-space-7)",
-      "pointer-events": "none",
-    });
+    expect(style(".cb-select-filter::before")).toMatchObject({ inset: "0" });
     expect(style(".cb-select-filter > .cb-cmenu-filter")).toMatchObject({
-      height: "100%",
-      background: "transparent",
+      height: "var(--cb-touch-hit)",
+      "margin-bottom": "0",
     });
   });
 
@@ -213,6 +210,12 @@ describe("Select on compact", () => {
     await user.keyboard("{ArrowUp}");
     expect(await screen.findByRole("listbox")).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps grouped touch options in the horizontal split row", () => {
+    const rules = parseCss(css("conversation-page.css"));
+    const group = rules.find((r) => r.selector === "[data-select-split] .cb-cmenu-group");
+    expect(group?.decls).toMatchObject({ display: "flex", flex: "none", height: "100%" });
   });
 
   it("arrow keys move the focused option in the group", async () => {
