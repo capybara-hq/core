@@ -63,9 +63,10 @@ import NotFound from "../../not-found";
  * load).
  */
 export default function AutomationSettingsView({ initial }: { initial: PagedUrl<NoFilters> }) {
+  const t = useTranslations("automationSettings");
   const ws = useWorkspace({ min: "admin" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
-  if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
+  if (ws.kind === "noAccess") return <NoAccess need={ws.need} resource={t("title")} />;
   return <AutomationSettings orgId={ws.orgId} initial={initial} />;
 }
 

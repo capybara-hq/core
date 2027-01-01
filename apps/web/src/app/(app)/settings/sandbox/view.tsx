@@ -40,9 +40,10 @@ import NotFound from "../../not-found";
 
 export default function SandboxSettingsView() {
   const { me } = useSession();
+  const t = useTranslations("sandboxSettings");
   const ws = useWorkspace({ min: "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
-  if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
+  if (ws.kind === "noAccess") return <NoAccess need={ws.need} resource={t("title")} />;
   const manage = canUpdateOrg(me);
   return (
     <SandboxSettings
