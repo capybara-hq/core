@@ -1076,6 +1076,7 @@
     "handoff": {
       "scheme_not_allowed": "This platform does not yet allow this app to authorize in the browser. Contact your platform admin.",
       "invalid": "This authorization link has expired or was already used. Go back to the app and click Connect again.",
+      "unnamedAccount": "Sign in with the account that started authorization, or go back to the app and start again.",
       "account_mismatch": "This link belongs to {login}. Sign in with that account, or go back to the app and start again."
     },
     "budgetContext": {

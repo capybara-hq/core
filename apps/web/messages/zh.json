@@ -1076,6 +1076,7 @@
     "handoff": {
       "scheme_not_allowed": "这个平台还没有允许该应用打开浏览器授权，请联系超级管理员。",
       "invalid": "这个授权链接已经失效或用过了。回到应用里重新点「连接」。",
+      "unnamedAccount": "请用发起授权时使用的账号登录，或回到应用重新发起。",
       "account_mismatch": "这个链接属于 {login}。请用该账号登录，或回到应用重新发起。"
     },
     "budgetContext": {
