@@ -19,7 +19,7 @@ const probe = "device-engine-probe:/run/capybara-engine-probe";
 const endpoint = "CAPYBARA_EXTENSION_CONFIG__DEVICE_DOCKER__ENDPOINT";
 const engineUrl = "CAPYBARA_EXTENSION_HOST__ISOLATION__ENGINE_URL";
 const env = {
-  CAPYBARA_EXTENSION_ENGINE_SOCKET: "/fake/isolation.sock",
+  CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: "/fake/isolation-socket",
   CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: "/fake/state",
 };
 const configured = Object.fromEntries(
@@ -114,9 +114,10 @@ it("traces both ACLs to their current exits without inferring socket affinity", 
       read_only: true,
     },
     {
-      source: "/fake/isolation.sock",
-      target: "/run/extension-engine/engine.sock",
+      source: "/fake/isolation-socket",
+      target: "/run/extension-engine",
       type: "bind",
+      read_only: true,
       bind: { create_host_path: false },
     },
     {
@@ -223,7 +224,7 @@ it("retains endpoint, scale and socket substitutions as distinct changes", () =>
     { CAPYBARA_DEVICE_DOCKER_ENDPOINT: "" },
     { CAPYBARA_SANDBOX_PROXY_SCALE: "0" },
     { CAPYBARA_SANDBOX_PROXY_SCALE: "2" },
-    { CAPYBARA_EXTENSION_ENGINE_SOCKET: "/var/run/docker.sock" },
+    { CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: "/var/run" },
   ])
     expect(matchesFixture(composeTopology(true, configured, { ...env, ...override }))).toBe(false);
 });

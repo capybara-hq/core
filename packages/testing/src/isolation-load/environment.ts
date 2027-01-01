@@ -129,9 +129,12 @@ export function dockerUnavailable(): string | null {
 }
 
 /** prod's dedicated Engine socket, as `docker/isolation-host/setup.sh` installs it. */
-export const PROD_ENGINE_SOCKET = "/run/capybara-isolation-engine/engine.sock";
+export const PROD_ENGINE_SOCKET = "/run/capybara-isolation-engine/socket/engine.sock";
+/** Pre-#2410 dedicated Engine socket path, still refused so old deployments stay protected. */
+const LEGACY_PROD_ENGINE_SOCKET = "/run/capybara-isolation-engine/engine.sock";
 /** The deployment's own isolation settings (Compose environment, setup.sh's staged file). */
 const PROD_KEYS = {
+  engineSocketDir: "CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR",
   engineSocket: "CAPYBARA_EXTENSION_ENGINE_SOCKET",
   stateDirectory: "CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY",
 } as const;
@@ -170,7 +173,13 @@ export async function productionProblem(
       (value): value is string => typeof value === "string" && value !== "",
     );
   const socket = await canonical(profile.engineSocket);
-  for (const forbidden of [PROD_ENGINE_SOCKET, ...prod("engineSocket")]) {
+  const forbiddenSockets = [
+    PROD_ENGINE_SOCKET,
+    LEGACY_PROD_ENGINE_SOCKET,
+    ...prod("engineSocket"),
+    ...prod("engineSocketDir").map((dir) => join(dir, "engine.sock")),
+  ];
+  for (const forbidden of forbiddenSockets) {
     if (socket === (await canonical(forbidden))) {
       return `${ISOLATION_ENV.engineSocket} is the deployment's own isolation Engine (${forbidden}): start a dedicated dockerd for the harness`;
     }
@@ -222,9 +231,12 @@ export async function referenceHostProblem(
     return "set DOCKER_HOST=unix://… to the dedicated dockerd for the test containers";
   }
   const path = await canonical(dockerHost.slice("unix://".length));
-  const forbidden = [...DEFAULT_DOCKER_SOCKETS, PROD_ENGINE_SOCKET, isolationSocket].filter(
-    (value): value is string => value !== undefined,
-  );
+  const forbidden = [
+    ...DEFAULT_DOCKER_SOCKETS,
+    PROD_ENGINE_SOCKET,
+    LEGACY_PROD_ENGINE_SOCKET,
+    isolationSocket,
+  ].filter((value): value is string => value !== undefined);
   for (const other of forbidden) {
     if (path === (await canonical(other))) {
       return `DOCKER_HOST is ${other}: the test containers need a dedicated dockerd of their own`;

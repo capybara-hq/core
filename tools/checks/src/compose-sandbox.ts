@@ -23,11 +23,15 @@ export const SANDBOX_MODELS: readonly (readonly string[])[] = [
 export const SANDBOX_MEMBERS = ["api", "gateway", "sandbox-proxy", "worker"] as const;
 export const PROXY = "sandbox-proxy";
 export const GUARD = "device-engine-guard";
+export const EXT_GUARD = "extension-engine-guard";
+/** The dedicated Engine socket directory inside extension-engine-guard (read-only bind). */
+const EXT_SOCKET_DIR = "/run/extension-engine";
+const EXT_SOCKET_DIR_VAR = "CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR";
 /**
  * Read-only on every model that has them: the Engine route's proxy and both guards (their configs
  * and secrets are file bind mounts, so nothing at start writes into them).
  */
-export const READ_ONLY = [PROXY, GUARD, "extension-engine-guard"] as const;
+export const READ_ONLY = [PROXY, GUARD, EXT_GUARD] as const;
 /** The host Docker daemon's socket, at either of its usual paths. */
 const DOCKER_SOCKETS = ["/var/run/docker.sock", "/run/docker.sock"] as const;
 /** The guard's socket volume: whoever mounts it reaches the guard without HAProxy's ACL. */
@@ -68,6 +72,8 @@ const CAP_NAME = /^cap-/i;
 interface Mount {
   source: string;
   target: string;
+  readOnly: boolean;
+  createHostPath: boolean | undefined;
 }
 
 interface Service {
@@ -102,11 +108,24 @@ const isObject = (v: unknown): v is Raw => typeof v === "object" && v !== null &
 
 function mountOf(entry: unknown): Mount | undefined {
   if (typeof entry === "string") {
-    const [source = "", target = ""] = entry.split(":");
-    return { source, target: target || source };
+    const [source = "", target = "", mode = ""] = entry.split(":");
+    const flags = mode.split(",");
+    return {
+      source,
+      target: target || source,
+      readOnly: flags.includes("ro"),
+      createHostPath: undefined,
+    };
   }
   if (isObject(entry)) {
-    return { source: String(entry.source ?? ""), target: String(entry.target ?? "") };
+    const bind = isObject(entry.bind) ? entry.bind : undefined;
+    return {
+      source: String(entry.source ?? ""),
+      target: String(entry.target ?? ""),
+      readOnly: entry.read_only === true,
+      createHostPath:
+        typeof bind?.create_host_path === "boolean" ? bind.create_host_path : undefined,
+    };
   }
   return undefined;
 }
@@ -244,6 +263,67 @@ const reaches = (networks: string[], name: string) =>
  */
 type AddSandboxFinding = (rule: string, message: string) => void;
 
+function isExtensionSocketRef(m: Mount): boolean {
+  const target = m.target.replace(/\/+$/, "");
+  return (
+    target === EXT_SOCKET_DIR ||
+    target.startsWith(`${EXT_SOCKET_DIR}/`) ||
+    m.source.includes(EXT_SOCKET_DIR_VAR) ||
+    /\$\{CAPYBARA_EXTENSION_ENGINE_SOCKET(?:[:?}-]|$)/.test(m.source)
+  );
+}
+
+function checkExtensionSocketMounts(
+  name: string,
+  mounts: readonly Mount[],
+  add: AddSandboxFinding,
+): void {
+  const refs = mounts.filter(isExtensionSocketRef);
+  if (name !== EXT_GUARD) {
+    for (const m of refs) {
+      add(
+        "compose-sandbox-extension-socket",
+        `${name} mounts ${m.source} at ${m.target}; only ${EXT_GUARD} may mount the dedicated Engine socket directory`,
+      );
+    }
+    return;
+  }
+  for (const m of refs) {
+    const target = m.target.replace(/\/+$/, "");
+    if (target !== EXT_SOCKET_DIR) {
+      add(
+        "compose-sandbox-extension-socket",
+        `${EXT_GUARD} mounts ${m.target}: bind-mount the dedicated socket directory at ${EXT_SOCKET_DIR} read-only, never a single socket file`,
+      );
+      continue;
+    }
+    if (!m.source.includes(EXT_SOCKET_DIR_VAR)) {
+      add(
+        "compose-sandbox-extension-socket",
+        `${EXT_GUARD} mounts ${m.source} at ${EXT_SOCKET_DIR}: use \${${EXT_SOCKET_DIR_VAR}:?...}, never a host runtime root or single socket path`,
+      );
+    }
+    if (!m.readOnly) {
+      add(
+        "compose-sandbox-extension-socket",
+        `${EXT_GUARD} mounts ${EXT_SOCKET_DIR} without read_only: true`,
+      );
+    }
+    if (m.createHostPath !== false) {
+      add(
+        "compose-sandbox-extension-socket",
+        `${EXT_GUARD} mounts ${EXT_SOCKET_DIR} without bind.create_host_path: false`,
+      );
+    }
+  }
+  if (!refs.some((m) => m.target.replace(/\/+$/, "") === EXT_SOCKET_DIR)) {
+    add(
+      "compose-sandbox-extension-socket",
+      `${EXT_GUARD} must bind-mount \${${EXT_SOCKET_DIR_VAR}} at ${EXT_SOCKET_DIR} with read_only: true and create_host_path: false`,
+    );
+  }
+}
+
 function checkServiceMounts(name: string, service: Service, add: AddSandboxFinding): void {
   const mounts = [...service.mounts.values()];
   for (const m of mounts) {
@@ -270,6 +350,7 @@ function checkServiceMounts(name: string, service: Service, add: AddSandboxFindi
   if (name === GUARD && !mounts.some((m) => dockerSocketMount(m.source) === "socket")) {
     add("compose-sandbox-socket", `${GUARD} does not mount the host Docker socket`);
   }
+  checkExtensionSocketMounts(name, mounts, add);
   if (service.env.has(TEST_SOURCE_ENV)) {
     add(
       "compose-sandbox-test-source",

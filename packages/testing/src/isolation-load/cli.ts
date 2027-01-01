@@ -36,8 +36,8 @@ const USAGE = `Usage: pnpm --filter @capybara-hq/testing isolation-load [options
   --reference-host    a run on a deployment host (e.g. prod): test containers only on the dedicated
                       dockerd named by DOCKER_HOST, no CAPYBARA_TEST_*_URL, an empty dedicated
                       isolation Engine and state directory; anything else refuses to start
-  --prod-env <file>   the deployment's env file (KEY=VALUE): its CAPYBARA_EXTENSION_ENGINE_SOCKET and
-                      _STATE_DIRECTORY are refused as the harness's own
+  --prod-env <file>   the deployment's env file (KEY=VALUE): its CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR
+                      (or legacy _SOCKET) and _STATE_DIRECTORY are refused as the harness's own
 
 Ramp profiles (capacity):
   --mixes <list>      comma-separated mixes to run (reference, model-heavy, channel-heavy,

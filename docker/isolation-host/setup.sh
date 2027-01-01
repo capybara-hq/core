@@ -39,7 +39,8 @@ slice_file=/etc/systemd/system/$slice
 weight_slices="$top_slice:$top_weight $kernel_slice:$kernel_weight $data_slice:$data_weight"
 # The sandbox slice before #1519, a root-level sibling of system.slice: engine removes it.
 legacy_slice_file=/etc/systemd/system/capyiso.slice
-engine_socket=/run/capybara-isolation-engine/engine.sock
+engine_socket_dir=/run/capybara-isolation-engine/socket
+engine_socket=$engine_socket_dir/engine.sock
 bridge=capyiso0
 sysctl_file=/etc/sysctl.d/90-capybara-isolation.conf
 data_marker=.capybara-isolation-engine
@@ -50,7 +51,7 @@ guard_uid=10002
 kernel_gid=10001
 env_begin='# BEGIN capybara-isolation-host'
 env_end='# END capybara-isolation-host'
-env_keys='COMPOSE_FILE|COMPOSE_PROFILES|CAPYBARA_EXTENSION_GUARD_DIGEST|CAPYBARA_EXTENSION_ENGINE_SOCKET|CAPYBARA_EXTENSION_ENGINE_SOCKET_GID|CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY|CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID|CAPYBARA_EXTENSION_POSTGRES_SOCKET|CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR'
+env_keys='COMPOSE_FILE|COMPOSE_PROFILES|CAPYBARA_EXTENSION_GUARD_DIGEST|CAPYBARA_EXTENSION_ENGINE_SOCKET|CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR|CAPYBARA_EXTENSION_ENGINE_SOCKET_GID|CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY|CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID|CAPYBARA_EXTENSION_POSTGRES_SOCKET|CAPYBARA_EXTENSION_POSTGRES_SOCKET_DIR'
 
 # Options.
 command=
@@ -234,6 +235,7 @@ if [[ $command == precheck ]]; then
   fi
   if [[ -n ${CAPYBARA_ISOLATION_PRECHECK_SOCKET:-} ]]; then
     engine_socket=$CAPYBARA_ISOLATION_PRECHECK_SOCKET
+    engine_socket_dir=$(dirname "$engine_socket")
   fi
 fi
 
@@ -319,10 +321,12 @@ check_harness_names() { # option unit config socket
     [[ $config != "$(realpath -m -- "$path")" ]] ||
       die "$option-config $config is not a load harness Engine's (use engine for the dedicated Engine; the default Engine is never changed)."
   done
-  for path in "$engine_socket" /run/docker.sock /var/run/docker.sock; do
+  for path in "$engine_socket" /run/capybara-isolation-engine/engine.sock /run/docker.sock /var/run/docker.sock; do
     [[ $socket != "$(realpath -m -- "$path")" ]] ||
       die "$option-socket $socket is not a load harness Engine's (use engine for the dedicated Engine; the default Engine is never changed)."
   done
+  [[ $socket != /run/capybara-isolation-engine/* ]] ||
+    die "$option-socket $socket is not a load harness Engine's (use engine for the dedicated Engine; the default Engine is never changed)."
 }
 if [[ $command == load-engine || $command == rollback-load-engine ]]; then
   [[ -n $load_unit && -n $load_config && -n $load_socket ]] ||
@@ -642,11 +646,10 @@ Type=notify
 ExecStartPre=/bin/sh -ec '/usr/sbin/ip link show dev $bridge >/dev/null 2>&1 || /usr/sbin/ip link add name $bridge type bridge; /usr/bin/test -d /sys/class/net/$bridge/bridge'
 ExecStartPre=/usr/sbin/ip address replace $bridge_address dev $bridge
 ExecStartPre=/usr/sbin/ip link set dev $bridge up
+ExecStartPre=/usr/bin/install -d -m 0750 -o 0 -g $engine_group $engine_socket_dir
 ExecStart=/usr/bin/dockerd --config-file=$daemon_config
-# Each start creates a new socket; the guard binds the socket file, so restart a guard that runs
-# (or failed to start) on the default Engine. At boot the default Engine is not up yet.
-ExecStartPost=-/bin/sh -c 'systemctl is-active --quiet docker.service || exit 0; ids=\$\$(/usr/bin/docker --host unix:///run/docker.sock ps -q --filter label=com.docker.compose.service=extension-engine-guard --filter status=running --filter status=created); [ -z "\$\$ids" ] || /usr/bin/docker --host unix:///run/docker.sock restart \$\$ids'
 RuntimeDirectory=capybara-isolation-engine
+RuntimeDirectoryPreserve=yes
 # Lane traffic (create, start, attach streams) passes through this dockerd: it weighs with the
 # kernel, not with system.slice (#1519). The host containerd and its shims stay in system.slice.
 Slice=$kernel_slice
@@ -1071,16 +1074,50 @@ check_engine() {
   fi
 }
 
+# Shared by precheck, compose and preflight: verify the dedicated socket directory holds only the
+# Engine socket and has exact mode 0750 root:<engine_group>.
+engine_socket_dir_extras() {
+  local sock_name entry extras=()
+  sock_name=$(basename "$engine_socket")
+  while IFS= read -r entry; do
+    [[ -z $entry || $entry == "$sock_name" ]] && continue
+    extras+=("$entry")
+  done < <(LC_ALL=C ls -1A "$engine_socket_dir" 2>/dev/null || true)
+  printf '%s' "${extras[*]}"
+}
+
 # Shared by precheck and preflight: the documented host preflight against the running Engine.
 check_engine_runtime() {
-  local gid socket_gid json
+  local gid dir_om extras sock_om socket_uid socket_gid socket_mode json
   gid=$(group_gid "$engine_group")
+  if [[ -L $engine_socket_dir || ! -d $engine_socket_dir ]]; then
+    block "$engine_socket_dir is not a dedicated socket directory"
+    return
+  fi
+  if [[ -n $gid ]]; then
+    dir_om=$(owner_mode "$engine_socket_dir" || true)
+    if [[ $dir_om != "0:$gid 750" ]]; then
+      block "$engine_socket_dir must be 0:$gid mode 0750 (got ${dir_om:-unknown})"
+    fi
+  fi
+  extras=$(engine_socket_dir_extras)
+  if [[ -n $extras ]]; then
+    block "$engine_socket_dir must contain only $(basename "$engine_socket") (unexpected: $extras)"
+  fi
+  if [[ -L $engine_socket ]]; then block "$engine_socket must not be a symlink"; return; fi
   if [[ ! -S $engine_socket ]]; then block "$engine_socket is missing"; return; fi
-  socket_gid=$(stat -Lc '%g' "$engine_socket" 2>/dev/null || true)
-  if [[ $socket_gid =~ ^[0-9]+$ ]] && ((socket_gid > 0)) && [[ $socket_gid == "$gid" ]]; then
-    ok "socket $engine_socket, GID $socket_gid ($engine_group)"
-  else
+  sock_om=$(owner_mode "$engine_socket" || true)
+  socket_uid=${sock_om%%:*}
+  socket_gid=${sock_om#*:}; socket_gid=${socket_gid%% *}
+  socket_mode=${sock_om##* }
+  if [[ ! $socket_gid =~ ^[0-9]+$ ]] || ((socket_gid <= 0)) || [[ $socket_gid != "$gid" ]]; then
     block "socket GID ${socket_gid:-unknown} must be the non-zero GID of $engine_group (${gid:-missing})"
+  elif [[ $socket_uid != 0 ]]; then
+    block "socket UID ${socket_uid:-unknown} must be 0 (root)"
+  elif [[ ! $socket_mode =~ ^[0-7]+$ ]] || (( (8#$socket_mode & 2) != 0 )); then
+    block "socket $engine_socket mode ${socket_mode:-unknown} must not be world-writable"
+  else
+    ok "socket $engine_socket, GID $socket_gid ($engine_group)"
   fi
   [[ -n $default_id ]] || default_id=$(docker_default info --format '{{.ID}}' 2>/dev/null || true)
   if ! has jq || ! has curl; then block 'jq and curl are needed to check the dedicated Engine'; return; fi
@@ -2132,8 +2169,14 @@ cmd_compose() {
   fi
   [[ -z $runtime_digest || $runtime_digest == "$digest" || $digest == '<runtime digest>' ]] || die "--runtime-digest differs from $runtime_env."
   gid=$(group_gid "$engine_group")
-  if [[ -z $gid || ! -S $engine_socket || $(stat -Lc '%g' "$engine_socket" 2>/dev/null) != "$gid" ]]; then
-    precondition 'the dedicated Engine socket is not ready: run engine first'
+  local sock_om sock_mode extras
+  sock_om=$(owner_mode "$engine_socket" || true)
+  sock_mode=${sock_om##* }
+  extras=$(engine_socket_dir_extras)
+  if [[ -z $gid || -L $engine_socket_dir || ! -d $engine_socket_dir || $(owner_mode "$engine_socket_dir" || true) != "0:$gid 750" ||
+    -n $extras || -L $engine_socket || ! -S $engine_socket ||
+    ${sock_om% *} != "0:$gid" || ! $sock_mode =~ ^[0-7]+$ ]] || (( (8#$sock_mode & 2) != 0 )); then
+    precondition "the dedicated Engine socket directory ($engine_socket_dir) or socket ($engine_socket) is not ready: run engine first"
     gid=${gid:-'<engine socket GID>'}
   fi
   [[ $(owner_mode "$state_dir/stage" || true) == "$guard_uid:$kernel_gid 2770" ]] || precondition 'the state directories are missing: run state first'
@@ -2174,7 +2217,7 @@ cmd_compose() {
   settings="# Managed by docker/isolation-host/setup.sh: the isolated tier's settings, staged.
 CAPYBARA_EXTENSION_GUARD_DIGEST=$digest
 CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID=$id
-CAPYBARA_EXTENSION_ENGINE_SOCKET=$engine_socket
+CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=$engine_socket_dir
 CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=$gid
 CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=$state_dir
 CAPYBARA_EXTENSION_POSTGRES_SOCKET=$pg_socket
@@ -2213,12 +2256,13 @@ $env_end"
   fi
   say 'Validate the isolated Compose model'
   compose_isolation config --quiet || die "docker compose config failed for the isolated model in $compose_dir."
-  compose_isolation config --format json | jq -e --arg stage "$state_dir/stage" --arg pg "$pg_socket" '
+  compose_isolation config --format json | jq -e --arg stage "$state_dir/stage" --arg pg "$pg_socket" --arg sockdir "$engine_socket_dir" '
     .services as $s | ["api", "worker", "gateway"] | all(. as $r |
       $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__SOCKET_DIR == $stage and
       $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET == $pg and
-      ($s[$r].networks | has("extension-engine")))' >/dev/null ||
-    die 'The serving roles do not carry the isolation settings.'
+      ($s[$r].networks | has("extension-engine"))) and
+    ($s["extension-engine-guard"].volumes | any(.source == $sockdir and .target == "/run/extension-engine" and .read_only == true))' >/dev/null ||
+    die 'The serving roles or guard do not carry the isolation settings.'
   printf '  serving roles: extension-engine network, staging bind, PostgreSQL socket and isolation config\n'
   if "$start_proxy"; then
     say 'Start the guard and HAProxy (the serving roles are not recreated)'
@@ -2523,6 +2567,9 @@ cmd_rollback_engine() {
     printf '  user.max_user_namespaces keeps its value until the next boot\n'
   fi
   if "$removed"; then run systemctl daemon-reload; fi
+  if [[ -d /run/capybara-isolation-engine && ! -L /run/capybara-isolation-engine ]]; then
+    run rm -rf --one-file-system -- /run/capybara-isolation-engine
+  fi
   stop_empty_slices
   if [[ -d /sys/class/net/$bridge ]]; then run ip link delete "$bridge"; fi
   if "$purge"; then

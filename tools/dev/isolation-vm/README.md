@@ -40,8 +40,10 @@ host privileges. Use this setup for one operator on a dedicated dev host.
   preserves an existing Engine's package family and uses the checkout's pnpm version.
 - `capybara-isolation-engine.service` runs the second, rootful Engine with `userns-remap`,
   dedicated storage and controller state, and a Unix socket at
-  `/run/capybara-isolation-engine/engine.sock`. Its non-zero socket group lets the guard and test
-  user reach it. The service pre-creates `capyiso0` on `10.213.1.0/30`, separate from `docker0`
+  `/run/capybara-isolation-engine/socket/engine.sock` inside a dedicated `0750` subdirectory
+  preserved across restarts (`RuntimeDirectoryPreserve=yes`). Its non-zero socket group lets the
+  guard and test user reach it, and the guard mounts the subdirectory read-only so Engine restarts
+  recover without restarting the guard. The service pre-creates `capyiso0` on `10.213.1.0/30`, separate from `docker0`
   and the CI isolation Engine's `cil0`. The dedicated Engine keeps iptables, IP forwarding and
   masquerading disabled, and the guard launches sandboxes with `--network none`. The default
   Engine runs the development services and Testcontainers. Setup verifies its bridge survives

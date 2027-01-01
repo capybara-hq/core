@@ -314,13 +314,19 @@ console.log(`${on("frontend")} | ${on("objectstore")} | ${on("devices")} | ${net
   export CAPYBARA_EXTENSION_ENGINE_SOCKET_GID=999
   export CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID="sha256:$(printf '%064d' 0)"
   export CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY=/opt/capybara/isolation
-  export CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-extension-docker/docker.sock
+  export CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=/run/capybara-extension-docker/socket
   overlay="$ROOT/docker/compose.extension-isolation.yaml"
   if CAPYBARA_EXTENSION_GUARD_DIGEST= dc_base -f "$overlay" config --quiet 2>"$TMP/isolation-no-digest.log"; then
     fail "extension-isolation accepted an empty guard image digest"
   fi
   grep -q 'CAPYBARA_EXTENSION_GUARD_DIGEST' "$TMP/isolation-no-digest.log" ||
     fail "extension-isolation did not report the missing guard image digest"
+  if CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR= CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-extension-docker/engine.sock \
+    CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" dc_base -f "$overlay" config --quiet 2>"$TMP/isolation-no-socket-dir.log"; then
+    fail "extension-isolation accepted a missing socket directory variable"
+  fi
+  grep -q 'CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR' "$TMP/isolation-no-socket-dir.log" ||
+    fail "extension-isolation did not report the missing socket directory variable"
   CAPYBARA_EXTENSION_GUARD_DIGEST="$(printf '%064d' 1)" \
     dc_base -f "$overlay" --profile extension-isolation config --format json >"$TMP/isolation-config.json"
   echo "==> validate the read-only extension Engine proxy with $(docker compose version --short)"
@@ -359,10 +365,18 @@ for (const role of ["api", "worker", "gateway"]) {
   assert.equal(stage.bind.create_host_path, false, role);
 }
 for (const [name, service] of Object.entries(services)) {
-  const ownsSocket = (service.volumes ?? []).some(
+  const socketDirMount = (service.volumes ?? []).find(
+    ({ target }) => target === "/run/extension-engine",
+  );
+  const singleFileMount = (service.volumes ?? []).some(
     ({ target }) => target === "/run/extension-engine/engine.sock",
   );
-  assert.equal(ownsSocket, name === "extension-engine-guard", name);
+  assert.equal(singleFileMount, false, name);
+  assert.equal(Boolean(socketDirMount), name === "extension-engine-guard", name);
+  if (socketDirMount) {
+    assert.equal(socketDirMount.read_only, true, name);
+    assert.equal(socketDirMount.bind.create_host_path, false, name);
+  }
 }
 ' "$TMP/isolation-config.json" "$TAG"
 

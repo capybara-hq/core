@@ -365,4 +365,72 @@ describe("compose-sandbox", () => {
       expect.stringMatching(/^compose-sandbox-one-shot-caps: device-engine-guard-volumes .*SETUID/),
     ]);
   });
+
+  it("fails when extension-engine-guard mounts a single socket file instead of a read-only socket directory", async () => {
+    const out = await violating("docker/compose.extension-isolation.yaml", (t) =>
+      replaceOnce(
+        t,
+        "      - type: bind\n        source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR:?Set the dedicated Engine socket directory}\n        target: /run/extension-engine\n        read_only: true\n        bind:\n          create_host_path: false\n",
+        "      - type: bind\n        source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET:?Set the dedicated Engine socket}\n        target: /run/extension-engine/engine.sock\n        bind:\n          create_host_path: false\n",
+      ),
+    );
+    expect(out).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^compose-sandbox-extension-socket: extension-engine-guard /),
+      ]),
+    );
+  });
+
+  it("fails when extension-engine-guard mounts the socket directory writable or allows host path creation", async () => {
+    const writable = await violating("docker/compose.extension-isolation.yaml", (t) =>
+      replaceOnce(
+        t,
+        "        target: /run/extension-engine\n        read_only: true\n",
+        "        target: /run/extension-engine\n",
+      ),
+    );
+    expect(writable).toEqual([
+      expect.stringMatching(
+        /^compose-sandbox-extension-socket: extension-engine-guard .*read_only: true/,
+      ),
+    ]);
+    const createsHostPath = await violating("docker/compose.extension-isolation.yaml", (t) =>
+      replaceOnce(
+        t,
+        "        target: /run/extension-engine\n        read_only: true\n        bind:\n          create_host_path: false\n",
+        "        target: /run/extension-engine\n        read_only: true\n",
+      ),
+    );
+    expect(createsHostPath).toEqual([
+      expect.stringMatching(
+        /^compose-sandbox-extension-socket: extension-engine-guard .*create_host_path: false/,
+      ),
+    ]);
+  });
+
+  it.each(["/run", "/var/run"])(
+    "fails when extension-engine-guard mounts %s onto /run/extension-engine",
+    async (source) => {
+      const out = await violating("docker/compose.extension-isolation.yaml", (t) =>
+        replaceOnce(
+          t,
+          "        source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR:?Set the dedicated Engine socket directory}\n",
+          `        source: ${source}\n`,
+        ),
+      );
+      expect(out).toEqual(
+        expect.arrayContaining([
+          expect.stringMatching(/^compose-sandbox-socket: extension-engine-guard mounts /),
+          expect.stringMatching(/^compose-sandbox-extension-socket: extension-engine-guard /),
+        ]),
+      );
+    },
+  );
+
+  it("fails when another service mounts the dedicated Engine socket directory", async () => {
+    const out = await intruder(
+      "    volumes:\n      - type: bind\n        source: ${CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR:?Set the dedicated Engine socket directory}\n        target: /run/extension-engine\n        read_only: true\n",
+    );
+    expect(out).toEqual([expect.stringMatching(/^compose-sandbox-extension-socket: intruder /)]);
+  });
 });

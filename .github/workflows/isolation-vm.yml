@@ -76,7 +76,7 @@ jobs:
           CAPYBARA_VM_PG_PASSWORD: ci-placeholder
           CAPYBARA_VERSION: vm
           CAPYBARA_IMAGE_PREFIX: 127.0.0.1:15000/
-          CAPYBARA_EXTENSION_ENGINE_SOCKET: /run/capybara-isolation-engine/engine.sock
+          CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: /run/capybara-isolation-engine/socket
           CAPYBARA_EXTENSION_ENGINE_SOCKET_GID: "10003"
           CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: /srv/cap-isolate/live
           CAPYBARA_EXTENSION_GUARD_DIGEST: "0000000000000000000000000000000000000000000000000000000000000001"
@@ -135,16 +135,19 @@ jobs:
           }
           trap stop_engine EXIT
           sudo systemctl daemon-reload
+          dir_ino=""
           for action in start restart; do
             sudo systemctl "$action" "$service"
             test -d /sys/class/net/capyiso0/bridge
             test "$(ip -j link show dev docker0 | jq -er '.[0].ifindex')" = "$bridge_before"
             docker run --rm --network bridge alpine:3.23 true
-            sudo docker --host unix:///run/capybara-isolation-engine/engine.sock info \
+            now_ino=$(stat -c '%i' /run/capybara-isolation-engine/socket)
+            if [[ -n $dir_ino ]]; then test "$now_ino" = "$dir_ino"; else dir_ino=$now_ino; fi
+            sudo docker --host unix:///run/capybara-isolation-engine/socket/engine.sock info \
               --format '{{json .SecurityOptions}}' | jq -e 'index("name=userns") != null'
           done
           # Sandboxes land in the lanes slice inside capybara.slice, with the slices' CPU weights.
-          sudo docker --host unix:///run/capybara-isolation-engine/engine.sock run --rm --network none \
+          sudo docker --host unix:///run/capybara-isolation-engine/socket/engine.sock run --rm --network none \
             --cgroupns host alpine:3.23 cat /proc/self/cgroup | grep -F '0::/capybara.slice/capybara-lanes.slice/'
           sudo systemctl start capybara.slice capybara-lanes.slice
           test "$(cat /sys/fs/cgroup/capybara.slice/cpu.weight)" = 1000

@@ -1473,10 +1473,39 @@ digest as 64 lower-case hex characters. Compose requires this value and adds the
 
 Place the release's `compose.extension-isolation.yaml` next to `compose.yaml` and copy the same
 release's `extension-engine-proxy/haproxy.cfg` into the `extension-engine-proxy/` subdirectory.
-Use the `extension-isolation` profile. Compose mounts that file into the read-only proxy. Only the guard mounts the dedicated Engine Unix socket.
-Set `CAPYBARA_EXTENSION_ENGINE_SOCKET` and `CAPYBARA_EXTENSION_ENGINE_SOCKET_GID` to its host
-path and non-zero numeric group. The guard requires the group to match the socket. Start the `extension-engine-proxy` service. The proxy publishes no host
-port. The device sandbox proxy remains a separate service on its own network.
+Use the `extension-isolation` profile. Compose mounts that file into the read-only proxy. Only the
+guard mounts the dedicated Engine's socket directory.
+
+Put the dedicated Engine's Unix socket `engine.sock` in a dedicated subdirectory that contains
+nothing else (for example `/run/capybara-isolation-engine/socket/engine.sock`, with mode `0750`
+owned by `root:<engine-group>`, keeping `exec-root` and `pidfile` in the parent directory). Never
+mount `/run`, `/var/run`, or a parent directory containing `exec/` or `dockerd.pid`. Configure the
+dedicated Engine's systemd unit with `RuntimeDirectory=capybara-isolation-engine`,
+`RuntimeDirectoryPreserve=yes`, `Before=docker.service`, and
+`ExecStartPre=/usr/bin/install -d -m 0750 -o 0 -g <engine-group> /run/capybara-isolation-engine/socket`
+so the directory inode survives Engine restarts and the running guard recovers automatically without
+being restarted.
+
+Set `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR` to that dedicated host socket directory (for example
+`/run/capybara-isolation-engine/socket`) and `CAPYBARA_EXTENSION_ENGINE_SOCKET_GID` to its non-zero
+numeric group. Compose mounts the directory read-only at `/run/extension-engine` with
+`create_host_path: false`, and the guard connects to `/run/extension-engine/engine.sock`, verifies
+at startup that the directory holds only `engine.sock`, and re-verifies socket type, root owner,
+GID and non-world-writable permissions before every Engine connection. Start the
+`extension-engine-proxy` service. The proxy publishes no host port. The device sandbox proxy
+remains a separate service on its own network.
+
+**Upgrading from `CAPYBARA_EXTENSION_ENGINE_SOCKET`:** the overlay does not silently fall back to
+the removed `CAPYBARA_EXTENSION_ENGINE_SOCKET` variable (an unset
+`CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR` fails Compose config parsing explicitly). On a host managed
+by `docker/isolation-host/setup.sh`, pull the new release checkout and run `setup.sh engine`, then
+`setup.sh compose` (with `--activate` if already activated) and `setup.sh preflight`. On a manually
+configured host: (1) update the dedicated Engine's `daemon.json` `hosts` to
+`unix:///run/capybara-isolation-engine/socket/engine.sock` and add `RuntimeDirectoryPreserve=yes`
+plus the `0750 root:<engine-group>` `ExecStartPre` to its systemd unit, then reload systemd and
+restart the dedicated Engine; (2) copy the new `compose.extension-isolation.yaml` and replace
+`CAPYBARA_EXTENSION_ENGINE_SOCKET` in `.env` with `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=/run/capybara-isolation-engine/socket`;
+(3) recreate the guard and proxy (`docker compose up -d --force-recreate extension-engine-guard extension-engine-proxy`).
 
 Set `CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY` to a short, canonical, guard-owned host
 directory, with `stage` and `binds` on a single filesystem. Provision the parent and `binds`

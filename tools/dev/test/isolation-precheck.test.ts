@@ -1,5 +1,13 @@
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,8 +34,16 @@ interface EngineInfoFixture {
 interface FixtureOptions {
   /** Whether to create a real Unix socket at the precheck socket path. Default: true. */
   createSocket?: boolean;
-  /** Numeric GID reported by `stat -Lc %g` for the engine socket. Default: "990". */
+  /** Numeric GID reported by `stat -Lc %g` / `stat -c %u:%g %a` for the engine socket. Default: "990". */
   socketGid?: string;
+  /** Mode reported for the engine socket (octal, e.g. "660"). Default: "660". */
+  socketMode?: string;
+  /** Owner and mode reported for the engine socket directory. Default: "0:990 750". */
+  socketDirOwnerMode?: string;
+  /** Extra file created inside the engine socket directory for this case. */
+  extraSocketDirEntry?: string;
+  /** Replace the precheck socket path with a symlink to the real socket. */
+  socketIsSymlink?: boolean;
   /** Default Compose Engine ID reported by `docker info --format {{.ID}}`. Default: "compose-daemon-1". */
   defaultEngineId?: string;
   /** Dedicated Engine `/v1.44/info` payload, or "unreachable" / raw string. */
@@ -64,7 +80,10 @@ let binDir = "";
 let configDir = "";
 let fixturesDir = "";
 let stateImage = "";
+let socketDir = "";
 let socketPath = "";
+let symlinkSocketDir = "";
+let symlinkSocketPath = "";
 let socketServer: Server | undefined;
 
 function writeExecutable(path: string, content: string): void {
@@ -116,7 +135,9 @@ beforeAll(async () => {
     `VERSION=0.1.0\nDIGEST=${"b".repeat(64)}\nIMAGE_ID=${IMAGE_ID}\n`,
   );
 
-  socketPath = join(workDir, "engine.sock");
+  socketDir = join(workDir, "socket");
+  mkdirSync(socketDir, { recursive: true });
+  socketPath = join(socketDir, "engine.sock");
   socketServer = createServer();
   await new Promise<void>((resolve, reject) => {
     socketServer?.once("error", reject);
@@ -125,6 +146,10 @@ beforeAll(async () => {
       resolve();
     });
   });
+  symlinkSocketDir = join(workDir, "symlink-socket");
+  mkdirSync(symlinkSocketDir, { recursive: true });
+  symlinkSocketPath = join(symlinkSocketDir, "engine.sock");
+  symlinkSync(socketPath, symlinkSocketPath);
 
   // Create PATH shims once per file so each case only swaps fixture files.
   writeExecutable(
@@ -208,9 +233,20 @@ case "$1" in
     printf 'cgroup2fs\\n'
     ;;
   -c)
+    fmt="\${2:-}"
     target="\${3:-}"
     case "$target" in
       */stage) cat "$fixtures/stage-mode"; printf '\\n' ;;
+      */socket|*/symlink-socket) cat "$fixtures/socket-dir-mode"; printf '\\n' ;;
+      *.sock)
+        if [ "$fmt" = "%g" ]; then
+          cat "$fixtures/socket-gid"; printf '\\n'
+        else
+          gid="$(cat "$fixtures/socket-gid")"
+          mode="$(cat "$fixtures/socket-mode")"
+          printf '0:%s %s\\n' "$gid" "$mode"
+        fi
+        ;;
       *) printf '10002:10002 755\\n' ;;
     esac
     ;;
@@ -325,6 +361,8 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
 }> {
   writeFileSync(join(fixturesDir, "default-id"), options.defaultEngineId ?? "compose-daemon-1");
   writeFileSync(join(fixturesDir, "socket-gid"), options.socketGid ?? "990");
+  writeFileSync(join(fixturesDir, "socket-mode"), options.socketMode ?? "660");
+  writeFileSync(join(fixturesDir, "socket-dir-mode"), options.socketDirOwnerMode ?? "0:990 750");
   writeFileSync(join(fixturesDir, "stage-target"), options.stageMountTarget ?? mountDir);
   writeFileSync(join(fixturesDir, "binds-target"), options.bindsMountTarget ?? mountDir);
   writeFileSync(join(fixturesDir, "stage-mode"), options.stageOwnerMode ?? "10002:10001 2770");
@@ -333,6 +371,11 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
     join(fixturesDir, "image-volumes"),
     (options.runtimeImageVolumes ?? []).map(() => "volume ").join(""),
   );
+
+  const extraFile = options.extraSocketDirEntry
+    ? join(socketDir, options.extraSocketDirEntry)
+    : undefined;
+  if (extraFile) writeFileSync(extraFile, "extra");
 
   const curlFailFile = join(fixturesDir, "curl-fail");
   const engineInfo = options.engineInfo ?? VALID_ENGINE_INFO;
@@ -346,19 +389,32 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
     );
   }
 
-  const effectiveSocket =
-    options.createSocket === false ? join(workDir, "missing-engine.sock") : socketPath;
+  let effectiveSocket = socketPath;
+  if (options.createSocket === false) effectiveSocket = join(socketDir, "missing-engine.sock");
+  else if (options.socketIsSymlink) effectiveSocket = symlinkSocketPath;
 
-  const result = await spawnBash(
-    [SETUP_SCRIPT, "precheck", "--any-os", "--state-mount", mountDir, "--state-image", stateImage],
-    {
-      ...process.env,
-      PATH: `${binDir}:${process.env.PATH ?? ""}`,
-      CAPYBARA_ISOLATION_PRECHECK_SOCKET: effectiveSocket,
-      CAPYBARA_ISOLATION_PRECHECK_CONFIG_DIR: configDir,
-    },
-  );
-  return { ...result, mountDir };
+  try {
+    const result = await spawnBash(
+      [
+        SETUP_SCRIPT,
+        "precheck",
+        "--any-os",
+        "--state-mount",
+        mountDir,
+        "--state-image",
+        stateImage,
+      ],
+      {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+        CAPYBARA_ISOLATION_PRECHECK_SOCKET: effectiveSocket,
+        CAPYBARA_ISOLATION_PRECHECK_CONFIG_DIR: configDir,
+      },
+    );
+    return { ...result, mountDir };
+  } finally {
+    if (extraFile) rmSync(extraFile, { force: true });
+  }
 }
 
 describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
@@ -550,5 +606,45 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(r.stdout).toContain(
       "declares Volumes; the isolated runtime requires an image without declared volumes",
     );
+  });
+
+  it("blocks when the dedicated Engine socket directory contains extra entries", async () => {
+    const r = await runPrecheckWithFixtures({ extraSocketDirEntry: "dockerd.pid" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("must contain only engine.sock");
+  });
+
+  it("blocks when the dedicated Engine socket directory has the wrong owner or mode", async () => {
+    const r = await runPrecheckWithFixtures({ socketDirOwnerMode: "0:0 755" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("must be 0:990 mode 0750");
+  });
+
+  it("blocks when the dedicated Engine socket is a symlink", async () => {
+    const r = await runPrecheckWithFixtures({ socketIsSymlink: true });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("must not be a symlink");
+  });
+
+  it("blocks when the dedicated Engine socket is world-writable", async () => {
+    const r = await runPrecheckWithFixtures({ socketMode: "666" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("world-writable");
+  });
+
+  it("plans RuntimeDirectoryPreserve=yes, the dedicated socket dir, and no ExecStartPost in engine --dry-run", async () => {
+    const r = await spawnBash([SETUP_SCRIPT, "engine", "--any-os", "--dry-run"], {
+      ...process.env,
+      PATH: `${binDir}:${process.env.PATH ?? ""}`,
+    });
+    expect(r.stdout).toContain(
+      '"hosts": ["unix:///run/capybara-isolation-engine/socket/engine.sock"]',
+    );
+    expect(r.stdout).toContain("RuntimeDirectory=capybara-isolation-engine");
+    expect(r.stdout).toContain("RuntimeDirectoryPreserve=yes");
+    expect(r.stdout).toContain(
+      "ExecStartPre=/usr/bin/install -d -m 0750 -o 0 -g capybara-isolate-engine /run/capybara-isolation-engine/socket",
+    );
+    expect(r.stdout).not.toContain("ExecStartPost=");
   });
 });

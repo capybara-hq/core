@@ -50,7 +50,7 @@ jobs:
           CAPYBARA_DOCKER_GID: "991"
           CAPYBARA_S3_ACCESS_KEY: ci-placeholder
           CAPYBARA_S3_SECRET_KEY: ci-placeholder
-          CAPYBARA_EXTENSION_ENGINE_SOCKET: /run/capybara-isolation-engine/engine.sock
+          CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: /run/capybara-isolation-engine/socket
           CAPYBARA_EXTENSION_ENGINE_SOCKET_GID: "990"
           CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY: /srv/capyiso/state
           CAPYBARA_EXTENSION_GUARD_DIGEST: "0000000000000000000000000000000000000000000000000000000000000001"
@@ -77,9 +77,9 @@ jobs:
                 $s[$r].environment.CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET == "/srv/capyiso/pg/.s.PGSQL.5432" and
                 ($s[$r].volumes | any(.source == "/srv/capyiso/pg" and .target == "/srv/capyiso/pg" and .read_only == true)) and
                 ($s[$r].volumes | any(.target == "/srv/capyiso/state/stage")) and
-                ($s[$r].volumes | all(.source != "/run/capybara-isolation-engine/engine.sock")))) and
+                ($s[$r].volumes | all(.source != "/run/capybara-isolation-engine/socket")))) and
               ($s.postgres.volumes | any(.source == "/srv/capyiso/pg" and .target == "/var/run/postgresql")) and
-              ($s["extension-engine-guard"].volumes | any(.source == "/run/capybara-isolation-engine/engine.sock")) and
+              ($s["extension-engine-guard"].volumes | any(.source == "/run/capybara-isolation-engine/socket" and .target == "/run/extension-engine" and .read_only == true)) and
               (($s["extension-engine-proxy"].ports // []) | length == 0) and
               (["init", "api", "worker", "gateway", "extension-engine-guard", "extension-engine-proxy"] |
                 all(. as $r | $s[$r].cgroup_parent == "capybara-kernel.slice")) and
@@ -137,8 +137,12 @@ jobs:
           has 'CPUWeight=400'
           has 'CPUWeight=100'
           has 'Slice=capybara-kernel.slice'
+          has '"hosts": ["unix:///run/capybara-isolation-engine/socket/engine.sock"]'
           has '"iptables": false'
+          has 'ExecStartPre=/usr/bin/install -d -m 0750 -o 0 -g capybara-isolate-engine /run/capybara-isolation-engine/socket'
           has 'ExecStart=/usr/bin/dockerd --config-file=/etc/capybara-isolation/daemon.json'
+          has 'RuntimeDirectoryPreserve=yes'
+          if grep -F 'ExecStartPost=' <<< "$output"; then echo '::error::engine unit still plans ExecStartPost'; exit 1; fi
           has 'MemoryMax=4G'
           has 'would run: systemctl enable --now capybara-isolation-engine.service'
           expect 2 runtime --dry-run --version 0.1.0 --runtime-digest "$(printf '1%.0s' {1..64})"
@@ -236,6 +240,7 @@ jobs:
           for bypass in --data-engine-config=/etc/docker//daemon.json --data-engine-config=/etc/./docker/daemon.json \
             --data-engine-config=/etc/capybara-isolation//daemon.json --data-engine-socket=/run//docker.sock \
             --data-engine-socket=/var/run/docker.sock --data-engine-socket=/run/capybara-load-docker/../docker.sock \
+            --data-engine-socket=/run/capybara-isolation-engine/socket/./engine.sock \
             --data-engine-socket=/run/capybara-isolation-engine/./engine.sock; do
             expect 1 load-engine --dry-run "${load[@]}" "${data[@]}" "${bypass%%=*}" "${bypass#*=}"
             has 'is not a load harness Engine'
@@ -258,6 +263,7 @@ jobs:
           # Other spellings of the same paths.
           for bypass in --engine-config=/etc/docker//daemon.json --engine-config=/etc/./docker/daemon.json \
             --engine-config=/etc/capybara-isolation//daemon.json --engine-socket=/run//docker.sock \
+            --engine-socket=/run/capybara-isolation-engine/socket/./engine.sock \
             --engine-socket=/run/capybara-isolation-engine/./engine.sock \
             --engine-socket=/run/capybara-load-engine/../docker.sock; do
             expect 1 load-engine --dry-run "${load[@]}" "${bypass%%=*}" "${bypass#*=}"
@@ -280,7 +286,7 @@ jobs:
       - name: Set up, verify and roll back the isolated tier beside the default Engine
         run: |
           setup=(sudo bash docker/isolation-host/setup.sh)
-          isolated=(sudo docker --host unix:///run/capybara-isolation-engine/engine.sock)
+          isolated=(sudo docker --host unix:///run/capybara-isolation-engine/socket/engine.sock)
           show_journal() {
             local result=$?
             if ((result != 0)); then sudo journalctl -u capybara-isolation-engine.service --no-pager | tail -n 100; fi
@@ -384,11 +390,16 @@ jobs:
           grep -F 'extension-engine-guard runs in capybara-kernel.slice' /tmp/preflight.log
           grep -F 'extension-engine-proxy runs in capybara-kernel.slice' /tmp/preflight.log
 
-          # An Engine restart replaces its socket; the unit restarts the guard onto the new one.
+          # An Engine restart replaces its socket inside the preserved directory; the guard recovers
+          # without restarting.
           guard=$(docker ps -q --filter label=com.docker.compose.service=extension-engine-guard)
           started=$(docker inspect --format '{{.State.StartedAt}}' "$guard")
+          dir_ino=$(stat -c '%i' /run/capybara-isolation-engine/socket)
+          sock_ino=$(stat -c '%i' /run/capybara-isolation-engine/socket/engine.sock)
           sudo systemctl restart capybara-isolation-engine.service
-          test "$(docker inspect --format '{{.State.StartedAt}}' "$guard")" != "$started"
+          test "$(stat -c '%i' /run/capybara-isolation-engine/socket)" = "$dir_ino"
+          test "$(stat -c '%i' /run/capybara-isolation-engine/socket/engine.sock)" != "$sock_ino"
+          test "$(docker inspect --format '{{.State.StartedAt}}' "$guard")" = "$started"
           "${setup[@]}" preflight | grep -F 'reaches the guard and the dedicated Engine'
 
           "${setup[@]}" "${compose[@]}" --activate

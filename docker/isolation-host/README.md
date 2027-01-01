@@ -109,9 +109,12 @@ reason, keeps listing the plan, and exits 2.
 
 ### The dedicated Engine
 
-- Socket `/run/capybara-isolation-engine/engine.sock`, owned by the non-zero GID of
-  `capybara-isolate-engine`. Only the guard container gets that group. Access to any Docker socket
-  is root on the host (`--privileged --userns=host` bypasses the remap); add no people to it.
+- Socket `/run/capybara-isolation-engine/socket/engine.sock`, inside its dedicated `0750`
+  `root:capybara-isolate-engine` subdirectory (kept separate from `exec/` and `dockerd.pid` in the
+  parent directory) and owned by the non-zero GID of `capybara-isolate-engine`. Only the guard
+  container gets that group and mounts `/run/capybara-isolation-engine/socket` read-only at
+  `/run/extension-engine`. Access to any Docker socket is root on the host
+  (`--privileged --userns=host` bypasses the remap); add no people to it.
 - Its own data root (`--data-root`, default `/var/lib/capybara-isolation/docker`; the path must
   name `capybara-isolation` or `capyiso` and must not overlap the default Engine's), exec root,
   pidfile and bridge `capyiso0` (`--bridge-address`, default `10.213.1.1/30`). `iptables`,
@@ -124,9 +127,16 @@ reason, keeps listing the plan, and exits 2.
   profile. The unit requires the state mount and the data root's mount, and starts after
   `containerd.service` and before `docker.service`, so the guard the default Engine restores at
   boot finds the socket.
-- Every start creates a new socket, and the guard binds the socket file. The unit therefore
-  restarts a running (or never started) guard after the Engine starts, including after a crash
-  restart. At boot the default Engine is not up yet and starts the guard itself.
+- The unit sets `RuntimeDirectory=capybara-isolation-engine` with `RuntimeDirectoryPreserve=yes`
+  (supported by systemd 235+, including RHEL 8's systemd 239) and creates the `socket/`
+  subdirectory idempotently (`0750 root:capybara-isolate-engine`) in `ExecStartPre`. When the
+  dedicated Engine restarts, the subdirectory's inode stays intact and `dockerd` recreates
+  `engine.sock` inside it; the running `extension-engine-guard` container recovers on the next
+  request without being restarted. If the guard starts while the dedicated Engine is stopped,
+  the preserved directory still satisfies the bind mount (`create_host_path: false`) and Docker's
+  restart policy retries until the Engine returns. On a host reboot, `Before=docker.service`
+  starts the dedicated Engine and creates `socket/engine.sock` before the default Engine restores
+  the guard.
 - All sandboxes run in `capybara-lanes.slice` (the Engine's `cgroup-parent`), capped together at
   `--slice-memory` (4G), `--slice-cpu` (200%) and `--slice-tasks` (4096), so extensions cannot
   starve the host's other services. A changed cap is applied to the running slice without
@@ -247,17 +257,26 @@ container shims also stay in `system.slice`, on the lanes' data path; a formal l
   capybara-lanes.slice`, `cat /sys/fs/cgroup/capybara.slice/cpu.weight` and, for a container,
   `cat /proc/$(docker inspect -f '{{.State.Pid}}' NAME)/cgroup`.
 
-To apply the layout on a host set up before it, from the new release checkout:
+To upgrade an existing host (including moving from the older single-file
+`CAPYBARA_EXTENSION_ENGINE_SOCKET` mount to the dedicated `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR`
+read-only directory mount), from the new release checkout:
 
 ```sh
-bash $S engine        # writes the slices and daemon.json; restarts the dedicated Engine (its
+bash $S engine        # writes the slices, daemon.json (socket/engine.sock) and unit
+                      # (RuntimeDirectoryPreserve=yes); restarts the dedicated Engine (its
                       # sandboxes stop and the kernel restarts them on demand), removes capyiso.slice
 bash $S runtime --runtime-digest <index digest> --compose-dir /opt/capybara   # probes the new slice
-bash $S compose --compose-dir /opt/capybara $PG   # recreates the guard and HAProxy in their slice
+bash $S compose --compose-dir /opt/capybara $PG   # updates overlays and CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR,
+                                                  # and recreates the guard and HAProxy
 # Already activated: add --activate to the line above. Then, in a window:
 cd /opt/capybara && docker compose up -d          # recreates the roles, postgres and valkey
 bash $S preflight
 ```
+
+> **Note:** `compose.extension-isolation.yaml` does not fall back to the old
+> `CAPYBARA_EXTENSION_ENGINE_SOCKET` variable; missing `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR`
+> fails Compose config parsing explicitly. If you had set `CAPYBARA_EXTENSION_ENGINE_SOCKET`
+> outside the managed `.env` block, remove it before running `setup.sh compose`.
 
 The state filesystem is a loop image because the root filesystem has no quota. An XFS
 filesystem mounted with `prjquota` and a project quota on the state directory also satisfies
