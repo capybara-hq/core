@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -793,7 +794,7 @@ exit 0
   });
 
   it("refuses rollback-engine --purge when data-root itself is mounted or findmnt fails, deleting nothing", async () => {
-    const purgeDir = join(workDir, "capyiso-purge-root");
+    const purgeDir = join(realpathSync(workDir), "capyiso-purge-root");
     mkdirSync(purgeDir, { recursive: true });
     writeFileSync(join(purgeDir, ".capybara-isolation-engine"), "managed\n");
     writeFileSync(join(purgeDir, "precious.txt"), "keep-me\n");
@@ -806,6 +807,21 @@ exit 0
       writeExecutable(join(caseBin, "systemctl"), "#!/bin/sh\nexit 3\n");
       writeExecutable(join(caseBin, "docker"), "#!/bin/sh\nexit 0\n");
       writeExecutable(join(caseBin, "rm"), `#!/bin/sh\n: > '${rmCalledFile}'\nexit 0\n`);
+      writeExecutable(
+        join(caseBin, "realpath"),
+        `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -e|-m|--canonicalize-existing|--canonicalize-missing) shift ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+[ -e "$1" ] || exit 1
+node -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]) + "\\n")' "$1"
+`,
+      );
       try {
         const res = await spawnBash(
           [
@@ -1205,5 +1221,328 @@ exit 0
       "CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=/run/capybara-isolation-engine/socket",
     );
     expect(finalSection).not.toContain("CAPYBARA_EXTENSION_ENGINE_SOCKET=");
+  });
+
+  describe("full cmd_compose --activate upgrade and interruption matrix (M4)", () => {
+    const composeYaml = readFileSync(join(REPO_ROOT, "docker/compose.yaml"), "utf8");
+    const repoVer = composeYaml.match(/capybara-api:\$\{CAPYBARA_VERSION:-([^}]+)\}/)?.[1] ?? "";
+    const originalEnv = [
+      `CAPYBARA_VERSION=${repoVer}`,
+      "# BEGIN capybara-isolation-host (docker/isolation-host/setup.sh; rollback-compose removes it)",
+      "COMPOSE_FILE=compose.yaml:compose.extension-isolation.yaml:compose.isolation-host.yaml:compose.isolation-postgres.yaml",
+      "COMPOSE_PROFILES=extension-isolation",
+      "CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-isolation-engine/engine.sock",
+      "# END capybara-isolation-host",
+      "",
+    ].join("\n");
+
+    let sharedBin = "";
+    const ensureSharedBin = () => {
+      if (sharedBin !== "") return sharedBin;
+      sharedBin = join(workDir, "m4-shared-bin");
+      mkdirSync(sharedBin, { recursive: true });
+      writeExecutable(join(sharedBin, "date"), "#!/bin/sh\nprintf '20270101-142500\\n'\n");
+      writeExecutable(join(sharedBin, "chmod"), "#!/bin/sh\nexit 0\n");
+      writeExecutable(join(sharedBin, "chown"), "#!/bin/sh\nexit 0\n");
+      writeExecutable(
+        join(sharedBin, "docker"),
+        `#!/bin/sh
+set -eu
+. '${sharedBin}/active.env'
+trace="$M4_TRACE_FILE"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --host) shift 2 ;;
+    *) break ;;
+  esac
+done
+if [ "\${1:-}" = "ps" ]; then exit 0; fi
+if [ "\${1:-}" = "compose" ]; then
+  shift
+  env_files=""
+  sub=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --env-file) env_files="$env_files $2"; shift 2 ;;
+      -f|--profile) shift 2 ;;
+      version) printf '2.30.0\\n'; exit 0 ;;
+      config|ps|exec|up) sub="$1"; shift; break ;;
+      *) shift ;;
+    esac
+  done
+  if [ "$sub" = "ps" ]; then
+    printf 'pg-1\\n'
+    exit 0
+  fi
+  if [ "$sub" = "exec" ]; then
+    printf 'psql: error: connection to server failed: fe_sendauth: no password supplied\\n' >&2
+    exit 2
+  fi
+  if [ "$sub" = "config" ]; then
+    [ -n "$env_files" ] || env_files=".env"
+    if grep -q 'CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR' compose.extension-isolation.yaml 2>/dev/null; then
+      grep -q '^CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=' $env_files || { printf 'missing SOCKET_DIR\\n' >&2; exit 1; }
+    elif grep -q 'CAPYBARA_EXTENSION_ENGINE_SOCKET' compose.extension-isolation.yaml 2>/dev/null; then
+      grep -q '^CAPYBARA_EXTENSION_ENGINE_SOCKET=' $env_files || { printf 'missing SOCKET\\n' >&2; exit 1; }
+    fi
+    case "$*" in
+      *--format*json*)
+        printf '{"services":{"api":{"environment":{"CAPYBARA_EXTENSION_HOST__ISOLATION__SOCKET_DIR":"%s/stage","CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET":"%s/socket/.s.PGSQL.5432"},"networks":{"extension-engine":{}}},"worker":{"environment":{"CAPYBARA_EXTENSION_HOST__ISOLATION__SOCKET_DIR":"%s/stage","CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET":"%s/socket/.s.PGSQL.5432"},"networks":{"extension-engine":{}}},"gateway":{"environment":{"CAPYBARA_EXTENSION_HOST__ISOLATION__SOCKET_DIR":"%s/stage","CAPYBARA_EXTENSION_HOST__ISOLATION__POSTGRES_SOCKET":"%s/socket/.s.PGSQL.5432"},"networks":{"extension-engine":{}}},"extension-engine-guard":{"volumes":[{"source":"/run/capybara-isolation-engine/socket","target":"/run/extension-engine","read_only":true}]}}}\\n' "$M4_STATE_DIR" "$M4_PG_PARENT" "$M4_STATE_DIR" "$M4_PG_PARENT" "$M4_STATE_DIR" "$M4_PG_PARENT"
+        ;;
+      *)
+        printf 'name: m4-proj\\n'
+        ;;
+    esac
+    exit 0
+  fi
+  if [ "$sub" = "up" ]; then
+    printf 'up %s\\n' "$*" >> "$trace"
+    exit 0
+  fi
+fi
+exit 0
+`,
+      );
+      return sharedBin;
+    };
+
+    const seedCase = (name: string) => {
+      const caseDir = join(workDir, `m4-full-${name}`);
+      const depDir = join(caseDir, "dep");
+      mkdirSync(depDir, { recursive: true });
+      writeFileSync(
+        join(depDir, "compose.yaml"),
+        "name: m4-proj\nservices:\n  api:\n    image: alpine\n",
+      );
+      writeFileSync(
+        join(depDir, "compose.extension-isolation.yaml"),
+        "services:\n  extension-engine-guard:\n    volumes:\n      - ${CAPYBARA_EXTENSION_ENGINE_SOCKET:?legacy}:/run/extension-engine/engine.sock\n",
+      );
+      writeFileSync(join(depDir, ".env"), originalEnv);
+      return caseDir;
+    };
+
+    const runFullCompose = async (
+      caseDir: string,
+      opts: { interruptAt?: number; interruptPhase?: "before" | "after" } = {},
+    ) => {
+      const bin = ensureSharedBin();
+      const depDir = join(caseDir, "dep");
+      const cfgDir = join(caseDir, "cfg");
+      const pgParentDir = join(caseDir, "pg");
+      const stateDir = join(caseDir, "state");
+      const traceFile = join(caseDir, "up.trace");
+      const stepCounter = join(caseDir, "write.count");
+      writeFileSync(stepCounter, "0");
+      rmSync(traceFile, { force: true });
+      mkdirSync(cfgDir, { recursive: true });
+      mkdirSync(join(stateDir, "stage"), { recursive: true });
+      writeFileSync(
+        join(cfgDir, "runtime.env"),
+        `VERSION=${repoVer}\nDIGEST=${"b".repeat(64)}\nIMAGE_ID=${IMAGE_ID}\n`,
+      );
+
+      const hookLines =
+        opts.interruptAt !== undefined
+          ? [
+              `INT_AT=${opts.interruptAt}`,
+              `INT_PHASE=${opts.interruptPhase}`,
+              `STEP_FILE="${stepCounter}"`,
+              'eval "orig_write_env() $(declare -f write_env | tail -n +2)"',
+              'eval "orig_put_file() $(declare -f put_file | tail -n +2)"',
+              'bump_step() { local n; n=$(cat "$STEP_FILE"); n=$((n + 1)); printf \'%d\' "$n" > "$STEP_FILE"; printf \'%d\' "$n"; }',
+              'write_env() { local n; n=$(bump_step); if [[ $INT_PHASE == before && $n -eq $INT_AT ]]; then exit 99; fi; orig_write_env "$@"; if [[ $INT_PHASE == after && $n -eq $INT_AT ]]; then exit 99; fi; }',
+              'put_file() { local n; n=$(bump_step); if [[ $INT_PHASE == before && $n -eq $INT_AT ]]; then exit 99; fi; orig_put_file "$@"; if [[ $INT_PHASE == after && $n -eq $INT_AT ]]; then exit 99; fi; }',
+            ]
+          : [];
+
+      writeFileSync(
+        join(bin, "active.env"),
+        `M4_TRACE_FILE='${traceFile}'\nM4_STATE_DIR='${stateDir}'\nM4_PG_PARENT='${pgParentDir}'\n`,
+      );
+      const res = await spawnBash(
+        [
+          "-c",
+          [
+            'dep="$1"; cfg="$2"; st="$3"; pgp="$4"',
+            `set -- compose --any-os --activate --compose-dir "$dep" --release-dir "${REPO_ROOT}" --bundled-postgres`,
+            `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+            'config_dir="$cfg"',
+            'runtime_env="$cfg/runtime.env"',
+            'compose_env="$cfg/compose.env"',
+            'state_dir="$st"',
+            'pg_parent="$pgp"',
+            'pg_dir="$pgp/socket"',
+            'pg_socket="$pg_dir/.s.PGSQL.5432"',
+            "require_root() { :; }",
+            "take_lock() { :; }",
+            'ensure_dir() { mkdir -p "$1"; }',
+            'ensure_parent() { mkdir -p "$1"; }',
+            "check_db_roles() { :; }",
+            "verify_proxy() { printf 'verify_proxy_ok\\n'; }",
+            "engine_socket_trusted() { return 0; }",
+            "group_gid() { printf '990'; }",
+            "owner_mode() { printf '10002:10001 2770'; }",
+            ...hookLines,
+            "cmd_compose",
+          ].join("\n"),
+          "_",
+          depDir,
+          cfgDir,
+          stateDir,
+          pgParentDir,
+        ],
+        {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH ?? ""}`,
+        },
+      );
+      const trace = existsSync(traceFile) ? readFileSync(traceFile, "utf8") : "";
+      return { ...res, trace, depDir };
+    };
+
+    it("completes uninterrupted normal upgrade through both ups with single pre-upgrade backup", async () => {
+      expect(repoVer).toBeTruthy();
+      const normalCase = seedCase("normal");
+      const normal = await runFullCompose(normalCase);
+      expect(normal.status, normal.stderr).toBe(0);
+      expect(normal.trace).toContain("up -d extension-engine-guard");
+      expect(normal.trace).toContain("up -d --no-deps --force-recreate extension-engine-proxy");
+      const finalNormalEnv = readFileSync(join(normal.depDir, ".env"), "utf8");
+      expect(finalNormalEnv).toContain("CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=");
+      expect(finalNormalEnv).not.toContain("CAPYBARA_EXTENSION_ENGINE_SOCKET=");
+      const normalBackup = join(normal.depDir, ".env.bak-isolation-20270101-142500");
+      expect(existsSync(normalBackup)).toBe(true);
+      expect(readFileSync(normalBackup, "utf8")).toBe(originalEnv);
+    });
+
+    it.each([1, 2, 3, 4, 5, 6, 7, 8])(
+      "recovers when interrupted before and after write point %d in the same second without clobbering original backup",
+      async (point) => {
+        for (const phase of ["before", "after"] as const) {
+          const caseDir = seedCase(`p${point}-${phase}`);
+          const interrupted = await runFullCompose(caseDir, {
+            interruptAt: point,
+            interruptPhase: phase,
+          });
+          expect(interrupted.status, `point=${point} phase=${phase}`).toBe(99);
+          const rerun = await runFullCompose(caseDir);
+          expect(rerun.status, `point=${point} phase=${phase} stderr=${rerun.stderr}`).toBe(0);
+          expect(rerun.trace).toContain("up -d extension-engine-guard");
+          expect(rerun.trace).toContain("up -d --no-deps --force-recreate extension-engine-proxy");
+          const envNow = readFileSync(join(rerun.depDir, ".env"), "utf8");
+          expect(envNow).toContain("CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=");
+          expect(envNow).not.toContain("CAPYBARA_EXTENSION_ENGINE_SOCKET=");
+          const origBak = join(rerun.depDir, ".env.bak-isolation-20270101-142500");
+          expect(existsSync(origBak)).toBe(true);
+          expect(readFileSync(origBak, "utf8")).toBe(originalEnv);
+        }
+      },
+    );
+  });
+
+  it("refuses rollback-engine --purge on non-canonical //, /./, symlink-parent, or self-mounted data-root before stopping Engine (M2)", async () => {
+    const realWork = realpathSync(workDir);
+    const base = join(realWork, "m2-canon");
+    const realRoot = join(base, "capyiso/data");
+    const aliasParent = join(base, "capyiso-alias");
+    mkdirSync(realRoot, { recursive: true });
+    symlinkSync(join(base, "capyiso"), aliasParent);
+    writeFileSync(join(realRoot, ".capybara-isolation-engine"), "managed\n");
+    writeFileSync(join(realRoot, "precious.txt"), "keep-me\n");
+
+    const runCase = async (inputDataRoot: string, findmntOut: string) => {
+      const caseDir = join(workDir, `m2-path-${Math.random().toString(36).slice(2)}`);
+      const caseBin = join(caseDir, "bin");
+      const rmCalledFile = join(caseDir, "rm-called");
+      const stopCalledFile = join(caseDir, "engine-stopped");
+      const unitFile = join(caseDir, "capybara-isolation-engine.service");
+      mkdirSync(caseBin, { recursive: true });
+      writeFileSync(unitFile, "[Unit]\n");
+      writeExecutable(join(caseBin, "findmnt"), `#!/bin/sh\nprintf '%s\\n' '${findmntOut}'\n`);
+      writeExecutable(
+        join(caseBin, "systemctl"),
+        `#!/bin/sh\nif [ "\${1:-}" = "disable" ]; then : > '${stopCalledFile}'; fi\nexit 0\n`,
+      );
+      writeExecutable(join(caseBin, "docker"), "#!/bin/sh\nexit 0\n");
+      writeExecutable(join(caseBin, "rm"), `#!/bin/sh\n: > '${rmCalledFile}'\nexit 0\n`);
+      writeExecutable(
+        join(caseBin, "realpath"),
+        `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -e|-m|--canonicalize-existing|--canonicalize-missing) shift ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+[ -e "$1" ] || exit 1
+node -e 'process.stdout.write(require("node:fs").realpathSync(process.argv[1]) + "\\n")' "$1"
+`,
+      );
+      try {
+        const res = await spawnBash(
+          [
+            "-c",
+            [
+              'cdir="$1"; drot="$2"; ufile="$3"',
+              'set -- rollback-engine --purge --data-root "$drot"',
+              `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+              "require_root() { :; }",
+              "take_lock() { :; }",
+              "guard_running() { return 1; }",
+              "engine_active() { return 0; }",
+              'unit_file="$ufile"',
+              'slice_file="$cdir/nonexistent.slice"',
+              'legacy_slice_file="$cdir/legacy.slice"',
+              'daemon_config="$cdir/daemon.json"',
+              'runtime_env="$cdir/runtime.env"',
+              'sysctl_file="$cdir/sysctl.conf"',
+              "weight_slices=''",
+              "cleanup_engine_runtime_dir() { :; }",
+              "stop_empty_slices() { :; }",
+              "forget_host_env() { :; }",
+              "cmd_rollback_engine",
+            ].join("\n"),
+            "_",
+            caseDir,
+            inputDataRoot,
+            unitFile,
+          ],
+          { ...process.env, PATH: `${caseBin}:${process.env.PATH ?? ""}` },
+        );
+        return {
+          ...res,
+          rmCalled: existsSync(rmCalledFile),
+          engineStopped: existsSync(stopCalledFile),
+          unitIntact: existsSync(unitFile),
+        };
+      } finally {
+        rmSync(caseDir, { recursive: true, force: true });
+      }
+    };
+
+    for (const badPath of [
+      `${base}/capyiso//data`,
+      `${base}/capyiso/./data`,
+      `${aliasParent}/data`,
+    ]) {
+      const r = await runCase(badPath, realRoot);
+      expect(r.status, badPath).not.toBe(0);
+      expect(r.rmCalled, badPath).toBe(false);
+      expect(r.engineStopped, badPath).toBe(false);
+      expect(r.unitIntact, badPath).toBe(true);
+      expect(r.stderr, badPath).toMatch(/non-canonical data root/);
+      expect(existsSync(join(realRoot, "precious.txt"))).toBe(true);
+    }
+
+    // Even with the canonical path, a mount on data-root itself must refuse BEFORE stopping Engine.
+    const selfMount = await runCase(realRoot, realRoot);
+    expect(selfMount.status).not.toBe(0);
+    expect(selfMount.rmCalled).toBe(false);
+    expect(selfMount.engineStopped).toBe(false);
+    expect(selfMount.unitIntact).toBe(true);
+    expect(existsSync(join(realRoot, "precious.txt"))).toBe(true);
   });
 });

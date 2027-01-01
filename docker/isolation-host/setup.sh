@@ -43,7 +43,7 @@ engine_runtime_dir=/run/capybara-isolation-engine
 engine_socket_dir=$engine_runtime_dir/socket
 engine_socket=$engine_socket_dir/engine.sock
 engine_socket_ok=false
-env_backed_up=false
+env_backup_path=
 bridge=capyiso0
 sysctl_file=/etc/sysctl.d/90-capybara-isolation.conf
 data_marker=.capybara-isolation-engine
@@ -2473,7 +2473,7 @@ NEXT
 }
 
 write_env() {
-  local content=$1 target tmp backup
+  local content=$1 target tmp backup_base candidate seq
   target=$(env_file)
   if [[ $(<"$target") == "$content" ]]; then printf '  %s unchanged\n' "$target"; return; fi
   if "$dry_run"; then
@@ -2482,17 +2482,24 @@ write_env() {
     awk -v b="$env_begin" -v e="$env_end" 'index($0, b) == 1 { p = 1 } p { print } index($0, e) == 1 { p = 0 }' <<<"$content" | indent
     return
   fi
-  if ! "$env_backed_up"; then
-    backup="$target.bak-isolation-$(date +%Y%m%d-%H%M%S)"
-    cp -p -- "$target" "$backup"
-    env_backed_up=true
+  if [[ -z $env_backup_path ]]; then
+    backup_base="$target.bak-isolation-$(date +%Y%m%d-%H%M%S)"
+    candidate=$backup_base
+    seq=1
+    while ! (umask 077 && set -C && : >"$candidate") 2>/dev/null; do
+      candidate="${backup_base}-${seq}"
+      seq=$((seq + 1))
+      ((seq <= 1000)) || die "Failed to allocate a unique backup path for $target."
+    done
+    cp -p -- "$target" "$candidate"
+    env_backup_path=$candidate
   fi
   tmp=$(mktemp "$compose_dir/.env.XXXXXX")
   printf '%s\n' "$content" >"$tmp"
   chmod --reference="$target" "$tmp"
   chown --reference="$target" "$tmp"
   mv -f "$tmp" "$target"
-  printf '  + rewrote %s (backup %s)\n' "$target" "$backup"
+  printf '  + rewrote %s (backup %s)\n' "$target" "$env_backup_path"
 }
 
 verify_proxy() {
@@ -2708,15 +2715,19 @@ stop_empty_slices() { # [unit...] (default: all four, innermost first)
   done
 }
 
-# Check whether any mount exists at or under $1.
-# Returns 0 when confirmed mount-free, 1 when a mount matches $1 or $1/*, and 2 when findmnt fails.
+# Check whether any mount exists at or under $1 (or only at $1 itself when $2 == "root").
+# Returns 0 when confirmed mount-free, 1 when a matching mount exists, and 2 when findmnt fails.
 mounts_at_or_under_status() {
-  local root=${1%/} mounts
+  local root=${1%/} scope=${2:-all} mounts
   [[ -n $root ]] || root=/
   has findmnt || return 2
   mounts=$(findmnt -rn -o TARGET 2>/dev/null) || return 2
-  if [[ -n $(awk -v r="$root" '$0 == r || index($0, r "/") == 1 { print; exit }' <<<"$mounts") ]]; then
-    return 1
+  if [[ $scope == root ]]; then
+    if [[ -n $(awk -v r="$root" '$0 == r { print; exit }' <<<"$mounts") ]]; then return 1; fi
+  else
+    if [[ -n $(awk -v r="$root" '$0 == r || index($0, r "/") == 1 { print; exit }' <<<"$mounts") ]]; then
+      return 1
+    fi
   fi
   return 0
 }
@@ -2812,14 +2823,33 @@ cmd_rollback_engine() {
   require_root
   take_lock
   ! guard_running || die 'The guard still runs on the default Engine: run rollback-compose first.'
-  if "$purge" && [[ -d $data_root ]]; then
+  local purge_data_root=''
+  if "$purge" && [[ -e $data_root || -L $data_root ]]; then
+    [[ ! -L $data_root ]] || die "Refusing to purge symlink $data_root."
+    [[ -d $data_root ]] || die "$data_root is not a directory; refusing to delete it."
+    local canonical_data_root
+    canonical_data_root=$(realpath -e -- "$data_root" 2>/dev/null) ||
+      die "Cannot resolve $data_root with realpath; refusing to delete it."
+    [[ $canonical_data_root == "$data_root" ]] ||
+      die "Refusing to purge non-canonical data root $data_root (resolves to $canonical_data_root); pass the canonical path."
+    purge_data_root=$canonical_data_root
     # Refuse before changing anything: the purge deletes this directory tree.
-    [[ -f $data_root/$data_marker ]] || compgen -G "$data_root/[0-9]*.[0-9]*" >/dev/null ||
-      die "$data_root has no $data_marker and no remap directory; refusing to delete it."
+    [[ -f $purge_data_root/$data_marker ]] || compgen -G "$purge_data_root/[0-9]*.[0-9]*" >/dev/null ||
+      die "$purge_data_root has no $data_marker and no remap directory; refusing to delete it."
     local default_root=''
     default_root=$(docker_default info --format '{{.DockerRootDir}}' 2>/dev/null || true)
-    if [[ -n $default_root && ( $data_root == "$default_root" || $data_root == "$default_root"/* || $default_root == "$data_root"/* ) ]]; then
-      die "$data_root overlaps the default Engine's data root $default_root; refusing to delete it."
+    if [[ -n $default_root && ( $purge_data_root == "$default_root" || $purge_data_root == "$default_root"/* || $default_root == "$purge_data_root"/* ) ]]; then
+      die "$purge_data_root overlaps the default Engine's data root $default_root; refusing to delete it."
+    fi
+    if ! "$dry_run"; then
+      local pre_mount_rc=0 pre_scope=all
+      engine_active && pre_scope=root
+      mounts_at_or_under_status "$purge_data_root" "$pre_scope" || pre_mount_rc=$?
+      if ((pre_mount_rc == 1)); then
+        die "Mount(s) remain at or under $purge_data_root; unmount them or reboot, then rerun."
+      elif ((pre_mount_rc != 0)); then
+        die "Cannot verify mounts at or under $purge_data_root (findmnt failed); refusing to delete it."
+      fi
     fi
   fi
   say 'Remove extension sandboxes and stop the dedicated Engine'
@@ -2850,16 +2880,13 @@ cmd_rollback_engine() {
       fi
     fi
   fi
-  if "$purge" && ! "$dry_run" && [[ -e $data_root || -L $data_root ]]; then
-    [[ ! -L $data_root ]] || die "Refusing to purge symlink $data_root."
-    if [[ -d $data_root ]]; then
-      local mount_rc=0
-      mounts_at_or_under_status "$data_root" || mount_rc=$?
-      if ((mount_rc == 1)); then
-        die "Mount(s) remain at or under $data_root after stopping the Engine; unmount them or reboot, then rerun."
-      elif ((mount_rc != 0)); then
-        die "Cannot verify mounts at or under $data_root (findmnt failed); refusing to delete it."
-      fi
+  if "$purge" && ! "$dry_run" && [[ -n $purge_data_root && -d $purge_data_root ]]; then
+    local mount_rc=0
+    mounts_at_or_under_status "$purge_data_root" || mount_rc=$?
+    if ((mount_rc == 1)); then
+      die "Mount(s) remain at or under $purge_data_root after stopping the Engine; unmount them or reboot, then rerun."
+    elif ((mount_rc != 0)); then
+      die "Cannot verify mounts at or under $purge_data_root (findmnt failed); refusing to delete it."
     fi
   fi
   say 'Remove the unit, slices, configuration and bridge'
@@ -2882,7 +2909,22 @@ cmd_rollback_engine() {
   if [[ -d /sys/class/net/$bridge ]]; then run ip link delete "$bridge"; fi
   if "$purge"; then
     say 'Purge the data root, the remap account and the socket group'
-    if [[ -d $data_root ]]; then run rm -rf --one-file-system -- "$data_root"; fi
+    if [[ -n $purge_data_root && -d $purge_data_root ]]; then
+      if ! "$dry_run"; then
+        local recheck_real recheck_rc=0
+        recheck_real=$(realpath -e -- "$purge_data_root" 2>/dev/null) ||
+          die "Cannot re-verify $purge_data_root with realpath; refusing to delete it."
+        [[ $recheck_real == "$purge_data_root" ]] ||
+          die "$purge_data_root changed to non-canonical path ($recheck_real); refusing to delete it."
+        mounts_at_or_under_status "$purge_data_root" || recheck_rc=$?
+        if ((recheck_rc == 1)); then
+          die "Mount(s) remain at or under $purge_data_root; refusing to delete it."
+        elif ((recheck_rc != 0)); then
+          die "Cannot verify mounts at or under $purge_data_root (findmnt failed); refusing to delete it."
+        fi
+      fi
+      run rm -rf --one-file-system -- "$purge_data_root"
+    fi
     # The host containerd keeps the Engine's namespaces with image leases and blobs.
     if has ctr; then
       local namespace items
