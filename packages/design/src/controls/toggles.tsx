@@ -171,7 +171,12 @@ export function SwitchField({
   const describedBy = [props["aria-describedby"], help && helpId].filter(Boolean).join(" ");
   const row = (
     <span className="cb-switch-field" data-part="switch-field">
-      <Switch label={label} {...props} id={id} aria-describedby={describedBy || undefined} />
+      <Switch
+        label={label}
+        {...props}
+        id={id}
+        {...(describedBy && { "aria-describedby": describedBy })}
+      />
       {/* The switch carries the name (aria-label) and the state (aria-checked); the visible text
           repeats them, so it is hidden from assistive tech. Clicking the label toggles too. */}
       <label htmlFor={id} aria-hidden="true">
