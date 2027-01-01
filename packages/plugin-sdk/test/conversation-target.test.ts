@@ -9,6 +9,7 @@ import {
   canonicalLocalAgentMode,
   EXTERNAL_EVENT_LIMITS,
   type ExternalEvent,
+  externalReviewTextBytes,
   type LocalCommandCatalogObservation,
   type LocalGoalObservation,
   type LocalTargetReadCall,
@@ -17,6 +18,7 @@ import {
   localAgentSpecs,
   parseConversationTargetResult,
   parseExternalEvents,
+  parseExternalReview,
   parsePendingAnswer,
   parseTargetLaunch,
 } from "../src/index.js";
@@ -969,5 +971,156 @@ describe("conversation-target@1", () => {
 
   it("has a ref constant", () => {
     expect(CONVERSATION_TARGET_EXTENSION_POINT).toBe("conversation-target@1");
+  });
+});
+
+describe("external approval review", () => {
+  const label = { zh: "选", en: "Pick" };
+  const options = [
+    { id: "yes", label, answer: { decision: "allow" } },
+    { id: "grant-turn", label, answer: { decision: "allow" } },
+    { id: "always", label, answer: { decision: "allow-session" } },
+    { id: "no", label, answer: { decision: "deny" } },
+  ] as const;
+  const review = (text = '  运行😀\r\n"\\\t') => ({
+    text,
+    complete: true as const,
+    reason: null,
+    digest: createHash("sha256").update(text).digest("hex"),
+    missing: ["cwd"],
+    scopes: { yes: "once", "grant-turn": "turn", always: "session" } as const,
+  });
+  const event = (text?: string, detail = "") => ({
+    ...request,
+    payload: { ...request.payload, options: [...options], review: review(text), detail },
+  });
+  const parse = (value: unknown) =>
+    parseExternalEvents([{ ...request, payload: { ...event().payload, review: value } }]);
+  const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+  it("keeps legacy requests and answer calls valid without inferring evidence", () => {
+    const legacy = { ...request, payload: { ...request.payload, options: [...options] } };
+    expect(parseExternalEvents([legacy])).toStrictEqual([legacy]);
+    type Call = Parameters<ConversationTarget["answer"]>[0];
+    expectTypeOf<Pick<Call, "digest" | "expiresAt">>().toEqualTypeOf<{
+      digest?: string;
+      expiresAt?: number;
+    }>();
+    expectTypeOf<Omit<Call, "digest" | "expiresAt">>().toExtend<Call>();
+    expectTypeOf(event()).toExtend<ExternalEvent>();
+  });
+
+  it("preserves exact text, omissions and actual effects independently of purpose", () => {
+    const value = review();
+    const parsed = parse(value);
+    value.missing.length = 0;
+    expect(parsed).toStrictEqual([event()]);
+    expect(parseExternalReview(review(), options)).toStrictEqual(review());
+  });
+
+  it.each(["too_large", "truncated", "capture_failed"])("keeps %s without evidence", (reason) => {
+    const failed = { text: null, digest: null, complete: false, reason, missing: [], scopes: {} };
+    const negative = {
+      ...request,
+      payload: { ...request.payload, options: [options[3]], review: failed },
+    };
+    expect(parseExternalEvents([negative])).toStrictEqual([negative]);
+    for (const patch of [
+      { reason: null },
+      { reason: "other" },
+      { text: "prefix" },
+      { digest: review().digest },
+    ])
+      expect(() => parseExternalReview({ ...failed, ...patch }, [options[3]])).toThrow(TypeError);
+  });
+
+  it("rejects absent, malformed or inconsistent fields and changed bytes", () => {
+    const valid = review();
+    for (const key of Object.keys(valid)) {
+      const partial: Record<string, unknown> = { ...valid };
+      delete partial[key];
+      expect(() => parse(partial)).toThrow(TypeError);
+    }
+    for (const bad of [
+      null,
+      [],
+      Object.create(valid),
+      review(""),
+      review("\ud800"),
+      review("\udfff"),
+      ...[
+        { other: true },
+        { complete: 1 },
+        { complete: false },
+        { reason: "truncated" },
+        { text: `${valid.text}!` },
+        { digest: valid.digest.toUpperCase() },
+        { missing: null },
+        { missing: [""] },
+        { missing: [2] },
+        { missing: Array(1) },
+        { scopes: {} },
+        { scopes: { ...valid.scopes, no: "once" } },
+        { scopes: { ...valid.scopes, yes: "always" } },
+        { scopes: { ...valid.scopes, always: "once" } },
+        { scopes: { ...valid.scopes, yes: "session" } },
+      ].map((patch) => ({ ...valid, ...patch })),
+    ])
+      expect(() => parse(bad)).toThrow(TypeError);
+  });
+
+  it.each(["a", "é", "😀", "\n", "\\", '"', "\u0001"])(
+    "bounds encoded %j without counting the enclosing quotes",
+    (unit) => {
+      const text = unit.repeat(Math.floor(65536 / (size(unit) - 2)));
+      const full = text + "x".repeat(65536 - (size(text) - 2));
+      expect(externalReviewTextBytes(full)).toBe(65536);
+      expect(parseExternalEvents([event(full)])).toStrictEqual([event(full)]);
+      expect(() => parseExternalEvents([event(`${full}x`)])).toThrow(/65536/);
+    },
+  );
+
+  it("preserves own scope keys even when an ID names an object property", () => {
+    const scopes = { ["__proto__"]: "turn" };
+    const value = { ...review(), scopes, missing: [] };
+    const offered = [{ ...options[1], id: "__proto__" }];
+    expect(parseExternalReview(value, offered)).toStrictEqual(value);
+    expect(() => parseExternalReview({ ...value, scopes: Object.create(scopes) }, offered)).toThrow(
+      TypeError,
+    );
+  });
+
+  it("fits eight session options with maximal escaped labels and a full body", () => {
+    const title = "\u0001".repeat(200);
+    const offered = Array.from({ length: 8 }, (_, i) => ({
+      ...options[2],
+      id: String(i).repeat(64),
+      label: { zh: title, en: title },
+    }));
+    const scopes = Object.fromEntries(offered.map(({ id }) => [id, "session"]));
+    const payload = {
+      ...request.payload,
+      title,
+      options: offered,
+      review: { ...review("x".repeat(65536)), scopes, missing: [] },
+    };
+    const full = { ...request, payload };
+    expect(parseExternalEvents([full])).toStrictEqual([full]);
+  });
+
+  it("checks overhead separately and includes JSON delimiters at event and batch limits", () => {
+    const detail = "x".repeat(65536 - size(event("")));
+    const full = event("\n".repeat(32768), detail);
+    expect(size(full)).toBe(131072);
+    expect(parseExternalEvents([full])).toStrictEqual([full]);
+    expect(() => parseExternalEvents([event("x", `${detail}x`)])).toThrow(/65536/);
+    expect(() => parseExternalEvents([event(full.payload.review.text, `${detail}x`)])).toThrow(
+      /131072/,
+    );
+    const batch = [...Array(7).fill(full), event(full.payload.review.text, detail.slice(9))];
+    expect(size(batch)).toBe(1048576);
+    expect(parseExternalEvents(batch)).toStrictEqual(batch);
+    batch[7] = event(full.payload.review.text, detail.slice(8));
+    expect(() => parseExternalEvents(batch)).toThrow(/1048576/);
   });
 });

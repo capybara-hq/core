@@ -1335,6 +1335,8 @@ export interface ConversationTarget {
         deviceId: string | null;
         requestId: string;
         optionId: string;
+        digest?: string;
+        expiresAt?: number;
     }): Promise<ConversationTargetResult>;
     deleted(a: ConversationTargetCall & {
         conversationId: string;
@@ -3274,6 +3276,7 @@ export const EXTERNAL_EVENT_LIMITS: {
     readonly options: 8;
     readonly optionIdChars: 64;
     readonly eventBytes: number;
+    readonly reviewBytes: 65536;
     readonly callBytes: number;
 };
 
@@ -3282,6 +3285,9 @@ export const EXTERNAL_NOTICE_CODES: readonly ["mode_change_required", "version_u
 
 // @public
 export const EXTERNAL_OPTION_ID_RE: RegExp;
+
+// @public
+export const EXTERNAL_REVIEW_FAILURES: readonly ["capture_failed", "truncated", "too_large"];
 
 // @public
 export const EXTERNAL_TURN_FAILURE_CODES: readonly ["mode_rejected", "invalid_config", "not_logged_in", "subscription_required", "network", "quota", "rate_limit", "policy", "host_consent_missing", "resume_failed", "invalid_cwd", "other", "not_installed", "outdated", "identity_mismatch", "process_exited", "stopped", "target_unavailable", "start_failed"];
@@ -3327,6 +3333,7 @@ export type ExternalEvent = {
         title: string;
         detail?: string;
         options: TargetOption[];
+        review?: ExternalReview;
     };
 } | {
     type: "external_request_closed";
@@ -3389,6 +3396,28 @@ export type ExternalNoticeCode = (typeof EXTERNAL_NOTICE_CODES)[number];
 
 // @public
 export type ExternalRequestCloseReason = "cancelled" | "expired" | "superseded" | "restarted" | "stopped" | "turn_ended";
+
+// @public
+export type ExternalReview = {
+    missing: string[];
+    scopes: Record<string, ExternalReviewScope>;
+} & ({
+    complete: true;
+    text: string;
+    reason: null;
+    digest: string;
+} | {
+    complete: false;
+    text: null;
+    reason: (typeof EXTERNAL_REVIEW_FAILURES)[number];
+    digest: null;
+});
+
+// @public
+export type ExternalReviewScope = "once" | "turn" | "session";
+
+// @public
+export function externalReviewTextBytes(text: string): number;
 
 // @public
 export type ExternalTurnFailureCode = (typeof EXTERNAL_TURN_FAILURE_CODES)[number];
@@ -5556,6 +5585,9 @@ export function parseExtensionPoint(ref: string): {
 
 // @public
 export function parseExternalEvents(x: unknown, policy?: ExternalDiagnosticPolicy): ExternalEvent[];
+
+// @public
+export function parseExternalReview(value: unknown, options: readonly TargetOption[]): ExternalReview;
 
 // @public
 export function parseGitSource(git: unknown): GitSource | {
