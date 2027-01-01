@@ -11,7 +11,7 @@ import {
   useClientComponent,
   useSlotHasClientCode,
 } from "./ClientComponentBlock";
-import { useSlotContributions } from "./ExtensionSlot";
+import { useSlotContributions } from "./slot-common";
 
 /** `CLIENT_LIMITS.pendingMs`: how long a loading winner may keep the built-in hidden. */
 export const REPLACEABLE_PENDING_MS = 1500;

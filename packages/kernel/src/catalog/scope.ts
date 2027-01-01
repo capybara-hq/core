@@ -3,7 +3,7 @@
  * caller reads the item's scope, disabled and builtin flags, the org's list membership and its
  * explicit switch, and these functions decide the effective state.
  */
-import { shareGate } from "./ownership.js";
+import { shareGate } from "./share-gate.js";
 
 /** Who a platform plugin is offered to: every org, an opt-in set, or the listed orgs. */
 export type PluginScope = "all" | "optional" | "named";

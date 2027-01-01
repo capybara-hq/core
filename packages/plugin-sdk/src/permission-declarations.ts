@@ -5,7 +5,7 @@ import {
   PERMISSION_PURPOSE_MAX_CHARS,
   type PeopleField,
   type PermissionPurpose,
-} from "./permissions.js";
+} from "./permissions/types.js";
 
 /** A purpose on one declaration or on an explicit, finite list of declarations. */
 export type PermissionDeclaration<T> =

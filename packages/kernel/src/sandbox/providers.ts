@@ -19,6 +19,7 @@ import {
   isIsolatedDeviceWrap,
 } from "./isolated-device-seam.js";
 import type { SandboxLease } from "./leases.js";
+import { LOCAL_DEVICE_PROVIDER } from "./local-device-provider.js";
 import { guardProviderConnection } from "./unreachable.js";
 
 /**
@@ -26,9 +27,6 @@ import { guardProviderConnection } from "./unreachable.js";
  * (`EXTENSION_NAME_RE`), so it never collides with a loaded `device-provider@2` plugin.
  */
 export const isInProcessName = (name: string): boolean => name.startsWith("@");
-
-/** The provider for personal computers connected to the platform. */
-export const LOCAL_DEVICE_PROVIDER = "device-local";
 
 /**
  * Whether a provider serves its devices over the dial-in channel: it implements

@@ -1,8 +1,8 @@
 import { type ReactNode, useContext, useLayoutEffect, useState } from "react";
 import { StatCards, Tabs, type TabsProps } from "../../display/index";
+import type { ActionRowProps } from "../../shell/action-row";
 import { DragFill } from "../../shell/drag-fill";
-import { type ActionRowProps, PageHeader, type PageHeaderProps } from "../../shell/index";
-import { hasTabRow } from "../../shell/page-header";
+import { hasTabRow, PageHeader, type PageHeaderProps } from "../../shell/page-header";
 import { LoadingStats } from "./loading-primitives";
 import { TemplateScrollContext } from "./scroll";
 

@@ -6,7 +6,7 @@ import { BottomSheetContent, BottomSheetFrame, SheetOptionList } from "../overla
 import { SheetGroup, SheetRow } from "../overlays/sheet-parts";
 import { useOverlayHistory } from "../overlays/use-overlay-history";
 import { useDesignT } from "../provider";
-import { Picker, type PickerProps } from "./composer";
+import { Picker, type PickerProps } from "./composer/picker";
 import { shortDeviceLabel } from "./composer-options";
 
 // The composer's top strip (spec §6.16.2 "Top strip", composer menus spec §6, §7): where the

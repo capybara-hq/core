@@ -27,7 +27,8 @@ import {
   type KernelReadInvocation,
 } from "../kernel-read.js";
 import { SandboxLockLostError, sandboxBusy } from "../leases.js";
-import { type DeviceProviderEntry, LOCAL_DEVICE_PROVIDER } from "../providers.js";
+import { LOCAL_DEVICE_PROVIDER } from "../local-device-provider.js";
+import type { DeviceProviderEntry } from "../providers.js";
 import type { StreamBinding } from "../stream-binding.js";
 import type { SandboxUseContext } from "../use-context.js";
 import {

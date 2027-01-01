@@ -1,7 +1,7 @@
 import * as RD from "@radix-ui/react-dialog";
 import { Command } from "cmdk";
 import { type RefObject, useRef, useState } from "react";
-import { Kbd } from "../display/index";
+import { Kbd } from "../display/basic";
 import { useDesignLink, useDesignT } from "../provider";
 import { useFocusReturn } from "./focus-return";
 
