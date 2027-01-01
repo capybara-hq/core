@@ -208,6 +208,50 @@ describe("FilterChip", () => {
 });
 
 describe("Field + Input", () => {
+  it.each([
+    [0, 0, 32],
+    [475, 0, 17],
+    [440, 480, 12],
+    [440, 500, 0],
+  ])(
+    "limits error scrolling under floating and navigation bars ending at %i and %i",
+    (floating, nav, expected) => {
+      const form = (invalid: boolean) => (
+        <DesignProvider locale="zh">
+          <div data-part="shell-content">
+            <div data-part="floating-bar-slot" />
+            <div data-scroll="one">
+              <div data-part="settings-nav" data-sticky="true" />
+              <Field label="Currency" {...(invalid ? { error: "Invalid currency" } : {})}>
+                <Input />
+              </Field>
+              <div data-part="action-row" style={{ position: "sticky" }} />
+            </div>
+          </div>
+        </DesignProvider>
+      );
+      const { rerender } = render(form(false));
+      const input = screen.getByLabelText("Currency");
+      const field = input.closest('[data-part="field"]') as HTMLElement;
+      const frame = field.parentElement as HTMLElement;
+      const bar = frame.lastElementChild as HTMLElement;
+      vi.spyOn(
+        frame.previousElementSibling as HTMLElement,
+        "getBoundingClientRect",
+      ).mockReturnValue(new DOMRect(0, 0, 320, floating));
+      vi.spyOn(frame.firstElementChild as HTMLElement, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, 0, 320, nav),
+      );
+      vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 40, 320, 600));
+      vi.spyOn(field, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 492, 288, 110));
+      vi.spyOn(bar, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 570, 320, 70));
+      input.focus();
+      rerender(form(true));
+      expect(frame.scrollTop).toBe(expected);
+      expect(document.activeElement).toBe(input);
+    },
+  );
+
   it("reveals a new validation error only for the focused control without moving focus", () => {
     const form = (invalid: boolean) => (
       <DesignProvider locale="zh">

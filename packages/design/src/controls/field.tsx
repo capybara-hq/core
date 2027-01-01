@@ -2,6 +2,28 @@ import { cloneElement, type ReactElement, type ReactNode, useEffect, useId, useR
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
 
+// On compact forms the sticky action row covers part of the template's own scrollport.
+// Native nearest scrolling cannot see that overlap. Keep the field top in view as well.
+function clearStickyActions(field: HTMLElement) {
+  const frame = field.closest<HTMLElement>('[data-scroll="one"]');
+  const bar = frame?.querySelector<HTMLElement>(':scope > [data-part="action-row"]');
+  if (!frame || !bar || getComputedStyle(bar).position !== "sticky") return;
+  const rect = field.getBoundingClientRect();
+  const overlap = rect.bottom - bar.getBoundingClientRect().top;
+  if (overlap <= 0) return;
+  const floating = frame
+    .closest('[data-part="shell-content"]')
+    ?.querySelector(':scope > [data-part="floating-bar-slot"]');
+  const navigation = frame.querySelector('[data-part="settings-nav"][data-sticky="true"]');
+  const visibleTop = Math.max(
+    frame.getBoundingClientRect().top,
+    floating?.getBoundingClientRect().bottom ?? 0,
+    navigation?.getBoundingClientRect().bottom ?? 0,
+  );
+  const room = rect.top - visibleTop;
+  if (room > 0) frame.scrollTop += Math.min(overlap, room);
+}
+
 export function Field({
   label,
   required,
@@ -37,6 +59,7 @@ export function Field({
     const active = root?.ownerDocument.activeElement;
     if (error && root && active?.id === id && root.contains(active)) {
       root.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      clearStickyActions(root);
     }
   }, [error, id]);
   const helpId = `${base}-help`;
