@@ -1170,6 +1170,7 @@
   line-height: var(--cb-type-small-line);
 }
 .cb-tool-policy-rows {
+  container: cb-tool-policies / inline-size;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -1316,6 +1317,24 @@ button.cb-tool-policy-title:focus-visible {
 .cb-tool-policy-switch {
   display: inline-flex;
   flex: none;
+}
+/* Leave room for the name, checkbox and gap beside the 160px policy field (§6.36). */
+@container cb-tool-policies (max-width: 420px) {
+  .cb-tool-policy-row:has(> .cb-tool-policy-select) {
+    flex-wrap: wrap;
+    row-gap: var(--cb-space-1);
+  }
+  .cb-tool-policy-row:has(> .cb-tool-policy-select) > .cb-tool-policy-text {
+    flex-basis: 100%;
+  }
+  .cb-tool-policy-title {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .cb-tool-policy-select {
+    flex: 1;
+    min-width: 0;
+  }
 }
 /* A search matching nothing holds the panel EmptyState (§6.18), which pads itself. */
 .cb-tool-policy-empty {
