@@ -210,7 +210,9 @@ async function dialOrRevive(
     }
     if (route) throw error;
     if (code !== "ENOENT" && code !== "ECONNREFUSED") throw error;
-    return ctx.dial(await ctx.revive(name, r, signal), signal);
+    const revived = await ctx.revive(name, r, signal);
+    ctx.assertAdmitting();
+    return ctx.dial(revived, signal);
   }
 }
 
@@ -227,6 +229,7 @@ function writeConnectionHeader(
 ): void {
   let cancelFirst: (() => void) | undefined;
   try {
+    ctx.assertAdmitting();
     // Recheck the connection and host binding after the dispatch fsync.
     if (admission) cancelFirst = ctx.placements.dispatch(admission);
     signal.throwIfAborted();
@@ -281,7 +284,9 @@ export async function connectToService(
   launchSignal?: AbortSignal,
 ): Promise<Socket> {
   signal.throwIfAborted();
+  ctx.assertAdmitting();
   const open = async () => {
+    ctx.assertAdmitting();
     const r = resolveConnectTarget(ctx, name, route, admission, signal);
     // a host service whose consent no longer holds (revoked, host services turned off) is
     // never reached, even in the moment before the consent watch stops it

@@ -344,6 +344,7 @@ export type DispatchCut = { readonly generation: string; readonly dirs: Readonly
 
 /** Shared internal context passed from ServiceSupervisor to its focused submodules. */
 export interface SupervisorContext {
+  assertAdmitting(): void;
   readonly o: ServiceSupervisorOptions;
   readonly running: Map<string, Running>;
   readonly starting: Map<string, Promise<unknown>>;

@@ -313,3 +313,10 @@ to the existing SDK boundary. Use isolated unit fixtures with no sleeps or per-t
 timeouts. This behavior change requires maintainer review before a separate plan.
 
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+
+### Amendment (2027-01-01, #2410)
+
+Within one authorized withdrawal, fence all reserved trees first. Run up to four
+independent stop exchanges at a time under the initiating signal, once per tree.
+Collect every outcome before stopping the host process, retaining each missing
+exact receipt as outstanding work. Queue ownership and grace periods are unchanged.

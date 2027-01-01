@@ -1,6 +1,8 @@
+import { lstatSync, readdirSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   DEVICE_SERVICE_EVENT_MAX_BODY,
   DEVICE_SERVICE_ID_RE,
@@ -37,6 +39,25 @@ const fileOf = (seq: number) => String(seq).padStart(16, "0");
 const EVENT_FILE_RE = /^\d{16}$/;
 /** The record of the last seq the device gave the service (beside its kept events). */
 const SEQ_FILE = ".seq";
+
+/** A best-effort reason to reconnect, never evidence about a process or a logout gate. */
+export function pendingHostEvents(deviceDir: string): boolean {
+  return hasNumberedFrames(join(deviceDir, "svc-host-events"));
+}
+
+function hasNumberedFrames(root: string): boolean {
+  try {
+    if (!lstatSync(root).isDirectory()) return false;
+    return readdirSync(root, { withFileTypes: true }).some(
+      (entry) =>
+        entry.isDirectory() &&
+        DEVICE_SERVICE_ID_RE.test(entry.name) &&
+        readdirSync(join(root, entry.name)).some((file) => EVENT_FILE_RE.test(file)),
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** Where `seq` is in the ascending `seqs`, or -1. */
 function keptAt(seqs: number[], seq: number): number {
@@ -128,6 +149,7 @@ const SERVICE_EVENT_RESTART_MAX_MS = 480_000;
  * frames still waiting, which are then resent early; any excess is dropped and sent again later.
  */
 export class HostServiceEvents {
+  private readonly listeners = new Set<Server>();
   private sink: ServiceEventSink | undefined;
   /** The kept seqs per service, ascending, once read from disk ({@link index}). */
   private kept: Map<string, number[]> | undefined;
@@ -223,7 +245,22 @@ export class HostServiceEvents {
         resolve();
       });
     });
+    this.listeners.add(server);
+    server.once("close", () => this.listeners.delete(server));
     return server;
+  }
+
+  /** After host exit, drain buffered socket frames, their disk writes and finally the ACKs. */
+  async flush(signal: AbortSignal): Promise<boolean> {
+    while (!signal.aborted) {
+      if (!this.listeners.size && !this.accepting.size) {
+        if (!this.sink) break;
+        if (this.kept && ![...this.kept.values()].some((seqs) => seqs.length)) return true;
+      }
+      await delay(25, undefined, { signal }).catch(() => {});
+    }
+    // A socket may never have reached ready, or the deadline may already have passed.
+    return !hasNumberedFrames(this.root);
   }
 
   /** The provider acknowledged the event: it is no longer kept (a missing one is no error). */
@@ -572,6 +609,10 @@ export class HostServiceEvents {
             this.warn?.(`Cannot keep an event of ${name}: ${(error as Error).message}`),
           );
         this.accepting.set(name, next);
+        const finished = () => {
+          if (this.accepting.get(name) === next) this.accepting.delete(name);
+        };
+        void next.then(finished, finished);
       }
     });
   }

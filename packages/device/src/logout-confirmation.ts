@@ -4,8 +4,10 @@ import { connectionDir } from "./connections.js";
 import { hasStores, inspectStores } from "./logout-evidence.js";
 import type { LogoutOwner, OwnershipTarget, RuntimeOwner } from "./logout-ownership.js";
 import { type OperationRecord, type RunRecord, readOperations } from "./operations.js";
+import { Placements } from "./services/placements.js";
+import { recoverPlacementStops } from "./services/supervisor/host.js";
 import type { StagedDevice } from "./staged-device.js";
-import { type Credential, selectCredential } from "./state.js";
+import { type Credential, deviceDir, selectCredential } from "./state.js";
 
 /** What confirms a connection's work stopped: a settled run, or a connection never used. */
 export type Confirmation = { run: RunRecord } | { unused: true };
@@ -29,6 +31,34 @@ export function needsReconcile(
   const run = raw === "absent" ? undefined : raw.run;
   if (run === undefined) return stores;
   return run.state === "running" || run.state === "crashed";
+}
+
+/** With the runtime lock held, reconcile only known exited placements. Never start a service. */
+export function recoverLogoutReceipts({ machineDir, deviceId }: OwnershipTarget) {
+  const inspect = () => inspectStores(machineDir, deviceId, readOperations(machineDir, deviceId));
+  const initial = inspect();
+  const names = new Set(
+    initial.outstanding.flatMap((o) => (o.receiptService ? [o.receiptService] : [])),
+  );
+  if (!names.size) return initial;
+  const placements = new Placements(deviceDir(machineDir, deviceId));
+  for (const name of names) {
+    try {
+      recoverPlacementStops(placements, name);
+    } catch {
+      // A partial recovery can still settle other trees. The cold reader lists the rest.
+    }
+  }
+  return inspect();
+}
+
+export function receiptAdvice(deviceId: string): string {
+  return [
+    "No running host service is recorded for this placement. Reconnecting alone cannot produce a missing receipt.",
+    `Keep the local records. Retry capybara-device logout -c ${deviceId} if the original receipt becomes available, or ask your administrator for help.`,
+    `If you want to keep using this connection, cancel before credential give-up with capybara-device logout --cancel -c ${deviceId}.`,
+    "Cancelling permits ordinary start again. It does not clear the stop debt, restart services or guarantee that the deployment will allow the same placement.",
+  ].join("\n");
 }
 
 /** A run of `start` this process owns. */

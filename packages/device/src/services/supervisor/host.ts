@@ -106,17 +106,23 @@ export async function withdrawHostService(
         pending = true;
       }
     }
-    for (const tree of stops) {
-      try {
-        await sendTreeStop(ctx, r, tree, signal);
-      } catch {
-        // An interrupted exchange may have already produced an exact receipt.
+    // Each worker claims one tree synchronously. A stalled exchange holds only its own slot.
+    const remaining = stops.values();
+    const worker = async () => {
+      for (const tree of remaining) {
         try {
-          if (ctx.placements.recover(tree)) continue;
-        } catch {}
-        pending = true;
+          signal.throwIfAborted();
+          await sendTreeStop(ctx, r, tree, signal);
+        } catch {
+          // An interrupted exchange may have already produced an exact receipt.
+          try {
+            if (ctx.placements.recover(tree)) continue;
+          } catch {}
+          pending = true;
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, stops.length) }, worker));
     if (pending) throw Error("Host tree cleanup pending");
   } finally {
     await r.proc.stop(graceMs);
@@ -152,13 +158,20 @@ export function evaluateCutScope(
   return owned ? "owned" : "refused";
 }
 
+export class MissingStopReceipt extends Error {}
+
 export function recoverPlacementStops(placements: Placements, name: string): void {
   const b = placements.requireExit(name);
+  let pending = false;
   for (const treeId of b.pending) {
     const tree = { service: name, placementId: b.placementId, treeId };
-    if (!placements.fence(tree) && !placements.recover(tree))
-      throw Error("Host tree cleanup pending");
+    try {
+      if (!placements.fence(tree) && !placements.recover(tree)) pending = true;
+    } catch {
+      pending = true;
+    }
   }
+  if (pending) throw new MissingStopReceipt("Host tree cleanup pending");
 }
 
 // The gateway authenticates machineId before delivery. Only the installed

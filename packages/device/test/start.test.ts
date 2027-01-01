@@ -739,6 +739,70 @@ describe("runs: reconciliation before dispatch", () => {
     return { p, seen, err, launched: () => launched };
   };
 
+  it.each([
+    { platform: "darwin", managed: true, ms: 18000 },
+    { platform: "linux", managed: true, ms: 85000 },
+    { platform: "darwin", managed: false, ms: 90000 },
+    { platform: "linux", managed: false, ms: 90000 },
+  ] as const)(
+    "leaves an unfinished run unconfirmed at SIGTERM ($platform, managed=$managed)",
+    async ({ platform, managed, ms }) => {
+      writeCredential(dir, cred);
+      const exit = vi.fn();
+      const proc = Object.assign(new EventEmitter(), { pid: 4700, exit });
+      let release!: (value: number) => void;
+      const done = new Promise<number>((resolve) => {
+        release = resolve;
+      });
+      const stop = vi.fn();
+      const env =
+        platform === "darwin"
+          ? { XPC_SERVICE_NAME: "top.capybara.device.e1" }
+          : { INVOCATION_ID: "unit", SYSTEMD_EXEC_PID: "4700" };
+      const s = serve({
+        env: managed ? env : {},
+        service: { home: root, platform },
+        proc: proc as never,
+        connectStaged: () => ({ done, stop, drain: () => {} }),
+      });
+      await vi.waitFor(() => expect(record().run?.state).toBe("running"));
+      vi.useFakeTimers();
+      try {
+        proc.emit("SIGTERM");
+        vi.advanceTimersByTime(ms - 1);
+        expect(exit).not.toHaveBeenCalled();
+        proc.emit("SIGTERM");
+        vi.advanceTimersByTime(1);
+        if (managed) expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+        else expect(exit).not.toHaveBeenCalled();
+        expect(record().run?.state).toBe("running");
+      } finally {
+        vi.useRealTimers();
+        release(0);
+        await s.p;
+      }
+    },
+  );
+
+  it("recovers a failed managed run once without restarting into a pending logout loop", async () => {
+    writeCredential(dir, cred);
+    const pin = pinCredential(dir) as CredentialPin;
+    seed({ run: crashedRun as RunRecord, logout: { id: "l", pin, phase: "pending" } });
+    const store = new Placements(deviceDir(m, "e1"));
+    const service = "test.echo";
+    store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+    store.reserve({ service, placementId: "p", treeId: "missing" });
+    const s = serve({
+      env: { INVOCATION_ID: "unit", SYSTEMD_EXEC_PID: "4700" },
+      service: { home: root, platform: "linux" },
+    });
+    expect(await s.p).toBe(0);
+    expect(s.seen.map((x) => x.phase)).toEqual(["recover"]);
+    expect(record().run?.state).toBe("reconciled");
+    expect(record().logout?.phase).toBe("pending");
+    expect(s.err.join(" ")).toContain("missing local stop receipt");
+  });
+
   it("start reconciles a crashed run before ready", async () => {
     writeCredential(dir, cred);
     seed({ run: crashedRun as RunRecord });
@@ -776,6 +840,34 @@ describe("runs: reconciliation before dispatch", () => {
       expect(managed.seen.at(-1)?.phase).toBe("settle");
     }
   });
+
+  it.each(["plain", "revoked", "aaa.broken", "zzz.broken"])(
+    "does not start a settlement session for an exited host with missing proof (%s)",
+    async (mode) => {
+      writeCredential(dir, cred);
+      const pin = pinCredential(dir) as CredentialPin;
+      seed({
+        logout: {
+          id: "l",
+          pin,
+          phase: "pending",
+          ...(mode === "revoked" && { forget: "revoked" as const }),
+        },
+      });
+      const service = "ext.agents";
+      const store = new Placements(deviceDir(m, "e1"));
+      store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+      store.reserve({ service, placementId: "p", treeId: "owed" });
+      if (mode.endsWith(".broken"))
+        writeFileSync(join(deviceDir(m, "e1"), "placements", `${mode}.json`), "{");
+      const s = serve();
+      expect(await s.p).toBe(1);
+      expect(s.seen.map((x) => x.phase)).toEqual(["recover"]);
+      expect(s.err.join("\n")).toContain("missing local stop receipt");
+      expect(s.err.join(" ").includes("logout --cancel -c e1")).toBe(mode !== "revoked");
+      expect(s.launched()).toBe(0);
+    },
+  );
 
   it("a record-less connection is reconciled", async () => {
     writeCredential(dir, cred);

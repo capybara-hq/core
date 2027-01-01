@@ -41,6 +41,8 @@ export interface StagedSessionState {
    * reused) and by a machine stop, which a provider-off close right after clears again.
    */
   draining: boolean;
+  /** Permanent local stop, unlike a machine drain. */
+  exiting?: boolean;
   /** Set when a credential change replaced this state: it holds nothing and serves no socket. */
   discarded: boolean;
   settling?: Promise<import("../legacy-settlement.js").SettlementResult>;

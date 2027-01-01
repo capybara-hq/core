@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -13,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import { type LogoutDeps, logout } from "../src/commands/logout.js";
 import { connectionDir, connectionLine, listConnections } from "../src/connections.js";
@@ -31,8 +32,15 @@ import { writePid } from "../src/pid.js";
 import { needsUninstall, pendingUninstallPath } from "../src/service/installed.js";
 import { plistPath } from "../src/service/launchd.js";
 import { unitPath, unitWantsLink } from "../src/service/systemd.js";
+import { Placements } from "../src/services/placements.js";
 import type { StagedDevice } from "../src/staged-device.js";
-import { type Credential, credentialPath, readCredential, writeCredential } from "../src/state.js";
+import {
+  type Credential,
+  credentialPath,
+  deviceDir,
+  readCredential,
+  writeCredential,
+} from "../src/state.js";
 
 let home: string;
 let out: string[];
@@ -895,6 +903,214 @@ describe("logout phases", () => {
     // a finished attempt sends nothing more
     expect(await logout(conn(), deps({ fetch: g.fetch }))).toBe(0);
     expect(g.sent).toHaveLength(fetches);
+  });
+
+  it.each([true, false])(
+    "reconnects only to report kept events before give-up (reachable %s)",
+    async (online) => {
+      const a = connect("dev-a");
+      const dir = join(cred("dev-a").dir, "svc-host-events", "ext.agent");
+      mkdirSync(dir, { recursive: true });
+      const frame = join(dir, "0000000000000001");
+      writeFileSync(frame, "turn ended");
+      const order: string[] = [];
+      const g = giveUps(async () => {
+        order.push("give up");
+        if (!online)
+          throw new TypeError("offline", {
+            cause: Object.assign(Error("connect"), { code: "ECONNREFUSED" }),
+          });
+        return new Response(null, { status: 204 });
+      });
+      const connectStaged: LogoutDeps["connectStaged"] = (_, opts) => {
+        expect(opts?.settleOnly).toBe(true);
+        order.push("connect");
+        if (online) {
+          opts?.onState?.({ connection: "online" });
+          rmSync(frame);
+          order.push("ack");
+        }
+        let finish!: (value: number) => void;
+        const done = new Promise<number>((r) => {
+          finish = r;
+        });
+        return {
+          done,
+          drain: () => finish(0),
+          stop: () => {
+            order.push("deadline");
+            finish(0);
+          },
+        };
+      };
+      expect(
+        await logout(conn(), deps({ fetch: g.fetch, connectStaged, settleMs: online ? 3000 : 1 })),
+      ).toBe(0);
+      expect(order).toEqual(
+        online ? ["connect", "ack", "give up"] : ["connect", "deadline", "give up"],
+      );
+      expect(existsSync(frame)).toBe(!online);
+      expect(err.join(" ")).not.toContain("unacknowledged");
+      expect(readCredential(a)).toBeUndefined();
+      expect(phase()?.outcome).toBe(online ? "acknowledged" : "offline");
+    },
+  );
+
+  it.each(["ack", "offline", "revoked", "debt"])(
+    "reports alongside missing proof within three seconds (%s)",
+    async (mode) => {
+      const a = connect("dev-a");
+      const service = "ext.agents";
+      const store = new Placements(deviceDir(machine(), "dev-a"));
+      store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+      store.reserve({ service, placementId: "p", treeId: "missing" });
+      const debt = mode === "debt";
+      const path = debt
+        ? join(a, `debt-${"a".repeat(64)}`, `${"b".repeat(64)}.json`)
+        : join(cred("dev-a").dir, "svc-host-events", "other.agent", "0000000000000001");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify({ pending: true }));
+      const g = giveUps();
+      const stop = vi.fn();
+      let sessions = 0;
+      let started!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const pending = logout(
+        conn(),
+        deps({
+          fetch: g.fetch,
+          tickMs: 100,
+          connectStaged: (_, opts) => {
+            sessions++;
+            expect(opts?.settleOnly).toBe(true);
+            vi.useFakeTimers();
+            started();
+            if (mode === "revoked") {
+              opts?.onRevoked?.("revoked");
+              return { done: Promise.resolve(1), stop, drain: () => {} };
+            }
+            if (mode === "ack") {
+              opts?.onState?.({ connection: "online" });
+              rmSync(path);
+            }
+            let finish!: () => void;
+            const done = new Promise<number>((r) => {
+              finish = () => r(0);
+            });
+            stop.mockImplementation(finish);
+            return { done, drain: finish, stop };
+          },
+        }),
+      );
+      try {
+        await Promise.race([ready, pending]);
+        expect(sessions).toBe(1);
+        await vi.advanceTimersByTimeAsync(2999);
+        expect(stop).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(stop).toHaveBeenCalledTimes(mode === "offline" || debt ? 1 : 0);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(await pending).toBe(1);
+      expect(phase()?.forget).toBe(mode === "revoked" ? "revoked" : undefined);
+      expect(err.join(" ")).toContain("missing local stop receipt");
+      expect(err.join(" ")).not.toContain("unacknowledged");
+      expect(g.sent).toEqual([]);
+      expect(readCredential(a)).toBeDefined();
+    },
+  );
+
+  it("names missing local proof immediately and accepts only a late exact receipt on retry", async () => {
+    const a = connect("dev-a");
+    const root = deviceDir(machine(), "dev-a");
+    const service = "local-agents.agents";
+    const tree = { service, placementId: "p", treeId: "missing-23" };
+    const store = new Placements(root);
+    store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+    const token = "c".repeat(32);
+    store.begin(service, "p", token);
+    store.reserve(tree);
+    store.fence(tree);
+    store.confirmExit(service, token);
+    const hash = (id: string) => createHash("sha256").update(id).digest("hex");
+    const path = join(root, "svc-host", service, ".cap-tree-stops", hash("p"), hash(tree.treeId));
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, JSON.stringify({ ...tree, placementId: "q" }), { mode: 0o600 });
+    const g = giveUps();
+    let sessions = 0;
+    const retry = () =>
+      logout(
+        conn(),
+        deps({
+          fetch: g.fetch,
+          connectStaged: () => {
+            sessions++;
+            return { done: Promise.resolve(1), drain: () => {}, stop: () => {} };
+          },
+        }),
+      );
+    expect(await retry()).toBe(1);
+    expect(sessions).toBe(0);
+    const detail = err.join("\n");
+    expect(detail).toContain("missing local stop receipt");
+    expect(detail).toContain(service);
+    expect(detail).toContain(tree.treeId);
+    expect(detail).toContain("was kept");
+    expect(detail).toContain("logout --cancel -c dev-a");
+    expect(detail).toContain("does not clear");
+    expect(detail).not.toContain("still to report");
+    expect(store.read(service)?.pending).toEqual([tree.treeId]);
+    expect(phase()?.phase).toBe("pending");
+    expect(g.sent).toHaveLength(0);
+    expect(readCredential(a)).toEqual(cred("dev-a"));
+    writeFileSync(path, JSON.stringify(tree));
+    expect(await retry()).toBe(0);
+    expect(sessions).toBe(0);
+    expect(store.read(service)?.pending).toEqual([]);
+    expect(g.sent).toHaveLength(1);
+    expect(readCredential(a)).toBeUndefined();
+  });
+
+  it("recovers an unsent reservation without dialing a new session", async () => {
+    connect("dev-a");
+    const service = "ext.agents";
+    const store = new Placements(deviceDir(machine(), "dev-a"));
+    store.install(service, { placementId: "p", generation: 1 }, "digest", "entry");
+    store.reserve({ service, placementId: "p", treeId: "unsent" }, true);
+    const g = giveUps();
+    const connectStaged = () => {
+      throw Error("nothing to report");
+    };
+    expect(await logout(conn(), deps({ fetch: g.fetch, connectStaged }))).toBe(0);
+    expect(store.read(service)?.stopped).toEqual(["unsent"]);
+    expect(g.sent).toHaveLength(1);
+  });
+
+  it("distinguishes an outstanding report from missing stop proof", async () => {
+    const a = connect("dev-a");
+    const debt = join(a, `debt-${"a".repeat(64)}`);
+    mkdirSync(debt);
+    writeFileSync(join(debt, `${"b".repeat(64)}.json`), JSON.stringify({ pending: true }));
+    const g = giveUps();
+    expect(
+      await logout(
+        conn(),
+        deps({
+          fetch: g.fetch,
+          connectStaged: () => ({
+            done: Promise.resolve(1),
+            drain: () => {},
+            stop: () => {},
+          }),
+        }),
+      ),
+    ).toBe(1);
+    expect(err.join("\n")).toContain("still to report");
+    expect(err.join("\n")).not.toContain("unconfirmed here");
+    expect(g.sent).toEqual([]);
   });
 
   it("logout phases: known or possible /8 dependency keeps the credential", async () => {
