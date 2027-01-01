@@ -22,7 +22,10 @@ import { CHANNEL_QUEUE_NAME } from "../../src/channels/jobs.js";
 import { ChannelSupervisor } from "../../src/channels/supervisor.js";
 import { CLIENT_KILL_EXPOSURE_QUEUE } from "../../src/client/kill-exposure-queue.js";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
-import { EXTERNAL_CALLS_QUEUE } from "../../src/conversations/external/external-calls.js";
+import {
+  EXTERNAL_CALLS_QUEUE,
+  LOCAL_SEND_QUEUE,
+} from "../../src/conversations/external/external-calls.js";
 import { PROMPT_SUGGESTION_QUEUE } from "../../src/conversations/prompt-suggestions.js";
 import { TITLE_QUEUE } from "../../src/conversations/titles.js";
 import { SERVICE_EVENTS_QUEUE } from "../../src/device-access/service-events.js";
@@ -82,6 +85,7 @@ const KERNEL_QUEUES = [
   TOOL_WATCH_QUEUE,
   SERVICE_EVENTS_QUEUE,
   EXTERNAL_CALLS_QUEUE,
+  LOCAL_SEND_QUEUE,
   EXTENSION_DB_RECONCILE_QUEUE,
   CLIENT_KILL_EXPOSURE_QUEUE,
 ];
@@ -94,6 +98,7 @@ const WORKER_PROCESSORS = [
   "ExtensionDbReconcileProcessor",
   "ExternalCallsProcessor",
   "LifecycleHooksProcessor",
+  "LocalSendProcessor",
   "MaintenanceProcessor",
   "PluginScopeSyncProcessor",
   "PromptSuggestionProcessor",

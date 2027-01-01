@@ -7,7 +7,10 @@ import { PLUGIN_EFFECT_QUEUE } from "../catalog/scope-sync.js";
 import { TEMPLATE_CONNECTORS_QUEUE } from "../catalog/template-connector-jobs.js";
 import { CHANNEL_QUEUE_NAME } from "../channels/jobs.js";
 import { CLIENT_KILL_EXPOSURE_QUEUE } from "../client/kill-exposure-queue.js";
-import { EXTERNAL_CALLS_QUEUE } from "../conversations/external/external-calls.js";
+import {
+  EXTERNAL_CALLS_QUEUE,
+  LOCAL_SEND_QUEUE,
+} from "../conversations/external/external-calls.js";
 import { PROMPT_SUGGESTION_QUEUE } from "../conversations/prompt-suggestions.js";
 import { TITLE_QUEUE } from "../conversations/titles.js";
 import { SERVICE_EVENTS_QUEUE } from "../device-access/service-events.js";
@@ -48,6 +51,7 @@ export const KERNEL_QUEUE_NAMES = [
   CONNECTOR_TOOLS_QUEUE,
   TEMPLATE_CONNECTORS_QUEUE,
   SERVICE_EVENTS_QUEUE,
+  LOCAL_SEND_QUEUE,
   EXTERNAL_CALLS_QUEUE,
   EXTENSION_DB_RECONCILE_QUEUE,
   CLIENT_KILL_EXPOSURE_QUEUE,
@@ -215,6 +219,7 @@ export class AdminHealthService {
     @Inject(getQueueToken(CONNECTOR_TOOLS_QUEUE)) connectorTools: Queue,
     @Inject(getQueueToken(TEMPLATE_CONNECTORS_QUEUE)) templateConnectors: Queue,
     @Inject(getQueueToken(SERVICE_EVENTS_QUEUE)) serviceEvents: Queue,
+    @Inject(getQueueToken(LOCAL_SEND_QUEUE)) localSends: Queue,
     @Inject(getQueueToken(EXTERNAL_CALLS_QUEUE)) externalCalls: Queue,
     @Inject(getQueueToken(EXTENSION_DB_RECONCILE_QUEUE)) extensionDbReconcile: Queue,
     @Inject(getQueueToken(CLIENT_KILL_EXPOSURE_QUEUE)) clientKillExposure: Queue,
@@ -238,6 +243,7 @@ export class AdminHealthService {
       connectorTools,
       templateConnectors,
       serviceEvents,
+      localSends,
       externalCalls,
       extensionDbReconcile,
       clientKillExposure,

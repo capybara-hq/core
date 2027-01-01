@@ -2817,13 +2817,14 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
   const external = (
     state: "running" | "waiting" | "idle" | "ended" = "running",
     targetKey = "claude-code",
+    extension = "local-agents",
   ) =>
     CONV("c1", {
       kind: "external",
       agentId: null,
       deviceId: "d1",
       external: {
-        extension: "local-agents",
+        extension,
         targetKey,
         label: "Claude Code",
         icon: { light: "/claude.svg" },
@@ -2878,6 +2879,256 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       ...extra,
     });
   type ConversationEventLike = ReturnType<typeof ev>;
+  const followUp = x(2, "external_user_message", {
+    messageId: "u2",
+    deliverySeq: 2,
+    text: "Next",
+    interrupt: false,
+  });
+  const waitingDetail = () => ({
+    conversation: {
+      ...external("idle").conversation,
+      localSendWaits: [{ messageId: "u2", remainingMs: 300000 }],
+    },
+  });
+  it.each(["offline", "online", "completed"] as const)(
+    "keeps a delayed stop with the first turn on refresh (%s)",
+    async (phase) => {
+      const done = phase === "completed";
+      const events = [
+        x(1, "external_user_message", {
+          messageId: "u1",
+          deliverySeq: 1,
+          text: "请运行测试并汇总结果。",
+          interrupt: false,
+        }),
+        x(2, "external_activity", { activityId: "a1", title: "运行测试", status: "running" }),
+        x(3, "external_user_message", {
+          messageId: "u2",
+          deliverySeq: 2,
+          text: "请列出已完成的测试。",
+          interrupt: false,
+        }),
+        x(4, "external_turn", { treeId: "old", turnId: "u1", state: "failed", code: "stopped" }),
+      ];
+      if (done)
+        events.push(
+          x(5, "external_message", {
+            messageId: "m2",
+            role: "assistant",
+            text: "已完成登录和搜索两项测试。",
+          }),
+          x(6, "external_turn", { treeId: "new", turnId: "u2", state: "ended" }),
+        );
+      for (let refresh = 0; refresh < 2; refresh++) {
+        apiExternal("idle", events, {
+          [`GET ${BASE}/device`]: () =>
+            json(200, { device: envView("d1", "Mac", { dialIn: true }) }),
+          ...(done
+            ? {}
+            : {
+                [`GET ${BASE}`]: () =>
+                  json(200, {
+                    conversation: {
+                      ...external("running").conversation,
+                      localStop: phase,
+                      localSendWaits: waitingDetail().conversation.localSendWaits,
+                    },
+                  }),
+              }),
+        });
+        const { container } = await renderChat("zh");
+        await screen.findByText(done ? "已完成登录和搜索两项测试。" : "取消发送");
+        const rows = Array.from(
+          container.querySelectorAll('[data-entry="user"], [data-entry="run"]'),
+        );
+        expect(rows.map((row) => row.getAttribute("data-entry"))).toEqual(
+          done ? ["user", "run", "user", "run"] : ["user", "run", "user"],
+        );
+        expect(rows[1]?.textContent).toContain("已停止");
+        expect(container.textContent).not.toMatch(/没有处理|重新发送/);
+        if (!done)
+          expect(container.textContent).toContain(
+            phase === "online" ? "等待上一轮停止" : "等待电脑上线",
+          );
+        cleanup();
+      }
+    },
+  );
+  it.each([
+    ["zh", "等待电脑上线", "取消发送", "已取消发送"],
+    ["en", "Waiting for your computer to come online", "Cancel send", "Send cancelled"],
+  ] as const)(
+    "shows a single offline follow-up after reload and a remote cancellation in %s",
+    async (locale, label, cancel, cancelled) => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const calls = apiExternal("idle", [...log.slice(0, 1), followUp], {
+          [`GET ${BASE}`]: () => json(200, waitingDetail()),
+        });
+        await renderChat(locale);
+        const waiting = await screen.findByText(label);
+        expect(waiting.closest('[data-part="bubble-details"]')).toBeTruthy();
+        expect(screen.getAllByText("Next")).toHaveLength(1);
+        expect(screen.getByRole("button", { name: cancel })).toBeTruthy();
+        await act(async () =>
+          FakeEventSource.instances
+            .at(-1)
+            ?.emit(
+              "event",
+              x(3, "external_send_result", { messageId: "u2", outcome: "cancelled" }),
+            ),
+        );
+        await screen.findByText(cancelled);
+        expect(screen.queryByText(label)).toBeNull();
+        expect(
+          calls.filter((c) => c.method === "POST" && c.url.includes("local-sends")),
+        ).toHaveLength(0);
+        cleanup();
+      }
+    },
+  );
+  it.each([
+    ["zh", "offline", "已请求停止，等待电脑上线", "等待电脑上线"],
+    ["zh", "online", "正在停止", "等待上一轮停止"],
+    [
+      "en",
+      "offline",
+      "Stop requested, waiting for your computer to come online",
+      "Waiting for your computer to come online",
+    ],
+    ["en", "online", "Stopping", "Waiting for the previous turn to stop"],
+  ] as const)(
+    "keeps a pending stop on refresh in %s while %s",
+    async (locale, localStop, notice, label) => {
+      for (let refresh = 0; refresh < 2; refresh++) {
+        apiExternal("running", [...log.slice(0, 1), followUp], {
+          [`GET ${BASE}`]: () =>
+            json(200, {
+              conversation: {
+                ...external("running").conversation,
+                localStop,
+                localSendWaits: waitingDetail().conversation.localSendWaits,
+              },
+            }),
+        });
+        await renderChat(locale);
+        await screen.findByText(notice);
+        expect(screen.getByText(label)).toBeTruthy();
+        expect(
+          screen.getByRole("button", { name: locale === "zh" ? zh.chat.stop : en.chat.stop }),
+        ).toBeTruthy();
+        if (localStop === "online")
+          expect(screen.queryByText(/等待电脑上线|Waiting for your computer/)).toBeNull();
+        cleanup();
+      }
+    },
+  );
+  it("keeps cancellation without an offline flash between a stop reply and the next claim", async () => {
+    apiExternal("running", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            localSendWaits: waitingDetail().conversation.localSendWaits,
+            localSendResuming: true,
+          },
+        }),
+    });
+    await renderChat("zh");
+    await screen.findByRole("button", { name: zh.chat.external.send.cancel });
+    expect(screen.queryByText("等待电脑上线")).toBeNull();
+    expect(screen.getAllByText("正在发送").length).toBeGreaterThan(0);
+  });
+  it("shows the previous unknown turn alongside an independently cancellable follow-up", async () => {
+    apiExternal("running", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            localTurn: { state: "unknown" },
+            localSendWaits: waitingDetail().conversation.localSendWaits,
+          },
+        }),
+    });
+    await renderChat("zh");
+    await screen.findByText("等待电脑上线");
+    expect(screen.getByText(/Claude Code .*状态未知/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "取消发送" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: zh.chat.stop })).not.toBe(
+      screen.getByRole("button", { name: "取消发送" }),
+    );
+  });
+  it("catches up a successful cancellation without a stream frame", async () => {
+    let cancelled = false;
+    const url = `${BASE}/local-sends/u2/cancel`;
+    const calls = apiExternal("idle", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () => json(200, cancelled ? external("idle") : waitingDetail()),
+      [`GET ${BASE}/events`]: () =>
+        json(200, {
+          events: cancelled
+            ? [x(3, "external_send_result", { messageId: "u2", outcome: "cancelled" })]
+            : [log[0], followUp],
+        }),
+      [`POST ${url}`]: () => {
+        cancelled = true;
+        return json(200, { result: "cancelled" });
+      },
+    });
+    await renderChat("zh");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "取消发送" }));
+    await screen.findByText("已取消发送");
+    expect(screen.queryByText("等待电脑上线")).toBeNull();
+    expect(posts(calls, url)).toHaveLength(1);
+  });
+
+  it("removes the wait on delivery without posting a second message", async () => {
+    let held = true;
+    const calls = apiExternal("idle", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () => json(200, held ? waitingDetail() : external("running")),
+    });
+    await renderChat("en");
+    await screen.findByRole("button", { name: "Cancel send" });
+    held = false;
+    await act(async () =>
+      FakeEventSource.instances.at(-1)?.emit("changed", { what: "external_state" }),
+    );
+    await vi.waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Cancel send" })).toBeNull(),
+    );
+    expect(screen.getAllByText("Next")).toHaveLength(1);
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
+  it("addresses only the waiting input and reports a lost cancellation race", async () => {
+    let waiting = true;
+    const cancel = `${BASE}/local-sends/u2/cancel`;
+    const calls = apiExternal("idle", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () => json(200, waiting ? waitingDetail() : external("running")),
+      [`POST ${cancel}`]: () => {
+        waiting = false;
+        return json(200, { result: "started" });
+      },
+    });
+    await renderChat("zh");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "取消发送" }));
+    await screen.findByText("消息已开始投递，无法取消。仍可停止任务。");
+    expect(posts(calls, cancel)).toHaveLength(1);
+    expect(posts(calls, `${BASE}/abort`)).toHaveLength(0);
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+  it("permanently replaces a stale offline follow-up button with a single expiry result", async () => {
+    const result = x(3, "external_send_result", {
+      messageId: "u2",
+      outcome: "expired",
+    });
+    const calls = apiExternal("idle", [...log.slice(0, 1), followUp, result], {
+      [`GET ${BASE}`]: () => json(200, waitingDetail()),
+    });
+    await renderChat("zh");
+    await screen.findByText("已过 10 分钟送达期限，消息未送达。需要时请重新发送。");
+    expect(screen.queryByRole("button", { name: "取消发送" })).toBeNull();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
   const projected = (
     state: "unknown" | "stopped" | "running" | "waiting" | "failed" | "idle",
     loggedOut = false,
@@ -2969,11 +3220,18 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
           en.chat.status[state],
         );
         expect(container.textContent).not.toContain(en.chat.status.unknown);
-        expect(container.textContent).not.toContain(en.chat.status.stopped);
-        if (state === "running")
-          expect(
-            container.querySelector('[data-entry="process"]')?.getAttribute("data-state"),
-          ).toBe("running");
+        expect(container.querySelector('[data-entry="run"]')).toBeNull();
+        const block = container.querySelector('[data-entry="process"]');
+        if (state === "idle") {
+          expect(block?.getAttribute("data-state")).toBe("stopped");
+          expect(block?.getAttribute("data-tool-status")).toBe("cancelled");
+          expect(block?.querySelector('[data-part="process-state-word"]')?.textContent).toBe(
+            en.chat.status.stopped,
+          );
+        } else {
+          expect(container.textContent).not.toContain(en.chat.status.stopped);
+          expect(block?.getAttribute("data-state")).toBe(state);
+        }
         cleanup();
       }
     },
@@ -3022,7 +3280,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         "running",
         [
           ...(loaded ? [log[0] as never] : []),
-          x(2, "external_user_message", { messageId: "u2", deliverySeq: 2, text: "Next" }),
+          followUp,
           x(3, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
           x(4, "external_turn", { treeId: "old", turnId: "u1", state: "failed", code: "stopped" }),
         ],
@@ -3359,13 +3617,215 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
+  it.each(["zh", "en"] as const)(
+    "does not suggest resending an unattributed stop in %s",
+    async (locale) => {
+      apiExternal("idle", [x(1, "external_turn", { state: "failed", code: "stopped" })]);
+      const { container } = await renderChat(locale);
+      await screen.findByText((locale === "zh" ? zh : en).chat.external.stopped, {
+        selector: '[data-entry="run"] span',
+      });
+      expect(container.textContent).not.toMatch(/重发|重新发送|resend|send it again/i);
+    },
+  );
+  it.each(["zh", "en"] as const)(
+    "settles a stop without a turn ID in log order in %s",
+    async (locale) => {
+      apiExternal("running", [
+        log[0] as never,
+        followUp,
+        x(3, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
+        x(4, "external_turn", { state: "failed", code: "stopped" }),
+      ]);
+      const { container } = await renderChat(locale);
+      await screen.findByText((locale === "zh" ? zh : en).chat.external.stopped, {
+        selector: '[data-entry="run"] span',
+      });
+      expect(
+        Array.from(container.querySelectorAll("[data-entry]"), (row) =>
+          row.getAttribute("data-entry"),
+        ),
+      ).toEqual(["user", "user", "process", "run"]);
+      const block = container.querySelector('[data-entry="process"]');
+      expect(block?.getAttribute("data-state")).toBe("stopped");
+      expect(block?.getAttribute("data-tool-status")).toBe("cancelled");
+      expect(container.textContent).not.toMatch(/重发|重新发送|resend|send it again/i);
+    },
+  );
+
+  const queuedBuild = [
+    ...log.slice(0, 1),
+    followUp,
+    x(3, "external_activity", { activityId: "build", title: "Build", status: "running" }),
+  ];
+  const stopFirst = (seq: number) =>
+    x(seq, "external_turn", { state: "failed", code: "stopped", treeId: "old", turnId: "u1" });
+  function expectStoppedBuild(container: HTMLElement) {
+    const block = container.querySelector('[data-entry="process"]');
+    expect(block?.getAttribute("data-state")).toBe("stopped");
+    expect(block?.getAttribute("data-tool-status")).toBe("cancelled");
+    expect(block?.querySelector('[data-part="process-state-word"]')?.textContent).toBe("已停止");
+    expect(block?.querySelector('[data-tool-step-status="cancelled"]')?.textContent).toContain(
+      "Build",
+    );
+    expect(block?.querySelector('[data-part="tool-time"]')).toBeNull();
+  }
   it.each([
-    ["zh", "已停止，这条消息没有处理。需要时请重新发送。"],
-    ["en", "Stopped. This message was not handled. Send it again if you still need it."],
-  ] as const)("explains a stopped message in %s", async (locale, text) => {
-    apiExternal("idle", [x(1, "external_turn", { state: "failed", code: "stopped" })]);
-    await renderChat(locale);
-    await screen.findByText(text);
+    ["cancelled", 4, 5],
+    ["cancelled", 5, 4],
+    ["expired", 4, 5],
+    ["expired", 5, 4],
+  ] as const)(
+    "stops the idle tool clock after %s at %i and stop at %i",
+    async (outcome, resultSeq, stopSeq) => {
+      const result = x(resultSeq, "external_send_result", { messageId: "u2", outcome });
+      apiExternal("idle", [
+        ...queuedBuild,
+        ...[result, stopFirst(stopSeq)].sort((a, b) => a.seq - b.seq),
+      ]);
+      const { container } = await renderChat("zh");
+      await screen.findByText(outcome === "cancelled" ? "已取消发送" : /已过 10 分钟送达期限/);
+      expect(
+        Array.from(container.querySelectorAll("[data-entry]"), (row) =>
+          row.getAttribute("data-entry"),
+        ),
+      ).toEqual(["user", "run", "user", "process"]);
+      expectStoppedBuild(container);
+    },
+  );
+
+  it("stops a live tool clock on idle and restores the result when completion arrives later", async () => {
+    let state: "running" | "idle" = "running";
+    apiExternal(state, [...queuedBuild, stopFirst(4)], {
+      [`GET ${BASE}`]: () => json(200, external(state)),
+    });
+    const { container } = await renderChat("zh");
+    await screen.findByText("Next");
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    const block = () => container.querySelector('[data-entry="process"]');
+    expect(block()?.getAttribute("data-tool-status")).toBe("running");
+    expect(block()?.querySelector('[data-part="tool-time"]')).toBeTruthy();
+    state = "idle";
+    act(() => es.emit("changed", { what: "external_state" }));
+    await waitFor(() => expectStoppedBuild(container));
+    act(() =>
+      es.emit(
+        "event",
+        x(5, "external_activity", { activityId: "build", title: "Build", status: "done" }),
+      ),
+    );
+    await waitFor(() => expect(block()?.getAttribute("data-state")).toBe("finished"));
+    expect(block()?.getAttribute("data-tool-status")).toBe("done");
+    expect(block()?.querySelector('[data-part="process-state-word"]')).toBeNull();
+    expect(block()?.querySelector('[data-part="process-summary"]')?.textContent).toContain(
+      "已完成",
+    );
+  });
+
+  it.each([true, false])(
+    "keeps a later failure off a stopped block (later tool %s)",
+    async (withTool) => {
+      apiExternal("idle", [
+        ...log.slice(0, 1),
+        followUp,
+        x(3, "external_activity", { activityId: "a2", title: "Build", status: "done" }),
+        x(4, "external_turn", { state: "failed", code: "stopped" }),
+        x(5, "external_user_message", {
+          messageId: "u3",
+          deliverySeq: 3,
+          text: "Third",
+          interrupt: false,
+        }),
+        ...(withTool
+          ? [x(6, "external_activity", { activityId: "a3", title: "Test", status: "done" })]
+          : []),
+        x(withTool ? 7 : 6, "external_turn", {
+          turnId: "u3",
+          treeId: "new",
+          state: "failed",
+          code: "target_unavailable",
+        }),
+      ]);
+      const { container } = await renderChat("zh");
+      await screen.findByText("Third");
+      const blocks = container.querySelectorAll('[data-entry="process"]');
+      expect(blocks).toHaveLength(withTool ? 2 : 1);
+      expect(blocks[0]?.getAttribute("data-state")).toBe("stopped");
+      expect(blocks[0]?.getAttribute("data-tool-status")).toBe("done");
+      expect(blocks[0]?.querySelector('[data-part="process-state-word"]')?.textContent).toBe(
+        "已停止",
+      );
+      expect(blocks[0]?.textContent).not.toContain("失败");
+      if (withTool) expect(blocks[1]?.getAttribute("data-state")).toBe("failed");
+    },
+  );
+
+  it("keeps the unhandled message for a non-local external target", async () => {
+    apiExternal("idle", [x(1, "external_turn", { state: "failed", code: "stopped" })], {
+      [`GET ${BASE}`]: () => json(200, external("idle", "other-target", "other")),
+    });
+    await renderChat("en");
+    await screen.findByText(en.chat.external.failures.stopped, {
+      selector: '[data-entry="run"] span',
+    });
+  });
+
+  it("renders a streamed late stop, draft and stored reply exactly as on refresh", async () => {
+    const events = [
+      log[0] as never,
+      followUp,
+      x(3, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
+    ];
+    const stopped = x(4, "external_turn", {
+      turnId: "u1",
+      treeId: "old",
+      state: "failed",
+      code: "stopped",
+    });
+    const message = x(5, "external_message", {
+      messageId: "m2",
+      role: "assistant",
+      text: "Tests passed",
+    });
+    const ended = x(6, "external_turn", { turnId: "u2", treeId: "new", state: "ended" });
+    let state: "running" | "idle" = "running";
+    apiExternal("running", events, { [`GET ${BASE}`]: () => json(200, external(state)) });
+    const { container } = await renderChat("en");
+    await screen.findByText("Next");
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    act(() => es.emit("event", stopped));
+    act(() => es.emit("external_draft", { messageId: "m2", text: "Tests in progress" }));
+    const order = (root: HTMLElement) =>
+      Array.from(root.querySelectorAll("[data-entry]"), (row) => row.getAttribute("data-entry"));
+    expect(
+      screen.getByText("Tests in progress").closest("[data-entry]")?.getAttribute("data-streaming"),
+    ).toBe("true");
+    expect(order(container)).toEqual(["user", "run", "user", "process", "prose"]);
+    expect(
+      container.querySelector('[data-entry="process"]')?.getAttribute("data-tool-status"),
+    ).toBe("running");
+    act(() => es.emit("event", message));
+    expect(screen.queryByText("Tests in progress")).toBeNull();
+    state = "idle";
+    act(() => es.emit("event", ended));
+    const snapshot = (root: HTMLElement) =>
+      Array.from(root.querySelectorAll("[data-entry]"), (row) => [
+        row.getAttribute("data-entry"),
+        row.getAttribute("data-state"),
+        row.getAttribute("data-tool-status"),
+        // A live completion also announces the summary to screen readers.
+        row.querySelector('[data-part="process-summary"]')?.textContent ?? row.textContent,
+      ]);
+    await waitFor(() =>
+      expect(order(container)).toEqual(["user", "run", "user", "process", "prose", "run"]),
+    );
+    expect(container.textContent).not.toMatch(/resend|send it again/i);
+    const streamed = snapshot(container);
+    cleanup();
+    apiExternal("idle", [...events, stopped, message, ended]);
+    const refreshed = await renderChat("en");
+    await screen.findByText("Tests passed");
+    expect(snapshot(refreshed.container)).toEqual(streamed);
   });
   it("replaces a live row with the failure and shows a stopped turn", async () => {
     apiExternal("idle", [
@@ -3994,6 +4454,46 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       en.chat.status.idle,
     );
   });
+
+  it.each(["success", "fallback"])(
+    "refreshes the local stop detail on %s without a stream event",
+    async (phase) => {
+      let pending = false;
+      apiExternal("running", [log[0] as never], {
+        [`GET ${BASE}`]: () =>
+          json(200, {
+            conversation: {
+              ...external("running").conversation,
+              ...(pending && { localStop: "offline" }),
+            },
+          }),
+        [`POST ${BASE}/abort`]: () => {
+          pending = phase === "success";
+          return json(202, { runId: null });
+        },
+      });
+      await renderChat("en");
+      const stop = await screen.findByRole("button", { name: en.chat.stop });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        await act(async () => {
+          stop.click();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        if (phase === "fallback") {
+          pending = true;
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(15000);
+          });
+        }
+        await vi.waitFor(() =>
+          expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy(),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("Stop posts the abort route", async () => {
     const calls = apiExternal("running", [log[0] as never], {

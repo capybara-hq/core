@@ -375,13 +375,14 @@ export class LocalAdmissions {
       placementId,
       treeId: b?.tree_id ?? randomUUID(),
     };
+    let held = false;
     let initialMode: string | undefined;
     let action: ServiceAdmission["action"];
     let id: string;
     if (req.op === "answer") {
       ({ id, action } = await prepareAnswerAction(this.db, { key, b, req, invocation }, reject));
     } else {
-      ({ id, action, initialMode } = await prepareMessageAction(
+      ({ id, action, initialMode, held } = await prepareMessageAction(
         this.db,
         { key, b, person, scope, placement, req, agent, mode, root, initiator, invocation },
         reject,
@@ -420,6 +421,7 @@ export class LocalAdmissions {
     });
     const prepared = { id, bindingId, admission, revision: b?.revision ?? 1 };
     await bindTitleLaunch(this.db, conv.local_title_candidate, prepared, initialMode);
+    if (held) publishConversationState(this.hints, accountId);
     return prepared;
   }
   async validate(w: Owner, service: string, placementId: string, p?: Prepared) {

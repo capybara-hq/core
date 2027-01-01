@@ -6,6 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { isDeviceBootId } from "@capybara-hq/plugin-sdk/device-protocol";
 import { sql } from "kysely";
+import { wakeDeviceSends } from "../../conversations/external/service/send-wake.js";
 import {
   latestMark,
   owedMarkMicros,
@@ -232,6 +233,7 @@ export async function recordConnectInTx(
     .where("org_id", "=", machine.org_id)
     .where("logged_out_at", "is not", null)
     .executeTakeFirst();
+  await wakeDeviceSends(deps.db, deps.outbox, machine.org_id, machine.device_id, "hello");
   if (deps.hints && (report.needsRefresh || cleared.numUpdatedRows > 0n))
     publishConversationState(deps.hints, machine.account_id);
   const owed = await deps.db

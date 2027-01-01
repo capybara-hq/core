@@ -63,6 +63,9 @@ export interface ConversationView {
    * Owner-only hint for a live local start review, separate from pendingActions.
    * The remaining lifetime is a positive integer up to 600000 ms. It grants no authority.
    */
+  localSendResuming?: true;
+  localStop?: "online" | "offline";
+  localSendWaits?: { messageId: string; remainingMs: number }[];
   localStartReview?: { remainingMs: number };
   /** Interactive owner display only. The target's stored session state stays unchanged. */
   localTurn?: { state: "idle" | "failed" | "stopped" | "unknown" | "waiting" };

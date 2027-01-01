@@ -8,6 +8,7 @@ import { Inject, Injectable, Module } from "@nestjs/common";
 import { ConversationDevices } from "../../devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { DevicesModule } from "../../devices/devices.module.js";
+import { DialInRelay } from "../../dial-in/relay.js";
 import { DialInRelayModule } from "../../dial-in/relay.module.js";
 import { DeviceTargets } from "../../dial-in/targets.js";
 import { ApiError } from "../../errors.js";
@@ -45,6 +46,7 @@ import {
   conversationIdOf,
   EXTERNAL_CALLS_QUEUE,
   type ExternalCallJobData,
+  LOCAL_SEND_QUEUE,
   type OwnedExternal,
   ownedExternal,
 } from "./external-calls.js";
@@ -85,6 +87,8 @@ import {
   parseExternalEventBatch,
   setExternalStateTx,
 } from "./service/mirror.js";
+import type { SendWake } from "./service/send-wake.js";
+import { checkSendTx } from "./service/send-window.js";
 import {
   assertTextFits,
   DELIVERY_LOCK_TTL_MS,
@@ -93,6 +97,13 @@ import {
   EXTERNAL_STALL_MS,
   EXTERNAL_TITLE_CHARS,
 } from "./service/shared.js";
+import {
+  deliverStop,
+  deviceOffline,
+  type StopGuard,
+  settleClick,
+} from "./service/stop-recovery.js";
+import { handOffStop, type StopWake } from "./service/stop-wake.js";
 import {
   type ConversationTargetItem,
   listTargetsForAccount,
@@ -124,15 +135,8 @@ export {
  * holds with a `conversation-target@1` target (a local agent on their device) instead of an agent.
  * The kernel log mirrors them; the kernel never runs a model on them.
  *
- * - **Targets** ({@link targets}): each serving provider's `targets()` for the person.
- * - **Writes** ({@link createWithMessage}, {@link send}, {@link answer}, {@link stop}): the
- *   person's message or answer is written to the log and the target call is owed through the
- *   outbox in the same transaction (`cap-external-calls`), at least once.
- * - **Delivery** ({@link deliver}, the worker's `ExternalCallsProcessor`): `start` and `send` go
- *   strictly by `deliverySeq` after `external_delivered_seq`; the cursor moves in the transaction
- *   that marks a message delivered, which also owes the next one. A call that keeps failing (the
- *   target errors or no longer serves the org) is dropped after its retries with an
- *   `external_turn` `failed` in the log.
+ * Writes owe target calls through the outbox. Start and send advance in delivery order.
+ * A local stop runs independently and holds later inputs until it settles.
  * - **Mirror** (`ctx.conversations.appendExternal` / `setExternalState` / `streamExternalText`):
  *   only the providing extension, on its own conversations, in their org.
  *
@@ -168,6 +172,7 @@ export class ExternalConversationsService {
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
     @Inject(DeviceTargets) private readonly targetsByDevice: DeviceTargets,
+    @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "online">,
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
     @Inject(InvalidationHints) private readonly hints: InvalidationHints,
     @Inject(ConversationLocations) private readonly locations: ConversationLocations,
@@ -393,6 +398,58 @@ export class ExternalConversationsService {
     );
   }
 
+  async cancelSend(orgId: string, conversationId: string, accountId: string, messageId: string) {
+    const owned = await ownedExternal(this.db.db, this.points, orgId, conversationId, accountId);
+    if (owned?.extension !== "local-agents" || !owned.deviceId)
+      throw new ApiError("conversation.not_found", "Conversation not found");
+    const result = await this.checkSend({
+      orgId,
+      conversationId,
+      deviceId: owned.deviceId,
+      accountId,
+      messageId,
+      kind: "cancel",
+    });
+    if (result === "proceed" || result === "advanced" || result === "held")
+      throw new ApiError("conversation.not_found", "Conversation not found");
+    return result;
+  }
+
+  @Transactional()
+  private async checkSend(check: Parameters<typeof checkSendTx>[1]) {
+    return checkSendTx(
+      { db: this.db, eventLog: this.eventLog, outbox: this.outbox, authority: this.authority },
+      check,
+    );
+  }
+
+  async wakeSend(wake: SendWake) {
+    const offline = wake.reason !== "expiry" && (await deviceOffline(this.relay, wake.deviceId));
+    await this.checkSend({ ...wake, kind: "wake", offline });
+  }
+
+  private async checkDelivery(
+    d: ExternalCallJobData,
+    deviceId: string,
+    held: boolean,
+    signal: AbortSignal,
+  ) {
+    const offline = await deviceOffline(this.relay, deviceId);
+    signal.throwIfAborted();
+    if (!offline && !held) return "proceed";
+    const result = await this.checkSend({
+      kind: "delivery",
+      orgId: d.orgId,
+      conversationId: d.conversationId,
+      deviceId,
+      seq: d.seq ?? 0,
+      offline,
+    });
+    signal.throwIfAborted();
+    if (result === "held" || result === "advanced") return result;
+    return "proceed";
+  }
+
   /** Stop (`POST …/abort` on an external conversation): `stop` owed. */
   async stop(orgId: string, conversationId: string, accountId: string): Promise<void> {
     await writableExternal(this.db, this.points, orgId, conversationId, accountId);
@@ -405,20 +462,37 @@ export class ExternalConversationsService {
     return stopInTx(this.db, this.outbox, this.eventLog, orgId, conversationId);
   }
 
-  // ---- delivery (the worker's `ExternalCallsProcessor`) ----
+  @Transactional()
+  async wakeStop(wake: StopWake) {
+    if (wake.reason === "restart")
+      return settleClick({ db: this.db, outbox: this.outbox, eventLog: this.eventLog }, wake);
+    return handOffStop(this.db, this.outbox, wake);
+  }
 
-  /**
-   * One owed call. `start` / `send` go one at a time per conversation (a lock, only tried: a
-   * delivery that finds it held ends at once without spending an attempt; the holder looks again
-   * after releasing it and owes the next message as a `-tail` job), and only when their
-   * `deliverySeq` is the next after the conversation's cursor: an earlier one is a repeat (done),
-   * a later one waits (the delivery of the one before owes it again; the stall sweep backs that
-   * up). `answer` and `stop` wait for the start. Only `deleted` goes to a deleted conversation or
-   * one whose start was dropped. A provider that does not serve the org, or a call that fails,
-   * fails the job (retried); on the `last` attempt the call is dropped (logged) and, but for
-   * `deleted`, the log gets an `external_turn` `failed` ({@link dropIn}).
-   */
-  async deliver(d: ExternalCallJobData, last: boolean, signal: AbortSignal): Promise<void> {
+  private runStop(d: ExternalCallJobData, last: boolean, signal: AbortSignal) {
+    return deliverStop(
+      {
+        log: this.log,
+        db: this.db,
+        txHost: this.txHost,
+        outbox: this.outbox,
+        eventLog: this.eventLog,
+        relay: this.relay,
+        locks: this.locks,
+      },
+      d,
+      signal,
+      (linked, guard) => this.deliverOne(d, last, linked, guard),
+    );
+  }
+
+  // Start and send share a delivery lock. A stop cannot wait behind a send.
+  async deliver(
+    d: ExternalCallJobData,
+    last: boolean,
+    signal: AbortSignal,
+  ): Promise<undefined | "busy" | { delayUntil: number }> {
+    if (d.call === "stop") return this.runStop(d, last, signal);
     if (d.call !== "start" && d.call !== "send") {
       await this.deliverOne(d, last, signal);
       return;
@@ -428,20 +502,26 @@ export class ExternalConversationsService {
       waitMs: 0,
       signal,
     });
-    // another delivery of the conversation holds it: that one looks again once it releases it
-    if (!lock) return;
+    if (!lock) return "busy";
     // the processor's stop outlives this delivery: a linked signal, detached in the finally
     const delivery = linkSignals([signal, lock.lost]);
+    let held = false;
     try {
-      // A delayed start already owes the next delivery. Do not enqueue an immediate tail.
-      if ((await this.deliverOne(d, last, delivery.signal)) === "held") return;
+      const result = await this.deliverOne(d, last, delivery.signal);
+      if (typeof result === "object") return result;
+      held = result === "held";
+      if (held && d.call === "start") return;
     } finally {
       delivery.dispose();
       await lock.release();
     }
-    await oweTailIfDeliverable(this.db, d, (orgId, conversationId, seq, suffix) =>
-      this.oweMessage(orgId, conversationId, seq, suffix),
+    await oweTailIfDeliverable(
+      this.db,
+      d,
+      (orgId, conversationId, seq, suffix) => this.oweMessage(orgId, conversationId, seq, suffix),
+      held,
     );
+    return undefined;
   }
 
   /** Owes the delivery of message `seq` (the start for seq 1) under the given id suffix. */
@@ -485,8 +565,13 @@ export class ExternalConversationsService {
     d: ExternalCallJobData,
     last: boolean,
     signal: AbortSignal,
-  ): Promise<"held" | undefined> {
-    const prepared = await prepareDelivery(this.db, this.log, d);
+    guard?: StopGuard,
+  ): Promise<"held" | undefined | { delayUntil: number }> {
+    const prepared = await prepareDelivery(this.db, this.log, d, (deviceId, held) =>
+      this.checkDelivery(d, deviceId, held, signal),
+    );
+    if (prepared.kind === "delay") return prepared;
+    if (prepared.kind === "held") return "held";
     if (prepared.kind === "done") return;
     if (prepared.kind === "mark_delivered") {
       await this.markDelivered(d, prepared.seq);
@@ -497,6 +582,7 @@ export class ExternalConversationsService {
       return;
     }
     const { plan } = prepared;
+    if (guard) plan.stopGuard = guard;
     if (plan.startedApproved && plan.localMessage) {
       const result = await this.holdRotatingStart(d, plan.conv, plan.localMessage);
       if (result === "held") return "held";
@@ -524,12 +610,20 @@ export class ExternalConversationsService {
           "external call reaches no device as its owner: its rows changed",
           plan.fields,
         );
+      signal.throwIfAborted();
       await dispatchTargetCall(this.db, this.config, provider, d, plan, authority, signal);
     } catch (err) {
+      signal.throwIfAborted();
+      if (plan.localMessage && plan.message?.localEnrollment && plan.conv.device_id) {
+        const check = await this.checkDelivery(d, plan.conv.device_id, !!plan.conv.held, signal);
+        if (check === "held") return "held";
+        if (check === "advanced") return;
+      }
       await handleDeliveryError(this.deliveryOutcomeDeps(), d, plan, err, last);
       return;
     }
-    await finalizeDeliverySuccess(this.deliveryOutcomeDeps(), d, plan);
+    signal.throwIfAborted();
+    await finalizeDeliverySuccess(this.deliveryOutcomeDeps(), d, plan, last);
   }
 
   @Transactional()
@@ -660,7 +754,10 @@ export type ExternalConversationsBackend = Pick<
   "appendExternal" | "setExternalState" | "authorizeDraft"
 >;
 
-const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUEUE);
+const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(
+  EXTERNAL_CALLS_QUEUE,
+  LOCAL_SEND_QUEUE,
+);
 
 /**
  * External conversations on every role: the service (routes, the ctx mirror through

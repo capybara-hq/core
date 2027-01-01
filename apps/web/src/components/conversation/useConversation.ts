@@ -652,23 +652,23 @@ export function useConversation(
   );
 
   // Catch up from the cached end after a stop so a missed terminal releases the button.
-  const catchUp = useCallback(
-    () =>
-      catchUpEvents(qc, orgId, conversationId, (e) =>
-        refreshForEvent(qc, orgId, conversationId, e),
-      ),
-    [qc, orgId, conversationId],
-  );
+  const localStop = external?.extension === "local-agents";
+  const catchUp = useCallback(() => {
+    if (localStop) invalidateLive(qc, keys.org(orgId).conversation(conversationId).row());
+    return catchUpEvents(qc, orgId, conversationId, (e) =>
+      refreshForEvent(qc, orgId, conversationId, e),
+    );
+  }, [qc, orgId, conversationId, localStop]);
   const stopState = useStopUnderWay(conversationId, state.events, catchUp);
   const interrupted = archiveChange === conversationId || stopState.requested || log.isError;
   const blocked = interrupted || row.data?.localReadOnly || Object.keys(externalFrames).length;
   const input = blocked ? undefined : events;
   const localStartReview = useDetailReview(orgId, conversationId, accountId, row, input);
   const { begin: beginStop, release: releaseStop } = stopState;
-  // The run's terminal event arrives through the stream: nothing to invalidate.
+  // A pending local stop is detail state and may have no log event.
   const abort = useAppMutation({
     fn: () => abortRun(orgId, conversationId),
-    invalidates: () => [],
+    invalidates: () => (localStop ? [keys.org(orgId).conversation(conversationId).row()] : []),
     onError: (e) => {
       releaseStop();
       if (e.code === "run.not_active") {

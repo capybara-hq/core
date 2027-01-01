@@ -486,7 +486,11 @@ function EntryNode({
         <RunRow
           status="warning"
           parts={[]}
-          statusText={t(`external.notices.${e.code}`)}
+          statusText={
+            e.code === "local_send"
+              ? t(`external.send.${e.outcome}`)
+              : t(`external.notices.${e.code}`)
+          }
           facts={[]}
           links={[]}
         />

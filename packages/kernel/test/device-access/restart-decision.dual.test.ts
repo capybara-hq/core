@@ -6,6 +6,12 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { expect, it, vi } from "vitest";
+import { EventLog } from "../../src/conversations/event-log.js";
+import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { appendExternalTx } from "../../src/conversations/external/service/mirror.js";
+import { lockLiveConversation } from "../../src/conversations/external/service/shared.js";
+import type { StopWake } from "../../src/conversations/external/service/stop-wake.js";
+import { answerInTx, stopInTx } from "../../src/conversations/external/service/writes.js";
 import { abandonRestart } from "../../src/device-access/restart/abandon.js";
 import * as clock from "../../src/device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
@@ -23,7 +29,11 @@ import {
 } from "../../src/dial-in/gateway/restart-dispatch.js";
 import { restartChannel } from "../../src/dial-in/gateway/restart-gateway.js";
 import * as auditLog from "../../src/identity/audit.js";
+import { InboxItemsService } from "../../src/inbox/inbox-items.service.js";
+import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { KERNEL_LOGGER } from "../../src/infra/tokens.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { waitFor } from "../helpers/runs.js";
 import { asOwner, observed } from "./restart-review-fixture.js";
 import {
@@ -518,6 +528,74 @@ it("settles only the exact work after one authenticated finish across replicas",
     expect(await last.receive(two, receipt(sent[6], "finished", 3, true))).toBe(false);
     expect(await state()).toEqual(prior);
     expect(await obligations()).toEqual(Array(3).fill(beforeFinish));
+    const { orgId, accountId } = owner;
+    const treeId = first.work.treeIds[0];
+    if (!treeId) throw Error("Missing tree");
+    const conversationId = `chat-${treeId}`;
+    const { app } = peer.replica;
+    const deps = {
+      db: two.db,
+      eventLog: app.get(EventLog),
+      outbox: two.outbox,
+      inbox: app.get(InboxItemsService),
+      hints: app.get(InvalidationHints),
+      log: await app.resolve(KERNEL_LOGGER),
+    };
+    const placementId = await peer.run(async () => {
+      await deps.eventLog.appendIn(conversationId, [
+        {
+          type: "external_user_message",
+          payload: {
+            text: "start",
+            messageId: `message-${treeId}`,
+            deliverySeq: 1,
+            interrupt: false,
+          },
+        },
+      ]);
+      await deps.eventLog.appendIn(conversationId, [
+        {
+          type: "external_request",
+          payload: {
+            treeId,
+            turnId: `message-${treeId}`,
+            title: "Approval",
+            requestId: "stale",
+            options: [{ id: "deny", label: { en: "Deny", zh: "拒绝" } }],
+          },
+        },
+      ]);
+      await stopInTx(two.db, two.outbox, deps.eventLog, orgId, conversationId);
+      return (
+        await two.db
+          .selectFrom("device_work_bindings")
+          .select("placement_id")
+          .where("org_id", "=", orgId)
+          .where("tree_id", "=", treeId)
+          .executeTakeFirstOrThrow()
+      ).placement_id;
+    });
+    if (!placementId) throw Error("Missing placement");
+    const pendingStop = () =>
+      run(() =>
+        host.db
+          .selectFrom("local_stop_intents")
+          .select("pending_enrollment")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .executeTakeFirstOrThrow(),
+      );
+    const wakes = () =>
+      run(() =>
+        host.db
+          .selectFrom("outbox")
+          .select("data")
+          .where("org_id", "=", orgId)
+          .where("job_name", "=", "local-stop-wake")
+          .where(sql<string>`data->>'reason'`, "=", "restart")
+          .execute(),
+      );
+    expect((await pendingStop()).pending_enrollment).toBeTruthy();
     const settle = settlement.settleRestartWork;
     const apply = vi.spyOn(settlement, "settleRestartWork");
     try {
@@ -532,13 +610,66 @@ it("settles only the exact work after one authenticated finish across replicas",
       await expect(last.receive(one, terminal)).rejects.toThrow("Restart settlement did not cover");
       expect(await state()).toEqual(prior);
       expect(await obligations()).toEqual(Array(3).fill(beforeFinish));
-      apply.mockImplementationOnce(async (...args) => {
-        await settle(...args);
-        currentLease = false;
-      });
-      await expect(last.receive(two, terminal)).rejects.toThrow(
-        "Restart receipt expired before commit",
-      );
+      // Run the authenticated finish while another replica holds the conversation.
+      // Losing the lease rolls back each attempt, including its outbox write.
+      for (const writer of ["answer", "tree_ended"]) {
+        currentLease = true;
+        apply.mockImplementationOnce(async (...args) => {
+          await settle(...args);
+          currentLease = false;
+        });
+        await peer.run(async () => {
+          const db = two.db.db;
+          await sql`SAVEPOINT competing_writer`.execute(db);
+          if (writer === "answer") {
+            // A fenced launch no longer accepts answers. The rejected answer
+            // still owns the conversation lock until this transaction exits.
+            await expect(
+              answerInTx(deps, orgId, conversationId, accountId, "stale", "deny", "web"),
+            ).rejects.toMatchObject({ code: "conversation.request_closed" });
+          } else await lockLiveConversation(two.db, orgId, conversationId);
+          let done = false;
+          const finish = runOutsideTransaction(() => last.receive(one, terminal))
+            .catch((e) => e)
+            .finally(() => {
+              done = true;
+            });
+          await waitFor(
+            async () =>
+              done ||
+              (
+                await sql`SELECT 1 FROM pg_stat_activity
+            WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`.execute(db)
+              ).rows.length > 0,
+          );
+          const blocked = !done;
+          if (writer === "tree_ended")
+            await appendExternalTx(
+              deps,
+              "local-agents",
+              orgId,
+              conversationId,
+              [
+                {
+                  type: "tree_ended",
+                  payload: {
+                    service: "local-agents.agents",
+                    placementId,
+                    treeId,
+                    reason: "exited",
+                  },
+                },
+              ],
+              () => {},
+            );
+          await sql`ROLLBACK TO SAVEPOINT competing_writer`.execute(db);
+          expect.soft(blocked, writer).toBe(false);
+          expect
+            .soft(await finish)
+            .toMatchObject({ message: "Restart receipt expired before commit" });
+        });
+        expect(await wakes()).toEqual([]);
+      }
     } finally {
       currentLease = true;
       apply.mockRestore();
@@ -550,6 +681,13 @@ it("settles only the exact work after one authenticated finish across replicas",
     ).toEqual([false, true]);
     expect(await state()).toEqual({ ...prior, parent: { ...prior.parent, phase: "finished" } });
     expect(await savedProgress()).toEqual({ state: "none" });
+    expect((await pendingStop()).pending_enrollment).toBeTruthy();
+    const owed = await wakes();
+    expect(owed).toHaveLength(1);
+    const wake = owed[0]?.data as StopWake;
+    expect(wake).toMatchObject({ orgId, conversationId, reason: "restart" });
+    await peer.run(() => app.get(ExternalConversationsService).wakeStop(wake));
+    expect((await pendingStop()).pending_enrollment).toBeNull();
     expect(await obligations()).toEqual(
       Array(3).fill({
         ...beforeFinish,

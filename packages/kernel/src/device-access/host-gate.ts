@@ -14,6 +14,16 @@ export async function lockHostDevice(
   authority: Pick<PermissionAuthorityLock, "acquire">,
   who: { orgId: string; deviceId: string },
 ) {
+  await lockHostAuthority(db, authority, who);
+  await assertDeviceSettled(db, who.orgId, who.deviceId);
+}
+
+// Closing a wait must remain possible when settlement blocks new work.
+export async function lockHostAuthority(
+  db: KernelSchemaDb,
+  authority: Pick<PermissionAuthorityLock, "acquire">,
+  who: { orgId: string; deviceId: string },
+) {
   const { orgId, deviceId } = who;
   await db
     .selectFrom("devices")
@@ -31,7 +41,6 @@ export async function lockHostDevice(
     .orderBy("id")
     .forShare()
     .execute();
-  await assertDeviceSettled(db, orgId, deviceId);
 }
 @Injectable()
 export class HostServiceGate {

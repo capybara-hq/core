@@ -386,6 +386,7 @@ function appendNonAbsorbableEvent(
     case "tool_ask_decided":
     case "external_user_message":
     case "external_message":
+    case "external_send_result":
     case "external_notice":
     case "external_activity":
     case "external_request":

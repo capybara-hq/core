@@ -28,6 +28,7 @@ const ALL: Record<KernelQueueName, true> = {
   "cap-connector-tools": true,
   "cap-template-connectors": true,
   "cap-device-service-events": true,
+  "cap-local-send-wakes": true,
   "cap-external-calls": true,
   "cap-extension-db-reconcile": true,
   "cap-client-kill-exposure": true,

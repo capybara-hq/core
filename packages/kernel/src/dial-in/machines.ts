@@ -7,6 +7,7 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
+import { wakeDeviceSends } from "../conversations/external/service/send-wake.js";
 import { oweHostServicesStopOnDevice } from "../device-access/host-service-stop.js";
 import type { DebtSnapshot } from "../devices/debt-settlement.js";
 import { sha256Hex } from "../identity/hash.js";
@@ -235,6 +236,8 @@ export class DialInMachines {
 
   @Transactional()
   async oweConnectedStops(identity: MachineIdentity, connectionId: string) {
+    // Capacity is published now. A hello wake can have run before the socket was ready.
+    await wakeDeviceSends(this.db, this.outbox, identity.orgId, identity.deviceId, "ready");
     await oweConnectedStops(this.db.db, this.outbox, identity, connectionId);
   }
 
