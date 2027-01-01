@@ -368,8 +368,9 @@ it("holds the ID and abort replies independently on persistent downstream TLS", 
   await driveReplies(
     gw,
     async () => {
-      expect(delivered).toBe(true);
-      expect(gw.gates.waiting("pending")).toBe(true);
+      // The pending ID stays with the gateway until the known owner has confirmed.
+      expect(delivered).toBe(confirmed);
+      expect(gw.gates.waiting("pending")).toBe(confirmed);
       if (gw.gates.waiting("known")) expect(acknowledged).toBe(0);
       if (knownReceived && !confirmed) {
         expect(acknowledged).toBe(1);
@@ -850,7 +851,17 @@ it("preserves the failed gate before release and reports a missing pending DELET
   inspect.pending.active = 1;
   steps.inspect.mockResolvedValue(inspect);
   steps.gate.mockImplementation(async (stage) => {
-    await driveReplies(steps.gw, () => steps.read("A"), stage);
+    gates.pendingHeld = true;
+    await driveReplies(
+      steps.gw,
+      async () => {
+        const snapshot = structuredClone(a);
+        delete snapshot.uploads.pending?.terminal;
+        if (gates.waiting("known")) delete snapshot.uploads.known?.terminal;
+        return snapshot;
+      },
+      stage,
+    );
   });
   vi.useFakeTimers();
   const outcome = collectEvidence(steps).then(
@@ -868,8 +879,8 @@ it("preserves the failed gate before release and reports a missing pending DELET
   expect(failure).toContain("abort replies, gate, residue, terminal A, wire");
   const report = JSON.parse(failure.split("\n")[1]);
   expect(report.gate).toMatchObject({
-    stage: "wait for both DELETE replies",
-    knownHeld: true,
+    stage: "wait for pending DELETE reply",
+    knownHeld: false,
     pendingHeld: false,
   });
   expect(report.gate.known).toEqual({
@@ -960,7 +971,7 @@ it("distinguishes a claimed but unsent abort from a confirmed pending abort", as
   steps.read.mockImplementation(async (r) => (r === "A" ? a : b));
   steps.gate.mockImplementation(async (stage) => {
     stage("check pending Create", before);
-    stage("wait for both DELETE replies");
+    stage("wait for known DELETE reply");
     throw new Error("private");
   });
   const failure = await collectEvidence(steps).then(
