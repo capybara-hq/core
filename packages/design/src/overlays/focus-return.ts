@@ -1,9 +1,11 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+import { clickedOpener } from "./quiet-focus";
 
 // Menu items disappear when their action opens an overlay. Follow the labelled-by
 // links across portalled submenus while the original trigger is still identifiable.
 function focusOrigin() {
   const active = document.activeElement;
+  if (active === document.body) return clickedOpener();
   if (!(active instanceof HTMLElement)) return null;
   let menu = active.closest('[data-cap-part="menu"]');
   const seen = new Set<Element>();
@@ -59,7 +61,7 @@ export function useFocusReturn(findNeighbour = true) {
     capture() {
       const el = focusOrigin();
       returnTo.current = null;
-      if (!el || el === document.body) return;
+      if (!el) return;
       const position = document.createRange();
       position.selectNode(el);
       returnTo.current = { el, position, findNeighbour };

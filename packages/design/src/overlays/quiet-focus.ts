@@ -10,6 +10,13 @@ const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock", "Fn", 
 /** Whether the last input before now was a key press (not a pointer press). */
 let keyboardLast = false;
 let listening = false;
+let clicked: HTMLElement | null = null;
+
+// WebKit leaves focus on the body when a pointer activates a button. Keep
+// that opener for the current click only, without focusing it on pointerdown.
+export function clickedOpener() {
+  return clicked?.isConnected ? clicked : null;
+}
 
 function listen() {
   if (listening || typeof document === "undefined") return;
@@ -18,6 +25,20 @@ function listen() {
     "keydown",
     (e) => {
       if (!MODIFIERS.has(e.key)) keyboardLast = true;
+    },
+    true,
+  );
+  document.addEventListener(
+    "click",
+    (event) => {
+      if (document.activeElement !== document.body || !event.detail) return;
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest<HTMLElement>('button, [role="button"]');
+      if (!button) return;
+      clicked = button;
+      setTimeout(() => {
+        if (clicked === button) clicked = null;
+      }, 0);
     },
     true,
   );

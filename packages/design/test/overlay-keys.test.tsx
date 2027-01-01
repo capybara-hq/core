@@ -245,3 +245,28 @@ it("does not take focus back from the next field during delayed menu dismissal",
     vi.useRealTimers();
   }
 });
+
+it("returns to a clicked opener when the browser never focused the button", async () => {
+  function Example() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Launch
+        </button>
+        <Dialog open={open} onOpenChange={setOpen} title="Edit" footer={<Button>Done</Button>} />
+      </>
+    );
+  }
+  render(
+    <DesignProvider locale="en">
+      <Example />
+    </DesignProvider>,
+  );
+  const opener = screen.getByRole("button", { name: "Launch" });
+  // Unlike user.click, dispatching click alone leaves focus on the body, as in WebKit.
+  fireEvent.click(opener, { detail: 1 });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Done" }));
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(opener));
+});
