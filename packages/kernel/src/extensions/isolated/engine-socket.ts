@@ -117,13 +117,28 @@ const SAFE_ERRNO = /^[A-Z0-9_]{1,32}$/;
  */
 export class EngineConnectivity {
   private connected = true;
+  private reconcilePending = false;
+  private onReconnected?: () => void;
 
   constructor(
     private readonly log: (entry: Record<string, unknown>) => void,
     private readonly eventPrefix = "engine",
   ) {}
 
+  setOnReconnected(handler: () => void): void {
+    this.onReconnected = handler;
+  }
+
+  isReconcilePending(): boolean {
+    return this.reconcilePending;
+  }
+
+  clearReconcilePending(): void {
+    this.reconcilePending = false;
+  }
+
   markDisconnected(error: unknown): void {
+    this.reconcilePending = true;
     if (!this.connected) return;
     this.connected = false;
     if (error instanceof EngineSocketError) {
@@ -143,6 +158,7 @@ export class EngineConnectivity {
     if (this.connected) return;
     this.connected = true;
     this.log({ event: `${this.eventPrefix}_reconnected` });
+    this.onReconnected?.();
   }
 }
 
