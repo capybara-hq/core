@@ -337,6 +337,68 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     { id: "b", title: "运行完成", meta: "周报 · 周报助手", at: "昨天" },
   ];
 
+  it("wraps unbroken inbox titles and body text inside the detail scroll area", () => {
+    const body = parseCss(css("templates.css")).find((r) => r.selector === ".cb-ld-item-body");
+    expect(body?.decls["overflow-wrap"]).toBe("anywhere");
+  });
+
+  it.each(["stack", "split", "outside", "removed"] as const)(
+    "keeps focus with the activated row and its detail (%s)",
+    (mode) => {
+      const list = <ListDetailList label="Inbox" items={items} current="b" onOpen={() => {}} />;
+      const r = region({ list });
+      const pane = part("list-pane") as HTMLElement;
+      const row = screen.getByRole("button", { name: /运行完成/ });
+      row.focus();
+      fireEvent.click(row);
+      if (mode !== "split") pane.style.display = "none";
+      r.again({ detail: <ListDetailItem title="Report">Content</ListDetailItem> });
+      const heading = screen.getByRole("heading", { name: "Report" });
+      expect(document.activeElement).toBe(mode === "split" ? row : heading);
+      const outside = document.createElement("button");
+      document.body.append(outside);
+      try {
+        if (mode === "outside") outside.focus();
+        pane.style.display = "block";
+        if (mode !== "split") part("detail-pane")?.style.setProperty("display", "none");
+        r.again({ detail: null, list: mode === "removed" ? null : list });
+        if (mode === "removed") expect(row.isConnected).toBe(false);
+        else expect(document.activeElement).toBe(mode === "outside" ? outside : row);
+      } finally {
+        outside.remove();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "tracks a new selection after widening and closing (stacked: %s)",
+    (stacked) => {
+      const list = <ListDetailList label="Inbox" items={items} onOpen={() => {}} />;
+      const r = region({ list });
+      const pane = part("list-pane") as HTMLElement;
+      const detail = part("detail-pane") as HTMLElement;
+      const [a, b] = within(pane).getAllByRole("button");
+      if (!a || !b) throw new Error("Expected two rows");
+      fireEvent.click(a);
+      pane.style.display = "none";
+      r.again({ detail: <ListDetailItem title="First" /> });
+      pane.style.display = "block";
+      pane.scrollTop = 620;
+      fireEvent.scroll(pane);
+      fireEvent.click(b);
+      r.again({ detail: <ListDetailItem title="Second" /> });
+      const heading = screen.getByRole("heading", { name: "Second" });
+      heading.focus();
+      if (stacked) {
+        detail.style.display = "none";
+        pane.scrollTop = 0;
+      }
+      r.again({ detail: null, preview: <ListDetailItem title="Second" /> });
+      expect(document.activeElement).toBe(stacked ? b : heading);
+      expect(pane.scrollTop).toBe(620);
+    },
+  );
+
   it("more pages: Load more under the grouped list from 600, its failure beside it", () => {
     const onLoadMore = vi.fn();
     renderAtClass(
@@ -416,6 +478,7 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     const keys = [...document.querySelectorAll('[data-part="fact-key"]')].map((k) => k.textContent);
     expect(keys).toEqual(["工具", "键"]);
     expect(part("key-value")?.getAttribute("data-variant")).toBe("facts");
+    expect(part("key-value")?.getAttribute("data-wrap")).toBe("true");
     const values = [...document.querySelectorAll(".cb-kv-value")];
     expect(values.map((v) => v.getAttribute("data-mono"))).toEqual([null, "true"]);
     const item = part("list-detail-item") as HTMLElement;

@@ -2726,6 +2726,7 @@ li:first-child > .cb-ld-row {
 }
 .cb-ld-item-body {
   display: flex;
+  overflow-wrap: anywhere;
   flex: 1;
   flex-direction: column;
   gap: var(--cb-space-3);
