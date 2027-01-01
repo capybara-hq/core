@@ -150,10 +150,16 @@
     height: 32px;
     right: var(--cb-space-3);
   }
-  .cb-conv-new:has(.cb-lake-mascot):has(.cb-greeting)
-    > :is(.cb-agent-row, .cb-greeting, .cb-conv-new-quick),
+  .cb-conv-new:has(.cb-lake-mascot):has(.cb-greeting) > :is(.cb-greeting, .cb-conv-new-quick),
   .cb-conv-new:has(.cb-lake-mascot) > .cb-replaceable > .cb-greeting > .cb-greeting-sub {
     padding-inline-end: 54px;
+  }
+  /* Keep both columns full width. Only the last row above the tray needs mascot clearance. */
+  .cb-conv-new:has(.cb-lake-mascot):has(.cb-greeting) > .cb-agent-row {
+    padding-inline-end: 0;
+  }
+  .cb-conv-new:has(.cb-lake-mascot):has(.cb-greeting):not([data-quick="true"]) > .cb-agent-row {
+    padding-bottom: var(--cb-space-6);
   }
 }
 @media (max-height: 479px) {

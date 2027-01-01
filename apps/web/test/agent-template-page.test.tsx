@@ -163,6 +163,8 @@ describe("/agents/templates/[id]: read view and editor (rulings P4-12, P4-14)", 
     expect(screen.getByRole("link", { name: en.path.org.templates }).getAttribute("href")).toBe(
       "/agents?tab=templates",
     );
+    const facts = container.querySelector('[data-part="key-value"]');
+    expect(facts?.getAttribute("data-wrap")).toBe("true");
     // read-only: no form field
     expect(screen.queryByRole("textbox")).toBeNull();
     // The header holds the summary once, just as on the agent page.
