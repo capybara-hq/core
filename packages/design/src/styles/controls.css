@@ -967,6 +967,26 @@
   cursor: pointer;
   transition: background-color var(--cb-motion-hover);
 }
+/* Keep the track and focus ring compact. Reserve the hit area in flow so adjacent
+   switches never share a target. The loading slot reserves the same space. */
+.cb-switch,
+.cb-loading-slot {
+  --cb-switch-pad-y: calc((var(--cb-space-6) - var(--cb-space-5)) / 2);
+  --cb-switch-pad-x: 0px;
+  margin: var(--cb-switch-pad-y) var(--cb-switch-pad-x);
+}
+.cb-switch::after {
+  position: absolute;
+  inset: calc(-1 * var(--cb-switch-pad-y)) calc(-1 * var(--cb-switch-pad-x));
+  content: "";
+}
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-switch,
+  .cb-loading-slot {
+    --cb-switch-pad-y: calc((var(--cb-touch-hit) - var(--cb-space-5)) / 2);
+    --cb-switch-pad-x: calc((var(--cb-touch-hit) - var(--cb-space-7)) / 2);
+  }
+}
 .cb-switch-thumb {
   position: absolute;
   top: 2px;
