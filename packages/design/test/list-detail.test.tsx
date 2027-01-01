@@ -370,6 +370,70 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     },
   );
 
+  it.each(["row", "page", "control", "skip"] as const)(
+    "moves focus on collapse only when the list loses it (%s)",
+    (origin) => {
+      let resize = () => {};
+      const disconnect = vi.fn();
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(private notify: () => void) {}
+          observe(el: Element) {
+            if (el.matches('[data-part="list-pane"]')) resize = this.notify;
+          }
+          disconnect = disconnect;
+        },
+      );
+      try {
+        const list = <ListDetailList label="Inbox" items={items} onOpen={() => {}} />;
+        const view = (detail: React.ReactNode) => (
+          <DesignProvider locale="en">
+            <main tabIndex={-1}>
+              <ListDetail
+                list={list}
+                detail={detail}
+                onBack={() => {}}
+                listMin={320}
+                detailMin={360}
+                label="Inbox"
+              />
+            </main>
+          </DesignProvider>
+        );
+        const r = render(view(null));
+        const pane = part("list-pane") as HTMLElement;
+        const row = screen.getByRole("button", { name: /运行完成/ });
+        row.focus();
+        fireEvent.click(row);
+        r.rerender(
+          view(
+            <ListDetailItem title="Report">
+              <button type="button">Review</button>
+            </ListDetailItem>,
+          ),
+        );
+        const heading = screen.getByRole("heading", { name: "Report" });
+        const review = screen.getByRole("button", { name: "Review" });
+        const main = screen.getByRole("main");
+        if (origin === "skip") main.focus();
+        if (origin === "control") review.focus();
+        if (origin === "page") row.blur();
+        pane.style.display = "none";
+        resize();
+        const expected = origin === "control" ? review : heading;
+        expect(document.activeElement).toBe(origin === "skip" ? main : expected);
+        review.focus();
+        resize();
+        expect(document.activeElement).toBe(review);
+        r.rerender(view(null));
+        expect(disconnect).toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it.each([true, false])(
     "tracks a new selection after widening and closing (stacked: %s)",
     (stacked) => {

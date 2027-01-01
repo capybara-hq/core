@@ -40,6 +40,40 @@ export type ListDetailProps = {
  */
 export const LIST_DETAIL_FITS = [580, 680] as const;
 
+// CSS can move the open detail into a single pane without a React state change.
+function watchDetailLayout(
+  list: HTMLElement,
+  detail: Element,
+  opener: React.RefObject<HTMLButtonElement | null>,
+) {
+  let stacked = false;
+  const update = () => {
+    const hidden = getComputedStyle(list).display === "none";
+    if (hidden === stacked) return;
+    stacked = hidden;
+    const row = opener.current;
+    if (!hidden || !row || !list.contains(row)) return;
+    const active = document.activeElement;
+    if (active === row || active === document.body || active?.matches('main[tabindex="-1"]')) {
+      detail.querySelector<HTMLElement>('[data-part="list-detail-head"] h2')?.focus();
+    }
+  };
+  update();
+  if (typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(update);
+  observer.observe(list);
+  // An explicit jump to main while both panes are visible supersedes the selection.
+  const main = list.closest("main");
+  const release = () => {
+    if (getComputedStyle(list).display !== "none") opener.current = null;
+  };
+  main?.addEventListener("focus", release);
+  return () => {
+    observer.disconnect();
+    main?.removeEventListener("focus", release);
+  };
+}
+
 // A stacked detail hides its triggering row. Keep the two-pane layout's native focus.
 function useDetailFocus(open: boolean, pane: React.RefObject<HTMLDivElement | null>) {
   const opener = useRef<HTMLButtonElement | null>(null);
@@ -48,17 +82,13 @@ function useDetailFocus(open: boolean, pane: React.RefObject<HTMLDivElement | nu
     const list = pane.current;
     if (!open && list) list.scrollTop = scrolled.current;
     const row = opener.current;
-    if (!list || !row) return;
+    if (!list) return;
     const detail = list.nextElementSibling;
     if (!detail) return;
+    if (open) return watchDetailLayout(list, detail, opener);
+    if (!row) return;
     const active = document.activeElement;
     const page = active === document.body || active?.matches('main[tabindex="-1"]');
-    if (open) {
-      if (getComputedStyle(list).display === "none" && (page || active === row)) {
-        detail.querySelector<HTMLElement>('[data-part="list-detail-head"] h2')?.focus();
-      }
-      return;
-    }
     opener.current = null;
     if (
       list.contains(row) &&
