@@ -1929,9 +1929,13 @@
     }
   },
   "chat": {
-    "deliveryRejected": "Message not sent",
+    "deliveryChecking": "Checking whether your message arrived. Please wait.",
+    "deliveryReceived": "Message received. No need to resend.",
+    "sendAfterStop": "The previous turn is still stopping. Your draft is saved. Send it again in a moment.",
+    "localSendClosed": "Your message was declined. Check the local session and its permissions, then send again.",
+    "deliveryRejected": "Message not sent. Check the reason before retrying.",
     "dismissRejected": "Dismiss failed message",
-    "deliveryUnknown": "Delivery unconfirmed",
+    "deliveryUnknown": "Delivery unconfirmed. Retry uses the same message ID.",
     "process": {
       "thinking": "Thinking",
       "waiting": "Waiting for you",

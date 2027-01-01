@@ -130,6 +130,9 @@ describe("the attempt lifecycle", () => {
   });
 
   it("classifies failures: no answer or a server error is unknown; a 4xx is a refusal", () => {
+    expect(failureOutcome(new ApiClientError(408, "http_error", "timeout"))).toBe(
+      "outcome-unknown",
+    );
     expect(failureOutcome(network())).toBe("outcome-unknown");
     expect(failureOutcome(new ApiClientError(502, "http_error", "HTTP 502"))).toBe(
       "outcome-unknown",

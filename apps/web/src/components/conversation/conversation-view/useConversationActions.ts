@@ -17,6 +17,7 @@ import { type ComposerMessage, newClientMessageId } from "../ComposerBar";
 import type { usePendingSends } from "../PendingBubbles";
 import type { SendResult, useConversation } from "../useConversation";
 import type { useSelection } from "../useSelection";
+import { useMessageRecovery } from "./useMessageRecovery";
 
 /**
  * The time `awaitingRun` reads, re-rendering once when the awaited message's run is overdue
@@ -117,6 +118,12 @@ export function useConversationActions(opts: {
   // Keep an ambiguous submission separate from any text typed after it. The retry
   // holds the same id, files, inline references and selection as the original.
   const sending = useRef(new Set<string>());
+  const recovery = useMessageRecovery(
+    JSON.stringify([accountId, orgId, conversationId]),
+    conv.events,
+    conv.readsSettled,
+    ({ message, pick }) => pending.add(message, () => void send(message, pick, true)),
+  );
   const send = async (
     m: ComposerMessage,
     pick = selection.pending,
@@ -126,9 +133,15 @@ export function useConversationActions(opts: {
     if (sending.current.has(id)) return { ok: false, error: undefined, unconfirmed: true };
     sending.current.add(id);
     sentHere.set(id, Date.now());
+    recovery.pending.set(id, { message: m, pick });
     pending.add(m);
     try {
-      const r = await conv.send({ ...m, ...pick }, again ? "pending" : "composer");
+      const r = await conv.send({ ...m, ...pick }, again ? "pending" : "composer", () => {
+        if (!recovery.pending.has(id)) return;
+        recovery.uncertain.add(id);
+        pending.check(id);
+      });
+      if (r.ok || !r.unconfirmed) recovery.finish(id, r.ok);
       if (!r.ok) sentHere.delete(id);
       if (!r.ok && (r.unconfirmed || again)) {
         pending.add(

@@ -208,7 +208,7 @@ export const retryFirstMessage = (a: FirstMessageAttempt): FirstMessageAttempt =
 /** No answer, or a server error, leaves the outcome unknown; any other refusal is definite. */
 export function failureOutcome(e: unknown): "outcome-unknown" | "rejected" {
   if (!(e instanceof ApiClientError)) return "outcome-unknown";
-  return e.status === 0 || e.status >= 500 ? "outcome-unknown" : "rejected";
+  return e.status === 0 || e.status === 408 || e.status >= 500 ? "outcome-unknown" : "rejected";
 }
 
 export function settleFirstMessage(

@@ -17,6 +17,7 @@ import type { composerWait } from "../../../lib/timeline";
 import { FormError } from "../../form-error";
 import { useSession } from "../../shell/session";
 import { ComposerBar, type ComposerControl, type ComposerMessage } from "../ComposerBar";
+import { useNextDraft } from "../composer/next-draft";
 import type { useLocalMode } from "../LocalMode";
 import type { useComposerUsage } from "../useComposerUsage";
 import type { SendResult, useConversation } from "../useConversation";
@@ -94,6 +95,7 @@ export function ConversationComposer({
 }) {
   const t = useTranslations("chat");
   const session = useSession();
+  const nextDraft = useNextDraft(session.me.account.id, orgId, conversationId);
   if (conversation?.localReadOnly)
     return (
       <Text variant="prose" tone="muted">
@@ -130,6 +132,7 @@ export function ConversationComposer({
       />
       <ComposerBar
         orgId={orgId}
+        initialDraft={nextDraft}
         sendDisabled={sendDisabled}
         agentId={conversation?.agentId ?? undefined}
         {...(agent !== undefined && canEditAgent(session.me, agent)

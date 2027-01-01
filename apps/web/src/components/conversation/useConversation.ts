@@ -54,6 +54,16 @@ import {
   visibleSuggestion,
 } from "../../lib/stream";
 import { useErrorMessage } from "../../lib/use-error-message";
+import {
+  type ConversationFailure,
+  deliveryUnknown,
+  draftFailure,
+  failureText,
+  isDraftError,
+  localRefusal,
+  type SendAttempt,
+  stopPending,
+} from "./delivery";
 import { useDetailReview } from "./use-detail-review";
 
 /** Consecutive reopen attempts after the browser gave up the stream (reset by any open). */
@@ -181,32 +191,6 @@ function refreshForEvent(
   }
 }
 
-// A proxy can lose a committed response, and a notification can fail after commit.
-function deliveryUnknown(error: unknown) {
-  if (!(error instanceof ApiClientError)) return true;
-  return error.status === 0 || error.status === 408 || error.status >= 500;
-}
-
-type ConversationFailure = string | { revision: number } | { draftError: string } | undefined;
-
-function failureText(
-  failure: ConversationFailure,
-  revision: number | undefined,
-  reconfirm: string,
-) {
-  if (typeof failure !== "object") return failure;
-  if ("draftError" in failure) return failure.draftError;
-  return failure.revision === revision ? reconfirm : undefined;
-}
-
-function isDraftError(failure: ConversationFailure) {
-  return typeof failure === "object" && "draftError" in failure;
-}
-
-function draftFailure(fromDraft: boolean, reason: string) {
-  return fromDraft ? { draftError: reason } : reason;
-}
-
 /** `onSend`'s outcome: on failure the error (to mark the files it names). */
 export type SendResult =
   | { ok: true }
@@ -246,7 +230,11 @@ export type ConversationState = {
   stopNotice: string | undefined;
   stop(): void;
   /** Sends (interjects while running). */
-  send(m: MessageInput, source?: "composer" | "pending"): Promise<SendResult>;
+  send(
+    m: MessageInput,
+    source?: "composer" | "pending",
+    checking?: () => void,
+  ): Promise<SendResult>;
   /** Merges events a route returned (a queued message sent at once, …). */
   merge(events: ConversationEvent[]): void;
   error: string | undefined;
@@ -550,7 +538,7 @@ export function useConversation(
 
   const unresolved = useRef(new Set<string>());
   const sendMutation = useAppMutation({
-    fn: async (m: MessageInput) => {
+    fn: async ({ m, checking, again }: SendAttempt) => {
       const logged = () =>
         qc
           .getQueryData<EventWindow>(keys.org(orgId).conversation(conversationId).events())
@@ -569,7 +557,8 @@ export function useConversation(
         ).catch(() => undefined);
         return logged();
       };
-      if (unresolved.current.has(m.clientMessageId)) {
+      if (again || unresolved.current.has(m.clientMessageId)) {
+        checking?.();
         const previous = await reconcile();
         if (previous) return previous;
       }
@@ -579,6 +568,7 @@ export function useConversation(
       } catch (error) {
         // A lost acknowledgement can follow a committed write. Never replay the POST.
         if (!deliveryUnknown(error)) throw error;
+        checking?.();
         const confirmed = await reconcile();
         if (!confirmed) throw error;
         return confirmed;
@@ -589,15 +579,20 @@ export function useConversation(
     },
     // A switch was logged with the message: the row's selection changed. Sent files are in the
     // person's library now (the `@` menu's recent files).
-    invalidates: (m) => [
+    invalidates: ({ m }) => [
       ...(m.model !== undefined || m.effort !== undefined
         ? [keys.org(orgId).conversation(conversationId).row()]
         : []),
       ...(m.files !== undefined && m.files.length > 0 ? [keys.org(orgId).filesAll()] : []),
     ],
   });
+  const afterStop = stopPending(row.data, state.events);
   const send = useCallback(
-    async (m: MessageInput, source: "composer" | "pending" = "composer"): Promise<SendResult> => {
+    async (
+      m: MessageInput,
+      source: "composer" | "pending" = "composer",
+      checking?: () => void,
+    ): Promise<SendResult> => {
       // A new draft supersedes its previous rejection. Pending bubbles own their
       // feedback separately and must not dismiss a newer draft's error.
       const fromDraft = source === "composer" && m.retryOf === undefined;
@@ -605,7 +600,7 @@ export function useConversation(
         setFailure((cur) => (isDraftError(cur) ? undefined : cur));
       }
       try {
-        await sendMutation.mutateAsync(m);
+        await sendMutation.mutateAsync({ m, checking, again: source === "pending" });
         unresolved.current.delete(m.clientMessageId);
         if (source !== "pending") {
           setFailure((cur) => (isDraftError(cur) ? cur : undefined));
@@ -624,8 +619,16 @@ export function useConversation(
             queryKey: keys.org(orgId).conversation(conversationId).row(),
           });
         }
-        if (closed && m.expectedLocalModeRevision !== undefined) {
-          const reason = owner("stale");
+        const reason = localRefusal(
+          closed,
+          m,
+          external?.extension,
+          unconfirmedRevision,
+          afterStop,
+          t,
+          owner,
+        );
+        if (reason) {
           if (!inline) setFailure(draftFailure(fromDraft, reason));
           return { ok: false, error: e, reason };
         }
@@ -642,6 +645,8 @@ export function useConversation(
     },
     [
       sendMutation.mutateAsync,
+      afterStop,
+      t,
       errorMessage,
       unconfirmedRevision,
       external?.extension,

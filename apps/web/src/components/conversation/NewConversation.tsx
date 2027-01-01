@@ -453,6 +453,8 @@ export function useNewConversationPage(
   });
 
   const firstSend = useFirstSend({
+    accountId: session.me.account.id,
+    nextDraft: () => composer.current?.snapshot?.(),
     orgId,
     locale,
     draft,

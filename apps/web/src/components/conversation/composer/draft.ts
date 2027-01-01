@@ -457,6 +457,8 @@ export type ComposerDraft = {
 
 /** What a page may do to its composer from outside. */
 export type ComposerControl = {
+  /** Preserve edits made in the temporary composer while a conversation is being created. */
+  snapshot?(): ComposerDraft;
   /**
    * Replaces the draft with `text` and focuses the input (not on a touch device: the keyboard
    * would pop up). The draft it replaced is one undo step.

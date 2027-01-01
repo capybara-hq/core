@@ -25,6 +25,8 @@ import {
   newClientMessageId,
   refusedTokens,
 } from "../ComposerBar";
+import { blank, normalize, withoutTokens } from "../composer/draft";
+import { carryNextDraft } from "../composer/next-draft";
 import {
   type FirstMessageAttempt,
   firstMessageControls,
@@ -87,8 +89,10 @@ function computeCurrentControls(opts: {
 }
 
 export function useFirstSend(opts: {
+  accountId: string;
   orgId: string;
   locale: "zh" | "en";
+  nextDraft: () => ComposerDraft | undefined;
   draft: string | null;
   local: boolean;
   unavailable: boolean;
@@ -206,8 +210,10 @@ export function useFirstSend(opts: {
     setBlocked(false);
     // the next composer marks the tokens the kernel refused (this one is gone with the remount)
     const refused = refusedTokens(e, m.draft?.segments ?? []);
-    const nextDraft =
+    const later = opts.nextDraft();
+    const original =
       m.draft !== undefined && refused.length > 0 ? { ...m.draft, refused } : m.draft;
+    const nextDraft = restoredDraft(original, later, attempt.state === "outcome-unknown");
     setRestore((r) => ({ n: r.n + 1, ...(nextDraft !== undefined ? { draft: nextDraft } : {}) }));
   };
 
@@ -236,6 +242,7 @@ export function useFirstSend(opts: {
       put(settleFirstMessage(attempt, { conversationId: conversation.id }));
       if (m) {
         setBlocked(false);
+        carryNextDraft(qc, opts.accountId, orgId, conversation.id, opts.nextDraft());
         router.replace(`/chat/${encodeURIComponent(conversation.id)}`);
       }
       return { ok: true };
@@ -246,7 +253,7 @@ export function useFirstSend(opts: {
       setError(errorMessage(e));
       if (settled.state === "rejected") location.refresh(refusedProject(settled, e));
       refreshStaleScope(settled, e);
-      restoreDraftOnFailure(attempt, e, m);
+      restoreDraftOnFailure(settled, e, m);
       return { ok: false, error: e };
     } finally {
       inFlight.current = false;
@@ -390,5 +397,29 @@ export function useFirstSend(opts: {
     summaryOf,
     retryOriginal,
     sending,
+  };
+}
+
+/** Unknown sends have their own recovery action. Never fold their text into a new submission. */
+function restoredDraft(
+  original: ComposerDraft | undefined,
+  later: ComposerDraft | undefined,
+  unknown: boolean,
+) {
+  if (!later || (blank(later.segments) && later.files.length === 0)) return original;
+  if (!original || unknown) return later;
+  const newer = original.skill
+    ? withoutTokens(later.segments, (t) => t.kind === "skill")
+    : later.segments;
+  const files = original.files.concat(
+    later.files.filter(
+      (f) => !original.files.some((o) => o.key === f.key || (o.id && o.id === f.id)),
+    ),
+  );
+  return {
+    ...original,
+    files,
+    skill: original.skill ?? later.skill,
+    segments: normalize([...original.segments, ...(blank(newer) ? [] : ["\n", ...newer])]),
   };
 }

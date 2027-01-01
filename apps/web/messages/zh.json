@@ -1929,9 +1929,13 @@
     }
   },
   "chat": {
-    "deliveryRejected": "消息未发送",
+    "deliveryChecking": "正在核对消息是否送达，请稍等。",
+    "deliveryReceived": "已收到这条消息，不用再发。",
+    "sendAfterStop": "上一轮还在停止中。草稿已保留，稍后可以再发。",
+    "localSendClosed": "消息没发出去。请检查本地会话和权限后再发。",
+    "deliveryRejected": "消息没发出去。请先查看原因，再决定是否重试。",
     "dismissRejected": "移除失败消息",
-    "deliveryUnknown": "尚未确认送达",
+    "deliveryUnknown": "还没确认是否送达。点“重试”会沿用原消息编号。",
     "process": {
       "thinking": "思考中",
       "waiting": "等待你处理",

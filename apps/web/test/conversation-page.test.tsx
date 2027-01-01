@@ -1204,9 +1204,9 @@ describe("the conversation page (ConversationPage)", () => {
       await user.click(await screen.findByRole("button", { name: "Retry" }));
       const remove = await screen.findByRole("button", { name: "Dismiss failed message" });
       expect(screen.queryByText(en.chat.deliveryUnknown)).toBeNull();
-      expect(screen.getByText("Message not sent").closest('[role="alert"]')?.textContent).toContain(
-        en.errors.validation_failed,
-      );
+      expect(
+        screen.getByText(en.chat.deliveryRejected).closest('[role="alert"]')?.textContent,
+      ).toContain(en.errors.validation_failed);
       expect(screen.getByText(en.errors.validation_failed).closest("[data-pending]")).toBeTruthy();
       await user.click(remove);
       expect(screen.queryByText(en.errors.validation_failed)).toBeNull();
@@ -1431,6 +1431,70 @@ describe("the conversation page (ConversationPage)", () => {
       await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
       expect(document.activeElement).not.toBe(input());
     });
+  });
+
+  it("waits for a receipt before offering retry and settles only the matching message", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = api({
+      [`GET ${BASE}/events`]: async (c) => {
+        if (c.url.includes("after=1")) await held;
+        return json(200, { events: [userMsg(1, "hi")] });
+      },
+      [`POST ${BASE}/messages`]: () =>
+        json(408, { error: { code: "http_error", message: "timeout" } }),
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    sendComposer("alpha");
+    await screen.findByText(en.chat.deliveryChecking);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await act(async () => release());
+    await screen.findByText(en.chat.deliveryUnknown);
+    sendComposer("beta");
+    await waitFor(() => expect(screen.getAllByText(en.chat.deliveryUnknown)).toHaveLength(2));
+    typeComposer("gamma");
+    const { clientMessageId } = bodyOf(posts(calls, `${BASE}/messages`)[0]) as {
+      clientMessageId: string;
+    };
+    act(() =>
+      FakeEventSource.instances[0]?.emit("event", userMsg(2, "alpha", { clientMessageId })),
+    );
+    await screen.findByText(en.chat.deliveryReceived);
+    expect(document.querySelector("[data-pending]")?.textContent).toContain("beta");
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(draftText()).toBe("gamma");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(2);
+  });
+
+  it("reconciles an unconfirmed message on refresh before any manual retry", async () => {
+    const calls = api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: () =>
+        json(503, { error: { code: "internal", message: "timeout" } }),
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    sendComposer("check again");
+    await screen.findByText(en.chat.deliveryUnknown);
+    const original = bodyOf(posts(calls, `${BASE}/messages`)[0]) as { clientMessageId: string };
+    window.dispatchEvent(new Event("pagehide"));
+    cleanup();
+    const next = api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: () =>
+        json(202, {
+          event: userMsg(2, "check again", { clientMessageId: original.clientMessageId }),
+        }),
+    });
+    await renderChat();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(posts(next, `${BASE}/messages`)).toHaveLength(0);
+    await userEvent.setup().click(retry);
+    await screen.findByText(en.chat.deliveryReceived);
+    expect(posts(next, `${BASE}/messages`).map((c) => bodyOf(c))).toEqual([original]);
   });
 
   it("an unconfirmed submission retries with the original id and leaves later text alone", async () => {
@@ -2319,6 +2383,53 @@ describe("the first message from / (conversation send spec §2.1)", () => {
     );
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     expect(screen.queryByText(en.chat.sendAfterCreate)).toBeNull();
+
+    cleanup();
+    resetNavigation("/chat/c9");
+    params.conversationId = "c9";
+    await renderRouteEmptyCache("/chat/c9", snapshotDefaults("c9"), { client: d.client });
+    expect(draftText()).toBe("again");
+    cleanup();
+    await renderRouteEmptyCache("/chat/c9", snapshotDefaults("c9"), { client: d.client });
+    expect(draftText()).toBe("");
+  });
+
+  it("preserves the next draft when the first message times out, then retries only the original", async () => {
+    const d = await startNew();
+    sendComposer("alpha");
+    await vi.waitFor(() => expect(d.calls.some((c) => c.method === "POST")).toBe(true));
+    typeComposer("beta");
+    await act(async () =>
+      d.answer(json(408, { error: { code: "http_error", message: "timeout" } })),
+    );
+    expect(
+      await screen.findByRole("button", { name: en.chat.firstSend.retryOriginal }),
+    ).toBeTruthy();
+    expect(draftText()).toBe("beta");
+    expect(document.body.textContent).toContain("alpha");
+    const first = d.cmid();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: en.chat.firstSend.retryOriginal }));
+    const writes = d.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => bodyOf(c))).toEqual([bodyOf(writes[0]), bodyOf(writes[0])]);
+    const event = userMsg(1, "alpha", { clientMessageId: first });
+    await act(async () =>
+      d.answer(json(201, { conversation: CONV("c9").conversation, event, events: [event] })),
+    );
+    expect(await screen.findByRole("link", { name: en.chat.firstSend.open })).toBeTruthy();
+    expect(draftText()).toBe("beta");
+  });
+
+  it("returns a refused first message before the next draft", async () => {
+    const d = await startNew();
+    sendComposer("alpha");
+    await vi.waitFor(() => expect(d.calls.some((c) => c.method === "POST")).toBe(true));
+    typeComposer("beta");
+    await act(async () =>
+      d.answer(json(400, { error: { code: "validation_failed", message: "invalid" } })),
+    );
+    expect(draftText()).toBe("alpha\nbeta");
   });
 
   it("a failed create goes back to the new conversation with the text in the composer", async () => {
@@ -4082,6 +4193,30 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         expect(done?.querySelector("button")).toBeNull();
         cleanup();
       }
+    },
+  );
+
+  it.each(["en", "zh"] as const)(
+    "keeps the draft on an ordinary local 409 after a stop in %s",
+    async (locale) => {
+      const messages = locale === "zh" ? zh : en;
+      const calls = apiExternal(
+        "idle",
+        [
+          log[0] as never,
+          x(2, "external_turn", { state: "failed", code: "stopped", turnId: "u1" }),
+        ],
+        {
+          [`POST ${BASE}/messages`]: () =>
+            json(409, { error: { code: "conversation.request_closed", message: "closed" } }),
+        },
+      );
+      await renderChat(locale);
+      await screen.findByText("fix the bug");
+      sendComposer("next", input(messages));
+      await screen.findByText(messages.chat.sendAfterStop);
+      expect(draftText()).toBe("next");
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
     },
   );
 

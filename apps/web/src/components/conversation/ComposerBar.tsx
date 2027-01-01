@@ -368,6 +368,7 @@ export function ComposerBar({
     }
     return {
       fill,
+      snapshot: () => ({ segments: segmentsNow.current, skill: pickedSkill, files: [...files] }),
       confirmIfDraft(id: string, name: string) {
         if (!hasDraft()) return false;
         setConfirmConnection({ id, name });
@@ -391,7 +392,7 @@ export function ComposerBar({
         );
       },
     };
-  }, [focusText, dismissSuggestion, addLibrary, files.length]);
+  }, [focusText, dismissSuggestion, addLibrary, files, pickedSkill]);
 
   const {
     addPanel,
