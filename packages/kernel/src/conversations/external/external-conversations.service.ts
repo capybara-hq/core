@@ -162,7 +162,7 @@ export class ExternalConversationsService {
     @Inject(ExtensionDisplayNames)
     private readonly displayNames: Pick<ExtensionDisplayNames, "many">,
     @Inject(ConversationDevices)
-    private readonly devices: Pick<ConversationDevices, "forNew" | "existingDefault">,
+    private readonly devices: Pick<ConversationDevices, "forNew">,
     @Inject(DeviceProjectsService)
     private readonly projects: Pick<DeviceProjectsService, "resolveForBinding">,
     @Inject(KernelConfigService) private readonly config: KernelConfigService,

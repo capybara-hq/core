@@ -495,7 +495,7 @@ describe("devices: the run's own device", () => {
     const childConv = await createConv(owner, orgId, agentId);
     await db
       .updateTable("conversations")
-      .set({ device_id: made.device.id })
+      .set({ device_policy: "auto", device_id: made.device.id })
       .where("id", "=", rootConv)
       .execute();
     await db

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +10,8 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -353,4 +356,73 @@ describe("managed background tasks across two replicas", () => {
     expect(events).toHaveLength(1);
     expect((events[0]?.payload as { status: string } | undefined)?.status).toBe("stopped");
   });
+});
+
+it("blocks late binding and a concurrent child wake on separate replicas before provisioning", async () => {
+  const f = await fixture(false);
+  const { orgId, conversationId: id, agentId } = f;
+  await f.db
+    .updateTable("conversations")
+    .set({ device_id: null, device_policy: "none" })
+    .where("id", "=", id)
+    .execute();
+  const child = randomUUID();
+  await f.db
+    .insertInto("conversations")
+    .values({
+      id: child,
+      org_id: orgId,
+      account_id: owner.id,
+      agent_id: agentId,
+      kind: "subagent",
+      source: "subagent",
+      parent_conversation_id: id,
+      subagent_type: "general",
+      subagent_depth: 1,
+    })
+    .execute();
+  const spies = [a, b].map((k) => vi.spyOn(k.app.get(DevicesService), "ensureDefault"));
+  try {
+    await withOrgScope(orgId, async () => {
+      const left = a.app.get(ConversationDevices),
+        right = b.app.get(ConversationDevices);
+      expect(await right.usableNow(orgId, child)).toBe(false);
+      const refused = {
+        details: [{ reason: "device_policy_none", action: "start_new_chat_with_device" }],
+      };
+      await Promise.all([
+        expect(left["bind"](orgId, id, f.deviceId)).rejects.toMatchObject(refused),
+        expect(right.forTool(orgId, child)).rejects.toMatchObject(refused),
+      ]);
+      expect(await left.reviewFacts(orgId, id, child)).toBeNull();
+    });
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    expect(
+      await f.db
+        .selectFrom("conversations")
+        .select("device_id")
+        .where("id", "in", [id, child])
+        .execute(),
+    ).toEqual([{ device_id: null }, { device_id: null }]);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
+it("does not probe or dispatch a retained task after the root denies device work", async () => {
+  const f = await fixture();
+  await f.db
+    .updateTable("conversations")
+    .set({ device_id: null, device_policy: "none" })
+    .where("id", "=", f.conversationId)
+    .execute();
+  const sandbox = b.app.get(SandboxService);
+  const probe = vi.spyOn(sandbox, "availableFor");
+  try {
+    expect(await poller(b).pollOnce()).toBe(0);
+    expect(probe).not.toHaveBeenCalled();
+    expect((await f.taskRow()).status).toBe("running");
+  } finally {
+    probe.mockRestore();
+  }
 });

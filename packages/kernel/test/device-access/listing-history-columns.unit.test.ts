@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /**
- * Every column the listing binding's checks read is covered by a change trigger of migration 0290
+ * Every column the listing binding's checks read is covered by a change trigger of migrations 0290 and 0328
  * (isolated device access routes design, "Change history in PG"): a column read by
  * `DeviceAccess.usable` (devices/access.ts), `DeviceProviderSelection.isOnInOrg` (its org rows)
  * or `DeviceAccessService.scopedDevice` (device-access/device-access.service.ts, with the
@@ -13,7 +13,9 @@ import { describe, expect, it } from "vitest";
 
 const source = (path: string) =>
   readFileSync(new URL(`../../src/${path}`, import.meta.url), "utf8");
-const migration = source("migrations/0290_device_listing_changes.sql");
+const migration =
+  source("migrations/0290_device_listing_changes.sql") +
+  source("migrations/0328_conversation_device_policy.sql");
 
 interface TableReads {
   /** Columns that identify the key (the trigger derives the key from them; never updated). */
@@ -35,7 +37,16 @@ interface TableReads {
 const READS = {
   conversations: {
     key: ["id", "org_id"],
-    watched: ["account_id", "device_id", "parent_conversation_id", "deleted_at", "automation_id"],
+    watched: [
+      "account_id",
+      "device_id",
+      "parent_conversation_id",
+      "deleted_at",
+      "automation_id",
+      "device_policy",
+      "kind",
+      "agent_id",
+    ],
     events: ["DELETE"],
   },
   devices: {
@@ -147,7 +158,9 @@ describe("listing change triggers", () => {
   });
 
   it("lists every conversations column scopedDevice reads", () => {
-    const text = body("device-access/device-access.service.ts", "private async scopedDevice(");
+    const text =
+      body("device-access/device-access.service.ts", "private async scopedDevice(") +
+      body("devices/conversation-policy.ts", "async function deviceRoot(");
     const read = new Set<string>();
     for (const m of text.matchAll(/\.select\(\[([^\]]*)\]\)|\.where\("(\w+)"/g)) {
       if (m[2]) read.add(m[2]);
@@ -190,10 +203,11 @@ describe("listing change triggers", () => {
         "private async scopedDevice(",
         {
           isExtensionEnabled: "the grant epoch (0234)",
-          "this.rootOf": "ancestryOf: the conversations trigger (tested above)",
+          deviceRoot: "the conversations trigger (tested above)",
           "this.access.usable": "the devices and device_instances triggers (tested above)",
         },
       ],
+      deviceRoot: ["devices/conversation-policy.ts", "async function deviceRoot(", {}],
       ancestryOf: ["runtime/subagents/child.ts", "async function ancestryOf(", {}],
       loopbackListing: [
         "device-access/device-access.service.ts",

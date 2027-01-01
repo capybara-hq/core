@@ -10,6 +10,7 @@ import {
   type DisabledToolRef,
   extensionToolDisabled,
 } from "../../agents/definition.js";
+import { deviceRoot } from "../../devices/conversation-policy.js";
 import { NEEDS_CONFIG_REASON } from "../../extensions/effective-config.js";
 import type { ExtensionHost } from "../../extensions/host.js";
 import { readOrgSettings } from "../../orgs/settings.service.js";
@@ -20,6 +21,7 @@ import {
   AGENT_TOOL,
   BASH_COMPANION_TOOLS,
   BUILTIN,
+  SANDBOX_TOOL_NAMES,
   SEND_MESSAGE,
   SKILL_LOAD,
   SUBAGENT_HANDBACK,
@@ -80,10 +82,15 @@ async function resolveBuiltins(
   subagents: AgentDefinition["subagents"],
   scope: ToolListingScope,
   acc: ResolveAccumulator,
+  blocked: boolean,
 ): Promise<void> {
   const builtins = deps.builtinTools.list();
   for (const name of AGENT_BUILTIN_NAMES) {
     if (builtinDisabled(disabled, name)) continue;
+    if (blocked && SANDBOX_TOOL_NAMES.some((key) => key === name)) {
+      acc.hidden.push({ ref: name, reason: "Start a new chat using a computer." });
+      continue;
+    }
     const b = builtins.find((x) => x.spec.name === name);
     if (!b) continue;
     const why = (await b.unavailable?.(scope)) ?? null;
@@ -262,7 +269,7 @@ async function resolveTools(
   orgId: string,
   def: Pick<
     ForAgentDef,
-    "disabledTools" | "subagents" | "sandboxConversationId" | "replay" | "source"
+    "noComputer" | "disabledTools" | "subagents" | "sandboxConversationId" | "replay" | "source"
   >,
 ): Promise<{ tools: ResolvedTool[]; unavailable: UnavailableTool[]; hidden: UnavailableTool[] }> {
   const disabled = def.disabledTools ?? [];
@@ -293,9 +300,17 @@ async function resolveTools(
   };
   const acc: ResolveAccumulator = { add, hidden };
 
-  await resolveBuiltins(deps, orgId, disabled, def.subagents, scope, acc);
+  const root =
+    def.sandboxConversationId && !def.replay
+      ? await deviceRoot(deps.db.db, orgId, def.sandboxConversationId)
+      : undefined;
+  const blocked =
+    def.noComputer === true ||
+    root?.device_policy === "none" ||
+    !!(def.sandboxConversationId && !def.replay && !root);
+  await resolveBuiltins(deps, orgId, disabled, def.subagents, scope, acc, blocked);
 
-  const pluginTools = deps.host.tools();
+  const pluginTools = deps.host.tools().filter((t) => !blocked || !t.deviceAccess);
   const apps = await loadOrgConnectors(deps.db, orgId, { includeDeleted: false });
   const enabledPlugins =
     pluginTools.length > 0 || apps.length > 0

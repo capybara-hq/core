@@ -202,13 +202,18 @@ export class MentionableConnectorsService {
   async resolveForMessage(
     orgId: string,
     agent: Pick<AgentDefinition, "disabledTools" | "subagents">,
-    where: { source: ConversationSource; sandboxConversationId?: string | undefined },
+    where: {
+      noComputer?: boolean;
+      source: ConversationSource;
+      sandboxConversationId?: string | undefined;
+    },
     mentioned: readonly string[],
   ): Promise<{ tools: ResolvedTool[]; toolSearch: boolean; connectors: MentionedConnector[] }> {
     const disabled = agent.disabledTools ?? [];
     const resolved = await this.registry.forAgent(orgId, {
       disabledTools: disabled,
       subagents: agent.subagents,
+      ...(where.noComputer && { noComputer: true }),
       ...(where.sandboxConversationId !== undefined && {
         sandboxConversationId: where.sandboxConversationId,
       }),

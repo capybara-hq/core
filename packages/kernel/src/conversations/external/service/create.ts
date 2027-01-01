@@ -64,7 +64,7 @@ export interface CreateExternalDeps {
   eventLog: Pick<EventLog, "findByIdem" | "notify">;
   points: Pick<ExtensionPointDefaults, "providerOf">;
   availability: Pick<CapabilityAvailability, "platformAllows">;
-  devices: Pick<ConversationDevices, "forNew" | "existingDefault">;
+  devices: Pick<ConversationDevices, "forNew">;
   locations: ConversationLocations;
   targetIcons: Pick<TargetIcons, "resolve">;
   config: KernelConfigService;
@@ -103,6 +103,7 @@ export async function createExternalWithMessage(
 ): Promise<ExternalCreated> {
   if (req.text.trim() === "")
     throw new ApiError("validation_failed", "A local agent's first message needs text");
+  if (!req.deviceId) throw new ApiError("conversation.target_device", "Select a computer.");
   assertTextFits(req.text);
   const prior = await findCreatedExternal(deps, orgId, accountId, req);
   if (prior) return prior;
@@ -127,7 +128,7 @@ export async function createExternalWithMessage(
   );
   const target = listed.find((t) => t.key === req.targetKey);
   if (!target) throw targetUnavailable("its extension does not list it");
-  const deviceId = await resolveTargetDevice(deps.devices, orgId, accountId, target, chosen);
+  const deviceId = resolveTargetDevice(target, chosen);
   assertOptionsFit(target, deviceId, req);
   const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
   const choice = resolveTargetChoice(target, deviceId, req);
@@ -167,7 +168,6 @@ async function resolveChosenDevice(
   req: ExternalFirstMessage,
 ): Promise<string | null | undefined> {
   // Check the chosen device and any pinned root before the extension can list targets.
-  // Without a chosen device the target's list decides.
   const location =
     req.locationRef || req.projectBinding
       ? await deps.locations.validatePick(orgId, accountId, req)
@@ -284,6 +284,7 @@ export async function createConversationTx(
       kind: "external",
       agent_id: null,
       account_id: accountId,
+      device_policy: "selected",
       device_id: deviceId,
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,

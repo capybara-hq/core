@@ -6,6 +6,7 @@ import {
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+
 import { deviceHasOwner } from "../sandbox/device-owner.js";
 import type { SandboxMode } from "../sandbox/modes.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -13,6 +14,7 @@ import { PermissionFacts, type WorkingFacts } from "../sandbox/permission-facts.
 import { homeOf } from "../sandbox/review/rules.js";
 import { sandboxUnavailable } from "../sandbox/sandbox.service.js";
 import { DeviceAccess } from "./access.js";
+import { computerRequired, deviceRoot } from "./conversation-policy.js";
 import { DeviceProviderSelection } from "./device-provider-selection.js";
 import { type DeviceModeLevel, DevicesService } from "./devices.service.js";
 import { deviceNotFound } from "./errors.js";
@@ -55,6 +57,7 @@ export type DeviceUnusableReason = "provider-off" | "provider-paused" | "no-devi
 
 /** How a new conversation picks its device. */
 export interface NewConversationDevice {
+  devicePolicy?: "none" | "selected";
   /** The device the person chose (the composer's picker); checked with `usable`. */
   deviceId?: string;
   /** An IM thread: the person's IM default (`device_defaults`) when still usable. */
@@ -118,7 +121,10 @@ export class ConversationDevices {
     >,
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
     @Inject(DevicesService)
-    private readonly devices: Pick<DevicesService, "ensureDefault" | "modeLevel">,
+    private readonly devices: Pick<
+      DevicesService,
+      "assertSelectedOnline" | "ensureDefault" | "modeLevel"
+    >,
     @Inject(PermissionFacts)
     private readonly facts: Pick<PermissionFacts, "readWorkingFacts" | "workingProject">,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
@@ -146,13 +152,9 @@ export class ConversationDevices {
     rootConversationId: string,
     conversationId: string = rootConversationId,
   ): Promise<CommandReviewFacts | null> {
-    const conv = await this.db
-      .selectFrom("conversations")
-      .select(["account_id", "device_id"])
-      .where("id", "=", rootConversationId)
-      .where("org_id", "=", orgId)
-      .executeTakeFirst();
-    if (!conv) return null;
+    const conv = await deviceRoot(this.db.db, orgId, conversationId);
+    if (!conv || conv.device_policy === "none") return null;
+    rootConversationId = conv.id;
     let deviceId: string;
     try {
       deviceId = await this.forTool(orgId, rootConversationId);
@@ -227,28 +229,15 @@ export class ConversationDevices {
     accountId: string,
     pick: NewConversationDevice = {},
   ): Promise<string | null> {
+    if (pick.devicePolicy === "none") return null;
     if (pick.deviceId !== undefined) {
-      return (await this.access.usable(orgId, accountId, pick.deviceId)).id;
+      const device = await this.access.usable(orgId, accountId, pick.deviceId);
+      if (pick.devicePolicy === "selected")
+        await this.devices.assertSelectedOnline(device.id, device.provider);
+      return device.id;
     }
     if (await this.isAnonymous(orgId, accountId)) return null;
     return this.defaultFor(orgId, accountId, pick.im === true);
-  }
-
-  /**
-   * The person's default device in the org when they already have one, else null; unlike
-   * {@link forNew}, never makes one (no access check: a caller binding it checks it as a choice).
-   */
-  async existingDefault(orgId: string, accountId: string): Promise<string | null> {
-    const row = await this.db
-      .selectFrom("devices")
-      .select("id")
-      .where("org_id", "=", orgId)
-      .where("owner_kind", "=", "personal")
-      .where("owner_account_id", "=", accountId)
-      .where("is_default", "=", true)
-      .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    return row?.id ?? null;
   }
 
   /**
@@ -260,14 +249,12 @@ export class ConversationDevices {
    * {@link NO_DEVICE} while providers are on in the org) and for an anonymous IM conversation, and `device.not_found` / `device.unavailable` when the owner may not use it
    * now ({@link DeviceAccess.usable}: the device's own provider must be on in the org).
    */
-  async forTool(orgId: string, rootConversationId: string): Promise<string> {
-    const conv = await this.db
-      .selectFrom("conversations")
-      .select(["account_id", "device_id"])
-      .where("id", "=", rootConversationId)
-      .where("org_id", "=", orgId)
-      .executeTakeFirst();
+  async forTool(orgId: string, conversationId: string): Promise<string> {
+    const conv = await deviceRoot(this.db.db, orgId, conversationId);
     if (!conv) throw deviceNotFound();
+    const rootConversationId = conv.id;
+    if (conv.device_policy === "none") throw computerRequired();
+    if (conv.device_policy === "selected" && !conv.device_id) throw deviceNotFound();
     if (await this.isAnonymous(orgId, conv.account_id)) throw anonymousNoDevice();
     let deviceId = conv.device_id;
     if (deviceId === null) {
@@ -289,7 +276,10 @@ export class ConversationDevices {
         () => this.bind(orgId, rootConversationId, chosen),
       );
     }
-    return (await this.access.usable(orgId, conv.account_id, deviceId)).id;
+    const device = await this.access.usable(orgId, conv.account_id, deviceId);
+    if (conv.device_policy === "selected")
+      await this.devices.assertSelectedOnline(device.id, device.provider);
+    return device.id;
   }
 
   /**
@@ -318,13 +308,14 @@ export class ConversationDevices {
       const reason = await this.unboundReason(orgId);
       return reason === "no-device" ? null : reason;
     }
-    const conv = await this.db
-      .selectFrom("conversations")
-      .select(["account_id", "device_id"])
-      .where("id", "=", rootConversationId)
-      .where("org_id", "=", orgId)
-      .executeTakeFirst();
-    if (!conv) return "none";
+    const conv = await deviceRoot(this.db.db, orgId, rootConversationId);
+    if (
+      !conv ||
+      conv.device_policy === "none" ||
+      (conv.device_policy === "selected" && !conv.device_id)
+    )
+      return "none";
+    rootConversationId = conv.id;
     const onOrOff = async (deviceId: string) =>
       (await this.providerOn(orgId, deviceId)) ? null : "provider-off";
     if (conv.device_id !== null) return onOrOff(conv.device_id);
@@ -406,14 +397,21 @@ export class ConversationDevices {
   /** Binds an unbound conversation to `deviceId`; returns what it is bound to now. */
   @Transactional()
   private async bind(orgId: string, conversationId: string, deviceId: string): Promise<string> {
+    const root = await deviceRoot(this.db.db, orgId, conversationId);
+    if (!root || root.id !== conversationId) throw deviceNotFound();
+    if (root.device_policy === "none") throw computerRequired();
     const subject = { orgId, deviceId, rootConversationId: conversationId };
     await this.ceilings.lock(subject, "root");
     const before = await this.db
       .selectFrom("conversations")
-      .select("device_id")
+      .select(["device_id", "device_policy"])
+      .where("parent_conversation_id", "is", null)
+      .where("deleted_at", "is", null)
+      .forUpdate()
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .executeTakeFirstOrThrow();
+    if (before.device_policy === "none") throw computerRequired();
     if (before.device_id !== null) return before.device_id;
     await this.ceilings.publishLocked(subject, "root", false, true);
     await this.db
@@ -421,6 +419,9 @@ export class ConversationDevices {
       .set({ device_id: deviceId })
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
+      .where("device_policy", "=", "auto")
+      .where("parent_conversation_id", "is", null)
+      .where("deleted_at", "is", null)
       .where("device_id", "is", null)
       .execute();
     const row = await this.db
@@ -429,7 +430,8 @@ export class ConversationDevices {
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .executeTakeFirstOrThrow();
-    return row.device_id ?? deviceId;
+    if (!row.device_id) throw deviceNotFound();
+    return row.device_id;
   }
 
   /** The account is the org's anonymous IM guest (no person behind it). */

@@ -5,6 +5,7 @@ import {
   SKILL_PACKAGE_CONTENT_TYPE,
   SKILL_PACKAGE_UPLOAD_MAX_BYTES,
 } from "../../conversations/attachments.service.js";
+import { computerRequired, deviceRoot } from "../../devices/conversation-policy.js";
 import { ApiError } from "../../errors.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { rootConversationOf } from "../../runtime/subagents/child.js";
@@ -267,33 +268,39 @@ export class AgentSkillsOperations implements OnModuleInit {
             next: "Pass one of your own conversations with this agent (conversations.list), or leave it out.",
           },
         ],
-        run: async (input, ctx) => ({
-          items: (
-            await this.invoker.listFor(
-              ctx.orgId,
-              input.agentId,
-              ctx.actorAccountId,
-              input.conversationId,
-              input.deviceId !== undefined && input.project !== undefined
-                ? {
-                    deviceId: input.deviceId,
-                    project: input.project,
-                    ...(input.projectBinding !== undefined && {
-                      projectBinding: input.projectBinding,
-                    }),
-                  }
-                : undefined,
-            )
-          ).map((s) => ({
-            id: s.id,
-            name: s.name,
-            source: s.source,
-            state: s.manual ? "manual" : "active",
-            description: clip(s.description),
-            version: s.version,
-            ...(s.plugin !== undefined && { plugin: s.plugin }),
-          })),
-        }),
+        run: async (input, ctx) => {
+          if (input.deviceId || input.projectBinding || input.conversationId) {
+            const root = await deviceRoot(this.db.db, ctx.orgId, ctx.conversationId);
+            if (!root || root.device_policy === "none") throw computerRequired();
+          }
+          return {
+            items: (
+              await this.invoker.listFor(
+                ctx.orgId,
+                input.agentId,
+                ctx.actorAccountId,
+                input.conversationId,
+                input.deviceId !== undefined && input.project !== undefined
+                  ? {
+                      deviceId: input.deviceId,
+                      project: input.project,
+                      ...(input.projectBinding !== undefined && {
+                        projectBinding: input.projectBinding,
+                      }),
+                    }
+                  : undefined,
+              )
+            ).map((s) => ({
+              id: s.id,
+              name: s.name,
+              source: s.source,
+              state: s.manual ? "manual" : "active",
+              description: clip(s.description),
+              version: s.version,
+              ...(s.plugin !== undefined && { plugin: s.plugin }),
+            })),
+          };
+        },
       }),
       defineOperation({
         id: "agents.delete-skill",

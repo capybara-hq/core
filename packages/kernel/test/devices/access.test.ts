@@ -662,6 +662,7 @@ describe("dial-in devices", () => {
       {
         ensureDefault: async () => null,
         modeLevel: real.modeLevel.bind(real),
+        assertSelectedOnline: real.assertSelectedOnline.bind(real),
       },
       k.app.get(PermissionFacts),
       k.app.get(PermissionCeilingWrites),
@@ -675,6 +676,19 @@ describe("dial-in devices", () => {
       VALUES (${bound}, ${orgId}, ${agentId}, ${me.id}, ${id}),
         (${unbound}, ${orgId}, ${agentId}, ${me.id}, NULL)`.execute(raw);
     expect(await withOrgScope(orgId, () => conversations.forTool(orgId, bound))).toBe(id);
+    await sql`UPDATE capybara.conversations SET device_policy='selected' WHERE id=${bound}`.execute(
+      raw,
+    );
+    expect(await codeOf(withOrgScope(orgId, () => conversations.forTool(orgId, bound)))).toBe(
+      "device.offline",
+    );
+    expect(
+      (
+        await sql<{
+          device_id: string;
+        }>`SELECT device_id FROM capybara.conversations WHERE id=${bound}`.execute(raw)
+      ).rows,
+    ).toEqual([{ device_id: id }]);
     expect(await codeOf(withOrgScope(orgId, () => conversations.forTool(orgId, unbound)))).toBe(
       "sandbox.unavailable",
     );
@@ -688,6 +702,24 @@ describe("dial-in devices", () => {
     expect(await withOrgScope(orgId, () => conversations.forNew(orgId, me.id, { im: true }))).toBe(
       id,
     );
+    expect(
+      await codeOf(
+        withOrgScope(orgId, () =>
+          conversations.forNew(orgId, me.id, { devicePolicy: "selected", deviceId: id }),
+        ),
+      ),
+    ).toBe("device.offline");
+    await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${id}`.execute(raw);
+    expect(await codeOf(withOrgScope(orgId, () => conversations.forTool(orgId, bound)))).toBe(
+      "device.not_found",
+    );
+    expect(
+      (
+        await sql<{
+          device_id: string;
+        }>`SELECT device_id FROM capybara.conversations WHERE id=${bound}`.execute(raw)
+      ).rows,
+    ).toEqual([{ device_id: id }]);
   });
 
   it("usableNow: the listing gate follows the conversation's device (ruling R8)", async () => {
@@ -698,7 +730,10 @@ describe("dial-in devices", () => {
     const kdb = k.app.get(KernelDb);
     const make = (
       selection: ReturnType<typeof selectionOf>,
-      devices: Pick<DevicesService, "ensureDefault" | "modeLevel"> = k.app.get(DevicesService),
+      devices: Pick<
+        DevicesService,
+        "assertSelectedOnline" | "ensureDefault" | "modeLevel"
+      > = k.app.get(DevicesService),
     ) =>
       new ConversationDevices(
         kdb,
@@ -714,6 +749,9 @@ describe("dial-in devices", () => {
     const paused = make(selectionOf([DIAL_IN], undefined, true), {
       ensureDefault: async () => null,
       modeLevel: k.app.get(DevicesService).modeLevel.bind(k.app.get(DevicesService)),
+      assertSelectedOnline: k.app
+        .get(DevicesService)
+        .assertSelectedOnline.bind(k.app.get(DevicesService)),
     });
     const cloud = make(selectionOf([DIAL_IN, "device-fake"], "device-fake"));
     const agentId = randomUUID();

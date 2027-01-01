@@ -60,7 +60,7 @@ export class BackgroundTaskPollJob {
     @Inject(BackgroundTaskStore)
     private readonly store: Pick<
       BackgroundTaskStore,
-      "runningManaged" | "owedCancels" | "pruneFinished" | "failAbandonedLaunches"
+      "ownsDevice" | "runningManaged" | "owedCancels" | "pruneFinished" | "failAbandonedLaunches"
     >,
     @Inject(BackgroundTaskFinisher) private readonly finisher: BackgroundTaskFinisher,
     @Inject(EventLog) private readonly eventLog: Pick<EventLog, "publishChanged">,
@@ -115,6 +115,7 @@ export class BackgroundTaskPollJob {
     const cancels: BackgroundTaskRow[] = [];
     for (const t of [...(await this.store.runningManaged()), ...(await this.store.owedCancels())]) {
       try {
+        if (!(await withOrgScope(t.orgId, () => this.store.ownsDevice(t)))) continue;
         exactRefOf(t);
       } catch (err) {
         this.log.warn("a managed background task has a malformed reference; skipped", {

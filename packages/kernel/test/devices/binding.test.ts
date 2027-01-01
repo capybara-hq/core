@@ -189,11 +189,30 @@ const text = (p: ToolResult["payload"]): string =>
 // Each test drives one to three agent runs end to end (queue, model, sandbox) and waits for them
 // with 30 s conditions; the 5 s default test timeout cut those waits short on a loaded machine.
 describe("conversations bound to devices", () => {
-  it("a new conversation is bound to the owner's default device", async () => {
+  it("a new web conversation stays off computers unless one is selected", async () => {
     const m = await member();
     const conv = await newConversation(m.req);
-    expect(conv.deviceId).not.toBeNull();
-    expect(conv.deviceId).toBe(await defaultOf(m.id));
+    expect(conv).toMatchObject({ deviceId: null, devicePolicy: "none" });
+    expect(await defaultOf(m.id)).toBeUndefined();
+    const denied = await call(m.req, conv.id, "Bash", { description: "Read", command: "pwd" }, 1);
+    expect(denied).toMatchObject({
+      isError: true,
+      deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
+    });
+    expect(await defaultOf(m.id)).toBeUndefined();
+    const platform = await call(
+      m.req,
+      conv.id,
+      "Platform",
+      { action: "call", operation: "devices.list", params: {} },
+      2,
+    );
+    expect(platform.deviceRefusal).toEqual({
+      reason: "device_policy_none",
+      action: "start_new_chat_with_device",
+    });
+    expect(await defaultOf(m.id)).toBeUndefined();
+    expect(await boundTo(conv.id)).toBeNull();
     // a chosen device of the person's own
     const mine = await newDevice(m.req, "Repo");
     expect((await newConversation(m.req, mine)).deviceId).toBe(mine);
@@ -205,7 +224,7 @@ describe("conversations bound to devices", () => {
     // as if created before devices existed
     await db
       .updateTable("conversations")
-      .set({ device_id: null })
+      .set({ device_policy: "auto", device_id: null })
       .where("id", "=", conv.id)
       .execute();
     const r = await call(
@@ -236,7 +255,7 @@ describe("conversations bound to devices", () => {
     expect(r.isError, text(r)).toBe(false);
     expect(text(r)).toContain("from-a");
     // a conversation in another device of the same person does not see it
-    const c = await newConversation(m.req);
+    const c = await newConversation(m.req, await newDevice(m.req, "Other"));
     const other = await call(m.req, c.id, "Read", { file_path: "/workspace/x" }, 1);
     expect(other.isError).toBe(true);
   });
@@ -244,14 +263,14 @@ describe("conversations bound to devices", () => {
   it("two first sandbox calls racing on an unbound conversation bind one device", async () => {
     const m = await member();
     const conv = await newConversation(m.req);
-    const first = conv.deviceId as string;
+
     // as if created before devices existed, by a person without a default device yet
     await db
       .updateTable("conversations")
-      .set({ device_id: null })
+      .set({ device_policy: "auto", device_id: null })
       .where("id", "=", conv.id)
       .execute();
-    await db.deleteFrom("devices").where("id", "=", first).execute();
+
     expect(await defaultOf(m.id)).toBeUndefined();
 
     const envs = k.app.get(ConversationDevices);
@@ -273,7 +292,7 @@ describe("conversations bound to devices", () => {
 
   it("sub-agent uses the root's device", async () => {
     const m = await member();
-    const conv = await newConversation(m.req);
+    const conv = await newConversation(m.req, await newDevice(m.req, "Root"));
     await call(
       m.req,
       conv.id,
@@ -302,7 +321,7 @@ describe("conversations bound to devices", () => {
     expect(text(childResult.payload)).toContain("from-root");
     // the child itself stays unbound: it works in its root's device
     expect(await boundTo(child)).toBeNull();
-    expect(await boundTo(conv.id)).toBe(await defaultOf(m.id));
+    expect(await boundTo(conv.id)).toBe(conv.deviceId);
   });
 
   it("create with another person's deviceId is not_found", async () => {
@@ -444,7 +463,7 @@ describe("conversations bound to devices", () => {
     await imDefault(chosen);
     expect((await createConversation(true)).deviceId).toBe(chosen);
     // the web ignores the IM default
-    expect((await createConversation(false)).deviceId).toBe(await defaultOf(a.id));
+    expect((await createConversation(false)).deviceId).toBeNull();
     // a row naming someone else's device (no DB guard) is never used
     await imDefault(await newDevice(b.req, "Not yours"));
     expect((await createConversation(true)).deviceId).toBe(await defaultOf(a.id));
@@ -787,8 +806,11 @@ describe("binding a conversation to a project", () => {
 
   it("refuses a device that offers no projects, and creates nothing", async () => {
     const m = await member();
-    // no deviceId: the default device, a cloud device on the fake sandbox (no list / scan)
-    const cloud = await createWith(m.req, { agentId, project: "core" });
+    const cloud = await createWith(m.req, {
+      agentId,
+      deviceId: await newDevice(m.req, "Cloud"),
+      project: "core",
+    });
     expect(cloud.statusCode, cloud.body).toBe(409);
     expect(errorOf(cloud).code).toBe("device.projects_unsupported");
     expect(await countOf(m.id)).toBe(0);

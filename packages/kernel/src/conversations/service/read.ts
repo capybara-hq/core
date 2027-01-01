@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import { LOCAL_SERVICE } from "../../device-access/host-decisions.js";
+import { deviceRoot } from "../../devices/conversation-policy.js";
 import { ApiError } from "../../errors.js";
 import { loadPeople, type PersonRef } from "../../identity/account-avatar.js";
 import { rootConversationOf } from "../../runtime/subagents/child.js";
@@ -94,6 +95,12 @@ async function readableConversation(
   return row;
 }
 
+async function inheritedPolicy(host: ConversationsHost, orgId: string, conversationId: string) {
+  const root = await deviceRoot(host.db.db, orgId, conversationId);
+  if (!root) throw notFound();
+  return root.device_policy;
+}
+
 export async function getConversation(
   host: ConversationsHost,
   orgId: string,
@@ -103,6 +110,8 @@ export async function getConversation(
 ): Promise<ConversationView> {
   const row = await readableConversation(host, orgId, conversationId, viewerAccountId);
   const view = await toTargetView(host.targetIcons, row);
+  if (row.parent_conversation_id)
+    view.devicePolicy = await inheritedPolicy(host, orgId, conversationId);
   const choices = row.external?.options;
   if (view.external && choices) {
     if (choices.model !== undefined) view.external.model = choices.model;

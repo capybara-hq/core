@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { NewConversationDevice } from "../../devices/conversation-devices.js";
+import { placement } from "../../devices/conversation-policy.js";
 import { ApiError } from "../../errors.js";
 import { projectSkillOf } from "../../runtime/context/project-root.js";
 import { permissionScopeHash } from "../../sandbox/permission-facts.js";
@@ -125,7 +126,9 @@ export async function createConversationTx(
   opts: NewConversationOptions,
 ): Promise<ConversationView> {
   await host.agents.get(orgId, agentId, accountId);
-  const deviceId = await host.devices.forNew(orgId, accountId, pick);
+  const devicePolicy = placement(pick, opts.source === "web" && !opts.subject);
+  const deviceId =
+    devicePolicy === "none" ? null : await host.devices.forNew(orgId, accountId, pick);
   const id = randomUUID();
   await host.permissions.lockInitial(orgId, id, deviceId);
   const profile = await host.permissions.defaultProfile(orgId, deviceId);
@@ -138,6 +141,7 @@ export async function createConversationTx(
       permission_profile: profile,
       agent_id: agentId,
       account_id: accountId,
+      device_policy: devicePolicy,
       device_id: deviceId,
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,
@@ -163,6 +167,18 @@ export async function createWithMessageFlow(
   events: ConversationEvent[];
   created: boolean;
 }> {
+  const readsProject =
+    input.tokens?.some((t) => t.type === "projectFile") ||
+    (input.skill !== undefined && projectSkillOf(input.skill.name) !== undefined);
+  const devicePolicy = placement(
+    pick,
+    internal.source === "web" && !internal.schedule && !internal.automationEvent,
+    [
+      readsProject,
+      internal.initialPermission?.deviceGrant,
+      internal.initialPermission?.consentScopeRevision,
+    ].some(Boolean),
+  );
   const requestHash = internal.initialPermission
     ? permissionScopeHash({ agentId, input, pick, permission: internal.initialPermission })
     : undefined;
@@ -183,11 +199,9 @@ export async function createWithMessageFlow(
     pick.locationRef || pick.projectBinding
       ? await host.locations.validatePick(orgId, accountId, pick)
       : undefined;
-  const deviceId = location?.deviceId ?? (await host.devices.forNew(orgId, accountId, pick));
+  const deviceId =
+    devicePolicy === "none" ? null : await host.devices.forNew(orgId, accountId, pick);
   const next = await host.planSwitch(orgId, agent.definition, NO_SELECTION, input);
-  const readsProject =
-    input.tokens?.some((t) => t.type === "projectFile") ||
-    (input.skill !== undefined && projectSkillOf(input.skill.name) !== undefined);
   const project = readsProject
     ? (location?.project ?? (await bindingFor(host, orgId, accountId, deviceId, pick.project)))
     : undefined;
@@ -205,10 +219,12 @@ export async function createWithMessageFlow(
     accountId,
     input,
     { deviceId, project, signal: effectiveInternal.signal },
-    // no sandbox conversation yet: the row is written after the resolution (its id with it), so
-    // the device-bound builtins are listed as for a conversation without one; a connector's
-    // tools never depend on it, only the tool search threshold's count may
-    { agent: agent.definition, source: effectiveInternal.source },
+    // The root does not exist yet. Carry only the restriction into connector discovery.
+    {
+      agent: agent.definition,
+      source: effectiveInternal.source,
+      noComputer: devicePolicy === "none",
+    },
   );
   const invoked = await host.prepareSkill(
     orgId,
@@ -227,6 +243,7 @@ export async function createWithMessageFlow(
         orgId,
         accountId,
         agentId,
+        devicePolicy,
         deviceId,
         project: pick.project,
         locationRef: pick.locationRef,
@@ -311,6 +328,7 @@ export async function createConversationInTx(
       agent_id: conv.agentId,
       permission_profile: profile,
       account_id: accountId,
+      device_policy: conv.devicePolicy,
       device_id: conv.deviceId,
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,

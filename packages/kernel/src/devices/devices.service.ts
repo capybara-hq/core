@@ -2,6 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { DeviceSettingsPush } from "../dial-in/device-settings.js";
 import { DialInHandlers } from "../dial-in/handlers.js";
 import { DialInMachines } from "../dial-in/machines.js";
+import { deviceOffline } from "../dial-in/relay/protocol.js";
 import { DialInRelay } from "../dial-in/relay.js";
 import { ExtensionDisplayNames } from "../extensions/display-name.js";
 import { PluginGuides } from "../extensions/plugin-guides.js";
@@ -16,7 +17,7 @@ import { DeviceReports } from "../sandbox/device-reports.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { PermissionConfigPublication } from "../sandbox/permission-config-publication.js";
 import { PermissionFacts } from "../sandbox/permission-facts.js";
-import { DeviceProviders } from "../sandbox/providers.js";
+import { DeviceProviders, servesDialIn } from "../sandbox/providers.js";
 import { SandboxService } from "../sandbox/sandbox.service.js";
 import { DeviceAccess } from "./access.js";
 import { DeviceProviderSelection } from "./device-provider-selection.js";
@@ -462,6 +463,10 @@ export class DevicesService {
     return mutationOps.recordReset(this.host(), orgId, accountId, id, actorTokenId, auditDetail);
   }
 
+  async assertSelectedOnline(deviceId: string, provider: string) {
+    const impl = this.providers.forDevice(provider);
+    if (impl && servesDialIn(impl) && !(await this.relay.online(deviceId))) throw deviceOffline();
+  }
   /**
    * The person's default device in the org: the live one if any, whatever its provider's state
    * (a default whose provider is off stays the default, unavailable, never demoted or replaced),

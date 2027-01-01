@@ -10,6 +10,7 @@ import type { AgentAvatarView } from "../../agents/profile.js";
 import type { AutomationEventMarker, ScheduleMarker } from "../../automations/types.js";
 import type { ConversationKind, ConversationSubject, TitleSource } from "../../db/kernel-schema.js";
 import type { ConversationDevices } from "../../devices/conversation-devices.js";
+import type { ConversationDevicePolicy } from "../../devices/conversation-policy.js";
 import type { DeviceProjectFilesService } from "../../devices/device-project-files.service.js";
 import type { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { ApiError } from "../../errors.js";
@@ -93,6 +94,8 @@ export interface ConversationView {
    * sub-agent's is null: it works in its root conversation's.
    */
   deviceId: string | null;
+  /** Effective placement inherited from the root. */
+  devicePolicy: ConversationDevicePolicy;
   /** The automation that created it (a `new`-mode task's run); null otherwise (spec §4). */
   automationId: string | null;
   /**
@@ -327,6 +330,8 @@ export interface MessageAgentContext {
   source: ConversationSource;
   /** The conversation the step's sandbox tools follow; absent for a conversation being created. */
   sandboxConversationId?: string | undefined;
+  /** Restrict discovery before a new root is persisted. */
+  noComputer?: boolean;
 }
 
 /** One referenced conversation as `payload.conversationRefs` names it. */
@@ -364,6 +369,7 @@ export const COLUMNS = [
   "parent_conversation_id",
   "subagent_type",
   "archived_at",
+  "device_policy",
   "device_id",
   "automation_id",
   "subject",
@@ -476,6 +482,7 @@ export interface DeletionExpiry {
 }
 
 export interface CreateInConv {
+  devicePolicy: ConversationDevicePolicy;
   id: string;
   orgId: string;
   accountId: string;

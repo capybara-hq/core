@@ -1,11 +1,12 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { deviceRoot } from "../devices/conversation-policy.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import type { OrgRole } from "../orgs/roles.js";
 import { type OrgSettings, readOrgSettings } from "../orgs/settings.service.js";
-import { rootConversationOf } from "../runtime/subagents/child.js";
 
 /** What `availability()` (./availability.ts) decides on, read live for each call (spec §6.1). */
 export interface ActorFacts {
+  deviceDenied?: boolean;
   /**
    * The actor's role in the org; null: not a member any more, or the account is disabled (the HTTP
    * auth refuses a disabled account on every request).
@@ -50,7 +51,6 @@ export class PlatformActor {
     conversationId: string;
     runId?: string | null;
   }): Promise<ActorFacts> {
-    const rootId = await rootConversationOf(this.db.db, ctx.conversationId);
     const [account, settings, root, anonymous, run] = await Promise.all([
       this.db
         .selectFrom("accounts")
@@ -63,12 +63,7 @@ export class PlatformActor {
         .where("accounts.id", "=", ctx.accountId)
         .executeTakeFirst(),
       readOrgSettings(this.db.db, ctx.orgId),
-      this.db
-        .selectFrom("conversations")
-        .select(["kind", "agent_id"])
-        .where("id", "=", rootId)
-        .where("org_id", "=", ctx.orgId)
-        .executeTakeFirst(),
+      deviceRoot(this.db.db, ctx.orgId, ctx.conversationId),
       this.db
         .selectFrom("org_anonymous_accounts")
         .select("account_id")
@@ -86,7 +81,7 @@ export class PlatformActor {
     ]);
     // the super admin's "own private agent" is the tree's root agent: a sub-agent (a template or
     // general-purpose child) of a shared agent's conversation never counts as private
-    const agentId = rootId === ctx.conversationId ? ctx.agentId : root?.agent_id;
+    const agentId = root?.id === ctx.conversationId ? ctx.agentId : root?.agent_id;
     const agent =
       agentId == null
         ? undefined
@@ -99,6 +94,7 @@ export class PlatformActor {
             .executeTakeFirst();
     const activeMember = account?.role != null && account.status === "active";
     return {
+      deviceDenied: !root || root.device_policy === "none",
       role: activeMember ? (account?.role ?? null) : null,
       isSuperAdmin: account?.is_super_admin === true && account.status === "active",
       // the run is the actor's, in this conversation, and its tree's root is a `chat`

@@ -316,7 +316,7 @@ describe("TaskOutput on managed output", () => {
     const otherId = (other.json() as { conversation: { id: string } }).conversation.id;
     await f.db
       .updateTable("conversations")
-      .set({ device_id: f.deviceId })
+      .set({ device_policy: "auto", device_id: f.deviceId })
       .where("id", "=", otherId)
       .execute();
     await expect(f.taskOutput({}, k, { conversationId: otherId })).rejects.toThrow(
@@ -1264,6 +1264,20 @@ async function owedClones(
   from = 0,
 ): Promise<string[]> {
   const base = await f.taskRow();
+  const conversationId = deviceId === f.deviceId ? f.conversationId : randomUUID();
+  if (deviceId !== f.deviceId)
+    await f.db
+      .insertInto("conversations")
+      .values({
+        id: conversationId,
+        account_id: owner.id,
+        agent_id: f.agentId,
+        org_id: f.orgId,
+        device_policy: "selected",
+        device_id: deviceId,
+        source: "web",
+      })
+      .execute();
   const ids: string[] = [];
   for (let i = from; i < from + n; i++) {
     const id = `bt_cl${"abcdefghijklmnop"[i]}aaa`;
@@ -1282,6 +1296,8 @@ async function owedClones(
         operation_id: operationId,
         task_tag: ref.tag,
         call_id: `clone-call-${i}`,
+        conversation_id: conversationId,
+        sandbox_conversation_id: conversationId,
         device_id: deviceId,
         launch_state: "cancel-pending",
         execution_ref: JSON.stringify(ref),

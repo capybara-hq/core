@@ -1,6 +1,8 @@
 import { unattendedRunOf } from "../../automations/unattended.js";
 import type { AppendEvent } from "../../conversations/event-log.js";
 import type { ConversationEvent } from "../../conversations/events.js";
+import { deviceRoot } from "../../devices/conversation-policy.js";
+import { requiresComputer } from "../../platform/availability.js";
 import { UNKNOWN_RESULT_TEXT } from "../../runtime/context/pairing.js";
 import type { WaitingFor } from "../../runtime/loop.js";
 import { assistantIdemKey } from "../../runtime/model-call.js";
@@ -8,6 +10,7 @@ import { RunExecution } from "../../runtime/run-execution.js";
 import type { LoopbackGrantRow } from "../../sandbox/loopback-grants.js";
 import { skillLoadOfferedIn } from "../../skills/catalog.js";
 import type { ApprovalRecord } from "../approvals.service.js";
+import { SANDBOX_TOOL_NAMES } from "../builtin-names.js";
 import { loopbackGrantedNote } from "../loopback-asks.js";
 import { settledNetworkNotes, withNetworkNotes } from "../network-asks.js";
 import type { QuestionRecord } from "../questions.service.js";
@@ -239,6 +242,13 @@ async function writeInterruptedStartedResult(
   );
 }
 
+function requiresDevice(call: ToolCall) {
+  if (SANDBOX_TOOL_NAMES.some((name) => name === call.name)) return true;
+  if (call.name !== "Platform" || !call.input || typeof call.input !== "object") return false;
+  const { action, operation } = call.input as { action?: unknown; operation?: unknown };
+  return action === "call" && typeof operation === "string" && requiresComputer(operation);
+}
+
 /**
  * Processes one tool call that has no recorded `tool_result` yet. Checks prior input rounds
  * first: pending -> keep waiting; skipped / cancelled -> write fixed result; otherwise resumes
@@ -252,6 +262,17 @@ export async function processCall(
   call: ToolCall,
   resolve: () => Promise<Resolved>,
 ): Promise<WaitingFor | undefined> {
+  if (requiresDevice(call)) {
+    const root = await deviceRoot(runtime.deps.db, ctx.orgId, ctx.conversationId);
+    if (!root || root.device_policy === "none") {
+      await writeToolResult(runtime, ctx, call.id, call.name, {
+        isError: true,
+        content: "Start a new chat using a computer.",
+        deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
+      });
+      return;
+    }
+  }
   const rounds = await runtime.deps.questions.forCall(ctx.runId, call.id);
   const last = rounds.at(-1);
   if (last?.status === "pending") return inputWait(last);
@@ -378,7 +399,7 @@ export async function runPipelineStep(
         subagents: ctx.agent.subagents,
         child: ctx.parent !== undefined,
         forkChild: ctx.parent?.forSkill === true,
-        sandboxConversationId: ctx.parent?.rootConversationId ?? ctx.conversationId,
+        sandboxConversationId: ctx.conversationId,
         replay: ctx.conversationKind === "eval",
         source: ctx.source,
       });

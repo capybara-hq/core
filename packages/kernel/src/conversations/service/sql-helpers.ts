@@ -139,6 +139,7 @@ export function toView(
     parent_conversation_id: string | null;
     subagent_type: string | null;
     archived_at: Date | null;
+    device_policy: ConversationView["devicePolicy"];
     device_id: string | null;
     automation_id: string | null;
     subject: ConversationSubject | null;
@@ -174,6 +175,7 @@ export function toView(
     parentConversationId: r.parent_conversation_id,
     subagentType: r.subagent_type,
     archivedAt: r.archived_at,
+    devicePolicy: r.device_policy,
     deviceId: r.device_id,
     automationId: r.automation_id,
     subject:

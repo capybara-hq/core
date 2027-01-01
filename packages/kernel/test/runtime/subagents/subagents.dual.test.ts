@@ -8,6 +8,7 @@ import type { ConversationEvent, EventPayload } from "../../../src/conversations
 import type { KernelSchemaDb } from "../../../src/db/kernel-schema.js";
 import { migrate } from "../../../src/db/migrator.js";
 import { createDb } from "../../../src/db/pool.js";
+import { ConversationDevices } from "../../../src/devices/conversation-devices.js";
 import { asPlatform, withOrgScope } from "../../../src/infra/database/org-scope.js";
 import { LockedIntervalScheduler } from "../../../src/infra/schedule/locked-interval.js";
 import { KERNEL_BUS } from "../../../src/infra/tokens.js";
@@ -31,7 +32,7 @@ import { asUser, cookieJar } from "../../helpers/http.js";
 import { accountsFor } from "../../helpers/identity.js";
 import { MODEL_FAKE } from "../../helpers/model-plugins.js";
 import {
-  createConv,
+  createWithPick as createConv,
   createOrg,
   enableExtensions,
   eventsOf,
@@ -71,6 +72,16 @@ const MODEL_SCRIPT = fileURLToPath(
 
 const CHILD = "You are a sub-agent";
 const RULES: ScriptRule[] = [
+  {
+    when: { systemIncludes: CHILD, lastUserIncludes: "task-computer", assistantTurns: 0 },
+    reply: { toolCalls: [{ name: "Bash", input: { command: "pwd", description: "Inspect" } }] },
+  },
+  {
+    when: { lastUserIncludes: "SCENARIO computer", assistantTurns: 0 },
+    reply: {
+      toolCalls: [{ name: "Agent", input: { description: "Inspect", prompt: "task-computer" } }],
+    },
+  },
   // a child that keeps running until it is stopped (the barrier is never reached)
   {
     when: { systemIncludes: CHILD, lastUserIncludes: "task-hang" },
@@ -423,4 +434,28 @@ describe("sub-agents across two replicas", () => {
     openBarrier("hang");
     await finishedDeliveries(db, conv, 2);
   });
+});
+
+it("rejects late binding while another replica wakes a queued child", async () => {
+  const worker = await boot();
+  const api = await boot(["api"]);
+  const req = await login(worker);
+  await setup(req);
+  const { conv, children } = await startPaused(req, "SCENARIO computer", 1);
+  const devices = api.app.get(ConversationDevices);
+  await Promise.all([
+    subQueue.resume(),
+    expect(withOrgScope(orgId, () => devices["bind"](orgId, conv, "forged"))).rejects.toMatchObject(
+      { details: [{ reason: "device_policy_none" }] },
+    ),
+  ]);
+  await finishedDeliveries(db, conv, 1);
+  const child = children[0];
+  if (!child) throw new Error("Missing child");
+  const results = ofType(await eventsOf(db, child.conversationId), "tool_result");
+  expect(results.some((r) => r.payload.deviceRefusal?.reason === "device_policy_none")).toBe(true);
+  expect(await db.selectFrom("devices").select("id").where("org_id", "=", orgId).execute()).toEqual(
+    [],
+  );
+  await waitForTerminal(db, conv, 2, 30000);
 });

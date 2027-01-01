@@ -291,7 +291,7 @@ export async function locationRows(
           OR (p.name IS NOT NULL AND d.provider=ANY(${scope.projectProviders}::text[])
             AND (p.confirmed_at IS NOT NULL OR d.provider<>ALL(${scope.ownerProviders}::text[]))))) AS can_new,
       c.id,c.org_id,c.agent_id,c.account_id,c.title,c.title_source,c.selection,c.last_seq,
-      c.created_at,c.updated_at,c.parent_conversation_id,c.subagent_type,c.archived_at,c.device_id,
+      c.created_at,c.updated_at,c.parent_conversation_id,c.subagent_type,c.archived_at,c.device_id,c.device_policy,
       c.automation_id,c.subject,c.project_name,c.project_path,c.kind,c.external,c.external_state,
       ${activitySql("c")} AS activity
     FROM page JOIN ranked r ON r.group_key=page.group_key AND r.rn<=${opts.perGroup}

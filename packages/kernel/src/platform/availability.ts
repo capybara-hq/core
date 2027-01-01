@@ -21,12 +21,23 @@ const refuse = (reason: string): Availability => ({ ok: false, reason });
 export const PLATFORM_UNAVAILABLE_OFF =
   "The org turned the Platform tool off; an org admin can switch it on in the organization settings.";
 
+export function requiresComputer(operation: string) {
+  return (
+    operation.startsWith("devices.") ||
+    operation === "conversations.background-tasks" ||
+    operation === "conversations.stop-background-task" ||
+    operation === "agents.register-skill"
+  );
+}
+
 /**
  * Whether the actor may call `op` now (spec §6), decided on facts read at call time. The reason
  * is model-visible English: it says who can do it or why not, so the agent can offer the next
  * step (a request operation, the web page, an admin) instead of retrying.
  */
 export function availability(op: PlatformOperation, f: ActorFacts): Availability {
+  if (f.deviceDenied && requiresComputer(op.id))
+    return refuse("Start a new chat using a computer.");
   if (f.role === null) {
     return refuse(
       "You are not a member of this org any more, or your account is disabled, so no Platform operation is available; ask an org admin to add you back or the super admin to enable your account.",

@@ -32,7 +32,7 @@ import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { seedLinkedOAuthTokens, snapshotOAuthClient } from "../helpers/personal-credentials.js";
 import {
   createAgent,
-  createConv,
+  createWithPick as createConv,
   createOrgWithProviders,
   enableConnectorExtensions,
   eventsOf,
@@ -300,7 +300,7 @@ async function bindProject(conv: string) {
       })
       .execute();
     // The binding is fixed at creation, so the fixture writes it directly.
-    await sql`UPDATE capybara.conversations SET device_id = ${deviceId}, project_name = 'app',
+    await sql`UPDATE capybara.conversations SET device_policy='selected',device_id = ${deviceId}, project_name = 'app',
       project_path = '/home/u/p' WHERE id = ${conv}`.execute(db().db);
   });
   vi.spyOn(k.app.get(DeviceProjectFilesService), "statAll").mockResolvedValue({ missing: [] });
@@ -386,6 +386,13 @@ describe("tokens on the message body", () => {
       ...paths.map((path) => ({ type: "projectFile", path })),
       { type: "projectFile", path: "a.ts" },
     ];
+    await withOrgScope(orgId, () =>
+      db()
+        .updateTable("conversations")
+        .set({ device_policy: "auto" })
+        .where("id", "=", conv)
+        .execute(),
+    );
     const r1 = await send(conv, { text: M.repeat(sameFiles.length), tokens: sameFiles });
     expect(errOf(r1)?.code).not.toBe("validation_failed");
     const id = randomUUID();
@@ -748,6 +755,31 @@ describe("file lines", () => {
 });
 
 describe("order, offsets, skills, retries", () => {
+  it("keeps authorized remote resources and library files available without a computer", async () => {
+    const conv = await createConv(req, orgId, agentId);
+    const wiki = await connector(docs, { name: "Wiki", slug: "wiki" });
+    const lib = await file("plan.pdf", "application/pdf");
+    const res = await send(conv, {
+      text: [M, M].join(" "),
+      tokens: [
+        { type: "file", id: lib },
+        { type: "resource", connectorId: wiki, uri: "doc://send" },
+      ],
+    });
+    expect(res.statusCode, res.body).toBe(202);
+    const [m] = await userMessages(conv);
+    expect(texts(m)[0]).toBe("[file: plan.pdf] [resource: Send Message from Wiki]");
+    expect(texts(m)[1]).toContain("Attached resource");
+    await withOrgScope(orgId, async () =>
+      expect(
+        await db()
+          .selectFrom("conversations")
+          .select(["device_id", "device_policy"])
+          .where("id", "=", conv)
+          .executeTakeFirst(),
+      ).toEqual({ device_id: null, device_policy: "none" }),
+    );
+  });
   it("block order and inline offsets point at placeholders", async () => {
     const conv = await createConv(req, orgId, agentId);
     await bindProject(conv);

@@ -137,6 +137,7 @@ export class ConversationsController {
   }> {
     const p = requireUser(principal);
     const pick: NewConversationDevice = {
+      ...(body.devicePolicy && { devicePolicy: body.devicePolicy }),
       ...(body.deviceId !== undefined && { deviceId: body.deviceId }),
       ...(body.project !== undefined && { project: body.project }),
     };

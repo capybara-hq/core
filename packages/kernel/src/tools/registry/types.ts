@@ -366,10 +366,12 @@ export interface ForAgentDef {
    */
   forkChild?: boolean;
   /**
-   * The root conversation of the run (a sub-agent's tree root): tools whose availability
-   * depends on the conversation's device (the sandbox tools) are listed by it.
+   * The conversation of the run. Resolve its root for tools whose availability
+   * depends on the conversation's device.
    */
   sandboxConversationId?: string;
+  /** Restrict discovery before a new root is persisted. */
+  noComputer?: boolean;
   /** An eval replay's listing: its calls are never executed (the sandbox tools are listed). */
   replay?: boolean;
   /**

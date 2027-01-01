@@ -1325,7 +1325,7 @@ describe("the first managed call of a device", () => {
       .execute();
     await db
       .updateTable("conversations")
-      .set({ device_id: deviceId })
+      .set({ device_policy: "auto", device_id: deviceId })
       .where("id", "=", conv)
       .execute();
     return deviceId;
