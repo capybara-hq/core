@@ -8,7 +8,7 @@ import {
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
-import { clearStops } from "../../conversations/external/service/stop-recovery.js";
+import { wakeDeviceStops } from "../../conversations/external/service/stop-wake.js";
 import { audit } from "../../identity/audit.js";
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../runtime/maintenance-queue.js";
@@ -281,17 +281,10 @@ async function receiveDelivery(
       .where("phase", "=", "finishing")
       .returning("decision_id")
       .executeTakeFirstOrThrow();
-    // Lock the affected conversations in a stable order before settling
-    // any binding. A concurrent click must see either side of this commit.
-    const { rows } = await sql<{ id: string }>`
-      SELECT c.id FROM capybara.conversations c
-      WHERE c.org_id=${orgId} AND c.device_id=${link.deviceId}
-        AND EXISTS(SELECT 1 FROM capybara.device_work_bindings b
-          WHERE b.org_id=c.org_id AND b.device_id=c.device_id AND b.conversation_id=c.id
-            AND b.tree_id=ANY(${reply.treeIds}::text[]))
-      ORDER BY c.id FOR UPDATE OF c`.execute(db);
     await settleRestartWork(db, link, snapshotId, decisionId, reply.treeIds.length);
-    for (const { id } of rows) await clearStops(host, { orgId, conversationId: id });
+    // The restart cursor is held. A source writer may already own the
+    // conversation, so leave the locked evidence check to the worker.
+    await wakeDeviceStops(host.db, host.outbox, orgId, link.deviceId, reply.treeIds);
   } else await recordProgress(host, link, reply, at);
   const lease = await link.current();
   const final = await restartClock(db);

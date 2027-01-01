@@ -12,8 +12,8 @@ import type { KernelLogger } from "../../../log.js";
 import type { EventLog } from "../../event-log.js";
 import { type ExternalCallJobData, externalCallJob } from "../external-calls.js";
 import { stoppedTurnFinishedAt } from "./delivery-local.js";
-import { refused } from "./send-window.js";
-import { DELIVERY_LOCK_TTL_MS } from "./shared.js";
+import { refused } from "./send-result.js";
+import { DELIVERY_LOCK_TTL_MS, startDropped } from "./shared.js";
 
 type Scope = { orgId: string; conversationId: string };
 type Services = {
@@ -48,6 +48,19 @@ export async function deviceOffline(relay: Runtime["relay"], deviceId: string) {
   }
 }
 
+// Service acknowledgements and restart wakes enter without a conversation
+// lock. Only the former can settle by click position alone.
+export async function settleClick(deps: Services, d: Scope, acknowledgedSeq?: number) {
+  await deps.db
+    .selectFrom("conversations")
+    .select("id")
+    .where("org_id", "=", d.orgId)
+    .where("id", "=", d.conversationId)
+    .forUpdate()
+    .executeTakeFirst();
+  return clearStops(deps, d, acknowledgedSeq);
+}
+
 // The caller holds the conversation. A settlement is permission to deliver
 // the next input, never a synthetic end or an indication of process death.
 export async function clearStops(deps: Services, d: Scope, seq?: number) {
@@ -61,7 +74,7 @@ export async function clearStops(deps: Services, d: Scope, seq?: number) {
     UPDATE capybara.local_stop_intents s SET pending_enrollment=NULL
     WHERE org_id=${orgId} AND conversation_id=${conversationId} AND pending_enrollment IS NOT NULL
       AND ${match} RETURNING click_seq`.execute(db.db);
-  if (!rows.length) return;
+  if (!rows.length) return false;
   if (eventLog) afterCommit(() => eventLog.publishChanged(conversationId, "external_state"));
   const {
     rows: [next],
@@ -77,6 +90,7 @@ export async function clearStops(deps: Services, d: Scope, seq?: number) {
     await outbox.add(
       externalCallJob({ orgId, conversationId, seq: Number(next.seq), call: "send" }, "after-stop"),
     );
+  return true;
 }
 
 async function inspect(deps: Runtime, d: ExternalCallJobData, lock: boolean) {
@@ -84,13 +98,20 @@ async function inspect(deps: Runtime, d: ExternalCallJobData, lock: boolean) {
   const { orgId, conversationId, seq } = d;
   const c = await db
     .selectFrom("conversations")
-    .select(["account_id", "device_id", "deleted_at", "archived_at", "external"])
+    .select([
+      "account_id",
+      "device_id",
+      "deleted_at",
+      "archived_at",
+      "external",
+      "external_delivered_seq",
+    ])
     .where("org_id", "=", orgId)
     .where("id", "=", conversationId)
     .$if(lock, (q) => q.forUpdate())
     .executeTakeFirst();
   if (c?.external?.extension !== "local-agents") return d.stopDeviceId ? null : "ordinary";
-  if (seq === undefined) return null;
+  if (seq === undefined || startDropped(c)) return null;
   const {
     rows: [intent],
   } = await sql<{
@@ -187,16 +208,7 @@ export async function deliverStop(
         stopAcknowledged: async () => {
           linked.signal.throwIfAborted();
           if (deviceId === "ordinary") return;
-          await deps.txHost.run(async () => {
-            await deps.db
-              .selectFrom("conversations")
-              .select("id")
-              .where("org_id", "=", d.orgId)
-              .where("id", "=", d.conversationId)
-              .forUpdate()
-              .executeTakeFirst();
-            await clearStops(deps, d, d.seq);
-          });
+          await deps.txHost.run(() => settleClick(deps, d, d.seq));
           acknowledged = true;
         },
       });

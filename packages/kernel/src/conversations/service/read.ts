@@ -40,7 +40,7 @@ async function readableExternal(
     .selectFrom("conversations")
     .select(viewColumns())
     .select(
-      sql<boolean>`EXISTS (SELECT 1 FROM capybara.local_stop_intents s WHERE s.org_id=${orgId}
+      sql<boolean>`conversations.external_delivered_seq>=0 AND EXISTS (SELECT 1 FROM capybara.local_stop_intents s WHERE s.org_id=${orgId}
       AND s.conversation_id=${conversationId} AND s.pending_enrollment IS NOT NULL)`.as("hasStop"),
     )
     .where("id", "=", conversationId)
@@ -49,7 +49,7 @@ async function readableExternal(
     .where("deleted_at", "is", null)
     .where("kind", "=", "external")
     .select(
-      sql<boolean>`EXISTS (SELECT 1 FROM capybara.local_send_windows w
+      sql<boolean>`conversations.external_delivered_seq>=0 AND EXISTS (SELECT 1 FROM capybara.local_send_windows w
       WHERE w.org_id=${orgId} AND w.conversation_id=${conversationId}
         AND w.delivery_seq>conversations.external_delivered_seq AND w.state='waiting')`.as(
         "hasWaits",

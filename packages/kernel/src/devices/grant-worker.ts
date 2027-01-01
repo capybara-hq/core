@@ -444,12 +444,15 @@ export class GrantWorker {
       }
     } else {
       await settleStop(this.db.db, treeStopTarget(b));
-      await acknowledgeLocalStop(this.db.db, b, this.hints);
-      if (b.conversation_id && b.tree_id && b.service === "local-agents.agents")
-        await clearStops(
+      const cleared =
+        b.conversation_id &&
+        b.tree_id &&
+        b.service === "local-agents.agents" &&
+        (await clearStops(
           { db: this.db, outbox: this.outbox },
           { orgId: job.orgId, conversationId: b.conversation_id },
-        );
+        ));
+      await acknowledgeLocalStop(this.db.db, b, this.hints, !!cleared);
     }
     await this.db
       .deleteFrom("device_work_dependencies")

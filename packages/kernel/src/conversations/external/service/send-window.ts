@@ -9,9 +9,9 @@ import type { EventLog } from "../../event-log.js";
 import { externalCallJob } from "../external-calls.js";
 import { markDeliveredTx } from "./delivery.js";
 import { hasValidLocalSendAuthority } from "./delivery-local.js";
-import { recordSendResult, type SendResult } from "./send-result.js";
+import { recordSendResult, refused, type SendResult } from "./send-result.js";
 import { oweWake, type SendWake } from "./send-wake.js";
-import { type ExternalUserMessagePayload, notFound } from "./shared.js";
+import { type ExternalUserMessagePayload, notFound, startDropped } from "./shared.js";
 
 type Scope = Pick<SendWake, "orgId" | "conversationId">;
 type Destination = Scope & { deviceId: string };
@@ -39,10 +39,6 @@ type Wait = {
   blocked: boolean;
   refused: boolean;
 };
-
-// Only a *closed* negative receipt proves the host did not execute the message.
-export const refused = sql<boolean>`m.closed_at IS NOT NULL AND m.decision->>'outcome' IN
- ('tree_gone','placement_sealed','reconciliation_pending','unsent')`;
 
 // Conversation lock held. Every new row has its own expiration even behind a slow head.
 export async function openWindows(
@@ -263,7 +259,7 @@ export async function checkSendTx(
     .where("id", "=", conversationId)
     .forUpdate()
     .executeTakeFirst();
-  if (!c || c.deleted_at || c.archived_at) {
+  if (!c || c.deleted_at || c.archived_at || startDropped(c)) {
     if (d.kind === "cancel") throw notFound();
     // A pre-upgrade replica could archive or tombstone without removing the wait.
     await db

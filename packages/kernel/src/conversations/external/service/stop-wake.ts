@@ -9,7 +9,7 @@ export type StopWake = {
   conversationId: string;
   deviceId: string;
   seq: number;
-  reason: "hello" | "ready" | "retry";
+  reason: "hello" | "ready" | "retry" | "restart";
   attempt: number;
 };
 
@@ -36,14 +36,21 @@ export async function wakeDeviceStops(
   outbox: Outbox,
   orgId: string,
   deviceId: string,
-  reason: "hello" | "ready",
+  trigger: "hello" | "ready" | readonly string[],
 ) {
+  const reason = typeof trigger === "string" ? trigger : "restart";
+  const trees =
+    typeof trigger === "string"
+      ? sql``
+      : sql`AND EXISTS (
+    SELECT 1 FROM capybara.device_work_bindings b WHERE b.org_id=c.org_id AND b.device_id=c.device_id
+      AND b.conversation_id=c.id AND b.tree_id=ANY(${trigger}::text[]))`;
   const { rows } = await sql<{ conversation_id: string; click_seq: string; tx: string }>`
     SELECT s.conversation_id,s.click_seq,pg_current_xact_id()::text AS tx
     FROM capybara.local_stop_intents s
     JOIN capybara.conversations c ON c.org_id=s.org_id AND c.id=s.conversation_id
     WHERE s.org_id=${orgId} AND c.device_id=${deviceId} AND s.pending_enrollment IS NOT NULL
-      AND s.click_seq IS NOT NULL AND c.deleted_at IS NULL AND c.archived_at IS NULL
+      AND s.click_seq IS NOT NULL AND c.deleted_at IS NULL AND c.archived_at IS NULL ${trees}
   `.execute(db.db);
   for (const row of rows) {
     const conversationId = row.conversation_id,

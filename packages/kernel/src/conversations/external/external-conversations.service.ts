@@ -97,7 +97,12 @@ import {
   EXTERNAL_STALL_MS,
   EXTERNAL_TITLE_CHARS,
 } from "./service/shared.js";
-import { deliverStop, deviceOffline, type StopGuard } from "./service/stop-recovery.js";
+import {
+  deliverStop,
+  deviceOffline,
+  type StopGuard,
+  settleClick,
+} from "./service/stop-recovery.js";
 import { handOffStop, type StopWake } from "./service/stop-wake.js";
 import {
   type ConversationTargetItem,
@@ -459,6 +464,8 @@ export class ExternalConversationsService {
 
   @Transactional()
   async wakeStop(wake: StopWake) {
+    if (wake.reason === "restart")
+      return settleClick({ db: this.db, outbox: this.outbox, eventLog: this.eventLog }, wake);
     return handOffStop(this.db, this.outbox, wake);
   }
 

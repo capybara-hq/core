@@ -127,6 +127,7 @@ export async function acknowledgeLocalStop(
   db: KernelSchemaDb,
   b: Binding,
   hints: HintPublisher | undefined,
+  clearedStop = false,
 ) {
   if (
     b.service !== LOCAL_SERVICE ||
@@ -154,7 +155,7 @@ export async function acknowledgeLocalStop(
     .where("stop_acknowledged", "=", false)
     .returning(["outcome", "death_reported"])
     .executeTakeFirst();
-  if (hints && launch?.outcome === "accepted" && !launch.death_reported)
+  if (hints && (clearedStop || (launch?.outcome === "accepted" && !launch.death_reported)))
     publishConversationState(hints, b.account_id);
 }
 

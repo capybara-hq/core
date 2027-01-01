@@ -86,7 +86,7 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
             this.recovering--;
           }
         }
-        await job.moveToDelayed(Date.now() + 1000, token);
+        await job.moveToDelayed(Date.now() + 2000 + Math.floor(Math.random() * 1000), token);
         throw new DelayedError();
       }
       const result = await this.external.deliver(job.data, last, this.stopping.signal);

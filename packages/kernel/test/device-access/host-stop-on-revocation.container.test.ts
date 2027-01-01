@@ -2210,7 +2210,7 @@ it("keeps Stop on the preceding turn across definitively dropped interrupts and 
   const eventLog = a.app.get(EventLog);
   const outbox = a.app.get(OutboxService);
   const input = { text: "interrupt", interrupt: true };
-  const { messageId, seq, lateSeq } = await withOrgScope(orgId, () =>
+  const { messageId, seq } = await withOrgScope(orgId, () =>
     a.app.get(TransactionHost).run(async () => {
       // Drive the send's drop ourselves, without racing a real send worker.
       const { event } = await sendInTx(
@@ -2222,7 +2222,7 @@ it("keeps Stop on the preceding turn across definitively dropped interrupts and 
       );
       if (event.type !== "external_user_message") throw Error("Missing send");
       await relayStop(a, conversationId);
-      const stop = { orgId, conversationId, call: "stop" as const, seq: event.seq };
+      const stop = { orgId, conversationId, call: "stop" as const, seq: event.seq - 1 };
       expect(await stoppedTurnFinished(reader, stop)).toBe(false);
       await dropDeliveryTx(
         reader,
@@ -2233,7 +2233,8 @@ it("keeps Stop on the preceding turn across definitively dropped interrupts and 
       );
       expect(await stoppedTurnFinished(reader, stop)).toBe(false);
       expect(await stopIntents(reader.db, conversationId)).toEqual([
-        { message_seq: String(event.seq), click_seq: String(event.seq) },
+        { message_seq: "1", click_seq: String(stop.seq) },
+        { message_seq: String(event.seq), click_seq: null },
       ]);
       // Drop another interrupt before the next click. Both clicks target
       // the original turn, even though the cursor has advanced twice.
@@ -2277,7 +2278,7 @@ it("keeps Stop on the preceding turn across definitively dropped interrupts and 
           })
           .execute();
         await drop();
-        expect(await stopIntents(reader.db, conversationId)).toHaveLength(1);
+        expect(await stopIntents(reader.db, conversationId)).toHaveLength(2);
         await sql`ROLLBACK TO SAVEPOINT ambiguous_claim`.execute(reader.db);
       }
       await reader
@@ -2292,10 +2293,11 @@ it("keeps Stop on the preceding turn across definitively dropped interrupts and 
       if (lateSeq === null) throw Error("Missing drop");
       await relayStop(a, conversationId);
       expect(await stopIntents(reader.db, conversationId)).toEqual([
-        { message_seq: String(event.seq), click_seq: String(event.seq) },
-        { message_seq: String(second.event.seq), click_seq: String(lateSeq) },
+        { message_seq: "1", click_seq: String(stop.seq) },
+        { message_seq: String(event.seq), click_seq: null },
+        { message_seq: String(second.event.seq), click_seq: null },
       ]);
-      return { messageId: event.payload.messageId, seq: event.seq, lateSeq };
+      return { messageId: event.payload.messageId, seq: stop.seq };
     }),
   );
   await expect(
@@ -2324,7 +2326,8 @@ it("keeps Stop on the preceding turn across definitively dropped interrupts and 
   });
   const deliverStops = () =>
     withOrgScope(orgId, async () => {
-      for (const click of [seq, lateSeq])
+      // Both clicks retain the same boundary, including after the drops.
+      for (const click of [seq, seq])
         await a.app
           .get(ExternalConversationsService)
           .deliver(
@@ -5169,10 +5172,16 @@ async function stopSession() {
     );
   const stopState = async () => (await s.detail()).localStop;
   const queue = b.app.get<Queue>(getQueueToken("cap-external-calls"));
-  const finished = async () =>
-    waitFor(async () => !(await queue.getJob(`ext-stop-${conversationId}-2`)));
+  const primaryStop = async () =>
+    (await queue.getJobs(["waiting", "active", "delayed"])).find(
+      (job) =>
+        job.name === "external-stop" &&
+        job.data.conversationId === conversationId &&
+        !job.data.stopRecovery,
+    );
+  const finished = async () => waitFor(async () => !(await primaryStop()));
   const call = async () => waitFor(async () => stop.mock.calls.length > 0);
-  return { ...s, stop, original, click, retry, stopState, queue, finished, call };
+  return { ...s, stop, original, click, retry, stopState, queue, finished, call, primaryStop };
 }
 
 describe("pending local stops", () => {
@@ -5333,7 +5342,7 @@ describe("pending local stops", () => {
     const s = await stopSession();
     await pauseCalls();
     await s.click();
-    const primary = await waitFor(() => s.queue.getJob(`ext-stop-${s.conversationId}-2`));
+    const primary = await waitFor(() => s.primaryStop());
     await primary.remove();
     await resumeCalls();
     const queue = b.app.get<Queue>(getQueueToken("cap-local-send-wakes"));
@@ -5403,7 +5412,7 @@ describe("pending local stops", () => {
       if (mode !== "silent") {
         for (let i = 1; i <= 9; i++) {
           const job = await waitFor(async () => {
-            const j = await s.queue.getJob(`ext-stop-${s.conversationId}-2`);
+            const j = await s.primaryStop();
             return j?.attemptsMade === i && (await j.isDelayed()) ? j : null;
           });
           if (mode === "backoff") break;
@@ -5420,7 +5429,7 @@ describe("pending local stops", () => {
       await waitFor(async () => !(await s.stopState()));
       expect(s.stopTimes).toHaveLength(1);
       if (queue !== "empty") await waitFor(() => s.delivered(2));
-      const delayed = await s.queue.getJob(`ext-stop-${s.conversationId}-2`);
+      const delayed = await s.primaryStop();
       if (delayed) {
         await delayed.promote();
         await s.finished();
@@ -5732,8 +5741,159 @@ describe("pending stop lifecycle", () => {
   });
 });
 describe("stop recovery regression", () => {
+  it.each([true, false])(
+    "freezes before unclaimed inputs without windows (offline %s)",
+    async (offline) => {
+      const s = await stopSession();
+      if (offline) await s.offline();
+      await pauseCalls();
+      const first = await s.send("queued");
+      const second = await s.send("also queued");
+      expect(await s.windows()).toEqual([]);
+      await s.click();
+      expect(await s.stopState()).toBe(offline ? "offline" : "online");
+      expect((await stopIntents(db, s.conversationId))[0]?.click_seq).toBe("2");
+      expect((await s.waiting(2)).map((w) => w.messageId)).toEqual([first, second]);
+      await s.redeliver(2);
+      expect(s.received).toHaveLength(1);
+      expect(await s.cancel(second)).toBe("cancelled");
+      await resumeCalls();
+      if (offline) await s.reconnect();
+      await waitFor(() => s.delivered(3));
+      expect(s.stopTimes).toHaveLength(1);
+      expect(s.received[1]?.action).toMatchObject({ messageId: first });
+    },
+  );
+  it.each([true, false])(
+    "keeps an idle conversation's unsent second input inside the click (offline %s)",
+    async (offline) => {
+      const s = await stopSession();
+      await s.firstTurn.append([s.firstTurn.terminal]);
+      if (offline) await s.offline();
+      await pauseCalls();
+      const id = await s.send("new round");
+      expect(await s.windows()).toEqual([]);
+      await withOrgScope(orgId, () =>
+        a.app.get(TransactionHost).run(() => relayStop(a, s.conversationId)),
+      );
+      const [intent] = await stopIntents(db, s.conversationId);
+      const input = await db
+        .selectFrom("conversation_events")
+        .select("seq")
+        .where("conversation_id", "=", s.conversationId)
+        .where(sql<string>`payload->>'messageId'`, "=", id)
+        .executeTakeFirstOrThrow();
+      expect(intent?.click_seq).toBe(input.seq);
+      expect(await s.stopState()).toBeUndefined();
+      // Deliver Stop before the queued send to isolate the pre-claim behavior.
+      await withOrgScope(orgId, () =>
+        b.app.get(ExternalConversationsService).deliver(
+          {
+            orgId,
+            conversationId: s.conversationId,
+            call: "stop",
+            seq: Number(input.seq),
+          },
+          true,
+          AbortSignal.timeout(10000),
+        ),
+      );
+      expect(s.stopTimes).toHaveLength(offline ? 0 : 1);
+      if (offline) await s.reconnect();
+      await resumeCalls();
+      await waitFor(() => s.delivered(2));
+      expect(s.received[1]?.action).toMatchObject({ messageId: id });
+      expect(s.stopTimes).toHaveLength(offline ? 0 : 1);
+    },
+  );
+  it("retires pending Stop and settles waiting inputs once when a claimed start fails", async () => {
+    const reply = gate();
+    onTestFinished(() => reply.open());
+    const s = await localStart(async () => {
+      await reply.promise;
+      return { invalid: true };
+    });
+    await s.first({
+      method: "POST",
+      url: s.decisions,
+      payload: { intentId: s.pending.id, allow: true },
+    });
+    await waitFor(async () => s.received.length === 1);
+    await pauseCalls();
+    const path = `${s.url}/${s.conversationId}`;
+    const detail = async () => (await s.second({ method: "GET", url: path })).json().conversation;
+    expect((await s.second({ method: "POST", url: `${path}/abort` })).statusCode).toBe(202);
+    const ids: string[] = [];
+    for (const text of ["a", "b"]) {
+      const sent = await s.first({
+        method: "POST",
+        url: `${path}/messages`,
+        payload: { text, clientMessageId: randomUUID(), interrupt: true },
+      });
+      expect(sent.statusCode).toBe(202);
+      ids.push(sent.json().event.payload.messageId);
+    }
+    expect((await detail()).localSendWaits).toHaveLength(2);
+    const windows = () =>
+      db
+        .selectFrom("local_send_windows")
+        .selectAll()
+        .where("conversation_id", "=", s.conversationId)
+        .execute();
+    const prior = await windows();
+    const marker = await db
+      .selectFrom("local_stop_intents")
+      .select("pending_enrollment")
+      .where("conversation_id", "=", s.conversationId)
+      .executeTakeFirstOrThrow();
+    expect(marker.pending_enrollment).toBeTruthy();
+    reply.open();
+    await waitFor(() => s.delivered(-1));
+    await s.redeliver(1, true);
+    const ended = await detail();
+    expect(ended.external.state).toBe("ended");
+    expect(ended.localStop).toBeUndefined();
+    expect(ended.localSendWaits ?? []).toEqual([]);
+    expect(await windows()).toEqual([]);
+    const results = () =>
+      db
+        .selectFrom("conversation_events")
+        .select("payload")
+        .where("conversation_id", "=", s.conversationId)
+        .where("type", "=", "external_send_result")
+        .orderBy("seq")
+        .execute();
+    expect(await results()).toEqual(
+      ids.map((messageId) => ({ payload: { messageId, outcome: "unavailable" } })),
+    );
+    // An older replica may already have dropped a start without cleaning up.
+    await db.insertInto("local_send_windows").values(prior).execute();
+    await db
+      .updateTable("local_stop_intents")
+      .set(marker)
+      .where("conversation_id", "=", s.conversationId)
+      .where("click_seq", "is not", null)
+      .execute();
+    const stale = await detail();
+    expect(stale.localStop).toBeUndefined();
+    expect(stale.localSendWaits ?? []).toEqual([]);
+    await withOrgScope(orgId, () =>
+      a.app.get(ExternalConversationsService).wakeSend({
+        orgId,
+        conversationId: s.conversationId,
+        deviceId: s.deviceId,
+        seq: 2,
+        reason: "check",
+      }),
+    );
+    expect(await windows()).toEqual([]);
+    expect(await results()).toHaveLength(2);
+    expect(s.received).toHaveLength(1);
+    await resumeCalls();
+  });
   it("rechecks later admissions before an ordinary stop leaves the gate", async () => {
     const s = await stopSession();
+    await s.firstTurn.append([s.firstTurn.terminal]);
     await pauseCalls();
     await s.send("queued before click");
     await s.click();
@@ -5858,16 +6018,23 @@ describe("stop recovery regression", () => {
     s.stop.mockRejectedValueOnce(Error("transient"));
     await s.click();
     const job = await waitFor(async () => {
-      const j = await s.queue.getJob(`ext-stop-${s.conversationId}-2`);
+      const j = await s.primaryStop();
       return j && (await j.isDelayed()) ? j : null;
     });
     await job.changeDelay(30000);
     await s.click(s.second);
     await waitFor(async () => !(await s.stopState()), 2500, "new click before stale retry");
     expect(await job.isDelayed()).toBe(true);
+    await s.click();
+    await waitFor(
+      async () => s.stopTimes.length === 2 && !(await s.stopState()),
+      3000,
+      "fresh click after settlement",
+    );
+    expect(await job.isDelayed()).toBe(true);
     await job.promote();
     await s.finished();
-    expect(s.stopTimes).toHaveLength(1);
+    expect(s.stopTimes).toHaveLength(2);
   });
   it("does not lose a fresh check while the tenth stop is active", async () => {
     const s = await stopSession();

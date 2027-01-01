@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import type { EventLog } from "../../event-log.js";
 export type SendResult =
   | "cancelled"
@@ -21,3 +22,7 @@ export async function recordSendResult(
   ]);
   return event?.seq ?? null;
 }
+
+// Only a *closed* negative receipt proves the host did not execute the message.
+export const refused = sql<boolean>`m.closed_at IS NOT NULL AND m.decision->>'outcome' IN
+ ('tree_gone','placement_sealed','reconciliation_pending','unsent')`;

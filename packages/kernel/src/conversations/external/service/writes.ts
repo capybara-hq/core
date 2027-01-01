@@ -30,7 +30,8 @@ import {
 } from "../external-calls.js";
 import { dropDeliveryTx } from "./delivery.js";
 import { clickedMessage, stoppedTurnFinishedAt } from "./delivery-local.js";
-import { openWindows, refused } from "./send-window.js";
+import { refused } from "./send-result.js";
+import { openWindows } from "./send-window.js";
 import {
   externalEnded,
   findUserMessage,
@@ -399,6 +400,39 @@ export async function answerInTx(
   return r.events[0] as ConversationEvent;
 }
 
+// Admission and Stop hold the same conversation lock. The first queued
+// input may not have a window yet. Move the click back only if it would
+// then target a claimed, unfinished turn. An idle click targets the new input.
+async function stopBoundary(
+  db: KernelDb,
+  orgId: string,
+  conversationId: string,
+  live: LiveExternalRow,
+) {
+  const position = sql`candidate.boundary`;
+  const {
+    rows: [row],
+  } = await sql<{ boundary: string; active: boolean; tx: string }>`
+    SELECT boundary,pg_current_xact_id()::text AS tx,
+      EXISTS (SELECT 1 FROM (${clickedMessage(orgId, conversationId, position)}) clicked
+        JOIN capybara.device_host_decisions m ON m.org_id=${orgId} AND m.conversation_id=${conversationId}
+          AND m.kind='message' AND m.turn_id=clicked.message_id)
+      AND NOT ${stoppedTurnFinishedAt(orgId, conversationId, position)} AS active
+    FROM (
+      SELECT coalesce(min(e.seq)-1,${live.lastSeq}) AS boundary
+      FROM capybara.conversation_events e
+      LEFT JOIN capybara.device_host_decisions m ON m.org_id=e.org_id AND m.conversation_id=e.conversation_id
+        AND m.kind='message' AND m.turn_id=e.payload->>'messageId'
+      WHERE e.org_id=${orgId} AND e.conversation_id=${conversationId} AND e.type='external_user_message'
+        AND (e.payload->>'deliverySeq')::bigint>${live.external_delivered_seq}
+        AND (m.id IS NULL OR (${refused}))
+        AND NOT EXISTS(SELECT 1 FROM capybara.local_stop_intents s
+          WHERE s.org_id=e.org_id AND s.conversation_id=e.conversation_id AND s.message_seq=e.seq AND s.undispatched)
+    ) candidate`.execute(db.db);
+  if (!row) throw new Error("Missing stop boundary");
+  return { seq: row.active ? Number(row.boundary) : live.lastSeq, active: row.active, tx: row.tx };
+}
+
 export async function stopInTx(
   db: KernelDb,
   outbox: Pick<OutboxService, "add">,
@@ -419,6 +453,7 @@ export async function stopInTx(
   const { external } = live;
   let seq = live.lastSeq;
   let stopDeviceId: string | undefined;
+  let suffix: `wake-${string}` | undefined;
   if (external?.extension === "local-agents") {
     if (startDropped(live)) return null;
     if (Number(live.external_delivered_seq) === 0) {
@@ -474,17 +509,9 @@ export async function stopInTx(
       );
       return null;
     }
-    // Freeze the boundary now. Re-evaluating a wait when Stop runs could hit a later turn.
-    const {
-      rows: [wait],
-    } = await sql<{ first: string | null }>`
-      SELECT min(w.message_seq) AS first FROM capybara.local_send_windows w
-      LEFT JOIN capybara.device_host_decisions m ON m.org_id=w.org_id AND m.conversation_id=w.conversation_id
-        AND m.kind='message' AND m.turn_id=w.message_id
-      WHERE w.org_id=${orgId} AND w.conversation_id=${conversationId}
-        AND w.delivery_seq>${live.external_delivered_seq} AND ((w.state='waiting' AND m.id IS NULL) OR (${refused}))
-    `.execute(db.db);
-    if (wait?.first) seq = Number(wait.first) - 1;
+    const boundary = await stopBoundary(db, orgId, conversationId, live);
+    seq = boundary.seq;
+    suffix = `wake-${boundary.tx}`;
     // Prune only proven completions under the conversation lock. Stop may target a
     // queued interrupt before its admission exists, or be retried after another click.
     // A dropped message must stay excluded from delayed retries, even when
@@ -500,21 +527,18 @@ export async function stopInTx(
       WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId}
         AND NOT s.undispatched AND ${stoppedTurnFinishedAt(orgId, conversationId, sql`s.click_seq`)}
     `.execute(db.db);
-    const enrollment = live.device_id
-      ? await readEnrollment(db.db, {
-          orgId,
-          deviceId: live.device_id,
-          accountId: live.account_id,
-        })
-      : undefined;
+    const enrollment =
+      boundary.active && live.device_id
+        ? await readEnrollment(db.db, {
+            orgId,
+            deviceId: live.device_id,
+            accountId: live.account_id,
+          })
+        : undefined;
     const key = enrollment ? enrollmentKey(enrollment.machineId, enrollment.ceiling.epoch) : null;
     const { rows } = await sql<{ pending_enrollment: string | null }>`
       INSERT INTO capybara.local_stop_intents (org_id, conversation_id, message_seq, click_seq,pending_enrollment)
-      SELECT org_id, conversation_id, seq, ${seq},CASE WHEN EXISTS (
-        SELECT 1 FROM (${clickedMessage(orgId, conversationId, seq)}) clicked
-        JOIN capybara.device_host_decisions m ON m.org_id=${orgId} AND m.conversation_id=${conversationId}
-          AND m.kind='message' AND m.turn_id=clicked.message_id
-      ) THEN ${key}::text END
+      SELECT org_id, conversation_id, seq, ${seq},${key}
       FROM capybara.conversation_events
       WHERE org_id=${orgId} AND conversation_id=${conversationId}
         AND type='external_user_message' AND seq<=${seq}
@@ -525,18 +549,27 @@ export async function stopInTx(
     `.execute(db.db);
     if (rows[0]?.pending_enrollment && live.device_id) {
       stopDeviceId = live.device_id;
+      if (seq < live.lastSeq)
+        await openWindows(
+          { db, outbox },
+          { orgId, conversationId, deviceId: live.device_id },
+          Number(live.external_delivered_seq),
+        );
       await oweStopCheck(outbox, { orgId, conversationId, deviceId: live.device_id, seq });
       afterCommit(() => eventLog.publishChanged(conversationId, "external_state"));
     }
   }
   await outbox.add(
-    externalCallJob({
-      orgId,
-      conversationId,
-      call: "stop",
-      seq,
-      ...(stopDeviceId && { stopDeviceId }),
-    }),
+    externalCallJob(
+      {
+        orgId,
+        conversationId,
+        call: "stop",
+        seq,
+        ...(stopDeviceId && { stopDeviceId }),
+      },
+      suffix,
+    ),
   );
   return null;
 }

@@ -19,7 +19,7 @@ import {
   precheckLocalMessage,
   stoppedTurnFinished,
 } from "./delivery-local.js";
-import { recordSendResult } from "./send-result.js";
+import { recordSendResult, refused } from "./send-result.js";
 import { oweWake } from "./send-wake.js";
 import {
   callTargetProvider,
@@ -588,6 +588,34 @@ async function dropSend(
   );
 }
 
+// The cursor is already -1. Never advance it or schedule another send.
+// Preserve ambiguous claims and use the start failure as the final log notification.
+async function closeDroppedStart(
+  db: KernelDb,
+  eventLog: Pick<EventLog, "appendIn">,
+  d: ExternalCallJobData,
+) {
+  const { orgId, conversationId } = d;
+  await db
+    .updateTable("local_stop_intents")
+    .set({ pending_enrollment: null })
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("pending_enrollment", "is not", null)
+    .execute();
+  const { rows } = await sql<{ message_id: string }>`
+    WITH removed AS (
+      DELETE FROM capybara.local_send_windows WHERE org_id=${orgId} AND conversation_id=${conversationId}
+      RETURNING message_id,delivery_seq,state)
+    SELECT w.message_id FROM removed w
+    LEFT JOIN capybara.device_host_decisions m ON m.org_id=${orgId} AND m.conversation_id=${conversationId}
+      AND m.kind='message' AND m.turn_id=w.message_id
+    WHERE (w.state='waiting' AND m.id IS NULL) OR (${refused})
+    ORDER BY w.delivery_seq`.execute(db.db);
+  for (const row of rows)
+    await recordSendResult(eventLog, conversationId, row.message_id, "unavailable");
+}
+
 /**
  * A call dropped after its retries. A dropped `send` still moves the cursor (the next message is
  * not held behind it), the state goes back to `idle`. A dropped `start` moves the cursor from 0
@@ -611,7 +639,7 @@ export async function dropDeliveryTx(
   }
   const row = await db
     .selectFrom("conversations")
-    .select("id")
+    .select(["id", "external"])
     .where("id", "=", d.conversationId)
     .where("org_id", "=", d.orgId)
     .where("deleted_at", "is", null)
@@ -629,6 +657,8 @@ export async function dropDeliveryTx(
   const changed = await update.executeTakeFirst();
   // a start delivered meanwhile (a concurrent delivery moved the cursor) is not dropped
   if (!started && Number(changed.numUpdatedRows) === 0) return null;
+  if (!started && row.external?.extension === "local-agents")
+    await closeDroppedStart(db, eventLog, d);
   // Take the conversation lock before closing reviews, as Stop does. Once the
   // start is definitively dropped, even an unexpired review cannot resume it.
   if (!started)
