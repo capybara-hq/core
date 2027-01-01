@@ -160,8 +160,9 @@ export async function readPressure(): Promise<PressureReading | null> {
 export async function assertReferenceHost(
   env: NodeJS.ProcessEnv,
   engineSocket: string | undefined,
+  prodEnv?: Record<string, string>,
 ): Promise<void> {
-  const problem = await referenceHostProblem(env, engineSocket);
+  const problem = await referenceHostProblem(env, engineSocket, prodEnv);
   if (problem) throw new Error(`Refusing to run on a reference host: ${problem}`);
   const daemons = await referenceDaemonsProblem(env, engineSocket);
   if (daemons) throw new Error(`Refusing to run on a reference host: ${daemons}`);

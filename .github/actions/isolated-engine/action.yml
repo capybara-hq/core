@@ -25,7 +25,10 @@ inputs:
 outputs:
   engine-socket:
     description: The dedicated Engine's socket (group docker)
-    value: /run/cil-docker/docker.sock
+    value: /run/cil-docker/socket/engine.sock
+  engine-socket-dir:
+    description: The dedicated Engine's read-only socket directory (contains only engine.sock)
+    value: /run/cil-docker/socket
   socket-gid:
     description: The numeric group of the dedicated Engine's socket
     value: ${{ steps.engine.outputs.socket-gid }}
@@ -60,17 +63,17 @@ runs:
       id: engine
       shell: bash
       env:
-        ENGINE_SOCKET: /run/cil-docker/docker.sock
+        ENGINE_SOCKET: /run/cil-docker/socket/engine.sock
       run: |
-        sudo mkdir -p /etc/cil-docker /var/lib/cil-docker /run/cil-docker
-        sudo chmod 755 /run/cil-docker
+        sudo install -d -m 0755 /etc/cil-docker /var/lib/cil-docker /run/cil-docker
+        sudo install -d -m 0750 -o 0 -g docker /run/cil-docker/socket
         sudo ip link add cil0 type bridge
         sudo ip addr add 10.213.0.1/24 dev cil0
         sudo ip link set cil0 up
         sudo tee /etc/cil-docker/daemon.json >/dev/null <<'JSON'
         {
           "userns-remap": "default",
-          "hosts": ["unix:///run/cil-docker/docker.sock"],
+          "hosts": ["unix:///run/cil-docker/socket/engine.sock"],
           "group": "docker",
           "data-root": "/var/lib/cil-docker",
           "exec-root": "/run/cil-docker/exec",
@@ -111,7 +114,7 @@ runs:
       shell: bash
       env:
         TAG: ${{ inputs.tag }}
-        ENGINE_SOCKET: /run/cil-docker/docker.sock
+        ENGINE_SOCKET: /run/cil-docker/socket/engine.sock
       run: |
         docker save "$TAG" | docker -H "unix://$ENGINE_SOCKET" load
         image=$(docker -H "unix://$ENGINE_SOCKET" image inspect -f '{{.Id}}' "$TAG")

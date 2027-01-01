@@ -40,8 +40,10 @@ host privileges. Use this setup for one operator on a dedicated dev host.
   preserves an existing Engine's package family and uses the checkout's pnpm version.
 - `capybara-isolation-engine.service` runs the second, rootful Engine with `userns-remap`,
   dedicated storage and controller state, and a Unix socket at
-  `/run/capybara-isolation-engine/engine.sock`. Its non-zero socket group lets the guard and test
-  user reach it. The service pre-creates `capyiso0` on `10.213.1.0/30`, separate from `docker0`
+  `/run/capybara-isolation-engine/socket/engine.sock` inside a dedicated `0750` subdirectory
+  preserved across restarts (`RuntimeDirectoryPreserve=yes`). Its non-zero socket group lets the
+  guard and test user reach it, and the guard mounts the subdirectory read-only so Engine restarts
+  recover without restarting the guard. The service pre-creates `capyiso0` on `10.213.1.0/30`, separate from `docker0`
   and the CI isolation Engine's `cil0`. The dedicated Engine keeps iptables, IP forwarding and
   masquerading disabled, and the guard launches sandboxes with `--network none`. The default
   Engine runs the development services and Testcontainers. Setup verifies its bridge survives
@@ -123,21 +125,32 @@ curl --fail http://127.0.0.1:18080/healthz
 ## Exercise the isolated tier
 
 Open a fresh login shell in the same checkout as the runtime build. Load the harness settings,
-which select the default Engine for supporting containers and the second Engine for sandboxes.
-Run as the same regular user that prepared the VM.
+which select the default Engine for supporting containers and the VM's dedicated Engine for
+sandboxes. Run as the same regular user that prepared the VM.
 
 ```bash
 source "$HOME/.local/state/capybara-isolation-vm/test.env"
 umask 022
 pnpm exec vitest run packages/testing/test/isolation-load.container.test.ts
 pnpm --filter @capybara-hq/testing isolation-load --profile ci --control-only --duration 60s --out /tmp/capybara-isolation-smoke
-pnpm --filter @capybara-hq/testing isolation-load --profile ci --out /tmp/capybara-isolation-ci
+```
+
+Before running the full two-arm load profile (without `--control-only`), note that `isolation-load`
+refuses the production default socket `/run/capybara-isolation-engine/socket/engine.sock` (which
+`test.env` exports) as well as any custom production socket set via
+`CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR` or `--prod-env`. Point `CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET`
+at a separate harness Engine (with its own socket directory, `userns-remap`, and root-owned UID 0
+socket) first, then run:
+
+```bash
+CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=/run/capybara-load-engine/socket/engine.sock \
+  pnpm --filter @capybara-hq/testing isolation-load --profile ci --out /tmp/capybara-isolation-ci
 ```
 
 Run these commands sequentially. The harness starts its own disposable PostgreSQL, Valkey,
-host guard and HAProxy. Keep TCP 2376 free and private while running the harness. Its staging area is separate
-from the source kernel's. Confirm the self-test's isolated arm ran and that `report.json` from
-the load run shows a completed isolated arm with successful samples. A skipped profile can exit
+host guard and HAProxy. Keep TCP 2376 free and private while running the harness. Its staging area
+is separate from the source kernel's. Confirm the self-test's isolated arm ran and that `report.json`
+from the load run shows a completed isolated arm with successful samples. A skipped profile can exit
 zero. See the [isolation-load report guide](../../../packages/testing/src/isolation-load/README.md).
 
 After stopping the source kernel, stop the development services from the checkout with the same

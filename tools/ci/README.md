@@ -225,7 +225,7 @@ The separate `.github/workflows/isolation-load.yml` runs the isolated extension 
 which no other job and none of our hosts (cgroup v1, kernel 4.18) can do: plan task 1.4g of the
 [isolation capacity design](../../docs/superpowers/specs/2026-12-04-isolation-capacity-design.md).
 On `ubuntu-24.04` (cgroup v2) it starts a second, dedicated dockerd with `userns-remap` (its own
-socket `/run/cil-docker/docker.sock` in the runner's `docker` group, data root, exec root and
+socket `/run/cil-docker/socket/engine.sock` in the runner's `docker` group, data root, exec root and
 containerd namespaces, no bridge), builds the `extension-runtime` target of
 `docker/kernel.Dockerfile` and loads it there, prepares the guard state directory (owned by the
 runner user, who runs the guard here; these four steps are the action

@@ -155,7 +155,7 @@ macOS, a missing variable, the wrong Engine or a missing image.
 
 | Variable | Value |
 | --- | --- |
-| `CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET` | Unix socket of a dedicated Docker Engine with user namespace remapping (or rootless with the systemd cgroup driver), cgroup v2 and the built-in seccomp profile. It must not be the daemon testcontainers uses. The user running the harness must be in the socket's non-zero group and must not be root (the guard runs as that user). |
+| `CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET` | Root-owned (UID 0) Unix socket of a dedicated rootful Docker Engine with user namespace remapping (`userns-remap`), cgroup v2 and the built-in seccomp profile (rootless Engines are unsupported because the guard and peer probe require UID 0). It must not be the daemon testcontainers uses. The user running the harness must be in the socket's non-zero group and must not be root (the guard runs as that user). |
 | `CAPYBARA_ISOLATION_LOAD_IMAGE` | Local image ID (`sha256:…`) of the runtime built from this checkout and loaded on that Engine: `docker build --target extension-runtime -f docker/kernel.Dockerfile .` |
 | `CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` | Canonical guard state directory with `stage` and `binds` on one filesystem, prepared as in the deploy guide's "Supervised third-party extensions". The harness user must be able to write `stage`, and the Engine's remapped sandbox user must be able to traverse `binds`. |
 
@@ -636,11 +636,12 @@ data, images or isolation Engine. `--reference-host` refuses to start unless:
 
 - `DOCKER_HOST` names a dedicated dockerd for the test containers: not `/var/run/docker.sock`, not
   the isolation Engine of the harness, not the deployment's
-  (`/run/capybara-isolation-engine/engine.sock`);
+  (`/run/capybara-isolation-engine/socket/engine.sock`);
 - no `CAPYBARA_TEST_*_URL` is set (the run reaches no shared test service);
 - the harness's isolation Engine is not the deployment's, and its state directory is new. `--prod-env
-  /opt/capybara/.env` also refuses the deployment's `CAPYBARA_EXTENSION_ENGINE_SOCKET` and
-  `CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY` if they live elsewhere;
+  /opt/capybara/.env` also refuses the deployment's `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR` (or
+  legacy `CAPYBARA_EXTENSION_ENGINE_SOCKET`) and `CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY` if they
+  live elsewhere;
 - the harness's isolation Engine holds no container, and the state directory's `stage` and `binds` are
   empty;
 - no test container publishes a port on anything but 127.0.0.1 or ::1;
@@ -691,7 +692,7 @@ snapshot() {   # $1: before or after
   cp /etc/passwd "passwd.$1"; cp /etc/group "group.$1"
   sha256sum /etc/shadow /etc/gshadow >"shadow.$1"
   docker --host unix:///var/run/docker.sock ps -a --format '{{.ID}} {{.Names}}' | sort >"prod.$1"
-  docker --host unix:///run/capybara-isolation-engine/engine.sock ps -a --format '{{.ID}}' \
+  docker --host unix:///run/capybara-isolation-engine/socket/engine.sock ps -a --format '{{.ID}}' \
     | sort >"engine.$1"
 }
 snapshot before
@@ -724,6 +725,7 @@ The test dockerd pulls its images itself, through the same proxy the deployment'
 ```sh
 mkdir -p /etc/capybara-load /mnt/data/capybara-load/docker /mnt/data/capybara-load/engine \
   /run/capybara-load-docker /run/capybara-load-engine
+install -d -m 0750 -o 0 -g capybara-load /run/capybara-load-engine/socket
 ip link add capyload0 type bridge && ip addr add 10.213.9.1/24 dev capyload0
 ip link add capyload1 type bridge && ip addr add 10.213.10.1/24 dev capyload1
 ip link set capyload0 up && ip link set capyload1 up
@@ -769,7 +771,7 @@ JSON
 cat >/etc/capybara-load/engine.json <<'JSON'
 {
   "userns-remap": "capybara-load-remap",
-  "hosts": ["unix:///run/capybara-load-engine/engine.sock"],
+  "hosts": ["unix:///run/capybara-load-engine/socket/engine.sock"],
   "group": "capybara-load",
   "data-root": "/mnt/data/capybara-load/engine",
   "exec-root": "/run/capybara-load-engine/exec",
@@ -836,7 +838,7 @@ docker pull "$(sed -n 's/^ARG NODE_IMAGE=//p' docker/kernel.Dockerfile)"
 docker build --builder default --network host --target extension-runtime \
   -f docker/kernel.Dockerfile -t capybara-extension-runtime:load .
 docker save capybara-extension-runtime:load \
-  | docker --host unix:///run/capybara-load-engine/engine.sock load
+  | docker --host unix:///run/capybara-load-engine/socket/engine.sock load
 SH
 ```
 
@@ -860,7 +862,7 @@ commit=$(git -C /opt/capybara-load/core rev-parse HEAD)
 curl -fsSL -o /root/capybara-load-setup.sh \
   "https://raw.githubusercontent.com/capybara-hq/core/$commit/docker/isolation-host/setup.sh"
 LOAD_ENGINE=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
-  --engine-socket /run/capybara-load-engine/engine.sock
+  --engine-socket /run/capybara-load-engine/socket/engine.sock
   --data-engine-unit capybara-load-@docker.service --data-engine-config /etc/capybara-load/docker.json
   --data-engine-socket /run/capybara-load-docker/docker.sock)
 bash /root/capybara-load-setup.sh load-engine "${LOAD_ENGINE[@]}" --dry-run   # the plan
@@ -884,7 +886,7 @@ set -euo pipefail
 grep '^0::' /proc/self/cgroup   # 0::/capybara.slice/capybara-kernel.slice/run-….service
 export PATH=$HOME/node/bin:$PATH npm_config_store_dir=$HOME/pnpm-store
 export DOCKER_HOST=unix:///run/capybara-load-docker/docker.sock
-export CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=/run/capybara-load-engine/engine.sock
+export CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET=/run/capybara-load-engine/socket/engine.sock
 export CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY=/mnt/data/capybara-load/state
 export CAPYBARA_ISOLATION_LOAD_IMAGE=$(docker --host "unix://$CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET" \
   image inspect --format '{{.Id}}' capybara-extension-runtime:load)
@@ -912,9 +914,9 @@ find /mnt/data/capybara-load/state/binds -mindepth 1 -maxdepth 1 -type d -empty 
 # Containers of the run, then the two dockerds by their own units. Every docker command names
 # its daemon, so nothing here can reach the deployment's.
 TEST=unix:///run/capybara-load-docker/docker.sock
-ENGINE=unix:///run/capybara-load-engine/engine.sock
+ENGINE=unix:///run/capybara-load-engine/socket/engine.sock
 LOAD_ENGINE=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
-  --engine-socket /run/capybara-load-engine/engine.sock
+  --engine-socket /run/capybara-load-engine/socket/engine.sock
   --data-engine-unit capybara-load-@docker.service --data-engine-config /etc/capybara-load/docker.json
   --data-engine-socket /run/capybara-load-docker/docker.sock)
 docker --host "$TEST" ps -aq | xargs -r docker --host "$TEST" rm -f
