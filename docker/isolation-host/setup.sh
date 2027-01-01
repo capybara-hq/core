@@ -3025,11 +3025,13 @@ load_unit_cgroup() { systemctl show -p ControlGroup --value "$load_unit" 2>/dev/
 load_unit_in_kernel_slice() { [[ $(load_unit_cgroup) == "/$(slice_cgroup "$kernel_slice")/"* ]]; }
 same_path() { [[ $(realpath -m -- "$1") == "$2" ]]; }
 # Whether a running unit started before its config last changed (a run stopped before the restart).
+# Same-second mtime is treated as already applied because normal runs restart right after writing
+# the config and a spurious restart would stop running sandboxes.
 config_newer_than_unit() { # config unit
   local started
   started=$(systemctl show -p ActiveEnterTimestamp --value "$2" 2>/dev/null || true)
   [[ -n $started ]] && started=$(date -d "$started" +%s 2>/dev/null) || return 1
-  (($(stat -c %Y "$1") >= started))
+  (($(stat -c %Y "$1") > started))
 }
 
 # The drop-in records the Engine's cgroup-parent before load-engine (or none) for the rollback.

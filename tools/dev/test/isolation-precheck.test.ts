@@ -1100,7 +1100,7 @@ exit 0
     expect(queryFail.stdout).toContain("cannot verify whether an active legacy guard");
   });
 
-  it("treats same-second config mtime as needing restart and does not restart on transient /info failure (S2)", async () => {
+  it("treats same-second config mtime as already applied, strictly newer mtime as needing restart, and does not restart on transient /info failure (S2)", async () => {
     const cfg = join(workDir, "s2-daemon.json");
     writeFileSync(cfg, "{}\n");
     const mtime = Math.floor(Date.now() / 1000);
@@ -1110,18 +1110,34 @@ exit 0
     writeExecutable(join(s2Bin, "date"), `#!/bin/sh\nprintf '%s\\n' "${mtime}"\n`);
     writeExecutable(join(s2Bin, "stat"), `#!/bin/sh\nprintf '%s\\n' "${mtime}"\n`);
 
+    // Same-second mtime == ActiveEnterTimestamp: treated as already applied (returns 1).
     const sameSec = await spawnBash(
       [
         "-c",
         [
-          `set -- engine --any-os --dry-run`,
+          "set -- engine --any-os --dry-run",
           `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
           `config_newer_than_unit "${cfg}" capybara-isolation-engine.service`,
         ].join("\n"),
       ],
       { ...process.env, PATH: `${s2Bin}:${process.env.PATH ?? ""}` },
     );
-    expect(sameSec.status).toBe(0);
+    expect(sameSec.status).toBe(1);
+
+    // Strictly newer mtime > ActiveEnterTimestamp: treated as needing restart (returns 0).
+    writeExecutable(join(s2Bin, "stat"), `#!/bin/sh\nprintf '%s\\n' "${mtime + 1}"\n`);
+    const newerSec = await spawnBash(
+      [
+        "-c",
+        [
+          "set -- engine --any-os --dry-run",
+          `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+          `config_newer_than_unit "${cfg}" capybara-isolation-engine.service`,
+        ].join("\n"),
+      ],
+      { ...process.env, PATH: `${s2Bin}:${process.env.PATH ?? ""}` },
+    );
+    expect(newerSec.status).toBe(0);
 
     // Transient /info failure after 3 retries must stop with precondition rather than restarting
     // an active Engine whose config did not change.
@@ -1153,6 +1169,184 @@ exit 0
       { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` },
     );
     expect(infoFail.stdout).toContain("restart=false stops=1");
+  });
+
+  it("reports zero changes for both engine and load-engine dry-run when config mtime equals unit start second", async () => {
+    const ts = 1798782220;
+    const caseDir = join(workDir, "same-sec-idempotent");
+    const caseBin = join(caseDir, "bin");
+    const etcDir = join(caseDir, "etc");
+    const unitDir = join(caseDir, "systemd");
+    const loadStateRoot = join(caseDir, "load-state");
+    const dataRootDir = join(caseDir, "capybara-isolation-docker");
+    mkdirSync(caseBin, { recursive: true });
+    mkdirSync(etcDir, { recursive: true });
+    mkdirSync(unitDir, { recursive: true });
+    mkdirSync(dataRootDir, { recursive: true });
+
+    writeExecutable(
+      join(caseBin, "systemctl"),
+      `#!/bin/sh
+case "\${1:-}" in
+  is-active|is-enabled) exit 0 ;;
+  show)
+    case "\${3:-}" in
+      NeedDaemonReload) printf 'no\\n' ;;
+      RuntimeDirectoryPreserve) printf 'yes\\n' ;;
+      ExecStartPost) printf '\\n' ;;
+      Slice) printf 'capybara-kernel.slice\\n' ;;
+      LoadState) printf 'loaded\\n' ;;
+      ControlGroup) printf '/capybara.slice/capybara-kernel.slice/capybara-load-@engine.service\\n' ;;
+      ActiveEnterTimestamp) printf '@${ts}\\n' ;;
+      *) printf '\\n' ;;
+    esac
+    exit 0
+    ;;
+esac
+exit 0
+`,
+    );
+    writeExecutable(join(caseBin, "date"), `#!/bin/sh\nprintf '%s\\n' "${ts}"\n`);
+    writeExecutable(
+      join(caseBin, "stat"),
+      `#!/bin/sh
+case "\${1:-}" in
+  -fc) printf 'cgroup2fs\\n' ;;
+  -c)
+    case "\${2:-}" in
+      %Y) printf '%s\\n' "${ts}" ;;
+      %a) printf '644\\n' ;;
+      *) printf '0:0 644\\n' ;;
+    esac
+    ;;
+esac
+exit 0
+`,
+    );
+    writeExecutable(
+      join(caseBin, "realpath"),
+      `#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -e|-m|--canonicalize-existing|--canonicalize-missing) shift ;;
+    --) shift; break ;;
+    *) break ;;
+  esac
+done
+printf '%s\\n' "$1"
+`,
+    );
+
+    // 1. engine --dry-run with matching daemon.json/unit/slices and same-second mtime == ActiveEnterTimestamp.
+    const engRes = await spawnBash(
+      [
+        "-c",
+        [
+          'cdir="$1"; edir="$2"; udir="$3"; droot="$4"; sock="$5"',
+          'set -- engine --any-os --dry-run --data-root "$droot"',
+          `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+          'config_dir="$edir"',
+          'daemon_config="$edir/daemon.json"',
+          'unit_file="$udir/capybara-isolation-engine.service"',
+          'slice_file="$udir/capybara-lanes.slice"',
+          'legacy_slice_file="$udir/capyiso.slice"',
+          'host_env="$edir/host.env"',
+          'engine_socket="$sock"',
+          'engine_socket_dir="$(dirname "$sock")"',
+          'mkdir -p "$droot" "$edir" "$udir"',
+          'printf "%s\\n" "$(render_daemon_json)" > "$daemon_config"',
+          'printf "%s\\n" "$(render_unit)" > "$unit_file"',
+          'printf "Data root of %s, managed by docker/isolation-host/setup.sh.\\n" "$engine_service" > "$droot/$data_marker"',
+          "require_root() { :; }",
+          "take_lock() { :; }",
+          "write_host_env() { :; }",
+          "write_slices() { slices_changed=false; }",
+          "apply_slices() { :; }",
+          "engine_socket_trusted() { return 0; }",
+          "engine_api() { printf '{}'; return 0; }",
+          "restart=false; reload=false",
+          'put_file "$daemon_config" 0644 "$(render_daemon_json)"; "$file_changed" && restart=true',
+          'put_file "$unit_file" 0644 "$(render_unit)"; "$file_changed" && restart=true',
+          'if "$restart" || "$slices_changed"; then reload=true; fi',
+          "if [[ -f $unit_file ]]; then",
+          '  if [[ $(systemctl show -p NeedDaemonReload --value "$engine_service" 2>/dev/null || true) == yes ]]; then reload=true; restart=true; fi',
+          "  if engine_active; then",
+          '    loaded_preserve=$(systemctl show -p RuntimeDirectoryPreserve --value "$engine_service" 2>/dev/null || true)',
+          '    loaded_post=$(systemctl show -p ExecStartPost --value "$engine_service" 2>/dev/null || true)',
+          '    loaded_slice=$(systemctl show -p Slice --value "$engine_service" 2>/dev/null || true)',
+          '    if [[ $loaded_preserve != yes || -n $loaded_post || $loaded_slice != "$kernel_slice" ]]; then reload=true; restart=true; fi',
+          '    if [[ -f $daemon_config ]] && config_newer_than_unit "$daemon_config" "$engine_service"; then restart=true; fi',
+          '    if ! "$restart"; then',
+          '      if [[ ! -S $engine_socket ]]; then restart=true; elif ! engine_socket_trusted; then precondition "untrusted"; else engine_api /info >/dev/null 2>&1 || precondition "unreachable"; fi',
+          "    fi",
+          "  fi",
+          "fi",
+          'if "$reload"; then run systemctl daemon-reload; fi',
+          'if engine_active && "$restart"; then run systemctl restart "$engine_service"; fi',
+          "finish_changes",
+        ].join("\n"),
+        "_",
+        caseDir,
+        etcDir,
+        unitDir,
+        dataRootDir,
+        socketPath,
+      ],
+      { ...process.env, PATH: `${caseBin}:${process.env.PATH ?? ""}` },
+    );
+    expect(engRes.status, engRes.stderr).toBe(0);
+    expect(engRes.stdout).toContain("Dry run: 0 change(s)");
+    expect(engRes.stdout).not.toContain("systemctl restart");
+
+    // 2. load-engine --dry-run (with --data-engine-*) when docker.json already has cgroup-parent
+    // and its mtime equals ActiveEnterTimestamp: must report Dry run: 0 change(s).
+    const loadCfg = join(etcDir, "load-engine.json");
+    const dataCfg = join(etcDir, "load-docker.json");
+    writeFileSync(loadCfg, `${JSON.stringify({ "cgroup-parent": "capybara-lanes.slice" })}\n`);
+    writeFileSync(dataCfg, `${JSON.stringify({ "cgroup-parent": "capybara-data.slice" })}\n`);
+    const loadStateDir = join(loadStateRoot, "capybara-load-@engine.service");
+    const dataStateDir = join(loadStateRoot, "capybara-load-@docker.service");
+    mkdirSync(join(loadStateDir, "slices"), { recursive: true });
+    mkdirSync(dataStateDir, { recursive: true });
+    const dropinDir = join(unitDir, "capybara-load-@engine.service.d");
+    mkdirSync(dropinDir, { recursive: true });
+
+    const loadRes = await spawnBash(
+      [
+        "-c",
+        [
+          'lcfg="$1"; dcfg="$2"; lstate="$3"; udir="$4"; ddir="$5"',
+          'set -- load-engine --dry-run --engine-unit capybara-load-@engine.service --engine-config "$lcfg" --engine-socket /run/capybara-load-engine/socket/engine.sock --data-engine-unit capybara-load-@docker.service --data-engine-config "$dcfg" --data-engine-socket /run/capybara-load-docker/docker.sock',
+          `source <(sed '/^case "\\$command" in/,$d' "${SETUP_SCRIPT}")`,
+          'load_state_root="$lstate"',
+          'unit_file="$udir/nonexistent-prod.service"',
+          'load_dropin_dir() { printf "%s" "$ddir"; }',
+          'load_dropin() { printf "%s/capybara-slice.conf" "$ddir"; }',
+          'printf "%s\\n" "$(render_load_dropin none)" > "$ddir/capybara-slice.conf"',
+          "require_root() { :; }",
+          "take_lock() { :; }",
+          "is_cgroup2() { return 0; }",
+          "has_controllers() { return 0; }",
+          "check_load_engine() { :; }",
+          "check_data_engine() { :; }",
+          "require_systemd_driver() { :; }",
+          "write_slices() { slices_changed=false; }",
+          "apply_slices() { :; }",
+          "ensure_dir() { :; }",
+          "cmd_load_engine",
+        ].join("\n"),
+        "_",
+        loadCfg,
+        dataCfg,
+        loadStateRoot,
+        unitDir,
+        dropinDir,
+      ],
+      { ...process.env, PATH: `${caseBin}:${process.env.PATH ?? ""}` },
+    );
+    expect(loadRes.stdout).toContain("Dry run: 0 change(s)");
+    expect(loadRes.stdout).not.toContain("systemctl restart");
   });
 
   it("writes CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR into managed .env before replacing overlays and preserves original backup (M4)", async () => {
