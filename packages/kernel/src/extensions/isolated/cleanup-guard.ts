@@ -263,17 +263,13 @@ export class CleanupGuard implements ExchangeGuard {
   }
   async before(method: "POST" | "DELETE", checkSocket: () => void = () => {}) {
     this.current();
+    if (method === "POST") this.createStep = "recheck";
     if (this.reservation.revalidate)
       await untilAborted(this.reservation.revalidate(method), this.signal);
     checkSocket();
     if (method === "POST") {
       this.ready(method);
-      const version = this.revision;
-      const fresh = horizon(100);
-      await untilAborted(this.reservation.create(), this.signal);
-      if (fresh() <= 0 || version !== this.revision) throw new CleanupFenceError();
-      this.createFresh = fresh;
-      this.createRevision = version;
+      await this.registerCreate();
     } else {
       await this.read();
       this.current();
@@ -290,6 +286,26 @@ export class CleanupGuard implements ExchangeGuard {
     }
     this.ready(method);
   }
+  private async registerCreate() {
+    this.createStep = "register";
+    const version = this.revision;
+    const fresh = horizon(100);
+    const startedAt = performance.now();
+    await untilAborted(this.reservation.create(), this.signal);
+    this.registerMs = performance.now() - startedAt;
+    const expired = fresh() <= 0;
+    if (expired || version !== this.revision) {
+      this.createStep = expired ? "expired" : "changed";
+      throw new CleanupFenceError();
+    }
+    this.createStep = "registered";
+    this.createFresh = fresh;
+    this.createRevision = version;
+  }
+  /** Diagnostics only: how far the Create got before dispatch, and how long a completed
+   * registration took. Nothing decides on them. */
+  createStep: "connect" | "recheck" | "register" | "expired" | "changed" | "registered" = "connect";
+  registerMs: number | undefined;
   private createFresh?: () => number;
   private createRevision?: number;
   private claimRevision?: number;

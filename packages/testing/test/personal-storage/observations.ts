@@ -4,6 +4,14 @@ import { MultipartEvidence } from "./diagnostics.ts";
 const count = z.number().int().nonnegative();
 const time = z.number().nonnegative();
 const totals = z.strictObject({ begun: count, beginFailed: count, cleanupFailed: count });
+export const createSteps = [
+  "connect",
+  "recheck",
+  "register",
+  "expired",
+  "changed",
+  "registered",
+] as const;
 const terminal = z.object({
   reason: z.enum([
     "not_sent",
@@ -17,6 +25,8 @@ const terminal = z.object({
     "connection_lost",
   ]),
   createDispatched: z.boolean(),
+  createStep: z.enum(createSteps),
+  registerMs: time.optional(),
   httpStatus: z.union([z.literal(0), z.number().int().min(100).max(599)]),
   idBound: z.boolean(),
   claimed: z.boolean(),
