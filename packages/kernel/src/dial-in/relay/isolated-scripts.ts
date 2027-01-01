@@ -140,6 +140,7 @@ ${isolatedOwner}
 if not matches() then return {'unknown'} end
 local phase=redis.call('HGET',KEYS[5],'phase')
 if phase=='refused' then return {phase} end
+if phase=='may-have-sent' and redis.call('HEXISTS',KEYS[5],'closed')==1 then return {'unknown'} end
 local item=cjson.decode(ARGV[2])
 if not owner(item) or now>=item.expiresAt then return {'unknown'} end
 return {phase,redis.call('GET',KEYS[6])}`;
