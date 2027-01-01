@@ -182,7 +182,7 @@ function Capacity() {
 const groupKey = (r: UsageRow) => JSON.stringify([r.hour, r.plugin]);
 
 function useUsagePages(initial: PagedUrl<UsageFilters>) {
-  const p = usePagedQuery(extensionUsageQuery, initial);
+  const p = usePagedQuery(extensionUsageQuery, initial, { liveAddress: true });
   const reads = p.pageReads();
   const failed = reads.filter((read) => read.error);
   const fetching = reads.some((read) => read.isFetching);

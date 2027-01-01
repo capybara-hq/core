@@ -148,7 +148,9 @@ describe("/trajectories at 390", () => {
   it("the Filter button carries the count and the sheet holds both selects", async () => {
     resetNavigation("/trajectories");
     stubApi({});
-    await renderRouteWithCache("/trajectories?agentId=ag1&status=failed", {
+    const path = "/trajectories?agentId=ag1&status=failed";
+    window.history.replaceState(null, "", path);
+    await renderRouteWithCache(path, {
       [`GET ${O}/agents`]: () => json(200, { agents: [AGENT] }),
       [`GET ${O}/trajectories`]: () => json(200, SNAP([ITEM("c1", "Clean up")])),
     });
