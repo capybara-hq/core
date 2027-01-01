@@ -44,7 +44,12 @@ import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, locationConversationPath } from "../../lib/routes";
 import { useMobileShell } from "../../lib/shell";
 import { isVisibleReturn, onForeground } from "../../lib/sse";
-import { activeIdFrom, useConversationRowActions, useConversationRows } from "../conversation-rows";
+import {
+  activeIdFrom,
+  displayActivity,
+  useConversationRowActions,
+  useConversationRows,
+} from "../conversation-rows";
 import { useDeviceName } from "../use-device-name";
 import { useLocationPages } from "./location-pages";
 import { useLocalActivity, useLocalStartReviews } from "./use-local-activity";
@@ -159,9 +164,9 @@ function observableRows(groups: ConversationGroup[]) {
       (row) =>
         localAt(row, location) &&
         !row.pendingActions?.length &&
-        (row.activity !== "waiting" || !!row.localTurn) &&
-        (row.localProcess != null || row.localTurn?.state === "running") &&
-        row.localProcess?.state !== "stopped",
+        row.activity !== "waiting" &&
+        row.localProcess &&
+        row.localProcess.state !== "stopped",
     ),
   );
 }
@@ -397,11 +402,9 @@ export function useConversationGroups(
   const toRow = (c: ConversationListRow, location: ConversationGroup["location"]) => {
     const actions = pendingActions(c.pendingActions, localAt(c, location) && reviewing(c));
     const stop = showStops && c.localProcess?.state === "stopped";
-    const live = activity(c);
-    const suppress = live?.state === "running" && c.localTurn && c.localTurn.state !== "running";
-    const process = stop ? c.localProcess : live;
+    const process = stop ? c.localProcess : activity(c);
     return {
-      ...(confirmed && !suppress && process && localAt(c, location) && { localProcess: process }),
+      ...(confirmed && process && localAt(c, location) && { localProcess: process }),
       ...(!q.isPlaceholderData && filter.q === settledQ && c.unread && { unread: true }),
       ...(currentView && actions && { pendingActions: actions }),
       agentName: c.agent?.name ?? c.external?.label ?? "",
@@ -411,7 +414,7 @@ export function useConversationGroups(
       title: c.title,
       startedAt: new Date(c.createdAt),
       href: `/chat/${encodeURIComponent(c.id)}`,
-      activity: c.localTurn && c.activity === "waiting" ? null : c.activity,
+      activity: displayActivity(c),
       suppressRunning: c.kind === "external" && c.external?.extension === "local-agents",
       // a touch device's row warms its conversation when it first scrolls into view (mobile spec
       // §7.3); a pointer device warms on hover and press only, so a desktop reload reads nothing
@@ -492,13 +495,7 @@ export function useDrawerRecent(
   const rows = q.data?.conversations ?? [];
   const groupsQ = conversationGroupsQuery(orgId);
   const groups = useQuery({ ...groupsQ, enabled: false }).data;
-  const items = useConversationRows(
-    compact ? rows : [],
-    orgId,
-    query.queryKey,
-    q.refetch,
-    groups?.groups,
-  );
+  const items = useConversationRows(compact ? rows : [], orgId, groups?.groups);
   const actions = useConversationRowActions(orgId, pathname, options.onError);
   const activeId = activeIdFrom(pathname);
   return {

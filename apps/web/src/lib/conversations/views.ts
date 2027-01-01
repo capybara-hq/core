@@ -9,7 +9,9 @@ export type ConversationKind = "chat" | "subagent" | "eval" | "external";
 /** The state a local agent last reported for its conversation (SDK `ExternalConversationState`). */
 export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";
 
-export type ExternalDisplayState = ExternalConversationState | "unknown" | "stopped";
+export type ExternalDisplayState =
+  | ExternalConversationState
+  | NonNullable<Conversation["localTurn"]>["state"];
 
 /** An external conversation's target and state (kernel `ConversationView.external`). */
 export interface ExternalConversationView {
@@ -45,8 +47,8 @@ export interface Conversation {
    */
   localStartReview?: { remainingMs: number };
   /** Interactive owner display only. The target's stored session state stays unchanged. */
-  localTurn?: { state: "running"; remainingMs: number } | { state: "stopped" | "unknown" };
-  /** The personal device has signed out. History remains readable. */
+  localTurn?: { state: "idle" | "failed" | "stopped" | "unknown" | "waiting" };
+  /** The personal device has signed out or been deleted. History remains readable. */
   localReadOnly?: true;
   title: string | null;
   /** Who wrote `title`. */

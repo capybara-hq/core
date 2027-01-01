@@ -672,10 +672,12 @@ describe("local process evidence", () => {
     },
   );
 
-  it("does not promote unknown or stopped turns to running from a stale process", async () => {
-    const rows = ["unknown", "stopped", "running"].map((state) => ({
-      ...observed(state),
-      localTurn: { state, remainingMs: 1000 },
+  it("uses the turn override without inventing observations for older devices", async () => {
+    const rows = ["unknown", "stopped", "waiting", "running"].map((state) => ({
+      ...local(state),
+      pendingActions: [],
+      activity: "running",
+      ...(state !== "running" && { localTurn: { state } }),
     }));
     stubApi({
       [url]: () =>
@@ -683,11 +685,9 @@ describe("local process evidence", () => {
     });
     show("o1");
     await screen.findByRole("link", { name: "unknown" });
-    await vi.waitFor(() => expect(observedStates()).toEqual(["running"]));
-    for (const name of ["unknown", "stopped"])
-      expect(
-        screen.getByRole("link", { name }).querySelector('[data-activity="running"]'),
-      ).toBeNull();
+    expect(observedStates()).toEqual([]);
+    expect(section().querySelectorAll('[data-activity="waiting"]')).toHaveLength(1);
+    expect(section().textContent).not.toContain("状态未知");
   });
 
   it("keeps unverified local turns filterable without announcing them as running", async () => {

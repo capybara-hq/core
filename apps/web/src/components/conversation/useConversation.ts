@@ -214,7 +214,6 @@ export type SendResult =
 
 export type ConversationState = {
   localStartReview?: boolean;
-  localTurn?: "running" | "unknown" | "stopped" | undefined;
   state: ChatState;
   /** The cached window of the log (its latest part; earlier pages once loaded). */
   events: ConversationEvent[];
@@ -662,8 +661,9 @@ export function useConversation(
   );
   const stopState = useStopUnderWay(conversationId, state.events, catchUp);
   const interrupted = archiveChange === conversationId || stopState.requested || log.isError;
-  const input = interrupted || Object.keys(externalFrames).length ? undefined : events;
-  const evidence = useDetailReview(orgId, conversationId, accountId, row, input);
+  const blocked = interrupted || row.data?.localReadOnly || Object.keys(externalFrames).length;
+  const input = blocked ? undefined : events;
+  const localStartReview = useDetailReview(orgId, conversationId, accountId, row, input);
   const { begin: beginStop, release: releaseStop } = stopState;
   // The run's terminal event arrives through the stream: nothing to invalidate.
   const abort = useAppMutation({
@@ -782,7 +782,7 @@ export function useConversation(
     readsSettled:
       row.isSuccess && log.isSuccess && row.fetchStatus === "idle" && log.fetchStatus === "idle",
     conversation: row.data,
-    ...evidence,
+    localStartReview: !row.data?.localReadOnly && localStartReview,
     compaction,
     suggestion,
     running: state.running,

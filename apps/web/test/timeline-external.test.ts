@@ -428,3 +428,47 @@ describe("local host approval recovery", () => {
     ).toMatchObject({ ...approval, failureCode: "policy" });
   });
 });
+
+it.each(["running", "waiting", "idle", "ended", "unknown", "stopped", "failed"] as const)(
+  "keeps a delayed turn end off the next activity during %s",
+  (display) => {
+    const rows = buildExternalTimeline(
+      [
+        ev(1, "external_user_message", { messageId: "one", text: "old" }),
+        ev(2, "external_user_message", { messageId: "two", text: "current" }),
+        ev(3, "external_activity", { activityId: "two", title: "Build", status: "running" }),
+        ev(4, "external_turn", { turnId: "one", treeId: "old", state: "failed", code: "stopped" }),
+      ],
+      "claude",
+      display,
+    );
+    expect(rows.map((r) => r.kind)).toEqual(["user", "run", "user", "tools"]);
+    const tool = rows.find((r) => r.kind === "tools");
+    if (display === "waiting" || display === "running")
+      expect(tool?.rows[0]?.row.status).toBe("running");
+  },
+);
+
+it.each(["running", "waiting", "unknown"] as const)(
+  "keeps a refused tree end from settling the current activity during %s",
+  (display) => {
+    const rows = buildExternalTimeline(
+      [
+        ev(1, "external_user_message", { messageId: "current", text: "Build" }),
+        ev(2, "external_activity", { activityId: "build", title: "Build", status: "running" }),
+        ev(3, "external_turn", {
+          turnId: "current",
+          treeId: "superseded",
+          state: "failed",
+          code: "stopped",
+        }),
+      ],
+      "claude",
+      display,
+    );
+    expect(rows.find((r) => r.kind === "tools")?.rows[0]?.row.status).toBe(
+      display === "unknown" ? "unknown" : "running",
+    );
+    expect(rows.at(-1)?.kind).toBe("tools");
+  },
+);

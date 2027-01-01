@@ -5,7 +5,7 @@ import type {
   ExtensionContext,
   MachineConsent,
 } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { oweHostServicesStopOnDevice } from "../device-access/host-service-stop.js";
 import type { DebtSnapshot } from "../devices/debt-settlement.js";
@@ -92,7 +92,7 @@ export class DialInMachines {
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     /** The consent a hello reports ({@link recordConnect}). */
     @Inject(MachineConsents) private readonly consents: Pick<MachineConsents, "record">,
-    @Inject(InvalidationHints) private readonly hints?: InvalidationHints,
+    @Optional() @Inject(InvalidationHints) private readonly hints?: InvalidationHints,
   ) {}
 
   private lifecycleDeps(): MachineLifecycleDeps {

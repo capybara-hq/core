@@ -2044,7 +2044,8 @@
     },
     "external": {
       "stopUnconfirmed": "Cannot confirm whether the task has stopped.",
-      "signedOut": "Device signed out. This conversation is read-only.",
+      "signedOut": "Device signed out or deleted. This conversation is read-only.",
+      "deviceUnavailable": "Device signed out or deleted",
       "startReview": "Waiting for your approval to start the local agent service.",
       "ended": "Ended",
       "modelLocked": "A local agent keeps its own model and effort",

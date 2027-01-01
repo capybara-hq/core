@@ -410,12 +410,12 @@ export class ConversationsService {
     conversationId: string,
     viewerAccountId: string,
     interactive = false,
-    observations?: SidebarOptions["observations"],
+    relay?: SidebarOptions["relay"],
   ): Promise<ConversationView & { owner: PersonRef | null }> {
     const view = await this.ownerSnapshot(orgId, conversationId, viewerAccountId, interactive);
-    // Observation reads need independent database snapshots around Redis.
+    // Check stale connection leases only after leaving the owner snapshot.
     if (interactive && view.external?.extension === "local-agents") {
-      await attachLocalDetail(this.host(), view, observations);
+      await attachLocalDetail(this.host(), view, viewerAccountId, relay);
     }
     return view;
   }

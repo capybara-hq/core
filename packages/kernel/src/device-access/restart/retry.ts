@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import { recentMachineCutoff } from "../../dial-in/last-seen.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../infra/database/org-scope.js";
 import type { TransactionHost } from "../../infra/database/transaction-host.js";
@@ -42,7 +43,7 @@ export async function reoweRestartDeliveries(host: RetryHost, signal?: AbortSign
       .select(["a.org_id", "a.snapshot_id", "a.decision_id", window.as("bucket")])
       .where("a.phase", "in", ["delivering", "finishing"])
       .where("m.revoked_at", "is", null)
-      .where("m.last_seen_at", ">", sql<Date>`now()-interval '3 minutes'`)
+      .where("m.last_seen_at", ">", recentMachineCutoff)
       // Rotate the bounded batch so stuck devices cannot starve later decisions.
       .orderBy(sql`hashtextextended(a.snapshot_id::text,${window}::bigint)`)
       .limit(500)
@@ -123,7 +124,7 @@ async function reoweCancellations(host: RetryHost, signal?: AbortSignal) {
           ),
         ),
       )
-      .where("m.last_seen_at", ">", sql<Date>`now()-interval '3 minutes'`)
+      .where("m.last_seen_at", ">", recentMachineCutoff)
       .orderBy(sql`hashtextextended(a.snapshot_id::text,${bucket}::bigint)`)
       .limit(100)
       .execute(),

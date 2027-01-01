@@ -177,7 +177,7 @@ describe("/conversations", () => {
     expect(screen.getByRole("radio", { name: "Code · Studio" })).toBeTruthy();
   });
 
-  it("shows only fresh projected work in local history", async () => {
+  it("uses reported activity in history unless overridden", async () => {
     const rows = ["unknown", "stopped", "running"].map((state) => ({
       ...conv(state, "local", state, TODAY, "running"),
       kind: "external",
@@ -188,7 +188,7 @@ describe("/conversations", () => {
         icon: null,
         state: "running",
       },
-      localTurn: state === "running" ? { state, remainingMs: 20000 } : { state },
+      ...(state !== "running" && { localTurn: { state } }),
     }));
     await renderRouteEmptyCache("/conversations", {
       ...ROUTES,

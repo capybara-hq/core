@@ -342,7 +342,9 @@ export function useConversationPage(
   const isExternal = conv.conversation?.kind === "external";
   const external = conv.conversation?.external ?? null;
   const reviewing = waitingForLocalStart(conv);
-  const externalState = reviewing ? "waiting" : (conv.localTurn ?? external?.state ?? "idle");
+  const externalState = reviewing
+    ? "waiting"
+    : (conv.conversation?.localTurn?.state ?? external?.state ?? "idle");
   const path = usePagePath("org", ...titlePathTail(agent, external));
   // The agent's segment leads with its avatar (16, spec §6.30), from the cached agents.
   const avatar = titleAvatar(agent, external, orgId);
@@ -442,7 +444,9 @@ export function useConversationPage(
     last: tl.stats.last,
     t,
   });
-  const statusFailed = !isExternal && !tl.active && tl.stats.last === "failed";
+  const statusFailed = isExternal
+    ? externalState === "failed"
+    : !tl.active && tl.stats.last === "failed";
   // The shell's `run=` token and the client events (client extensions spec §7.3, §7.5).
   usePublishRunState(
     conversationId,

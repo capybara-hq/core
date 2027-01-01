@@ -183,7 +183,7 @@ export function useConversationTimeline(opts: {
   // Display activity is independent of the safety stop offered for an uncertain turn.
   const externalWorking = isExternal && externalState === "running";
   const externalWaiting = isExternal && externalState === "waiting";
-  const submitting = sendingCount > 0 && externalState !== "unknown" && externalState !== "stopped";
+  const submitting = sendingCount > 0 && !conv.conversation?.localTurn;
   const running = isExternal ? externalWorking || submitting : conv.running;
   const active = isExternal ? running || externalWaiting : running || conv.waiting || delivering;
   // what a message does while the run waits for a person: skips the viewer's question, or waits

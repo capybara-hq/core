@@ -1,5 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { recentMachineCutoff } from "../dial-in/last-seen.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -20,12 +21,6 @@ export const HOST_SERVICES_STOP_SWEEP_JOB = "device-host-services-stop-sweep";
  * job ids (one delivery per device and window).
  */
 export const HOST_STOP_REOWE_AFTER_MS = 10 * 60_000;
-
-/**
- * How recently a machine was seen for the sweep to count it connected (`device_machines`
- * `last_seen_at`, written at most once a minute while its connection carries traffic or pings).
- */
-const CONNECTED_SEEN_MS = 3 * 60_000;
 
 /** The devices one sweep owes again at most. */
 const SWEEP_BATCH = 500;
@@ -89,11 +84,7 @@ export class HostServiceStopSweepJob {
                 .select(sql`1`.as("one"))
                 .whereRef("m.device_id", "=", "h.device_id")
                 .where("m.revoked_at", "is", null)
-                .where(
-                  "m.last_seen_at",
-                  ">",
-                  sql<Date>`now() - make_interval(secs => ${CONNECTED_SEEN_MS / 1000})`,
-                ),
+                .where("m.last_seen_at", ">", recentMachineCutoff),
             ),
           ]),
         )

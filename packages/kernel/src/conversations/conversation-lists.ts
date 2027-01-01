@@ -3,6 +3,7 @@ import { type SqlBool, sql } from "kysely";
 import { visibleTo } from "../agents/agent-lookup.js";
 import { avatarView } from "../agents/avatar-view.js";
 import type { AgentAvatar } from "../agents/profile.js";
+import type { DialInRelay } from "../dial-in/relay.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
 import type { DeviceProjectReach } from "../sandbox/device-sandbox.js";
 import { projectBindingError, projectRoots } from "../sandbox/project-binding.js";
@@ -84,6 +85,7 @@ export interface Filters {
 }
 
 export interface SidebarOptions {
+  relay?: Pick<DialInRelay, "online">;
   interactive?: boolean;
   observations?: Pick<LocalObservationProjection, "read">;
 }

@@ -14,6 +14,7 @@ import type { FastifyReply } from "fastify";
 import type { z } from "zod";
 import type { NewConversationDevice } from "../devices/conversation-devices.js";
 import type { DeviceView } from "../devices/devices.service.js";
+import { DialInRelay } from "../dial-in/relay.js";
 import { ApiError } from "../errors.js";
 import { requestSignal } from "../http/request-signal.js";
 import type { PersonRef } from "../identity/account-avatar.js";
@@ -100,6 +101,7 @@ export { CreateBody, MessageTokenSchema };
 @Controller("api/v1/orgs/:orgId/conversations")
 export class ConversationsController {
   constructor(
+    @Inject(DialInRelay) private readonly relay: Pick<DialInRelay, "online">,
     @Inject(SidebarObservations) private readonly observations: SidebarObservations,
     @Inject(ConversationsService) private readonly conversations: ConversationsService,
     @Inject(ConversationOutputs) private readonly outputs: ConversationOutputs,
@@ -229,7 +231,10 @@ export class ConversationsController {
     const interactive = p.via === "session" && !!p.sessionId;
     return this.conversations.listMine(org.orgId, p.account.id, {
       interactive,
-      ...(interactive && !q.archived && { observations: this.observations.projection }),
+      ...(interactive && !q.archived && { relay: this.relay }),
+      ...(interactive &&
+        q.locationKey &&
+        !q.archived && { observations: this.observations.projection }),
       limit: q.limit,
       total: q.withTotal === "true" && q.after === undefined,
       facets: q.withFacets === "true",
@@ -256,6 +261,7 @@ export class ConversationsController {
     const interactive = p.via === "session" && !!p.sessionId;
     return this.conversations.listGroups(org.orgId, p.account.id, {
       interactive,
+      ...(interactive && !q.archived && { relay: this.relay }),
       ...(interactive && !q.archived && { observations: this.observations.projection }),
       perGroup: q.perGroup,
       limit: q.limit,
@@ -281,7 +287,7 @@ export class ConversationsController {
         id,
         p.account.id,
         interactive,
-        this.observations.projection,
+        this.relay,
       ),
     };
   }

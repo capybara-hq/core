@@ -73,20 +73,27 @@ one launch. Do not sort UUIDs or accept a reporter's choice of the latest tree.
 
 ## Current turn display
 
-Amendment (2027-01-01, #2410). Interactive owner details and lists share a read-time
-`localTurn` hint. Match the latest input that could have been dispatched to its accepted
-message claim and the latest accepted launch under the authority above. Only an exact
-turn end after that input or an exact tree death or stop acknowledgement can settle a
-stale active turn. A normal idle session remains idle. Preserve the reported activity
-for search and the process mark for its separate restart semantics.
+Amendment (2027-01-01, #2410). Interactive owner detail and list reads default to
+`external_state`. The observation contract above governs sidebar process marks only.
+A missing observation, an idle driver or a slow observation read never downgrades a turn.
+Return `localTurn` only to override a reported running or waiting turn.
 
-A fresh running observation on the matching open claim can show work for its remaining
-lifetime. Reuse observation expiry, connection invalidation and foreground revalidation.
-A gap between reports does not shorten a valid receipt. A lost lease, sign-out, missing
-support or insufficient evidence leaves unconfirmed work unknown. Stop both clocks and
-explain the uncertainty. Preserve actionable decisions and safe stop controls. Hide
-device actions on sign-out (`localReadOnly`) and recheck after sign-in. Never probe,
-replay a write, edit history or end the session to settle a display.
+- Preserve actionable approvals and questions as waiting. On sign-out or deletion keep
+  history readable and hide device actions (`localReadOnly`), even when the session is idle.
+- Match the newest potentially dispatched input to its message claim on the latest
+  accepted launch. An exact turn end takes precedence over subsequent cleanup. Show
+  normal completion as idle, errors as failed and a stop as stopped. Exact tree death or
+  stop acknowledgement also settles that matching turn. A delayed end may settle only
+  its own activity. Never read a historical process grant to restore access.
+- Without such proof, sign-out, deletion or a replacement enrollment means unknown.
+  For the same enrollment, check the existing online lease only when the last heartbeat
+  is over three minutes old. Deduplicate by device and bound the whole page outside the
+  transaction. Only a definite offline result means unknown. Keep the reported state
+  on a live connection, timeout, error or absent timestamp.
+- Stop clocks for unknown and terminal turns. Explain uncertainty and preserve the safe
+  stop action on enrolled devices. Recheck on account invalidation, changed sidebar
+  results, reconnect and foreground return. Never probe the device, replay writes,
+  change stored events or end the session to settle the display.
 
 ## Restart disposition
 

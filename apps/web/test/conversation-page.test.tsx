@@ -2877,12 +2877,15 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       ...extra,
     });
   type ConversationEventLike = ReturnType<typeof ev>;
-  const projected = (state: "unknown" | "stopped" | "running", loggedOut = false) => {
+  const projected = (
+    state: "unknown" | "stopped" | "running" | "waiting" | "failed" | "idle",
+    loggedOut = false,
+  ) => {
     const data = external("running");
     return {
       conversation: {
         ...data.conversation,
-        localTurn: state === "running" ? { state, remainingMs: 20000 } : { state },
+        ...(state !== "running" && { localTurn: { state } }),
         ...(loggedOut && { localReadOnly: true }),
       },
     };
@@ -2939,17 +2942,40 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     expect(screen.getByText(en.chat.deliveryUnknown)).toBeTruthy();
   });
 
-  it("keeps a safe stop and an unanswered request when status is unknown", async () => {
+  it("shows a real approval ahead of the reported active state", async () => {
     apiExternal("running", log, {
-      [`GET ${BASE}`]: () => json(200, projected("unknown")),
+      [`GET ${BASE}`]: () => json(200, projected("waiting")),
     });
     const { container } = await renderChat("en");
     await screen.findByRole("button", { name: "Allow" });
     expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
     expect(container.querySelector('[data-part="run-announce"]')?.textContent).toContain(
-      "Status unknown",
+      en.chat.status.waiting,
     );
   });
+
+  it.each(["idle", "failed", "running"] as const)(
+    "shows %s on repeated owner reads without an observation",
+    async (state) => {
+      for (let i = 0; i < 2; i++) {
+        apiExternal("running", log.slice(0, 2), {
+          [`GET ${BASE}`]: () => json(200, projected(state)),
+        });
+        const { container } = await renderChat("en");
+        await screen.findByText("fix the bug");
+        expect(container.querySelector('[data-part="run-announce"]')?.textContent).toBe(
+          en.chat.status[state],
+        );
+        expect(container.textContent).not.toContain(en.chat.status.unknown);
+        expect(container.textContent).not.toContain(en.chat.status.stopped);
+        if (state === "running")
+          expect(
+            container.querySelector('[data-entry="process"]')?.getAttribute("data-state"),
+          ).toBe("running");
+        cleanup();
+      }
+    },
+  );
 
   it("settles an unfinished process after a confirmed stop without ending the conversation", async () => {
     apiExternal("running", log.slice(0, 2), {
@@ -2976,6 +3002,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await screen.findByText("fix the bug");
     const status = () => container.querySelector('[data-part="run-announce"]')?.textContent;
     expect(status()).toBe("Status unknown");
+    expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
     for (const next of ["running", "stopped"] as const) {
       state = projected(next);
       act(() => {

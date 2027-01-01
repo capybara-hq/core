@@ -211,22 +211,21 @@ export async function recordConnectInTx(
     })
     .where("id", "=", machineId)
     .where("revoked_at", "is", null)
-    .returning(["org_id", "device_id", "debt_key_unavailable"])
+    .returning(["org_id", "device_id", "account_id", "debt_key_unavailable"])
     .executeTakeFirst();
   if (machine === undefined) throw new Error("Inactive enrollment");
   await deps.networks.invalidate(machine.org_id, machine.device_id);
   // a machine connected with its credential ends the device's logged-out state (a sign-in
   // confirmed on the web whose credential never reached a program leaves it)
-  const restored = await deps.db
+  await deps.db
     .updateTable("devices")
     .set({ logged_out_at: null })
     .where("id", "=", machine.device_id)
     .where("org_id", "=", machine.org_id)
     .where("logged_out_at", "is not", null)
-    .returning("owner_account_id")
-    .executeTakeFirst();
-  if (deps.hints && restored?.owner_account_id)
-    publishConversationState(deps.hints, restored.owner_account_id);
+    .execute();
+  // A reconnect also makes a stale heartbeat current without a new conversation event.
+  if (deps.hints) publishConversationState(deps.hints, machine.account_id);
   const owed = await deps.db
     .selectFrom("device_host_services")
     .select(owedMarkMicros.as("mark"))

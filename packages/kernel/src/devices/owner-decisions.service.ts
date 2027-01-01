@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseLowerCeiling, parseMachineConsent } from "@capybara-hq/plugin-sdk";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Optional } from "@nestjs/common";
 import { sql } from "kysely";
 import { oweHostServicesStopOnDevice } from "../device-access/host-service-stop.js";
 import { withdrawAuthority } from "../devices/withdraw-authority.js";
@@ -13,6 +13,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { publishConversationState } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { retireOwedOperations } from "../sandbox/legacy-settlement.js";
 import { revokeLoopbackGrantsOfDevice } from "../sandbox/loopback-grant-records.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
@@ -39,6 +41,7 @@ export class OwnerDecisions {
     @Inject(OutboxService) private readonly outbox: OutboxService,
     @Inject(MachineConsents) private readonly reports: MachineConsents,
     @Inject(ServiceNetworks) private readonly networks: ServiceNetworks,
+    @Optional() @Inject(InvalidationHints) private readonly hints?: InvalidationHints,
   ) {}
   private rows({ orgId, deviceId, accountId }: DeviceOwner, machineId: string, epoch: string) {
     return this.db
@@ -453,6 +456,7 @@ export class OwnerDecisions {
           .where("org_id", "=", orgId)
           .where("id", "=", deviceId)
           .execute();
+        if (this.hints) publishConversationState(this.hints, accountId);
       }
       return;
     }

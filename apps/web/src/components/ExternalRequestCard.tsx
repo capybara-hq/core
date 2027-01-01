@@ -57,7 +57,7 @@ function resolveQuestionState(args: {
     };
   }
   if (args.item.readOnly && !args.item.closed)
-    return { kind: "cancelled", label: args.t("signedOut") };
+    return { kind: "cancelled", label: args.t("deviceUnavailable") };
   if (args.item.closed !== null || args.lateClose) {
     return closedQuestionState(args.item.closed, args.t);
   }

@@ -36,49 +36,14 @@ function mount(read: () => Response | Promise<Response>, cached = false) {
   const client = testQueryClient();
   if (cached) client.setQueryData(query.queryKey, local(10000).conversation);
   const calls = stubApi({ [path]: read });
-  const hook = renderHook(
-    (accountId) => useDetailReview("o1", "c1", accountId, useQuery(query)).localStartReview,
-    {
-      initialProps: "a1",
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    },
-  );
+  const hook = renderHook((accountId) => useDetailReview("o1", "c1", accountId, useQuery(query)), {
+    initialProps: "a1",
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
   return { ...hook, calls, client };
 }
-it("expires a turn at the original observation deadline and reads its terminal once", async () => {
-  const client = testQueryClient();
-  const read = vi
-    .fn()
-    .mockReturnValueOnce(
-      json(200, {
-        conversation: {
-          ...local().conversation,
-          localTurn: { state: "running", remainingMs: 1000 },
-        },
-      }),
-    )
-    .mockReturnValue(
-      json(200, { conversation: { ...local().conversation, localTurn: { state: "stopped" } } }),
-    );
-  stubApi({ [path]: read });
-  const { result } = renderHook(
-    () => useDetailReview("o1", "c1", "a1", useQuery(query)).localTurn,
-    {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    },
-  );
-  await tick(50);
-  expect(result.current).toBe("running");
-  await tick(1000);
-  expect(result.current).toBe("stopped");
-  await tick(30000);
-  expect(read).toHaveBeenCalledTimes(2);
-});
-
 it("never lends a hydrated hint a new lifetime and charges the whole round trip", async () => {
   let respond!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => {

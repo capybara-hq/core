@@ -65,8 +65,8 @@ export interface ConversationView {
    */
   localStartReview?: { remainingMs: number };
   /** Interactive owner display only. The target's stored session state stays unchanged. */
-  localTurn?: { state: "running"; remainingMs: number } | { state: "stopped" | "unknown" };
-  /** The personal device has signed out. History remains readable. */
+  localTurn?: { state: "idle" | "failed" | "stopped" | "unknown" | "waiting" };
+  /** The personal device has signed out or been deleted. History remains readable. */
   localReadOnly?: true;
   accountId: string;
   title: string | null;

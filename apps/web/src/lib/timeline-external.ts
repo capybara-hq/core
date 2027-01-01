@@ -266,22 +266,50 @@ function applyExternalEvent(
   }
 }
 
+// A superseded tree may even reuse the current message. Only the owner
+// projection can settle its live activity. Preserve earlier inputs and
+// launch diagnostics without activity in the historical replay.
+function currentTurnEvents(events: ConversationEvent[], display?: ExternalDisplayState) {
+  if (display !== "running" && display !== "waiting" && display !== "unknown") return events;
+  const latest = events.findLastIndex((event) => event.type === "external_user_message");
+  const input = events[latest];
+  if (input?.type !== "external_user_message") return events;
+  const work = events.findIndex(
+    (event, index) =>
+      index > latest && (event.type === "external_activity" || event.type === "external_request"),
+  );
+  if (work < 0) return events;
+  return events.filter(
+    (event, index) =>
+      !(
+        index > work &&
+        event.type === "external_turn" &&
+        event.payload.treeId &&
+        event.payload.turnId === input.payload.messageId
+      ),
+  );
+}
+
 function orderTurnEnds(events: ConversationEvent[]) {
   const inputs = new Map<string, number>();
   const ends = new Map<number, ConversationEvent[]>();
   let last: string | undefined;
   let first: number | undefined;
+  let lastWork = -1;
   for (const [index, event] of events.entries()) {
     if (event.type === "external_user_message") {
       first ??= index;
       if (last) inputs.set(last, index);
       last = event.payload.messageId;
     }
+    if (event.type === "external_activity" || event.type === "external_request") lastWork = index;
     if (event.type !== "external_turn" || !event.payload.turnId) continue;
     // The older input may already be outside the loaded history window.
     if (event.payload.turnId === last) continue;
     const before = inputs.get(event.payload.turnId) ?? first;
-    if (before === undefined) continue;
+    // A queued message alone does not start work. Keep launch diagnostics
+    // in log order unless a later activity or approval would be settled.
+    if (before === undefined || lastWork < before) continue;
     const batch = ends.get(before) ?? [];
     batch.push(event);
     ends.set(before, batch);
@@ -315,10 +343,9 @@ export function buildExternalTimeline(
   };
   // An attributed end replayed after a new input cannot settle the new
   // activity. Keep it in history with its original input when both are loaded.
-  const projecting =
-    localAgent && (display === "running" || display === "unknown" || display === "stopped");
-  for (const e of projecting ? orderTurnEnds(ordered) : ordered) applyExternalEvent(e, state);
-  if (display === "unknown" || display === "stopped") {
+  for (const e of localAgent ? orderTurnEnds(currentTurnEvents(ordered, display)) : ordered)
+    applyExternalEvent(e, state);
+  if (display === "unknown" || display === "stopped" || display === "failed") {
     for (const { row } of state.activities.values()) {
       if (row.status === "running") row.status = display === "unknown" ? "unknown" : "cancelled";
     }
@@ -376,7 +403,8 @@ export function settleExternalBlocks(
     const block: ProcessEntry = { ...e, state: "finished", durationMs, clock: null };
     // Without a turn event, the last activity can finish before the target settles the turn.
     if (!live) block.completion = i === lastAt && state !== "unknown" ? "announce" : "silent";
-    if (i === lastAt && (state === "stopped" || state === "unknown")) block.state = state;
+    if (i === lastAt && (state === "stopped" || state === "unknown" || state === "failed"))
+      block.state = state;
     // The conversation state can lag the final activity event.
     if (live && (state === "waiting" || rows.some((r) => r.row.status === "running"))) {
       block.state = state === "waiting" ? "waiting" : "running";
