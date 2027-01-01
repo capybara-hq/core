@@ -83,6 +83,7 @@ function operation(u: Report["uploads"]["known"], mark?: number) {
           elapsedMs: ms(t.elapsedMs),
           createDispatched: flag(t.createDispatched),
           createStep: createSteps.find((step) => step === t.createStep),
+          registrations: count(t.registrations),
           registerMs: ms(t.registerMs),
           httpStatus: status(t.httpStatus),
           idBound: flag(t.idBound),

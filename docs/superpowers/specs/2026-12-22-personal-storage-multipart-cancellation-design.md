@@ -384,6 +384,15 @@ off synchronously with no queue, reconnect, asynchronous signing or extra
 resolution. If immediate handoff is unavailable, suppress the send. Hold no
 SQL transaction across HTTP. Apply equivalent live-only checks at Create.
 
+Create registration has its own 100 ms evidence. Before Create leaves the host,
+a registration that answered late sends nothing. Recheck the credentials and the
+connection, then register again. Start no attempt more than five seconds after
+the first. A refusal, a policy notice since the first registration, a lost
+connection, a cancellation or the end of the operation still ends the upload at
+once. Registration only reads under locks, so repeating it changes nothing, and
+Create is still sent at most once. The maintainer approved this rule on
+2027-01-01 (#2537). Before it, one late registration failed the upload.
+
 A later withdrawal requests cancellation of already admitted I/O. If observed
 before handoff, suppress the write. If the notice races handoff, one committed
 claim can still produce one physical request after withdrawal commits. Record

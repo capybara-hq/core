@@ -26,6 +26,7 @@ const terminal = z.object({
   ]),
   createDispatched: z.boolean(),
   createStep: z.enum(createSteps),
+  registrations: count,
   registerMs: time.optional(),
   httpStatus: z.union([z.literal(0), z.number().int().min(100).max(599)]),
   idBound: z.boolean(),

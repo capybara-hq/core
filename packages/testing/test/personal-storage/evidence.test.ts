@@ -444,6 +444,7 @@ const terminal = {
   releaseConfirmed: true,
   createDispatched: true,
   createStep: "registered",
+  registrations: 1,
   registerMs: 12,
   httpStatus: 204,
   reason: "abort_acknowledged",
@@ -703,10 +704,13 @@ it("reports how far a Create that was never sent got", () => {
     reason: "not_sent",
     createDispatched: false,
     createStep: "expired",
+    registrations: 3,
     registerMs: 150,
   });
   expect(roleFailureEvidence("A", role.report())).toMatchObject({
-    known: { terminal: { reason: "not_sent", createStep: "expired", registerMs: 150 } },
+    known: {
+      terminal: { reason: "not_sent", createStep: "expired", registrations: 3, registerMs: 150 },
+    },
   });
 });
 

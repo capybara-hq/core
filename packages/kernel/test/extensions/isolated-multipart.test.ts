@@ -690,14 +690,18 @@ it.each(["connect", "recheck", "register", "expired", "changed", "registered"] a
     if (step === "connect") f.ports.clear();
     const wall = Date.now.bind(Date);
     using clock = vi.spyOn(Date, "now");
+    let skew = 0;
     const reservation = new CleanupReservation(
       async () => {},
       async () => {},
       null,
       async () => {
         if (step === "register") throw Error("refused");
-        // The evidence follows the later of two clocks, so this is a 150 ms registration.
-        if (step === "expired") clock.mockImplementation(() => wall() + 150);
+        // The evidence follows the later of two clocks, so each registration takes 150 ms.
+        if (step === "expired") {
+          skew += 150;
+          clock.mockImplementation(() => wall() + skew);
+        }
         if (step === "changed") events.dispatchEvent(new Event("change"));
       },
       async () => {

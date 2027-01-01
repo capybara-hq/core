@@ -116,7 +116,8 @@ export class CleanupOwners {
  * Until the one claim is committed no request can be in flight, so evidence that lapses (a slow
  * primary, a busy host) only blocks progress: it is read again within the cleanup budget. Once the
  * claim is committed a lapse ends the exchange. A refusal, a lost subscription, a stale profile or
- * the end of the budget end it at any time.
+ * the end of the budget end it at any time. A Create that has not left the host is registered again
+ * on the same terms: see registerCreate.
  */
 export class CleanupGuard implements ExchangeGuard {
   private readonly controller = new AbortController();
@@ -263,14 +264,9 @@ export class CleanupGuard implements ExchangeGuard {
   }
   async before(method: "POST" | "DELETE", checkSocket: () => void = () => {}) {
     this.current();
-    if (method === "POST") this.createStep = "recheck";
-    if (this.reservation.revalidate)
-      await untilAborted(this.reservation.revalidate(method), this.signal);
-    checkSocket();
-    if (method === "POST") {
-      this.ready(method);
-      await this.registerCreate();
-    } else {
+    if (method === "POST") await this.registerCreate(checkSocket);
+    else {
+      await this.recheck(method, checkSocket);
       await this.read();
       this.current();
       if (!this.cleanup || !this.proven() || this.claimed) throw new CleanupFenceError();
@@ -286,25 +282,52 @@ export class CleanupGuard implements ExchangeGuard {
     }
     this.ready(method);
   }
-  private async registerCreate() {
-    this.createStep = "register";
-    const version = this.revision;
-    const fresh = horizon(100);
-    const startedAt = performance.now();
-    await untilAborted(this.reservation.create(), this.signal);
-    this.registerMs = performance.now() - startedAt;
-    const expired = fresh() <= 0;
-    if (expired || version !== this.revision) {
-      this.createStep = expired ? "expired" : "changed";
-      throw new CleanupFenceError();
-    }
-    this.createStep = "registered";
-    this.createFresh = fresh;
-    this.createRevision = version;
+  private async recheck(method: "POST" | "DELETE", checkSocket: () => void) {
+    if (this.reservation.revalidate)
+      await untilAborted(this.reservation.revalidate(method), this.signal);
+    checkSocket();
   }
-  /** Diagnostics only: how far the Create got before dispatch, and how long a completed
-   * registration took. Nothing decides on them. */
+  /** Nothing has left the host yet, so a registration that answered late (a slow primary, a busy
+   * host) is made again, credentials first. No attempt starts more than five seconds after the
+   * first. A refusal, a notice, a lost socket or a cancellation ends the Create at once. */
+  private async registerCreate(checkSocket: () => void) {
+    let budget: (() => number) | undefined;
+    let version: number | undefined;
+    do {
+      this.createStep = "recheck";
+      await this.recheck("POST", checkSocket);
+      this.ready("POST");
+      version ??= this.revision;
+      this.requireRevision(version);
+      budget ??= horizon(5000);
+      // The repeated recheck can outlast the budget too.
+      if (budget() <= 0) break;
+      this.createStep = "register";
+      this.registrations++;
+      const fresh = horizon(100);
+      const startedAt = performance.now();
+      await untilAborted(this.reservation.create(), this.signal);
+      this.registerMs = performance.now() - startedAt;
+      this.requireRevision(version);
+      if (fresh() > 0) {
+        this.createStep = "registered";
+        this.createFresh = fresh;
+        this.createRevision = version;
+        return;
+      }
+      this.createStep = "expired";
+    } while (budget() > 0);
+    throw new CleanupFenceError();
+  }
+  private requireRevision(version: number) {
+    if (version === this.revision) return;
+    this.createStep = "changed";
+    throw new CleanupFenceError();
+  }
+  /** Diagnostics only: how far the Create got before dispatch, how often it was
+   * registered and how long the last completed registration took. Nothing decides on them. */
   createStep: "connect" | "recheck" | "register" | "expired" | "changed" | "registered" = "connect";
+  registrations = 0;
   registerMs: number | undefined;
   private createFresh?: () => number;
   private createRevision?: number;

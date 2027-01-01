@@ -141,6 +141,7 @@ export class MultipartOwner {
       reason,
       createDispatched: this.dispatched,
       createStep: guard.createStep,
+      registrations: guard.registrations,
       ...(guard.registerMs !== undefined && { registerMs: guard.registerMs }),
       httpStatus,
       idBound: this.bound,
