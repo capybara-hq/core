@@ -60,11 +60,25 @@ const isDockerGroup = (g: string) => g.includes("CAPYBARA_DOCKER_GID");
 const AT_MOST_ONE = /^(?:[01]|\$\{[A-Z0-9_]+:-[01]\})$/;
 
 /**
+ * Normalizes a literal POSIX host path for security matching: collapses duplicate slashes,
+ * resolves `.` segments, trims trailing slashes, and canonicalizes `/var/run` -> `/run` (symlink
+ * on Linux). Returns variable expressions unchanged.
+ */
+function normalizeHostPath(source: string): string {
+  if (!source.startsWith("/")) return source;
+  const parts = source.split("/").filter((part) => part !== "" && part !== ".");
+  const collapsed = parts.length === 0 ? "/" : `/${parts.join("/")}`;
+  if (collapsed === "/var/run") return "/run";
+  if (collapsed.startsWith("/var/run/")) return `/run/${collapsed.slice("/var/run/".length)}`;
+  return collapsed;
+}
+
+/**
  * Whether a mount source exposes the host Docker socket: the socket itself (`socket`), or a
  * directory above it (`parent`: `/`, `/var`, `/var/run`, `/run`), which exposes it too.
  */
 function dockerSocketMount(source: string): "socket" | "parent" | undefined {
-  const path = source.length > 1 ? source.replace(/\/+$/, "") : source;
+  const path = normalizeHostPath(source);
   if ((DOCKER_SOCKETS as readonly string[]).includes(path)) return "socket";
   if (path === "/" || DOCKER_SOCKETS.some((socket) => socket.startsWith(`${path}/`)))
     return "parent";
@@ -271,7 +285,7 @@ const reaches = (networks: string[], name: string) =>
 type AddSandboxFinding = (rule: string, message: string) => void;
 
 function isExtensionSocketSource(source: string): boolean {
-  const normalized = source.length > 1 ? source.replace(/\/+$/, "") : source;
+  const normalized = normalizeHostPath(source);
   return (
     normalized === EXT_ENGINE_HOST_ROOT ||
     normalized.startsWith(`${EXT_ENGINE_HOST_ROOT}/`) ||

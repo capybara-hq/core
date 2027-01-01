@@ -51,6 +51,7 @@ async function isolationEngineId(
   signal: AbortSignal,
 ): Promise<string> {
   const path = options.engineSocket;
+  const attempt = connectivity?.beginAttempt();
   try {
     await assertEngineSocket(path, {
       gid: options.engineGid,
@@ -72,7 +73,7 @@ async function isolationEngineId(
       "GET",
       `${DEVICE_ENGINE_API}/info`,
     );
-    connectivity?.markConnected();
+    connectivity?.markConnected(attempt);
     if (response.status !== 200) refuse("info_invalid");
     return parseEngineInfo(response.body).id;
   } finally {

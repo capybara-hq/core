@@ -9,11 +9,12 @@ export { engineGet };
 
 /**
  * The isolation profile the harness needs, as the deploy guide's "Supervised third-party
- * extensions" describes it: Linux, a dedicated Docker Engine with user namespace remapping (or
- * rootless with the systemd cgroup driver) on cgroup v2 with the built-in seccomp profile, the
- * `capybara-extension-runtime` image built from this checkout (`docker build --target
- * extension-runtime -f docker/kernel.Dockerfile .`) loaded on that Engine, and a guard state
- * directory with `stage` and `binds` on one filesystem, traversable by the remapped sandbox user.
+ * extensions" describes it: Linux, a dedicated rootful Docker Engine with user namespace remapping
+ * (`userns-remap`, root-owned UID 0 socket; rootless Engines are unsupported) on cgroup v2 with
+ * the built-in seccomp profile, the `capybara-extension-runtime` image built from this checkout
+ * (`docker build --target extension-runtime -f docker/kernel.Dockerfile .`) loaded on that Engine,
+ * and a guard state directory with `stage` and `binds` on one filesystem, traversable by the
+ * remapped sandbox user.
  */
 export interface IsolationProfile {
   /** Unix socket of the dedicated Engine. The guard is the only client that launches on it. */
@@ -73,6 +74,13 @@ export async function probeIsolationProfile(
       reason: "the Engine guard refuses to run as root: run the harness as a user",
     };
   }
+  if (socket.uid !== 0) {
+    return {
+      ok: false,
+      reason:
+        "the dedicated Engine socket must be owned by root (UID 0); rootless sockets are unsupported",
+    };
+  }
   if (socket.gid === 0 || !process.getgroups?.().includes(socket.gid)) {
     return {
       ok: false,
@@ -95,10 +103,7 @@ export async function probeIsolationProfile(
     return { ok: false, reason: `the dedicated Engine is unreachable: ${String(error)}` };
   }
   const security = info.SecurityOptions ?? [];
-  const remapped =
-    security.some((option) => option.startsWith("name=userns")) ||
-    (security.some((option) => option.startsWith("name=rootless")) &&
-      info.CgroupDriver === "systemd");
+  const remapped = security.some((option) => option.startsWith("name=userns"));
   if (info.OSType !== "linux" || info.CgroupVersion !== "2") {
     return { ok: false, reason: "the dedicated Engine must run Linux containers on cgroup v2" };
   }
@@ -106,7 +111,7 @@ export async function probeIsolationProfile(
     return {
       ok: false,
       reason:
-        "the dedicated Engine needs user namespace remapping or rootless with systemd cgroups",
+        "the dedicated Engine needs a rootful daemon with user namespace remapping (name=userns); rootless Engines are unsupported",
     };
   }
   if (!security.some((option) => option.startsWith("name=seccomp"))) {

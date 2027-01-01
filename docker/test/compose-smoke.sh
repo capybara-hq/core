@@ -362,7 +362,9 @@ for (const role of ["api", "worker", "gateway"]) {
   const { volumes } = services[role];
   const stage = volumes.find(({ target }) => target === "/opt/capybara/isolation/stage");
   assert.equal(stage.source, stage.target, role);
-  assert.equal(stage.bind.create_host_path, false, role);
+  // Compose 2.x JSON config omits default-false bind.create_host_path (Go omitempty); Compose 5.x
+  // preserves false. Verify the rendered config never enables it and check the source YAML below.
+  assert.notEqual(stage.bind?.create_host_path, true, role);
 }
 for (const [name, service] of Object.entries(services)) {
   const volumes = service.volumes ?? [];
@@ -377,10 +379,16 @@ for (const [name, service] of Object.entries(services)) {
   if (socketDirMount) {
     assert.equal(socketDirMount.source, "/run/capybara-extension-docker/socket", name);
     assert.equal(socketDirMount.read_only, true, name);
-    assert.equal(socketDirMount.bind.create_host_path, false, name);
+    assert.notEqual(socketDirMount.bind?.create_host_path, true, name);
   }
 }
-' "$TMP/isolation-config.json" "$TAG"
+const sourceYaml = require("node:fs").readFileSync(process.argv[3], "utf8");
+assert.match(
+  sourceYaml,
+  /target:\s*\/run\/extension-engine[\s\S]*?read_only:\s*true[\s\S]*?create_host_path:\s*false/,
+  "compose.extension-isolation.yaml must declare create_host_path: false on /run/extension-engine",
+);
+' "$TMP/isolation-config.json" "$TAG" "$ROOT/docker/compose.extension-isolation.yaml"
 
 
 # A quickstart .env without a login password fails loudly at db-roles, before anything connects

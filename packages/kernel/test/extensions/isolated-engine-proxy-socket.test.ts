@@ -87,10 +87,15 @@ async function setupLab() {
   const stateDir = join(root, "state");
   await Promise.all([
     mkdir(socketDir, { mode: 0o750 }),
-    mkdir(join(stateDir, "stage"), { recursive: true }),
-    mkdir(join(stateDir, "binds"), { recursive: true }),
+    mkdir(join(stateDir, "stage"), { recursive: true, mode: 0o755 }),
+    mkdir(join(stateDir, "binds"), { recursive: true, mode: 0o755 }),
   ]);
-  await chmod(socketDir, 0o750);
+  await Promise.all([
+    chmod(socketDir, 0o750),
+    chmod(stateDir, 0o755),
+    chmod(join(stateDir, "stage"), 0o755),
+    chmod(join(stateDir, "binds"), 0o755),
+  ]);
   return { root, socketDir, socketPath: join(socketDir, "engine.sock"), stateDir };
 }
 
@@ -487,5 +492,67 @@ describe("extension-engine-guard socket validation and restart recovery", () => 
     expect(Buffer.concat(chunks).toString("utf8")).toMatch(/^HTTP\/1\.1 502 Bad Gateway/);
     expect(upgrades).toBe(0);
     expect(logs).toEqual([{ event: "engine_disconnected", reason: "engine_socket_unsafe" }]);
+  });
+
+  it("only logs recovery when a request initiated after disconnect succeeds (S5)", async () => {
+    const lab = await setupLab();
+    let releaseFirst!: () => void;
+    const firstReached = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstSawServer!: () => void;
+    const firstInHandler = new Promise<void>((resolve) => {
+      firstSawServer = resolve;
+    });
+
+    const engine1 = createServer(async (req, res) => {
+      const url = req.url ?? "";
+      if (url.startsWith("/v1.44/containers/json")) {
+        res.writeHead(200, { "Content-Type": "application/json" }).end("[]");
+        return;
+      }
+      if (url === "/v1.44/info") {
+        firstSawServer();
+        await firstReached;
+        res.writeHead(500).end("stale-error");
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    engine1.listen(lab.socketPath);
+    await once(engine1, "listening");
+    await chmod(lab.socketPath, 0o660);
+    cleanups.push(() => closeHttp(engine1));
+
+    const logs: Record<string, unknown>[] = [];
+    const guard = await startGuard(lab.socketPath, lab.stateDir, {
+      log: (entry) => logs.push(entry),
+    });
+
+    // Request A starts before disconnect and stalls on the old connection.
+    const reqA = guard.getInfo();
+    await firstInHandler;
+
+    // Remove the socket while A is in flight; Request B fails and records disconnect.
+    await rm(lab.socketPath, { force: true });
+    expect((await guard.getInfo()).status).toBe(502);
+    expect(logs).toEqual([{ event: "engine_disconnected", reason: "engine_socket_missing" }]);
+
+    // Now let the stale Request A finish with 500; socket is STILL missing, so it must NOT log
+    // engine_reconnected or flip state so that Request C re-logs engine_disconnected.
+    releaseFirst();
+    expect((await reqA).status).toBe(500);
+    expect((await guard.getInfo()).status).toBe(502);
+    expect(logs).toEqual([{ event: "engine_disconnected", reason: "engine_socket_missing" }]);
+
+    // Recreate the socket; a new Request D initiated after disconnect succeeds and logs recovery.
+    await closeHttp(engine1);
+    const engine2 = await startFakeEngine(lab.socketPath, "v2");
+    cleanups.push(engine2.close);
+    expect((await guard.getInfo()).status).toBe(200);
+    expect(logs).toEqual([
+      { event: "engine_disconnected", reason: "engine_socket_missing" },
+      { event: "engine_reconnected" },
+    ]);
   });
 });

@@ -155,7 +155,7 @@ macOS, a missing variable, the wrong Engine or a missing image.
 
 | Variable | Value |
 | --- | --- |
-| `CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET` | Unix socket of a dedicated Docker Engine with user namespace remapping (or rootless with the systemd cgroup driver), cgroup v2 and the built-in seccomp profile. It must not be the daemon testcontainers uses. The user running the harness must be in the socket's non-zero group and must not be root (the guard runs as that user). |
+| `CAPYBARA_ISOLATION_LOAD_ENGINE_SOCKET` | Root-owned (UID 0) Unix socket of a dedicated rootful Docker Engine with user namespace remapping (`userns-remap`), cgroup v2 and the built-in seccomp profile (rootless Engines are unsupported because the guard and peer probe require UID 0). It must not be the daemon testcontainers uses. The user running the harness must be in the socket's non-zero group and must not be root (the guard runs as that user). |
 | `CAPYBARA_ISOLATION_LOAD_IMAGE` | Local image ID (`sha256:…`) of the runtime built from this checkout and loaded on that Engine: `docker build --target extension-runtime -f docker/kernel.Dockerfile .` |
 | `CAPYBARA_ISOLATION_LOAD_STATE_DIRECTORY` | Canonical guard state directory with `stage` and `binds` on one filesystem, prepared as in the deploy guide's "Supervised third-party extensions". The harness user must be able to write `stage`, and the Engine's remapped sandbox user must be able to traverse `binds`. |
 

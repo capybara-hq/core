@@ -343,10 +343,7 @@ function assertEngineRuntime(info: EngineInfo | undefined): void {
     !info.SwapLimit ||
     !info.PidsLimit ||
     !security.has("name=seccomp,profile=builtin") ||
-    !(
-      security.has("name=userns") ||
-      (security.has("name=rootless") && info.CgroupDriver === "systemd")
-    )
+    !security.has("name=userns")
   ) {
     throw new ExtensionSandboxError(
       "The Docker daemon does not provide mandatory extension isolation",

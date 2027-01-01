@@ -489,6 +489,22 @@ describe("compose-sandbox", () => {
       "the literal dedicated Engine runtime parent at an arbitrary target",
       '    volumes: ["/run/capybara-isolation-engine:/other:ro"]\n',
     ],
+    [
+      "the /var/run alias of the dedicated socket directory at an arbitrary target",
+      '    volumes: ["/var/run/capybara-isolation-engine/socket:/other:ro"]\n',
+    ],
+    [
+      "a duplicate-slash spelling of the dedicated socket directory at an arbitrary target",
+      '    volumes: ["/run//capybara-isolation-engine///socket:/other:ro"]\n',
+    ],
+    [
+      "a dot-segment spelling of the dedicated socket directory at an arbitrary target",
+      '    volumes: ["/run/./capybara-isolation-engine/socket:/other:ro"]\n',
+    ],
+    [
+      "a /var/run duplicate-slash spelling of the dedicated Engine runtime parent",
+      '    volumes: ["/var/run//capybara-isolation-engine:/other:ro"]\n',
+    ],
   ])("fails when another service mounts %s", async (_label, lines) => {
     const out = await intruder(lines);
     expect(out).toEqual([expect.stringMatching(/^compose-sandbox-extension-socket: intruder /)]);

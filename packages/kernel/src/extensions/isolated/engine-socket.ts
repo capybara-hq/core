@@ -147,15 +147,22 @@ export function isEngineConnectError(error: unknown): boolean {
  */
 export class EngineConnectivity {
   private connected = true;
+  private generation = 0;
 
   constructor(
     private readonly log: (entry: Record<string, unknown>) => void,
     private readonly eventPrefix = "engine",
   ) {}
 
+  /** Captures the current connectivity generation before starting a new Engine request. */
+  beginAttempt(): number {
+    return this.generation;
+  }
+
   markDisconnected(error: unknown): void {
     if (!isEngineConnectError(error) || !this.connected) return;
     this.connected = false;
+    this.generation += 1;
     if (error instanceof EngineSocketError) {
       this.log({ event: `${this.eventPrefix}_disconnected`, reason: error.reason });
       return;
@@ -169,8 +176,13 @@ export class EngineConnectivity {
     });
   }
 
-  markConnected(): void {
+  /**
+   * Logs recovery only when a request initiated at or after the latest disconnect succeeds
+   * (preventing a stale pre-disconnect in-flight response from flipping state back to connected).
+   */
+  markConnected(attemptGeneration?: number): void {
     if (this.connected) return;
+    if (attemptGeneration !== undefined && attemptGeneration !== this.generation) return;
     this.connected = true;
     this.log({ event: `${this.eventPrefix}_reconnected` });
   }
@@ -215,6 +227,7 @@ export async function engineRequest(
   responseLimit = 256 * 1024,
   timeoutMs = EXTENSION_ENGINE_REQUEST_TIMEOUT_MS,
 ): Promise<{ status: number; data: Buffer }> {
+  const attempt = transport.connectivity.beginAttempt();
   try {
     await assertEngineSocket(transport.socket, transport.policy);
   } catch (error) {
@@ -235,7 +248,7 @@ export async function engineRequest(
         }),
       },
       async (res) => {
-        transport.connectivity.markConnected();
+        transport.connectivity.markConnected(attempt);
         try {
           const status = res.statusCode ?? 502;
           resolve({ status, data: await readBodyBytes(res, responseLimit, onOverflow) });
@@ -262,6 +275,7 @@ export async function engineUpgrade(
   client: Duplex,
   head: Buffer,
 ): Promise<void> {
+  const attempt = transport.connectivity.beginAttempt();
   try {
     await assertEngineSocket(transport.socket, transport.policy);
   } catch (error) {
@@ -290,12 +304,12 @@ export async function engineUpgrade(
     upstream.destroy(new Error("Engine attach timed out")),
   );
   upstream.once("response", (res) => {
-    transport.connectivity.markConnected();
+    transport.connectivity.markConnected(attempt);
     res.destroy();
     fail();
   });
   upstream.once("upgrade", (res, stream, initial) => {
-    transport.connectivity.markConnected();
+    transport.connectivity.markConnected(attempt);
     if (
       client.destroyed ||
       res.statusCode !== 101 ||
