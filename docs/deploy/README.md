@@ -1498,53 +1498,62 @@ remains a separate service on its own network.
 
 **Upgrading from `CAPYBARA_EXTENSION_ENGINE_SOCKET`:** the overlay does not silently fall back to
 the removed `CAPYBARA_EXTENSION_ENGINE_SOCKET` variable (an unset
-`CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR` fails Compose config parsing explicitly). Follow one
-ordered procedure for both `setup.sh`-managed and manual hosts:
+`CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR` fails Compose config parsing explicitly). Cross-version
+upgrades and binary rollbacks must follow the promotion/rollback gates in
+[docs/deploy/release.md](release.md#promotion-and-rollback-gates) (fencing, `init`, canaries, and
+schema/policy checks); switching or restoring the socket mount alone is not a cross-version
+rollback.
 
-1. **Back up** `/opt/capybara/.env`, `compose*.yaml`, `extension-engine-proxy/haproxy.cfg`,
-   `/etc/capybara-isolation/daemon.json`, `/etc/systemd/system/capybara-isolation-engine.service`,
-   and `/etc/capybara-isolation/runtime.env` before making changes.
-2. **Pre-pull images** for the target release on the default Engine (serving images and guard)
-   and check the new release's runtime digest so downloads finish before the window.
-3. **Enter the maintenance window.** Isolated extensions are unavailable from the step that
-   restarts the dedicated Engine onto `/run/capybara-isolation-engine/socket/engine.sock` until
-   the updated `extension-engine-guard` and `extension-engine-proxy` are recreated and passing
-   `preflight`.
+1. **Back up as one matched set:** `/opt/capybara/.env`, `/opt/capybara/.env.isolation`,
+   `/opt/capybara/compose*.yaml`, `/opt/capybara/extension-engine-proxy/haproxy.cfg`,
+   `/etc/capybara-isolation/daemon.json`, `/etc/capybara-isolation/runtime.env`,
+   `/etc/capybara-isolation/compose.env`, and
+   `/etc/systemd/system/capybara-isolation-engine.service`.
+2. **Pre-pull images before the window:** pull the target release images on the default Engine
+   from `/opt/capybara` (passing the target `CAPYBARA_VERSION` and guard digest, or explicit
+   `docker pull` for the serving and guard images). Note that `setup.sh runtime` pulls
+   `capybara-extension-runtime` on the dedicated Engine unless `--image-source default` is passed.
+3. **Enter the maintenance window.** Isolated extensions are unavailable from the Engine restart
+   onto `/run/capybara-isolation-engine/socket/engine.sock` until the updated
+   `extension-engine-guard` and `extension-engine-proxy` are recreated and verified.
 4. **Switch the dedicated Engine and runtime:**
-   - On a `setup.sh`-managed host: update `CAPYBARA_VERSION` in `/opt/capybara/.env`, remove any
-     unmanaged `CAPYBARA_EXTENSION_ENGINE_SOCKET` line outside the managed block, then run from
-     the new release checkout:
-     `setup.sh engine --compose-dir /opt/capybara <PG args>` (refuses before changing anything if
-     the release files, `CAPYBARA_VERSION`, or PostgreSQL settings are incomplete; safe to re-run
-     after an interruption because it inspects loaded systemd state, config mtime, and the live
-     socket), then `setup.sh runtime --runtime-digest <digest> --compose-dir /opt/capybara`.
-   - On a manually configured host: update the dedicated Engine's `daemon.json` `hosts` to
-     `unix:///run/capybara-isolation-engine/socket/engine.sock`, add `RuntimeDirectoryPreserve=yes`
-     and `ExecStartPre=/usr/bin/install -d -m 0750 -o 0 -g <engine-group> /run/capybara-isolation-engine/socket`,
-     **remove any old `ExecStartPost=` line** (such as a workaround that restarted
-     `extension-engine-guard`), reload systemd, restart the dedicated Engine, and pull/load the
-     target runtime image onto it.
-5. **Update Compose and recreate:**
-   - Managed host: run `setup.sh compose --compose-dir /opt/capybara <PG args>` (add `--activate`
-     if already activated), then `cd /opt/capybara && docker compose up -d`.
+   - Managed host (`S=/path/to/core/docker/isolation-host/setup.sh`, using either
+     `PG="--pg-socket ... --pg-container ..."` for external PostgreSQL or `PG="--bundled-postgres"`
+     for bundled PostgreSQL): update `CAPYBARA_VERSION` in `/opt/capybara/.env`, remove any
+     unmanaged `CAPYBARA_EXTENSION_ENGINE_SOCKET` line outside the managed block, then run
+     `sudo bash "$S" engine --compose-dir /opt/capybara $PG` (refuses before changing anything if
+     release files, version, or PostgreSQL checks fail; safe to re-run after an interruption) and
+     `sudo bash "$S" runtime --runtime-digest <digest> --compose-dir /opt/capybara`.
+   - Manual host: update your dedicated Engine's `daemon.json` `hosts` to
+     `unix:///run/capybara-isolation-engine/socket/engine.sock`; in your Engine's systemd unit
+     verify `RuntimeDirectory=`, `Before=docker.service`, `RuntimeDirectoryPreserve=yes`, and
+     `ExecStartPre=/usr/bin/install -d -m 0750 -o 0 -g <engine-group> /run/capybara-isolation-engine/socket`
+     (directory `0750`, socket `0660`), **remove any old `ExecStartPost=` workaround**, reload
+     systemd, restart the dedicated Engine, pull/load the target runtime image onto it, and
+     inspect its local image ID with
+     `docker --host unix:///run/capybara-isolation-engine/socket/engine.sock image inspect --format '{{.Id}}' <image>`.
+5. **Update Compose, recreate, and verify:**
+   - Managed host: run `sudo bash "$S" compose --compose-dir /opt/capybara $PG --activate` (omit
+     `--activate` if not activated yet; adds `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR` to `.env`
+     before replacing overlays so interrupted reruns stay parseable), run
+     `(cd /opt/capybara && docker compose up -d)` following
+     [release.md](release.md#promotion-and-rollback-gates), then run
+     `sudo bash "$S" preflight --compose-dir /opt/capybara`.
    - Manual host: copy the new `compose.extension-isolation.yaml` and
      `extension-engine-proxy/haproxy.cfg`, replace `CAPYBARA_EXTENSION_ENGINE_SOCKET` in `.env`
      with `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=/run/capybara-isolation-engine/socket` (plus the
-     new `CAPYBARA_VERSION`, `CAPYBARA_EXTENSION_GUARD_DIGEST`, and
-     `CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID`), and run
-     `docker compose up -d --force-recreate extension-engine-guard extension-engine-proxy` followed
-     by `docker compose up -d`.
-6. **Verify** with `setup.sh preflight` (or host preflight and `/readyz` on manual hosts).
+     target version, guard digest, and runtime image ID), recreate the guard, proxy, and serving
+     roles passing the same `-f` and `--profile` flags used originally, and check `/readyz`.
 
-**Rolling back to the previous isolation release (without `--purge`):** restore the backed-up
-`capybara-isolation-engine.service` and `/etc/capybara-isolation/daemon.json`, run
-`systemctl daemon-reload && systemctl restart capybara-isolation-engine.service`, restore the
-backed-up `/etc/capybara-isolation/runtime.env`, `compose*.yaml`, `haproxy.cfg`, and `.env`
-(carrying the previous `CAPYBARA_VERSION`, guard digest, runtime image ID, and legacy
-`CAPYBARA_EXTENSION_ENGINE_SOCKET`), recreate `extension-engine-guard`, `extension-engine-proxy`,
-and the serving roles (`docker compose up -d --force-recreate`), and re-run the previous release's
-preflight. See [docker/isolation-host/README.md](../../docker/isolation-host/README.md#rollback)
-for the full checklist.
+**Rolling back to the previous isolation setup (without `--purge`):** first confirm binary
+rollback safety per [release.md](release.md#promotion-and-rollback-gates) (restoring the mount
+alone does not undo schema or policy changes). Restore the entire backed-up set together
+(systemd unit, `daemon.json`, `runtime.env`, `compose.env`, `compose*.yaml`, `haproxy.cfg`,
+`.env`, and `.env.isolation`), run `systemctl daemon-reload && systemctl restart <engine-unit>`,
+confirm the previous runtime image ID is still present on the dedicated Engine, recreate the
+guard, proxy, and serving roles (using explicit `-f`/`--env-file`/`--profile` flags if unactivated
+or started manually with them), and run the previous release's preflight. Full checklist:
+[docker/isolation-host/README.md](../../docker/isolation-host/README.md#rollback).
 
 Set `CAPYBARA_EXTENSION_ENGINE_STATE_DIRECTORY` to a short, canonical, guard-owned host
 directory, with `stage` and `binds` on a single filesystem. Provision the parent and `binds`
