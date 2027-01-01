@@ -219,7 +219,7 @@ function RunDetail({
   ];
   return (
     <Card title={t("title", { id: run.runId })}>
-      <KeyValue keyWidth="16ch" rows={rows} />
+      <KeyValue wrap keyWidth="11ch" rows={rows} />
     </Card>
   );
 }
@@ -250,7 +250,7 @@ function StepDetail({ step }: { step: TrajectoryRun["steps"][number] }) {
   return (
     <Card title={t("title", { n: step.step })}>
       <Stack gap={12}>
-        <KeyValue keyWidth="16ch" rows={rows} />
+        <KeyValue wrap keyWidth="11ch" rows={rows} />
         <Stack gap={4}>
           <Text variant="small" tone="muted">
             {t("text")}
@@ -304,7 +304,7 @@ function ModelDetail({ call }: { call: TrajectoryModelCall }) {
   ];
   return (
     <Card title={t("title", { name: `${call.provider}/${call.model}` })}>
-      <KeyValue keyWidth="16ch" rows={rows} />
+      <KeyValue wrap keyWidth="11ch" rows={rows} />
     </Card>
   );
 }
@@ -361,16 +361,17 @@ function ToolDetail({
       <Stack gap={12}>
         <IoBlock label="IN" text={pretty(call.input)} />
         <IoBlock label="OUT" text={call.result === null ? t("noResult") : call.result.content} />
-        <KeyValue keyWidth="16ch" rows={rows} />
+        <KeyValue wrap keyWidth="11ch" rows={rows} />
         {call.hookDenied !== undefined && (
           <Subsection title={th("title")}>
-            <KeyValue keyWidth="16ch" rows={hookRows(call.hookDenied, true)} />
+            <KeyValue wrap keyWidth="11ch" rows={hookRows(call.hookDenied, true)} />
           </Subsection>
         )}
         {sub !== undefined && (
           <Subsection title={t("subagent")}>
             <KeyValue
-              keyWidth="16ch"
+              wrap
+              keyWidth="11ch"
               rows={[
                 {
                   k: t("subagentTrajectory"),
@@ -391,7 +392,8 @@ function ToolDetail({
         {ap !== null && (
           <Subsection title={t("approval")}>
             <KeyValue
-              keyWidth="16ch"
+              wrap
+              keyWidth="11ch"
               rows={[
                 { k: t("approvalRequested"), v: <DateTime value={ap.requestedAt} /> },
                 { k: t("decision"), v: t(`decisions.${ap.decision ?? "pending"}`) },
@@ -414,7 +416,8 @@ function ToolDetail({
         {q !== null && (
           <Subsection title={t("question")}>
             <KeyValue
-              keyWidth="16ch"
+              wrap
+              keyWidth="11ch"
               rows={[
                 { k: t("asked"), v: <DateTime value={q.askedAt} /> },
                 { k: t("questionOutcome"), v: t(`questionOutcomes.${q.outcome ?? "pending"}`) },

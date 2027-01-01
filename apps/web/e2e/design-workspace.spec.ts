@@ -949,3 +949,37 @@ for (const hasTouch of [false, true]) {
     });
   });
 }
+
+test.describe("narrow trace labels", () => {
+  test.use({ locale: "en" });
+
+  test("nested spans leave room for a recognizable name beside status and time", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto("/dev/ui/templates/trace");
+    const tree = page.locator(".cb-waterfall");
+    await expect(tree).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      const model = tree.locator('[data-span="m1"]');
+      await expect(model).toHaveAccessibleName(/model-fake.*9,214/);
+      await expect(model.locator(".cb-waterfall-meta")).toHaveAttribute("title", "↑9,214 ↓312");
+      const name = model.locator(".cb-waterfall-label");
+      // Keep the model family readable even when the version needs an ellipsis.
+      expect(await name.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(64);
+      const waits = tree.locator('[data-kind="wait"] .cb-waterfall-label');
+      await expect(waits).toHaveCount(2);
+      expect(
+        await waits.evaluateAll((labels) => labels.every((el) => el.scrollWidth <= el.clientWidth)),
+      ).toBe(true);
+      const rows = tree.getByRole("treeitem");
+      expect(
+        await rows.evaluateAll((items) =>
+          items.every((row) => row.offsetHeight === 44 && row.scrollWidth <= row.clientWidth),
+        ),
+      ).toBe(true);
+    }
+  });
+});
