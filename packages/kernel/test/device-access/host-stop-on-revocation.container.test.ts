@@ -4412,7 +4412,7 @@ describe("offline follow-ups: settlement", () => {
 });
 
 describe("offline follow-ups: admission fences", () => {
-  it.each(["cancel", "expire", "claim"] as const)(
+  it.each(["cancel", "expire", "replace", "claim"] as const)(
     "serializes a delayed target when %s wins",
     async (winner) => {
       const s = await offlineSession();
@@ -4438,7 +4438,17 @@ describe("offline follow-ups: admission fences", () => {
           }),
         ]);
         if (winner === "expire") await s.age(10);
-        else expect(await s.cancel(id)).toBe(winner === "claim" ? "started" : "cancelled");
+        else if (winner === "replace") {
+          // A new consent for the very same files must not revive the old send.
+          await sql`WITH previous AS (
+            UPDATE capybara.device_owner_consents SET revoked_at=clock_timestamp(), revoked_reason='test'
+            WHERE org_id=${orgId} AND device_id=${s.deviceId} AND service='local-agents.agents' AND revoked_at IS NULL
+            RETURNING *)
+            INSERT INTO capybara.device_owner_consents
+              (id,org_id,device_id,account_id,machine_id,epoch,kind,service,files_digest,decision)
+            SELECT ${randomUUID()},org_id,device_id,account_id,machine_id,epoch,kind,service,files_digest,decision
+            FROM previous`.execute(db);
+        } else expect(await s.cancel(id)).toBe(winner === "claim" ? "started" : "cancelled");
         release.open();
         await pending;
         await s.replay(2);
@@ -4453,7 +4463,9 @@ describe("offline follow-ups: admission fences", () => {
                 {
                   code: "local_send",
                   noticeId: id,
-                  outcome: winner === "cancel" ? "cancelled" : "expired",
+                  outcome: { cancel: "cancelled", expire: "expired", replace: "unavailable" }[
+                    winner
+                  ],
                 },
               ],
         );

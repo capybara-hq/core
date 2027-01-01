@@ -5,6 +5,7 @@ import {
   type TargetOption,
 } from "@capybara-hq/plugin-sdk";
 import { type Selectable, sql } from "kysely";
+import { hasSendAuthority } from "../conversations/external/service/send-authority.js";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import type { TreeKey } from "../devices/grant-lifecycle.js";
 import {
@@ -406,7 +407,7 @@ async function claimSendWindow(
   // Roll back the claim (including a safe reclaim) if its original window closed.
   const w = await db
     .selectFrom("local_send_windows")
-    .select(["state", "machine_id", "epoch", "delivery_seq"])
+    .selectAll()
     .where("org_id", "=", orgId)
     .where("conversation_id", "=", conversationId)
     .where("message_id", "=", messageId)
@@ -416,7 +417,8 @@ async function claimSendWindow(
     if (
       w.state === "closed" ||
       w.machine_id !== placement.machine_id ||
-      w.epoch !== placement.epoch
+      w.epoch !== placement.epoch ||
+      !(await hasSendAuthority(db, w))
     )
       throw reject();
     const updated = await db
