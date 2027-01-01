@@ -196,7 +196,7 @@ container shims also stay in `system.slice`, on the lanes' data path; a formal l
 
   ```sh
   LOAD=(--engine-unit capybara-load-@engine.service --engine-config /etc/capybara-load/engine.json
-    --engine-socket /run/capybara-load-engine/engine.sock
+    --engine-socket /run/capybara-load-engine/socket/engine.sock
     --data-engine-unit capybara-load-@docker.service --data-engine-config /etc/capybara-load/docker.json
     --data-engine-socket /run/capybara-load-docker/docker.sock)   # the --data-engine-* are optional
   bash $S load-engine "${LOAD[@]}"            # again: "Nothing changed"
@@ -257,26 +257,53 @@ container shims also stay in `system.slice`, on the lanes' data path; a formal l
   capybara-lanes.slice`, `cat /sys/fs/cgroup/capybara.slice/cpu.weight` and, for a container,
   `cat /proc/$(docker inspect -f '{{.State.Pid}}' NAME)/cgroup`.
 
-To upgrade an existing host (including moving from the older single-file
+### Upgrading an existing isolation host
+
+When upgrading an existing host (including moving from the older single-file
 `CAPYBARA_EXTENSION_ENGINE_SOCKET` mount to the dedicated `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR`
-read-only directory mount), from the new release checkout:
+read-only directory mount), follow this order from the new release checkout:
+
+1. **Back up** the current state before touching anything:
+   `/opt/capybara/.env`, `/opt/capybara/compose*.yaml`,
+   `/opt/capybara/extension-engine-proxy/haproxy.cfg`, `/etc/capybara-isolation/daemon.json`,
+   `/etc/capybara-isolation/runtime.env`, and
+   `/etc/systemd/system/capybara-isolation-engine.service`.
+2. **Pre-pull images** for the new release on the default Engine (`docker compose pull` for the
+   target `CAPYBARA_VERSION` and guard digest) before entering the window.
+3. **Enter the maintenance window.** When switching from the single-file socket path to
+   `/run/capybara-isolation-engine/socket/engine.sock`, isolated extensions are interrupted from
+   step 4 (`setup.sh engine` restarting the dedicated Engine onto the new socket) until step 6
+   (`setup.sh compose` + `docker compose up -d` recreating the guard, proxy, and serving roles).
+4. **Prepare `.env` and switch the dedicated Engine:** update `CAPYBARA_VERSION` in
+   `/opt/capybara/.env` and remove any unmanaged `CAPYBARA_EXTENSION_ENGINE_SOCKET` line outside
+   the managed block. Run `setup.sh engine` with `--compose-dir` and the PostgreSQL options so
+   it verifies the release checkout, `CAPYBARA_VERSION`, and PostgreSQL arguments before writing
+   any Engine file or restarting `dockerd`. If a run is interrupted mid-way, re-running
+   `setup.sh engine` detects the mismatch from systemd's loaded unit state, `daemon.json` mtime,
+   and the live socket and completes the switch.
+5. **Load and probe the target runtime** (`setup.sh runtime`).
+6. **Update overlays, activate, recreate, and verify:**
 
 ```sh
-bash $S engine        # writes the slices, daemon.json (socket/engine.sock) and unit
-                      # (RuntimeDirectoryPreserve=yes); restarts the dedicated Engine (its
-                      # sandboxes stop and the kernel restarts them on demand), removes capyiso.slice
-bash $S runtime --runtime-digest <index digest> --compose-dir /opt/capybara   # probes the new slice
-bash $S compose --compose-dir /opt/capybara $PG   # updates overlays and CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR,
-                                                  # and recreates the guard and HAProxy
-# Already activated: add --activate to the line above. Then, in a window:
-cd /opt/capybara && docker compose up -d          # recreates the roles, postgres and valkey
+S=docker/isolation-host/setup.sh
+PG="--pg-socket /var/lib/capybara-isolation/postgres/socket/.s.PGSQL.5432 --pg-container <postgres container>"
+bash $S engine --compose-dir /opt/capybara $PG     # validates release/version/PG before switching;
+                                                   # writes slices, daemon.json (socket/engine.sock),
+                                                   # unit (RuntimeDirectoryPreserve=yes, no ExecStartPost);
+                                                   # restarts dedicated Engine and removes capyiso.slice
+bash $S runtime --runtime-digest <index digest> --compose-dir /opt/capybara
+bash $S compose --compose-dir /opt/capybara $PG --activate  # omit --activate if not activated yet
+cd /opt/capybara && docker compose up -d           # recreates guard, proxy, serving roles, postgres/valkey
 bash $S preflight
 ```
 
-> **Note:** `compose.extension-isolation.yaml` does not fall back to the old
-> `CAPYBARA_EXTENSION_ENGINE_SOCKET` variable; missing `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR`
-> fails Compose config parsing explicitly. If you had set `CAPYBARA_EXTENSION_ENGINE_SOCKET`
-> outside the managed `.env` block, remove it before running `setup.sh compose`.
+> **Notes:**
+> - `compose.extension-isolation.yaml` does not fall back to the old
+>   `CAPYBARA_EXTENSION_ENGINE_SOCKET` variable; missing `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR`
+>   fails Compose config parsing explicitly.
+> - On manually configured hosts (not managed by `setup.sh`), remember to **remove any old
+>   `ExecStartPost=` workaround** (for example restarting `extension-engine-guard`) when updating
+>   `capybara-isolation-engine.service`.
 
 The state filesystem is a loop image because the root filesystem has no quota. An XFS
 filesystem mounted with `prjquota` and a project quota on the state directory also satisfies
@@ -536,7 +563,11 @@ what it removes.
    recreates `postgres`), and remove the two networks it prints. The `.env.bak-isolation-*`
    backups hold secrets; delete them when no longer needed.
 2. `rollback-engine` removes sandboxes, stops and disables the dedicated Engine and removes its
-   unit, the four slices, configuration, `runtime.env`, managed sysctl and bridge. `--purge` also deletes the
+   unit, the four slices, configuration, `runtime.env`, managed sysctl and bridge. For the
+   preserved runtime directory `/run/capybara-isolation-engine`, it never runs `rm -rf`: only
+   after verifying the service is stopped with no remaining processes or mounts does it remove
+   the root-owned `engine.sock` and `rmdir` empty socket/runtime directories (leaving non-empty,
+   mounted, or unexpectedly owned directories intact with a warning). `--purge` also deletes the
    recorded data root (only if it carries the marker or the remap directory), the Engine's
    containerd namespaces, the remap account with its subordinate IDs, and the socket group.
 3. `rollback-state` unmounts the state filesystem and removes its unit; it refuses while any
@@ -545,6 +576,25 @@ what it removes.
    and saves an inventory. Reboot in a window, then run `compare` and the checklist above.
 
 Isolation can stay off on a cgroup v2 host; step 4 is only for workloads that need v1.
+
+### Rolling back an isolation upgrade to the previous isolation release
+
+To revert an upgrade back to the previous isolation release (keeping isolation enabled, without
+`--purge`):
+
+1. Restore the backed-up `/etc/systemd/system/capybara-isolation-engine.service` and
+   `/etc/capybara-isolation/daemon.json` (which point `hosts` back to the previous socket path,
+   e.g. `unix:///run/capybara-isolation-engine/engine.sock`).
+2. Reload systemd and restart the dedicated Engine:
+   `systemctl daemon-reload && systemctl restart capybara-isolation-engine.service`.
+3. Restore the backed-up `/etc/capybara-isolation/runtime.env`, `/opt/capybara/compose*.yaml`,
+   `/opt/capybara/extension-engine-proxy/haproxy.cfg`, and `/opt/capybara/.env` (restoring the
+   previous `CAPYBARA_VERSION`, `CAPYBARA_EXTENSION_GUARD_DIGEST`,
+   `CAPYBARA_EXTENSION_RUNTIME_IMAGE_ID`, and `CAPYBARA_EXTENSION_ENGINE_SOCKET`).
+4. Recreate the guard, proxy, and serving roles with the previous images:
+   `cd /opt/capybara && docker compose up -d --force-recreate extension-engine-guard extension-engine-proxy && docker compose up -d`.
+5. Run the previous release checkout's `setup.sh preflight` and confirm `/readyz` returns 200 on
+   every serving role.
 
 `rollback-load-engine` undoes `load-engine` on its own, and `rollback-scale-agent` undoes
 `scale-agent` (before `rollback-load-engine`); neither is part of a deployment's order.

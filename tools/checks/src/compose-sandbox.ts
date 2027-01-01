@@ -27,6 +27,10 @@ export const EXT_GUARD = "extension-engine-guard";
 /** The dedicated Engine socket directory inside extension-engine-guard (read-only bind). */
 const EXT_SOCKET_DIR = "/run/extension-engine";
 const EXT_SOCKET_DIR_VAR = "CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR";
+/** Required-variable expression with no fallback default and no path suffix/traversal. */
+const EXT_SOCKET_SOURCE_EXACT = /^\$\{CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR:\?[^}]+\}$/;
+/** Known host runtime paths for the dedicated isolation Engine (must never be mounted literally or by other services). */
+const EXT_ENGINE_HOST_ROOT = "/run/capybara-isolation-engine";
 /**
  * Read-only on every model that has them: the Engine route's proxy and both guards (their configs
  * and secrets are file bind mounts, so nothing at start writes into them).
@@ -72,6 +76,7 @@ const CAP_NAME = /^cap-/i;
 interface Mount {
   source: string;
   target: string;
+  type: string | undefined;
   readOnly: boolean;
   createHostPath: boolean | undefined;
 }
@@ -113,6 +118,7 @@ function mountOf(entry: unknown): Mount | undefined {
     return {
       source,
       target: target || source,
+      type: undefined,
       readOnly: flags.includes("ro"),
       createHostPath: undefined,
     };
@@ -122,6 +128,7 @@ function mountOf(entry: unknown): Mount | undefined {
     return {
       source: String(entry.source ?? ""),
       target: String(entry.target ?? ""),
+      type: typeof entry.type === "string" ? entry.type : undefined,
       readOnly: entry.read_only === true,
       createHostPath:
         typeof bind?.create_host_path === "boolean" ? bind.create_host_path : undefined,
@@ -263,13 +270,22 @@ const reaches = (networks: string[], name: string) =>
  */
 type AddSandboxFinding = (rule: string, message: string) => void;
 
+function isExtensionSocketSource(source: string): boolean {
+  const normalized = source.length > 1 ? source.replace(/\/+$/, "") : source;
+  return (
+    normalized === EXT_ENGINE_HOST_ROOT ||
+    normalized.startsWith(`${EXT_ENGINE_HOST_ROOT}/`) ||
+    source.includes(EXT_SOCKET_DIR_VAR) ||
+    /\$\{CAPYBARA_EXTENSION_ENGINE_SOCKET(?:[:?}-]|$)/.test(source)
+  );
+}
+
 function isExtensionSocketRef(m: Mount): boolean {
   const target = m.target.replace(/\/+$/, "");
   return (
     target === EXT_SOCKET_DIR ||
     target.startsWith(`${EXT_SOCKET_DIR}/`) ||
-    m.source.includes(EXT_SOCKET_DIR_VAR) ||
-    /\$\{CAPYBARA_EXTENSION_ENGINE_SOCKET(?:[:?}-]|$)/.test(m.source)
+    isExtensionSocketSource(m.source)
   );
 }
 
@@ -297,10 +313,16 @@ function checkExtensionSocketMounts(
       );
       continue;
     }
-    if (!m.source.includes(EXT_SOCKET_DIR_VAR)) {
+    if (!EXT_SOCKET_SOURCE_EXACT.test(m.source)) {
       add(
         "compose-sandbox-extension-socket",
-        `${EXT_GUARD} mounts ${m.source} at ${EXT_SOCKET_DIR}: use \${${EXT_SOCKET_DIR_VAR}:?...}, never a host runtime root or single socket path`,
+        `${EXT_GUARD} mounts ${m.source} at ${EXT_SOCKET_DIR}: use the exact required variable \${${EXT_SOCKET_DIR_VAR}:?...} with no default value, suffix, literal path or parent traversal`,
+      );
+    }
+    if (m.type !== "bind") {
+      add(
+        "compose-sandbox-extension-socket",
+        `${EXT_GUARD} mounts ${EXT_SOCKET_DIR} without type: bind`,
       );
     }
     if (!m.readOnly) {
@@ -319,7 +341,7 @@ function checkExtensionSocketMounts(
   if (!refs.some((m) => m.target.replace(/\/+$/, "") === EXT_SOCKET_DIR)) {
     add(
       "compose-sandbox-extension-socket",
-      `${EXT_GUARD} must bind-mount \${${EXT_SOCKET_DIR_VAR}} at ${EXT_SOCKET_DIR} with read_only: true and create_host_path: false`,
+      `${EXT_GUARD} must bind-mount \${${EXT_SOCKET_DIR_VAR}:?...} at ${EXT_SOCKET_DIR} with read_only: true and create_host_path: false`,
     );
   }
 }

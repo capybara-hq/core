@@ -365,15 +365,17 @@ for (const role of ["api", "worker", "gateway"]) {
   assert.equal(stage.bind.create_host_path, false, role);
 }
 for (const [name, service] of Object.entries(services)) {
-  const socketDirMount = (service.volumes ?? []).find(
-    ({ target }) => target === "/run/extension-engine",
-  );
-  const singleFileMount = (service.volumes ?? []).some(
-    ({ target }) => target === "/run/extension-engine/engine.sock",
+  const volumes = service.volumes ?? [];
+  const socketDirMount = volumes.find(({ target }) => target === "/run/extension-engine");
+  const singleFileMount = volumes.some(({ target }) => target === "/run/extension-engine/engine.sock");
+  const mountsSocketSource = volumes.some(
+    ({ source }) => source === "/run/capybara-extension-docker/socket",
   );
   assert.equal(singleFileMount, false, name);
   assert.equal(Boolean(socketDirMount), name === "extension-engine-guard", name);
+  assert.equal(mountsSocketSource, name === "extension-engine-guard", name);
   if (socketDirMount) {
+    assert.equal(socketDirMount.source, "/run/capybara-extension-docker/socket", name);
     assert.equal(socketDirMount.read_only, true, name);
     assert.equal(socketDirMount.bind.create_host_path, false, name);
   }

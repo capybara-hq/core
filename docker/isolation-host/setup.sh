@@ -163,7 +163,7 @@ Options:
   --any-os                  Allow a systemd Linux outside the RHEL 8 family (CI uses Ubuntu).
   --engine-unit UNIT        load-engine: the harness Engine's service (capybara-load-@engine.service).
   --engine-config FILE      load-engine: its daemon JSON (/etc/capybara-load/engine.json).
-  --engine-socket PATH      load-engine: its socket (/run/capybara-load-engine/engine.sock).
+  --engine-socket PATH      load-engine: its socket (/run/capybara-load-engine/socket/engine.sock).
   --agent-user USER         scale-agent: the load account the agent runs as (capybara-load); not
                             root, not in the docker, sudo, wheel or admin group.
   --agent-checkout DIR      scale-agent: the harness checkout at the run's commit, installed.
@@ -1075,20 +1075,21 @@ check_engine() {
 }
 
 # Shared by precheck, compose and preflight: verify the dedicated socket directory holds only the
-# Engine socket and has exact mode 0750 root:<engine_group>.
+# Engine socket. Returns non-zero if the directory cannot be listed (fail closed, never empty).
 engine_socket_dir_extras() {
-  local sock_name entry extras=()
+  local sock_name listing entry extras=()
   sock_name=$(basename "$engine_socket")
+  listing=$(LC_ALL=C ls -1A "$engine_socket_dir" 2>/dev/null) || return 1
   while IFS= read -r entry; do
     [[ -z $entry || $entry == "$sock_name" ]] && continue
     extras+=("$entry")
-  done < <(LC_ALL=C ls -1A "$engine_socket_dir" 2>/dev/null || true)
+  done <<<"$listing"
   printf '%s' "${extras[*]}"
 }
 
 # Shared by precheck and preflight: the documented host preflight against the running Engine.
 check_engine_runtime() {
-  local gid dir_om extras sock_om socket_uid socket_gid socket_mode json
+  local gid dir_om extras sock_om socket_uid socket_gid socket_mode json socket_ok=true
   gid=$(group_gid "$engine_group")
   if [[ -L $engine_socket_dir || ! -d $engine_socket_dir ]]; then
     block "$engine_socket_dir is not a dedicated socket directory"
@@ -1098,11 +1099,15 @@ check_engine_runtime() {
     dir_om=$(owner_mode "$engine_socket_dir" || true)
     if [[ $dir_om != "0:$gid 750" ]]; then
       block "$engine_socket_dir must be 0:$gid mode 0750 (got ${dir_om:-unknown})"
+      socket_ok=false
     fi
   fi
-  extras=$(engine_socket_dir_extras)
-  if [[ -n $extras ]]; then
+  if ! extras=$(engine_socket_dir_extras); then
+    block "cannot list $engine_socket_dir; refusing to trust the dedicated Engine socket"
+    socket_ok=false
+  elif [[ -n $extras ]]; then
     block "$engine_socket_dir must contain only $(basename "$engine_socket") (unexpected: $extras)"
+    socket_ok=false
   fi
   if [[ -L $engine_socket ]]; then block "$engine_socket must not be a symlink"; return; fi
   if [[ ! -S $engine_socket ]]; then block "$engine_socket is missing"; return; fi
@@ -1112,13 +1117,17 @@ check_engine_runtime() {
   socket_mode=${sock_om##* }
   if [[ ! $socket_gid =~ ^[0-9]+$ ]] || ((socket_gid <= 0)) || [[ $socket_gid != "$gid" ]]; then
     block "socket GID ${socket_gid:-unknown} must be the non-zero GID of $engine_group (${gid:-missing})"
+    socket_ok=false
   elif [[ $socket_uid != 0 ]]; then
-    block "socket UID ${socket_uid:-unknown} must be 0 (root)"
+    block "socket UID ${socket_uid:-unknown} must be 0 (root); rootless sockets owned by a non-root user are unsupported by the guard and peer probe"
+    socket_ok=false
   elif [[ ! $socket_mode =~ ^[0-7]+$ ]] || (( (8#$socket_mode & 2) != 0 )); then
     block "socket $engine_socket mode ${socket_mode:-unknown} must not be world-writable"
-  else
-    ok "socket $engine_socket, GID $socket_gid ($engine_group)"
+    socket_ok=false
   fi
+  # Never send requests to an untrusted socket or directory.
+  if ! "$socket_ok"; then return; fi
+  ok "socket $engine_socket, GID $socket_gid ($engine_group)"
   [[ -n $default_id ]] || default_id=$(docker_default info --format '{{.ID}}' 2>/dev/null || true)
   if ! has jq || ! has curl; then block 'jq and curl are needed to check the dedicated Engine'; return; fi
   if ! json=$(engine_api /info 2>/dev/null); then block 'the dedicated Engine does not answer on its socket'; return; fi
@@ -1197,13 +1206,11 @@ check_engine_runtime() {
   if [[ $has_userns == true ]]; then
     :
   elif [[ $has_rootless == true ]]; then
-    if [[ $cg_driver != systemd ]]; then
-      runtime_ok=false
-      block "dedicated Engine uses rootless Docker with CgroupDriver=${cg_driver:-missing}, expected systemd; configure rootless Docker with the systemd cgroup driver"
-    fi
+    runtime_ok=false
+    block "dedicated Engine runs rootless Docker (name=rootless), which is unsupported because the guard and peer probe require a root-owned (UID 0) Engine socket; configure a rootful dedicated Engine with userns-remap in $daemon_config"
   else
     runtime_ok=false
-    block "dedicated Engine lacks userns-remap (name=userns) or rootless Docker with systemd; configure userns-remap in $daemon_config"
+    block "dedicated Engine lacks userns-remap (name=userns); configure userns-remap in $daemon_config"
   fi
   if "$runtime_ok"; then
     ok "host preflight: $(jq -c '{CgroupVersion, CgroupDriver, CpuCfsQuota, CpuCfsPeriod, MemoryLimit, SwapLimit, PidsLimit, SecurityOptions}' <<<"$json")"
@@ -1795,6 +1802,67 @@ cmd_state() {
   finish_changes
 }
 
+# True when an existing deployment still binds the legacy single-file socket path, so moving the
+# dedicated Engine to $engine_socket_dir will disconnect the running guard until runtime + compose
+# recreate it.
+legacy_guard_active() {
+  if has docker && default_engine_up; then
+    local gids
+    gids=$(docker_default ps -aq --filter label=com.docker.compose.service=extension-engine-guard 2>/dev/null || true)
+    if [[ -n $gids ]]; then
+      # shellcheck disable=SC2086 # one ID per word
+      if docker_default inspect --format '{{range .Mounts}}{{.Destination}} {{end}}' $gids 2>/dev/null |
+        grep -Fq '/run/extension-engine/engine.sock '; then
+        return 0
+      fi
+    fi
+  fi
+  if [[ -n $compose_dir && -r $(env_file) ]] &&
+    grep -Eq '^[[:space:]]*CAPYBARA_EXTENSION_ENGINE_SOCKET=' "$(env_file)" &&
+    ! grep -Eq '^[[:space:]]*CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR=' "$(env_file)"; then
+    return 0
+  fi
+  return 1
+}
+
+# Refuse before writing any Engine file or restarting dockerd when switching away from the legacy
+# single-file socket would strand an already-activated guard because the release checkout, version,
+# or PostgreSQL settings needed to complete runtime + compose are missing or mismatched.
+check_engine_upgrade_ready() {
+  legacy_guard_active || return 0
+  local prefix="switching to $engine_socket_dir will disconnect the running legacy guard until runtime + compose complete"
+  if [[ -z $compose_dir ]]; then
+    precondition "$prefix: pass --compose-dir DIR (or run from a host with $compose_env) so deployment version and PostgreSQL settings can be verified first"
+    return 0
+  fi
+  if [[ ! -d $compose_dir || ! -f $compose_dir/compose.yaml || ! -r $(env_file) ]]; then
+    precondition "$prefix: $compose_dir must contain compose.yaml and a readable .env"
+    return 0
+  fi
+  local dir rv deployed_version stripped
+  dir=${release_dir:-$(cd "$script_dir/../.." && pwd -P)}
+  if [[ ! -f $dir/docker/compose.extension-isolation.yaml || ! -f $dir/docker/extension-engine-proxy/haproxy.cfg ||
+    ! -f $dir/docker/isolation-host/compose.isolation-host.yaml || ! -f $dir/docker/compose.yaml ]]; then
+    precondition "$prefix: release checkout $dir is missing isolation Compose files (pass --release-dir)"
+  fi
+  rv=$(sed -n 's/.*capybara-api:\${CAPYBARA_VERSION:-\([^}]*\)}.*/\1/p' "$dir/docker/compose.yaml" 2>/dev/null | head -n 1 || true)
+  deployed_version=${version:-$(env_value CAPYBARA_VERSION || true)}
+  if [[ -z $deployed_version ]]; then
+    precondition "$prefix: CAPYBARA_VERSION is not set in $(env_file) (and --version was not passed)"
+  elif [[ -n $rv && $rv != "$deployed_version" ]]; then
+    precondition "$prefix: release files are $rv but $(env_file) runs $deployed_version; update CAPYBARA_VERSION and pre-pull images before switching the Engine"
+  fi
+  if [[ -z $pg_socket ]]; then
+    precondition "$prefix: PostgreSQL socket is not configured (pass --pg-socket/--pg-container or --bundled-postgres)"
+  elif ! "$bundled_postgres" && [[ -z $pg_container ]]; then
+    precondition "$prefix: pass --pg-container NAME for $pg_socket"
+  fi
+  stripped=$(env_without_block 2>/dev/null || true)
+  if grep -Eq '^(export[[:space:]]+)?CAPYBARA_EXTENSION_ENGINE_SOCKET=' <<<"$stripped"; then
+    precondition "$prefix: $(env_file) sets legacy CAPYBARA_EXTENSION_ENGINE_SOCKET outside the managed block; remove it first"
+  fi
+}
+
 cmd_engine() {
   require_root
   read_os
@@ -1817,6 +1885,7 @@ cmd_engine() {
   local overlaps
   overlaps=$(bridge_overlaps)
   [[ -z $overlaps ]] || precondition "$bridge_address overlaps: $(tr '\n' ' ' <<<"$overlaps")"
+  check_engine_upgrade_ready
 
   say 'Install the tools'
   install_packages
@@ -1874,11 +1943,36 @@ user.max_user_namespaces = 15000"
   # dockerd owns its mode and group (0710, the remapped root's GID) once it runs.
   [[ -d $data_root ]] || run install -d -m 0710 "$data_root"
   put_file "$data_root/$data_marker" 0644 "Data root of $engine_service, managed by docker/isolation-host/setup.sh."
-  local restart=false
+  local restart=false reload=false
   write_slices
   put_file "$daemon_config" 0644 "$(render_daemon_json)"; "$file_changed" && restart=true
   put_file "$unit_file" 0644 "$(render_unit)"; "$file_changed" && restart=true
-  if "$restart" || "$slices_changed"; then run systemctl daemon-reload; fi
+  if "$restart" || "$slices_changed"; then reload=true; fi
+  # Recover from an interrupted earlier run that wrote daemon.json/unit_file before daemon-reload
+  # or restart: also inspect systemd's loaded unit state and the live listening socket.
+  if [[ -f $unit_file ]]; then
+    if [[ $(systemctl show -p NeedDaemonReload --value "$engine_service" 2>/dev/null || true) == yes ]]; then
+      reload=true
+      restart=true
+    fi
+    if engine_active; then
+      local loaded_preserve loaded_post loaded_slice
+      loaded_preserve=$(systemctl show -p RuntimeDirectoryPreserve --value "$engine_service" 2>/dev/null || true)
+      loaded_post=$(systemctl show -p ExecStartPost --value "$engine_service" 2>/dev/null || true)
+      loaded_slice=$(systemctl show -p Slice --value "$engine_service" 2>/dev/null || true)
+      if [[ $loaded_preserve != yes || -n $loaded_post || $loaded_slice != "$kernel_slice" ]]; then
+        reload=true
+        restart=true
+      fi
+      if [[ -f $daemon_config ]] && config_newer_than_unit "$daemon_config" "$engine_service"; then
+        restart=true
+      fi
+      if [[ ! -S $engine_socket ]] || ! engine_api /info >/dev/null 2>&1; then
+        restart=true
+      fi
+    fi
+  fi
+  if "$reload"; then run systemctl daemon-reload; fi
   apply_slices
   # Sandboxes left in the slice of earlier releases move only when the Engine restarts, also after
   # a run interrupted between writing daemon.json and restarting.
@@ -2169,12 +2263,12 @@ cmd_compose() {
   fi
   [[ -z $runtime_digest || $runtime_digest == "$digest" || $digest == '<runtime digest>' ]] || die "--runtime-digest differs from $runtime_env."
   gid=$(group_gid "$engine_group")
-  local sock_om sock_mode extras
+  local sock_om sock_mode extras extras_ok=true
   sock_om=$(owner_mode "$engine_socket" || true)
   sock_mode=${sock_om##* }
-  extras=$(engine_socket_dir_extras)
+  if ! extras=$(engine_socket_dir_extras); then extras_ok=false; fi
   if [[ -z $gid || -L $engine_socket_dir || ! -d $engine_socket_dir || $(owner_mode "$engine_socket_dir" || true) != "0:$gid 750" ||
-    -n $extras || -L $engine_socket || ! -S $engine_socket ||
+    $extras_ok != true || -n $extras || -L $engine_socket || ! -S $engine_socket ||
     ${sock_om% *} != "0:$gid" || ! $sock_mode =~ ^[0-7]+$ ]] || (( (8#$sock_mode & 2) != 0 )); then
     precondition "the dedicated Engine socket directory ($engine_socket_dir) or socket ($engine_socket) is not ready: run engine first"
     gid=${gid:-'<engine socket GID>'}
@@ -2359,7 +2453,13 @@ cmd_preflight() {
   section 'CPU weights'
   check_slice_weights
   section 'Dedicated Engine'
-  if engine_active; then check_engine_runtime; else block "$engine_service is not running"; fi
+  local engine_blocks_before=$blocks engine_trusted=false
+  if engine_active; then
+    check_engine_runtime
+    ((blocks == engine_blocks_before)) && engine_trusted=true
+  else
+    block "$engine_service is not running"
+  fi
   section 'State filesystem'
   local backing
   if backing=$(loop_backing) && [[ $backing == "$state_image" ]]; then
@@ -2370,7 +2470,9 @@ cmd_preflight() {
   section 'Runtime image'
   local id
   id=$(runtime_value IMAGE_ID)
-  if [[ -n $id ]] && engine_active && docker_isolated image inspect "$id" >/dev/null 2>&1; then
+  if ! "$engine_trusted"; then
+    block 'skipping runtime image inspection because the dedicated Engine socket or runtime check failed'
+  elif [[ -n $id ]] && engine_active && docker_isolated image inspect "$id" >/dev/null 2>&1; then
     if check_runtime_image_spec "$id"; then
       ok "$id"
       ((blocks)) || probe_sandbox "$id"
@@ -2513,6 +2615,96 @@ stop_empty_slices() { # [unit...] (default: all four, innermost first)
   done
 }
 
+# Remove only the managed socket file and empty socket/runtime directories after the service has
+# stopped. Never rm -rf /run/capybara-isolation-engine; if anything else remains, a mount exists
+# underneath, processes remain, or ownership is unexpected, leave the directory intact and warn.
+cleanup_engine_runtime_dir() {
+  local runtime_root=/run/capybara-isolation-engine gid dir_om sock_om root_om listing cg
+  local procs=/sys/fs/cgroup/$(slice_cgroup "$kernel_slice")/$engine_service/cgroup.procs
+  [[ -e $runtime_root || -L $runtime_root ]] || return 0
+  if [[ -L $runtime_root || ! -d $runtime_root ]]; then
+    warn "$runtime_root is not a regular directory; leaving it untouched"
+    return 0
+  fi
+  if ! "$dry_run" && engine_active; then
+    warn "$engine_service is still active; leaving $runtime_root untouched"
+    return 0
+  fi
+  cg=$(systemctl show -p ControlGroup --value "$engine_service" 2>/dev/null || true)
+  if ! "$dry_run" && [[ -n $cg && -r /sys/fs/cgroup$cg/cgroup.procs ]] &&
+    [[ -n $(tr -d '[:space:]' <"/sys/fs/cgroup$cg/cgroup.procs" 2>/dev/null || true) ]]; then
+    warn "processes still remain in $engine_service cgroup; leaving $runtime_root untouched"
+    return 0
+  fi
+  if ! "$dry_run" && [[ -r $procs ]] && [[ -n $(tr -d '[:space:]' <"$procs" 2>/dev/null || true) ]]; then
+    warn "processes still remain in $engine_service cgroup; leaving $runtime_root untouched"
+    return 0
+  fi
+  if ! has findmnt; then
+    warn "findmnt is not available; leaving $runtime_root untouched"
+    return 0
+  fi
+  if [[ -n $(findmnt -rn -o TARGET 2>/dev/null | awk -v r="$runtime_root" '$0 == r || index($0, r "/") == 1 { print }') ]]; then
+    warn "mounts remain under $runtime_root; leaving it untouched"
+    return 0
+  fi
+  if [[ -e $engine_socket_dir || -L $engine_socket_dir ]]; then
+    gid=$(group_gid "$engine_group")
+    dir_om=$(owner_mode "$engine_socket_dir" || true)
+    if [[ -L $engine_socket_dir || ! -d $engine_socket_dir ]]; then
+      warn "$engine_socket_dir is not a regular directory; leaving it untouched"
+      return 0
+    elif [[ ${dir_om%%:*} != 0 ]] || [[ -n $gid && ${dir_om% *} != "0:$gid" ]]; then
+      warn "$engine_socket_dir has unexpected ownership (${dir_om:-unknown}); leaving it untouched"
+      return 0
+    fi
+    if [[ -S $engine_socket && ! -L $engine_socket ]]; then
+      sock_om=$(owner_mode "$engine_socket" || true)
+      if [[ ${sock_om%%:*} == 0 ]]; then
+        run rm -f -- "$engine_socket"
+      else
+        warn "$engine_socket has unexpected ownership (${sock_om:-unknown}); leaving it untouched"
+        return 0
+      fi
+    fi
+    if "$dry_run"; then
+      if listing=$(LC_ALL=C ls -1A "$engine_socket_dir" 2>/dev/null); then
+        listing=$(grep -vxF "$(basename "$engine_socket")" <<<"$listing" || true)
+        if [[ -z $listing ]]; then
+          run rmdir -- "$engine_socket_dir"
+        else
+          warn "$engine_socket_dir contains extra entries; leaving it untouched"
+          return 0
+        fi
+      else
+        warn "cannot list $engine_socket_dir; leaving it untouched"
+        return 0
+      fi
+    else
+      if listing=$(LC_ALL=C ls -1A "$engine_socket_dir" 2>/dev/null) && [[ -z $listing ]]; then
+        run rmdir -- "$engine_socket_dir"
+      else
+        warn "$engine_socket_dir is not empty or could not be listed; leaving it untouched"
+        return 0
+      fi
+    fi
+  fi
+  root_om=$(owner_mode "$runtime_root" || true)
+  if [[ ${root_om% *} == "0:0" ]]; then
+    if listing=$(LC_ALL=C ls -1A "$runtime_root" 2>/dev/null); then
+      if [[ -z $listing ]]; then
+        run rmdir -- "$runtime_root"
+      elif ! "$dry_run"; then
+        info "left non-empty $runtime_root in place (clean remaining files manually once unused)"
+      fi
+    else
+      warn "cannot list $runtime_root; leaving it untouched"
+    fi
+  else
+    warn "$runtime_root has unexpected ownership (${root_om:-unknown}); leaving it untouched"
+  fi
+}
+
 cmd_rollback_engine() {
   require_root
   take_lock
@@ -2540,13 +2732,19 @@ cmd_rollback_engine() {
     run systemctl disable --now "$engine_service"
   fi
   # KillMode=process can leave the Engine's containerd behind; stop what remains in its cgroup.
-  local procs pids
+  local procs pids wait_i
   procs=/sys/fs/cgroup/$(slice_cgroup "$kernel_slice")/$engine_service/cgroup.procs
   if [[ -r $procs ]]; then
     pids=$(tr '\n' ' ' <"$procs")
     if [[ -n ${pids// /} ]]; then
       # shellcheck disable=SC2086 # one PID per word
       run kill -TERM $pids
+      if ! "$dry_run"; then
+        for ((wait_i = 0; wait_i < 20; wait_i++)); do
+          [[ ! -r $procs || -z $(tr -d '[:space:]' <"$procs" 2>/dev/null || true) ]] && break
+          sleep 0.25
+        done
+      fi
     fi
   fi
   if "$purge" && ! "$dry_run" && [[ -d $data_root && $(findmnt -rn -o TARGET) == *"$data_root/"* ]]; then
@@ -2567,9 +2765,7 @@ cmd_rollback_engine() {
     printf '  user.max_user_namespaces keeps its value until the next boot\n'
   fi
   if "$removed"; then run systemctl daemon-reload; fi
-  if [[ -d /run/capybara-isolation-engine && ! -L /run/capybara-isolation-engine ]]; then
-    run rm -rf --one-file-system -- /run/capybara-isolation-engine
-  fi
+  cleanup_engine_runtime_dir
   stop_empty_slices
   if [[ -d /sys/class/net/$bridge ]]; then run ip link delete "$bridge"; fi
   if "$purge"; then

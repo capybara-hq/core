@@ -163,6 +163,22 @@ async function canonical(path: string): Promise<string> {
  * - The Engine may run no container: a deployment's Engine serves its lanes. On a reference host
  *   (`strict`) it may hold no container at all, and `stage` and `binds` must be empty.
  */
+function forbiddenProductionSockets(
+  opts: { env?: NodeJS.ProcessEnv; prodEnv?: Record<string, string> } = {},
+): string[] {
+  const env = opts.env ?? process.env;
+  const prod = (key: "engineSocket" | "engineSocketDir") =>
+    [env[PROD_KEYS[key]], opts.prodEnv?.[PROD_KEYS[key]]].filter(
+      (value): value is string => typeof value === "string" && value !== "",
+    );
+  return [
+    PROD_ENGINE_SOCKET,
+    LEGACY_PROD_ENGINE_SOCKET,
+    ...prod("engineSocket"),
+    ...prod("engineSocketDir").map((dir) => join(dir, "engine.sock")),
+  ];
+}
+
 export async function productionProblem(
   profile: IsolationProfile,
   opts: { env?: NodeJS.ProcessEnv; prodEnv?: Record<string, string>; strict?: boolean } = {},
@@ -173,13 +189,7 @@ export async function productionProblem(
       (value): value is string => typeof value === "string" && value !== "",
     );
   const socket = await canonical(profile.engineSocket);
-  const forbiddenSockets = [
-    PROD_ENGINE_SOCKET,
-    LEGACY_PROD_ENGINE_SOCKET,
-    ...prod("engineSocket"),
-    ...prod("engineSocketDir").map((dir) => join(dir, "engine.sock")),
-  ];
-  for (const forbidden of forbiddenSockets) {
+  for (const forbidden of forbiddenProductionSockets(opts)) {
     if (socket === (await canonical(forbidden))) {
       return `${ISOLATION_ENV.engineSocket} is the deployment's own isolation Engine (${forbidden}): start a dedicated dockerd for the harness`;
     }
@@ -221,6 +231,7 @@ const DEFAULT_DOCKER_SOCKETS = ["/var/run/docker.sock", "/run/docker.sock"];
 export async function referenceHostProblem(
   env: NodeJS.ProcessEnv,
   isolationSocket?: string,
+  prodEnv?: Record<string, string>,
 ): Promise<string | undefined> {
   const shared = Object.keys(env).filter((key) => /^CAPYBARA_TEST_.*_URL$/.test(key));
   if (shared.length > 0) {
@@ -233,8 +244,7 @@ export async function referenceHostProblem(
   const path = await canonical(dockerHost.slice("unix://".length));
   const forbidden = [
     ...DEFAULT_DOCKER_SOCKETS,
-    PROD_ENGINE_SOCKET,
-    LEGACY_PROD_ENGINE_SOCKET,
+    ...forbiddenProductionSockets({ env, ...(prodEnv && { prodEnv }) }),
     isolationSocket,
   ].filter((value): value is string => value !== undefined);
   for (const other of forbidden) {

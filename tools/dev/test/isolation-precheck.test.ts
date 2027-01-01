@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -34,6 +36,8 @@ interface EngineInfoFixture {
 interface FixtureOptions {
   /** Whether to create a real Unix socket at the precheck socket path. Default: true. */
   createSocket?: boolean;
+  /** Numeric UID reported by `stat -c '%u:%g %a'` for the engine socket. Default: "0". */
+  socketUid?: string;
   /** Numeric GID reported by `stat -Lc %g` / `stat -c %u:%g %a` for the engine socket. Default: "990". */
   socketGid?: string;
   /** Mode reported for the engine socket (octal, e.g. "660"). Default: "660". */
@@ -42,6 +46,8 @@ interface FixtureOptions {
   socketDirOwnerMode?: string;
   /** Extra file created inside the engine socket directory for this case. */
   extraSocketDirEntry?: string;
+  /** Make the socket directory unreadable so `ls -1A` fails. */
+  socketDirUnreadable?: boolean;
   /** Replace the precheck socket path with a symlink to the real socket. */
   socketIsSymlink?: boolean;
   /** Default Compose Engine ID reported by `docker info --format {{.ID}}`. Default: "compose-daemon-1". */
@@ -212,6 +218,7 @@ exit 1
     `#!/bin/sh
 set -eu
 fixtures='${fixturesDir}'
+: > "$fixtures/curl-called"
 if [ -f "$fixtures/curl-fail" ]; then
   exit 7
 fi
@@ -237,14 +244,15 @@ case "$1" in
     target="\${3:-}"
     case "$target" in
       */stage) cat "$fixtures/stage-mode"; printf '\\n' ;;
-      */socket|*/symlink-socket) cat "$fixtures/socket-dir-mode"; printf '\\n' ;;
+      */socket|*/symlink-socket|*/unreadable-socket) cat "$fixtures/socket-dir-mode"; printf '\\n' ;;
       *.sock)
         if [ "$fmt" = "%g" ]; then
           cat "$fixtures/socket-gid"; printf '\\n'
         else
+          uid="$(cat "$fixtures/socket-uid")"
           gid="$(cat "$fixtures/socket-gid")"
           mode="$(cat "$fixtures/socket-mode")"
-          printf '0:%s %s\\n' "$gid" "$mode"
+          printf '%s:%s %s\\n' "$uid" "$gid" "$mode"
         fi
         ;;
       *) printf '10002:10002 755\\n' ;;
@@ -358,8 +366,10 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
   stdout: string;
   stderr: string;
   mountDir: string;
+  curlCalled: boolean;
 }> {
   writeFileSync(join(fixturesDir, "default-id"), options.defaultEngineId ?? "compose-daemon-1");
+  writeFileSync(join(fixturesDir, "socket-uid"), options.socketUid ?? "0");
   writeFileSync(join(fixturesDir, "socket-gid"), options.socketGid ?? "990");
   writeFileSync(join(fixturesDir, "socket-mode"), options.socketMode ?? "660");
   writeFileSync(join(fixturesDir, "socket-dir-mode"), options.socketDirOwnerMode ?? "0:990 750");
@@ -371,11 +381,19 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
     join(fixturesDir, "image-volumes"),
     (options.runtimeImageVolumes ?? []).map(() => "volume ").join(""),
   );
+  rmSync(join(fixturesDir, "curl-called"), { force: true });
 
   const extraFile = options.extraSocketDirEntry
     ? join(socketDir, options.extraSocketDirEntry)
     : undefined;
   if (extraFile) writeFileSync(extraFile, "extra");
+
+  let unreadableDir: string | undefined;
+  if (options.socketDirUnreadable) {
+    unreadableDir = join(workDir, "unreadable-socket");
+    mkdirSync(unreadableDir, { recursive: true });
+    chmodSync(unreadableDir, 0o111);
+  }
 
   const curlFailFile = join(fixturesDir, "curl-fail");
   const engineInfo = options.engineInfo ?? VALID_ENGINE_INFO;
@@ -392,6 +410,7 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
   let effectiveSocket = socketPath;
   if (options.createSocket === false) effectiveSocket = join(socketDir, "missing-engine.sock");
   else if (options.socketIsSymlink) effectiveSocket = symlinkSocketPath;
+  else if (unreadableDir) effectiveSocket = join(unreadableDir, "engine.sock");
 
   try {
     const result = await spawnBash(
@@ -411,9 +430,13 @@ async function runPrecheckWithFixtures(options: FixtureOptions = {}): Promise<{
         CAPYBARA_ISOLATION_PRECHECK_CONFIG_DIR: configDir,
       },
     );
-    return { ...result, mountDir };
+    return { ...result, mountDir, curlCalled: existsSync(join(fixturesDir, "curl-called")) };
   } finally {
     if (extraFile) rmSync(extraFile, { force: true });
+    if (unreadableDir) {
+      chmodSync(unreadableDir, 0o755);
+      rmSync(unreadableDir, { recursive: true, force: true });
+    }
   }
 }
 
@@ -427,7 +450,7 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     expect(r.stdout).toContain("is on the dedicated Engine (linux, no declared volumes)");
   });
 
-  it("passes Engine runtime check with rootless Docker and systemd cgroup driver", async () => {
+  it("blocks rootless Docker even with systemd cgroup driver because guard and peer probe require UID 0", async () => {
     const r = await runPrecheckWithFixtures({
       engineInfo: {
         ...VALID_ENGINE_INFO,
@@ -435,8 +458,8 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
         SecurityOptions: ["name=seccomp,profile=builtin", "name=rootless"],
       },
     });
-    expect(r.stdout).toContain("ok    host preflight:");
-    expect(r.stdout).not.toContain("BLOCK dedicated Engine");
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("BLOCK dedicated Engine runs rootless Docker (name=rootless)");
   });
 
   it("blocks when the dedicated Engine socket is missing", async () => {
@@ -553,7 +576,7 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     );
   });
 
-  it("blocks when neither userns nor rootless is enabled", async () => {
+  it("blocks when userns-remap is missing", async () => {
     const r = await runPrecheckWithFixtures({
       engineInfo: {
         ...VALID_ENGINE_INFO,
@@ -561,12 +584,10 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
       },
     });
     expect(r.status).toBe(2);
-    expect(r.stdout).toContain(
-      "BLOCK dedicated Engine lacks userns-remap (name=userns) or rootless Docker with systemd",
-    );
+    expect(r.stdout).toContain("BLOCK dedicated Engine lacks userns-remap (name=userns)");
   });
 
-  it("blocks when rootless Docker uses cgroupfs instead of systemd", async () => {
+  it("blocks rootless Docker with cgroupfs consistently as unsupported", async () => {
     const r = await runPrecheckWithFixtures({
       engineInfo: {
         ...VALID_ENGINE_INFO,
@@ -575,9 +596,7 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
       },
     });
     expect(r.status).toBe(2);
-    expect(r.stdout).toContain(
-      "BLOCK dedicated Engine uses rootless Docker with CgroupDriver=cgroupfs, expected systemd",
-    );
+    expect(r.stdout).toContain("BLOCK dedicated Engine runs rootless Docker (name=rootless)");
   });
 
   it("blocks when stage and binds are on different mounts, even if stage permissions differ", async () => {
@@ -608,28 +627,46 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
     );
   });
 
-  it("blocks when the dedicated Engine socket directory contains extra entries", async () => {
+  it("blocks when the dedicated Engine socket directory contains extra entries and skips querying the socket", async () => {
     const r = await runPrecheckWithFixtures({ extraSocketDirEntry: "dockerd.pid" });
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("must contain only engine.sock");
+    expect(r.curlCalled).toBe(false);
   });
 
-  it("blocks when the dedicated Engine socket directory has the wrong owner or mode", async () => {
+  it("blocks when the dedicated Engine socket directory cannot be listed (fail closed, skips curl)", async () => {
+    const r = await runPrecheckWithFixtures({ socketDirUnreadable: true });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("cannot list ");
+    expect(r.curlCalled).toBe(false);
+  });
+
+  it("blocks when the dedicated Engine socket directory has the wrong owner or mode and skips curl", async () => {
     const r = await runPrecheckWithFixtures({ socketDirOwnerMode: "0:0 755" });
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("must be 0:990 mode 0750");
+    expect(r.curlCalled).toBe(false);
   });
 
-  it("blocks when the dedicated Engine socket is a symlink", async () => {
+  it("blocks when the dedicated Engine socket is a symlink and skips curl", async () => {
     const r = await runPrecheckWithFixtures({ socketIsSymlink: true });
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("must not be a symlink");
+    expect(r.curlCalled).toBe(false);
   });
 
-  it("blocks when the dedicated Engine socket is world-writable", async () => {
+  it("blocks when the dedicated Engine socket is not owned by root (UID 0) and skips curl", async () => {
+    const r = await runPrecheckWithFixtures({ socketUid: "1000" });
+    expect(r.status).toBe(2);
+    expect(r.stdout).toContain("socket UID 1000 must be 0 (root)");
+    expect(r.curlCalled).toBe(false);
+  });
+
+  it("blocks when the dedicated Engine socket is world-writable and skips curl", async () => {
     const r = await runPrecheckWithFixtures({ socketMode: "666" });
     expect(r.status).toBe(2);
     expect(r.stdout).toContain("world-writable");
+    expect(r.curlCalled).toBe(false);
   });
 
   it("plans RuntimeDirectoryPreserve=yes, the dedicated socket dir, and no ExecStartPost in engine --dry-run", async () => {
@@ -646,5 +683,68 @@ describe("docker/isolation-host/setup.sh precheck runtime checks", () => {
       "ExecStartPre=/usr/bin/install -d -m 0750 -o 0 -g capybara-isolate-engine /run/capybara-isolation-engine/socket",
     );
     expect(r.stdout).not.toContain("ExecStartPost=");
+  });
+
+  it("stops engine --dry-run before switching a legacy deployment when release version or PG args are missing", async () => {
+    const legacyCompose = join(workDir, "legacy-compose");
+    mkdirSync(legacyCompose, { recursive: true });
+    writeFileSync(join(legacyCompose, "compose.yaml"), "services: {}\n");
+    writeFileSync(
+      join(legacyCompose, ".env"),
+      [
+        "CAPYBARA_VERSION=0.0.0-mismatch",
+        "# BEGIN capybara-isolation-host",
+        "CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-isolation-engine/engine.sock",
+        "# END capybara-isolation-host",
+        "",
+      ].join("\n"),
+    );
+    const bad = await spawnBash(
+      [SETUP_SCRIPT, "engine", "--any-os", "--dry-run", "--compose-dir", legacyCompose],
+      {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      },
+    );
+    expect(bad.status).toBe(2);
+    expect(bad.stdout).toContain(
+      "STOP  a real run stops here: switching to /run/capybara-isolation-engine/socket",
+    );
+    expect(bad.stdout).toContain("update CAPYBARA_VERSION and pre-pull images");
+    expect(bad.stdout).toContain("PostgreSQL socket is not configured");
+
+    // Once CAPYBARA_VERSION matches the release checkout and PG args are passed, the upgrade
+    // readiness gate emits no STOP.
+    const composeYaml = readFileSync(join(REPO_ROOT, "docker/compose.yaml"), "utf8");
+    const match = composeYaml.match(/capybara-api:\$\{CAPYBARA_VERSION:-([^}]+)\}/);
+    expect(match?.[1]).toBeTruthy();
+    writeFileSync(
+      join(legacyCompose, ".env"),
+      [
+        `CAPYBARA_VERSION=${match?.[1]}`,
+        "# BEGIN capybara-isolation-host",
+        "CAPYBARA_EXTENSION_ENGINE_SOCKET=/run/capybara-isolation-engine/engine.sock",
+        "# END capybara-isolation-host",
+        "",
+      ].join("\n"),
+    );
+    const ready = await spawnBash(
+      [
+        SETUP_SCRIPT,
+        "engine",
+        "--any-os",
+        "--dry-run",
+        "--compose-dir",
+        legacyCompose,
+        "--bundled-postgres",
+      ],
+      {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ""}`,
+      },
+    );
+    expect(ready.stdout).not.toContain(
+      "STOP  a real run stops here: switching to /run/capybara-isolation-engine/socket",
+    );
   });
 });

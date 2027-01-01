@@ -138,7 +138,11 @@ pnpm --filter @capybara-hq/testing isolation-load --profile ci --out /tmp/capyba
 
 Run these commands sequentially. The harness starts its own disposable PostgreSQL, Valkey,
 host guard and HAProxy. Keep TCP 2376 free and private while running the harness. Its staging area is separate
-from the source kernel's. Confirm the self-test's isolated arm ran and that `report.json` from
+from the source kernel's. Note that the load harness refuses the production default socket
+`/run/capybara-isolation-engine/socket/engine.sock` (as well as any custom production socket
+configured via `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR` or `--prod-env`), so full two-arm load runs
+outside `--control-only` need a separate harness Engine socket rather than reusing the VM's default
+Engine. Confirm the self-test's isolated arm ran and that `report.json` from
 the load run shows a completed isolated arm with successful samples. A skipped profile can exit
 zero. See the [isolation-load report guide](../../../packages/testing/src/isolation-load/README.md).
 

@@ -269,6 +269,30 @@ describe("keeping off a deployment (2.7a review M1, L4)", () => {
       ),
     ).toMatch(/dedicated dockerd/);
     expect(
+      await referenceHostProblem({
+        DOCKER_HOST: "unix:///run/custom-prod/socket/engine.sock",
+        CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: "/run/custom-prod/socket",
+      }),
+    ).toMatch(/dedicated dockerd/);
+    expect(
+      await referenceHostProblem(
+        { DOCKER_HOST: "unix:///run/custom-prod/socket/engine.sock" },
+        undefined,
+        {
+          CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR: "/run/custom-prod/socket",
+        },
+      ),
+    ).toMatch(/dedicated dockerd/);
+    expect(
+      await referenceHostProblem(
+        { DOCKER_HOST: "unix:///run/custom-prod/engine.sock" },
+        undefined,
+        {
+          CAPYBARA_EXTENSION_ENGINE_SOCKET: "/run/custom-prod/engine.sock",
+        },
+      ),
+    ).toMatch(/dedicated dockerd/);
+    expect(
       await referenceHostProblem({ DOCKER_HOST: "unix:///run/capybara-load-docker/docker.sock" }),
     ).toBeUndefined();
   });
