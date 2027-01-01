@@ -4,7 +4,6 @@ interface Review {
 }
 export type ReviewSubject = Review & ({ id: string } | { key: string });
 export interface ObservationRow extends Review {
-  localSendWaits?: readonly { messageId: string; remainingMs: number }[];
   id: string;
   localProcess?: { state: string; remainingMs?: number };
   localTurn?: { state: string; remainingMs?: number };
@@ -145,9 +144,6 @@ export class ObservationClock {
       for (const row of group.conversations) {
         this.record(row, start, duration);
         this.recordReview(row, start, duration);
-        for (const wait of row.localSendWaits ?? []) {
-          this.recordDeadline(wait, `send/${row.id}/${wait.messageId}`, start, duration);
-        }
       }
     }
     return page;
@@ -155,20 +151,11 @@ export class ObservationClock {
 
   private recordReview(subject: ReviewSubject, start: Time, duration: number) {
     const sample = subject.localStartReview;
-    if (sample) this.recordDeadline(sample, reviewKey(subject), start, duration);
-  }
-
-  private recordDeadline(
-    sample: { remainingMs: number },
-    id: string,
-    start: Time,
-    duration: number,
-  ) {
     if (!sample || typeof sample !== "object" || this.seen.has(sample)) return;
     this.seen.add(sample);
     const lifetime = sample.remainingMs;
     if (!Number.isInteger(lifetime) || lifetime <= duration || lifetime > MAX_REVIEW) return;
-    this.stamps.set(sample, { id, start, lifetime });
+    this.stamps.set(sample, { id: reviewKey(subject), start, lifetime });
   }
 
   private record(row: ObservationRow, start: Time, duration: number) {
@@ -250,11 +237,6 @@ export class ObservationClock {
 
   private *samples() {
     for (const row of this.rows) {
-      for (const wait of row.localSendWaits ?? []) {
-        const stamp = this.stamps.get(wait);
-        if (stamp?.id === `send/${row.id}/${wait.messageId}` && stamp.lifetime === wait.remainingMs)
-          yield { sample: wait, stamp };
-      }
       const sample = row.localProcess ?? row.localTurn;
       if (!sample) continue;
       const stamp = this.stamps.get(sample);

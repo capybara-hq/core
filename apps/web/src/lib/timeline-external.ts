@@ -163,20 +163,52 @@ function externalTurnOutcome(payload: ExternalTurnEvent["payload"], localAgent?:
   };
 }
 
-function applyExternalEvent(
-  e: ConversationEvent,
-  state: {
-    out: TimelineEntry[];
-    notices: Map<string, ExternalNoticeEntry>;
-    inputs: Map<string, Extract<TimelineEntry, { kind: "user" }>>;
-    waiting: Set<string>;
-    activities: Map<string, TimelineTool>;
-    requests: Map<string, ExternalRequestItem>;
-    redundant: ConversationEvent | undefined;
-    localAgent?: string | undefined;
-  },
-): void {
-  const { out, notices, activities, requests, redundant, localAgent } = state;
+type ExternalTimelineState = {
+  out: TimelineEntry[];
+  notices: Map<string, ExternalNoticeEntry>;
+  inputs: Map<string, Extract<TimelineEntry, { kind: "user" }>>;
+  waiting: Set<string>;
+  activities: Map<string, TimelineTool>;
+  requests: Map<string, ExternalRequestItem>;
+  redundant: ConversationEvent | undefined;
+  localAgent?: string | undefined;
+};
+
+function applyExternalNotice(
+  e: Extract<ConversationEvent, { type: "external_notice" }>,
+  state: ExternalTimelineState,
+) {
+  const { out, notices } = state;
+  const { noticeId, code } = e.payload;
+  if (code === "local_send") {
+    // A durable result wins over a stale detail response. If the input is
+    // outside the loaded page, keep the notice until history catches up.
+    const input = state.inputs.get(noticeId);
+    if (input) input.localSend = { messageId: noticeId, status: e.payload.outcome };
+    else
+      out.push({
+        kind: "external-notice",
+        key: `local-send:${noticeId}`,
+        code,
+        outcome: e.payload.outcome,
+      });
+    return;
+  }
+  const existing = notices.get(noticeId);
+  if (existing) existing.code = code;
+  else {
+    const entry: ExternalNoticeEntry = {
+      kind: "external-notice",
+      key: `ext-notice:${noticeId}`,
+      code,
+    };
+    notices.set(noticeId, entry);
+    out.push(entry);
+  }
+}
+
+function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState): void {
+  const { out, activities, requests, redundant, localAgent } = state;
   switch (e.type) {
     case "external_user_message": {
       const { messageId } = e.payload;
@@ -205,35 +237,9 @@ function applyExternalEvent(
         at: Date.parse(e.createdAt),
       });
       return;
-    case "external_notice": {
-      const { noticeId, code } = e.payload;
-      if (code === "local_send") {
-        // A durable result wins over a stale detail response. If the input is
-        // outside the loaded page, keep the notice until history catches up.
-        const input = state.inputs.get(noticeId);
-        if (input) input.localSend = { messageId: noticeId, status: e.payload.outcome };
-        else
-          out.push({
-            kind: "external-notice",
-            key: `local-send:${noticeId}`,
-            code,
-            outcome: e.payload.outcome,
-          });
-        return;
-      }
-      const existing = notices.get(noticeId);
-      if (existing) existing.code = code;
-      else {
-        const entry: ExternalNoticeEntry = {
-          kind: "external-notice",
-          key: `ext-notice:${noticeId}`,
-          code,
-        };
-        notices.set(noticeId, entry);
-        out.push(entry);
-      }
+    case "external_notice":
+      applyExternalNotice(e, state);
       return;
-    }
     case "external_activity":
       applyExternalActivity(e, activities, out);
       return;

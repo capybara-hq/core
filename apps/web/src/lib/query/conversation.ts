@@ -42,12 +42,27 @@ export * from "./conversation-org";
  * configuration the page shows (models, connectors, contributions, limits, skills).
  */
 
+// Stamps belong to the actual GET. A cache write, hydration or remount cannot
+// restart a send's lifetime. Use the longer elapsed time across sleep or a clock adjustment.
+const sendReads = new WeakMap<object, { wall: number; monotonic: number }>();
+export function sendTimeLeft(wait: { remainingMs: number }) {
+  const start = sendReads.get(wait);
+  if (!start || !Number.isInteger(wait.remainingMs) || wait.remainingMs > 600000) return 0;
+  const elapsed = Math.max(Date.now() - start.wall, performance.now() - start.monotonic);
+  return elapsed >= 0 ? Math.max(0, wait.remainingMs - elapsed) : 0;
+}
+
 /** The conversation row (title, agent, selection). */
 export const conversationQuery = (orgId: string, id: string) =>
   defineQuery({
     key: keys.org(orgId).conversation(id).row(),
     fn: async ({ client, signal }) => {
-      const load = () => getConversation(orgId, id, signal).then((r) => r.conversation);
+      const load = async () => {
+        const start = { wall: Date.now(), monotonic: performance.now() };
+        const { conversation } = await getConversation(orgId, id, signal);
+        for (const wait of conversation.localSendWaits ?? []) sendReads.set(wait, start);
+        return conversation;
+      };
       const clock = mountedClock(client, keys.org(orgId).conversation(id).row());
       if (!clock) return load();
       const page = await clock.read(

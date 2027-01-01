@@ -35,6 +35,7 @@ import { useToolInfo } from "../../../lib/tool-info";
 import { latestPromptOf } from "../latest-prompt";
 import { usePendingSends } from "../PendingBubbles";
 import { useDeviceRefresh } from "../PropertiesSections";
+import { useLocalSendWaits } from "../use-local-send-waits";
 import { useBackgroundLive } from "../useBackgroundLive";
 import type { useConversation } from "../useConversation";
 import { useReadPosition } from "../useReadPosition";
@@ -50,6 +51,7 @@ export function useConversationTimeline(opts: {
   externalState: ExternalDisplayState;
 }) {
   const { orgId, conversationId, conv, accountId, isExternal, external, externalState } = opts;
+  const localSendWaits = useLocalSendWaits(orgId, conversationId, accountId, conv.conversation);
   const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
 
@@ -92,7 +94,7 @@ export function useConversationTimeline(opts: {
               external?.extension === "local-agents" ? external.targetKey : undefined,
               externalState,
               conv.conversation?.localReadOnly,
-              conv.localSendWaits,
+              localSendWaits,
             ),
             modelOf: () => null,
             info,
@@ -111,7 +113,7 @@ export function useConversationTimeline(opts: {
       conv.events,
       externalState,
       conv.conversation?.localReadOnly,
-      conv.localSendWaits,
+      localSendWaits,
       external?.extension,
       external?.targetKey,
       info,

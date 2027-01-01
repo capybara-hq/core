@@ -2921,6 +2921,25 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       }
     },
   );
+  it("shows the previous unknown turn alongside an independently cancellable follow-up", async () => {
+    apiExternal("running", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            localTurn: { state: "unknown" },
+            localSendWaits: waitingDetail().conversation.localSendWaits,
+          },
+        }),
+    });
+    await renderChat("zh");
+    await screen.findByText("等待电脑上线");
+    expect(screen.getByText(/Claude Code .*状态未知/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "取消发送" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: zh.chat.stop })).not.toBe(
+      screen.getByRole("button", { name: "取消发送" }),
+    );
+  });
   it("addresses only the waiting input and reports a lost cancellation race", async () => {
     let waiting = true;
     const cancel = `${BASE}/local-sends/u2/cancel`;
