@@ -31,6 +31,12 @@ export const HOST_SERVICE_TOKEN_ENV = "CAPYBARA_HOST_SERVICE_TOKEN";
 /** A per-launch token: 128 random bits as hex. */
 export const TOKEN_RE = /^[0-9a-f]{32}$/;
 
+/**
+ * How long a Linux session snapshot keeps starting over while processes exit under it. Any process
+ * on the machine can spoil one pass, so a fixed number of passes fails on a busy machine.
+ */
+export const LINUX_SCAN_RETRY_MS = 1_000;
+
 /** How long one host process scan (a listing or a session snapshot) may take. */
 export const HOST_SCAN_TIMEOUT_MS = 10_000;
 

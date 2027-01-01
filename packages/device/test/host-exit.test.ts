@@ -422,6 +422,10 @@ it.runIf(process.platform === "linux")(
       "3 (user) S 1 9 9 0 -1 -1",
     ])
       expect(() => parseLinuxHostRow(3, stat)).toThrow();
+    // An entry the kernel is taking away counts as already gone, so a scan starts over.
+    expect(() => parseLinuxHostRow(3, "3 (user) X 0 -1 -1 0 -1 4194304 0")).toThrow(
+      expect.objectContaining({ code: "ESRCH" }),
+    );
   },
 );
 
@@ -441,8 +445,13 @@ it.runIf(process.platform === "linux")(
     const kill = vi.fn(() => true as const);
     const sweep = () => sweepHostLeftovers(records, { confirmExit, kill });
     try {
+      // Unrelated processes that exit under the scan only make it start over.
       denied.vanished = 8;
-      await expect(hostSessions()).rejects.toThrow();
+      expect((await hostSessions()).some((row) => row.pid === process.pid)).toBe(true);
+      expect(denied.vanished).toBe(0);
+      // Without one complete pass there is no snapshot.
+      denied.vanished = Number.POSITIVE_INFINITY;
+      await expect(hostSessions()).rejects.toThrow("ENOENT");
       denied.vanished = 0;
       for (const code of ["EACCES", "EPERM"]) {
         denied.code = code;
