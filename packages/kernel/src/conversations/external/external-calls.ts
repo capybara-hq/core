@@ -46,6 +46,8 @@ export interface ExternalCallJobData {
   decisionId?: string;
   answerAttempt?: number;
   resume?: true;
+  /** Fixed at stop settlement, including across worker restarts. */
+  afterStopAt?: number;
   stopDeviceId?: string;
   /** A wake gets one call. Only the last periodic wake exhausts recovery. */
   stopRecovery?: "wake" | "last";
@@ -77,12 +79,15 @@ export function externalCallJob(
     | `held-${number}`
     | `rotation-${number}`,
 ): OutboxJob<ExternalCallJobData> {
+  let data = d;
+  if (suffix === "after-stop") data = { ...d, resume: true, afterStopAt: Date.now() };
+  else if (suffix === "resume") data = { ...d, resume: true };
   const key = d.call === "answer" ? idPart(d.requestId ?? "") : String(d.seq ?? 0);
   return {
     queue: EXTERNAL_CALLS_QUEUE,
     name: EXTERNAL_CALL_JOBS[d.call],
     jobId: `ext-${d.call}-${d.conversationId}-${key}${suffix === undefined ? "" : `-${suffix}`}`,
-    data: suffix === "resume" || suffix === "after-stop" ? { ...d, resume: true } : d,
+    data,
     orgId: d.orgId,
   };
 }

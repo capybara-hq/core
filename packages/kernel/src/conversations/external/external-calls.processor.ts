@@ -90,6 +90,10 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
         throw new DelayedError();
       }
       const result = await this.external.deliver(job.data, last, this.stopping.signal);
+      if (typeof result === "object") {
+        await job.moveToDelayed(result.delayUntil, token);
+        throw new DelayedError();
+      }
       // The holder may be an obsolete click. Keep this stop even on its
       // last attempt and recheck the boundary after acquiring the lock.
       if (result === "busy" && d.call === "stop") {

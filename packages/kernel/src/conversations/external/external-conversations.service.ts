@@ -491,10 +491,8 @@ export class ExternalConversationsService {
     d: ExternalCallJobData,
     last: boolean,
     signal: AbortSignal,
-  ): Promise<undefined | "busy"> {
-    if (d.call === "stop") {
-      return this.runStop(d, last, signal);
-    }
+  ): Promise<undefined | "busy" | { delayUntil: number }> {
+    if (d.call === "stop") return this.runStop(d, last, signal);
     if (d.call !== "start" && d.call !== "send") {
       await this.deliverOne(d, last, signal);
       return;
@@ -509,7 +507,9 @@ export class ExternalConversationsService {
     const delivery = linkSignals([signal, lock.lost]);
     let held = false;
     try {
-      held = (await this.deliverOne(d, last, delivery.signal)) === "held";
+      const result = await this.deliverOne(d, last, delivery.signal);
+      if (typeof result === "object") return result;
+      held = result === "held";
       if (held && d.call === "start") return;
     } finally {
       delivery.dispose();
@@ -566,10 +566,11 @@ export class ExternalConversationsService {
     last: boolean,
     signal: AbortSignal,
     guard?: StopGuard,
-  ): Promise<"held" | undefined> {
+  ): Promise<"held" | undefined | { delayUntil: number }> {
     const prepared = await prepareDelivery(this.db, this.log, d, (deviceId, held) =>
       this.checkDelivery(d, deviceId, held, signal),
     );
+    if (prepared.kind === "delay") return prepared;
     if (prepared.kind === "held") return "held";
     if (prepared.kind === "done") return;
     if (prepared.kind === "mark_delivered") {

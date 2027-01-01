@@ -64,6 +64,7 @@ export interface DeliveryPlan {
 }
 
 export type PreparedDelivery =
+  | { kind: "delay"; delayUntil: number }
   | { kind: "held" }
   | { kind: "done" }
   | { kind: "mark_delivered"; seq: number }
@@ -188,8 +189,8 @@ async function localPreflight(
     if (state === "held") return { kind: "held" };
     if (state === "advanced") return { kind: "done" };
   }
-  const result = await precheckLocalMessage(db, d, localMessage, message);
-  if (result.kind === "proceed") return result;
+  const result = await precheckLocalMessage(db, d, localMessage, message, conv.device_id);
+  if (result.kind === "proceed" || result.kind === "delay") return result;
   if (result.kind === "done") return { kind: conv.held ? "held" : "done" };
   return { kind: result.kind, seq };
 }

@@ -14,6 +14,9 @@ Keep later tools in place when an earlier stop arrives late. Stop their timers a
 the affected blocks as stopped if the conversation goes idle or ends before the tools finish.
 Stop a running local turn before delivering queued messages, even when the send worker
 has yet to pick them up. If startup fails, report waiting messages as undelivered.
+Give the previous process tree a brief chance to finish closing before sending a queued
+follow-up after a stop. Recheck a closing service for up to one second without spending
+delivery attempts.
 Retry a pending stop on reconnect and show its status to the owner. A stop reply can
 release messages without reporting that the previous turn stopped. Apply migration 0327 and upgrade workers first.
 

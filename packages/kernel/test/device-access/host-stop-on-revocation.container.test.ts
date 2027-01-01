@@ -21,7 +21,7 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { getQueueToken } from "@nestjs/bullmq";
-import { Job, type Queue } from "bullmq";
+import { Job, type Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import pg from "pg";
@@ -66,6 +66,7 @@ import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { readLockedRestartProjection } from "../../src/device-access/restart/locked.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
+import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { deviceLeaseKey, deviceResKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
@@ -5279,18 +5280,155 @@ describe("pending local stops", () => {
       expect((await firstTurnEvidence(s.conversationId)).turns).toEqual([]);
     },
   );
-  it("releases the next input immediately on an attributed terminal", async () => {
+  async function queuedAfterStop() {
     const s = await stopSession();
     s.stop.mockResolvedValue(undefined);
     await s.click();
     await s.call();
-    await s.send("next");
+    await s.finished();
+    const id = await s.send("next");
     await s.waiting();
-    await s.firstTurn.append([s.firstTurn.terminal]);
+    const key = `ext-send-${s.conversationId}-2-after-stop`;
+    const delayed = (starts = 1) =>
+      waitFor(async () => {
+        const job = await s.queue.getJob(key);
+        if (!job && (await s.delivered(2))) throw Error("Dispatched before tree cleanup");
+        return job && job.attemptsStarted >= starts && (await job.isDelayed()) ? job : null;
+      });
+    const finish = () => s.firstTurn.append([s.firstTurn.terminal]);
+    return { ...s, id, key, delayed, finish };
+  }
+
+  async function closingTree(s: Awaited<ReturnType<typeof queuedAfterStop>>) {
+    const { launch } = s.firstTurn;
+    const release = gate();
+    const grants = b.app.get(GrantWorker);
+    const process = grants.process.bind(grants);
+    const spy = vi.spyOn(grants, "process").mockImplementation(async (job) => {
+      if (job.kind === "stop" && job.deviceId === s.deviceId) await release.promise;
+      return process(job);
+    });
+    onTestFinished(() => {
+      release.open();
+      spy.mockRestore();
+    });
+    await withOrgScope(orgId, () =>
+      a.app
+        .get(TransactionHost)
+        .run(() => endLocalTree(a.app.get(KernelDb).db, a.app.get(OutboxService), launch, launch)),
+    );
+    return release.open;
+  }
+
+  it.each(["fast", "still closing", "live"])(
+    "defers the first post-stop probe without spending an attempt (%s)",
+    async (mode) => {
+      const s = await queuedAfterStop();
+      const release = mode === "live" ? undefined : await closingTree(s);
+      const worker = b.app.get(ExternalCallsProcessor).worker;
+      let completed: Job | undefined;
+      const record = (job?: Job) => {
+        if (job?.id === s.key) completed = job;
+      };
+      worker.on("completed", record);
+      onTestFinished(() => {
+        worker.off("completed", record);
+      });
+      const start = Date.now();
+      await s.finish();
+      if (mode === "still closing") {
+        const job = await s.delayed(2);
+        expect(job.attemptsMade).toBe(0);
+        expect(job.delay).toBeLessThanOrEqual(100);
+        expect(s.received).toHaveLength(1);
+      }
+      release?.();
+      const done = await waitFor(async () => completed);
+      expect(done.attemptsMade).toBe(1);
+      expect(Date.now() - start).toBeGreaterThanOrEqual(300);
+      await waitFor(() => s.delivered(2));
+      expect(s.received).toHaveLength(2);
+      await s.retry();
+      expect(s.stop).toHaveBeenCalledTimes(1);
+      expect(await s.stopState()).toBeUndefined();
+    },
+  );
+
+  it("returns a persistent tree barrier to the normal retry budget", async () => {
+    const s = await queuedAfterStop();
+    const release = await closingTree(s);
+    const start = Date.now();
+    await s.finish();
+    const job = await waitFor(async () => {
+      const j = await s.delayed();
+      return j.attemptsMade > 0 ? j : null;
+    });
+    expect(Date.now() - start).toBeGreaterThanOrEqual(1000);
+    expect(job.attemptsMade).toBe(1);
+    expect(job.delay).toBe(2000);
+    expect(s.received).toHaveLength(1);
+    release();
+    await waitFor(async () => (await latestLaunch(s.conversationId))?.stop_acknowledged);
+    await job.promote();
     await waitFor(() => s.delivered(2));
-    await s.retry();
-    expect(s.stop).toHaveBeenCalledTimes(1);
-    expect(await s.stopState()).toBeUndefined();
+    expect(s.received).toHaveLength(2);
+  });
+
+  it.each(["cancel", "expire", "stop again"])(
+    "rechecks the delayed input on %s",
+    async (action) => {
+      const s = await queuedAfterStop();
+      const release = await closingTree(s);
+      await s.finish();
+      const job = await s.delayed();
+      expect(job.attemptsMade).toBe(0);
+      if (action === "cancel") expect(await s.cancel(s.id)).toBe("cancelled");
+      if (action === "expire") {
+        await s.remaining(0);
+        await s.wake("expiry");
+      }
+      if (action === "stop again") await s.click(s.second);
+      release();
+      await waitFor(async () => !(await s.queue.getJob(s.key)));
+      await waitFor(() => s.delivered(2));
+      expect(s.received).toHaveLength(action === "stop again" ? 2 : 1);
+      expect(s.stop).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("resumes a delayed send once across worker replacement and duplicate wakes", async () => {
+    const s = await queuedAfterStop();
+    const release = await closingTree(s);
+    await s.finish();
+    const job = await s.delayed();
+    expect(job.attemptsMade).toBe(0);
+    const original = b.app.get(ExternalCallsProcessor);
+    await original.worker.pause();
+    try {
+      const duplicate = await s.queue.add(job.name, job.data, { jobId: `${s.key}-duplicate` });
+      release();
+      await waitFor(async () => (await latestLaunch(s.conversationId))?.stop_acknowledged);
+      const processor = new ExternalCallsProcessor(b.app.get(ExternalConversationsService), {
+        warn: vi.fn(),
+        error: vi.fn(),
+      });
+      const replacement = new Worker(s.queue.name, (j, token) => processor.process(j, token), {
+        connection: s.queue.opts.connection,
+        ...(s.queue.opts.prefix && { prefix: s.queue.opts.prefix }),
+        concurrency: 2,
+      });
+      try {
+        await waitFor(() => s.delivered(2));
+        await waitFor(
+          async () => !(await s.queue.getJob(s.key)) && (await duplicate.isCompleted()),
+        );
+        expect(s.received).toHaveLength(2);
+      } finally {
+        await replacement.close();
+      }
+    } finally {
+      original.worker.resume();
+    }
   });
   it.each(["archive", "delete"])("retires the pending click on %s", async (kind) => {
     const s = await stopSession();

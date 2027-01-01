@@ -158,6 +158,7 @@ export async function hasValidLocalSendAuthority(
 }
 
 export type LocalMessagePrecheck =
+  | { kind: "delay"; delayUntil: number }
   | { kind: "mark_delivered" }
   | { kind: "done" }
   | { kind: "drop" }
@@ -168,6 +169,7 @@ export async function precheckLocalMessage(
   d: ExternalCallJobData,
   localMessage: string,
   message: ExternalUserMessagePayload | undefined,
+  deviceId: string | null,
 ): Promise<LocalMessagePrecheck> {
   const previous = await localReceipt(db, d, localMessage);
   if (previous === "accepted" || previous === "already_handled") return { kind: "mark_delivered" };
@@ -176,7 +178,31 @@ export async function precheckLocalMessage(
   const valid = await hasValidLocalSendAuthority(db, d, message?.localAuthority);
   if (!valid || previous === "denied" || previous === "exhausted" || previous === "uncertain")
     return { kind: "drop" };
+  // Only defer an unclaimed input. Provider errors still follow normal receipt recovery.
+  if (previous === undefined && d.call === "send" && d.afterStopAt && deviceId) {
+    const delayUntil = await afterStopDelay(db, d.orgId, deviceId, d.afterStopAt);
+    if (delayUntil) return { kind: "delay", delayUntil };
+  }
   return { kind: "proceed", startedApproved };
+}
+
+// A turn can finish just before its tree starts closing, or leave the process alive.
+// Give it a short head start, then match the service-wide fence on the first probe.
+// The normal relay and admission checks still apply after the one-second budget.
+async function afterStopDelay(db: KernelDb, orgId: string, deviceId: string, start: number) {
+  const now = Date.now();
+  const deadline = start + 1000;
+  if (now < start || now >= deadline) return;
+  if (now < start + 300) return start + 300;
+  const closing = await db
+    .selectFrom("device_work_bindings")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("service", "=", LOCAL_SERVICE)
+    .where("status", "=", "stopping")
+    .executeTakeFirst();
+  if (closing) return Math.min(now + 100, deadline);
 }
 
 export async function isLocalAnswerDecisionDeliverable(
