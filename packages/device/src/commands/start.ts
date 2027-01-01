@@ -29,6 +29,7 @@ import { type ProcessLookup, readRunningPid, removePid, writePid } from "../pid.
 import { hasLoginService } from "../service/installed.js";
 import { rotateServiceLog } from "../service/launchd.js";
 import { startedByServiceManager } from "../service/manager.js";
+import { pendingHostEvents } from "../services/host-events.js";
 import { connectStaged, type Revocation, type StagedConnectOptions } from "../staged-connect.js";
 import type { StagedDevice } from "../staged-device.js";
 import {
@@ -51,7 +52,7 @@ export interface StartDeps {
   /** Where the login service would be installed, and on which platform (default: this machine). */
   service?: { home: string; platform: NodeJS.Platform };
   /** The process whose signals stop and drain the program. */
-  proc?: Pick<NodeJS.Process, "on" | "off" | "pid">;
+  proc?: Pick<NodeJS.Process, "on" | "off" | "pid"> & Partial<Pick<NodeJS.Process, "exit">>;
   kill?: typeof process.kill;
   ps?: ProcessLookup;
   /** The environment (default: process.env): tells whether the service manager started this. */
@@ -160,7 +161,7 @@ export async function start(deps: StartDeps): Promise<number> {
 async function registered(
   deps: StartDeps,
   cred: Credential,
-  proc: Pick<NodeJS.Process, "on" | "off" | "pid">,
+  proc: Pick<NodeJS.Process, "on" | "off" | "pid"> & Partial<Pick<NodeJS.Process, "exit">>,
   where: { home: string; platform: NodeJS.Platform },
   mutation: MutationHandle,
   runtime: RuntimeOwner,
@@ -268,7 +269,25 @@ async function registered(
   };
   const ticker = setInterval(tick, deps.tickMs ?? 2000);
   ticker.unref();
-  proc.on("SIGTERM", onStop);
+  const managed = startedByServiceManager(deps.env ?? process.env, cred.deviceId, proc.pid);
+  // The CLI never releases a live program's lock early. If a scan or a predecessor
+  // hangs, exit before the manager kills us. Recovery sees the unfinished run.
+  let deadline: NodeJS.Timeout | undefined;
+  const terminate = () => {
+    if (managed && !deadline) {
+      deadline = setTimeout(
+        () => {
+          err(
+            "Service shutdown deadline reached. Unconfirmed work requires recovery before logout.",
+          );
+          proc.exit?.(0);
+        },
+        where.platform === "darwin" ? 18_000 : 85_000,
+      ).unref();
+    }
+    onStop();
+  };
+  proc.on("SIGTERM", terminate);
   proc.on("SIGINT", onStop);
   proc.on("SIGUSR2", onDrain);
   writePid(stateDir, proc.pid, PROGRAM_VERSION, PROGRAM_BIN_PATH);
@@ -285,7 +304,6 @@ async function registered(
   else publish = (s) => control.publish(s);
   // registered: logout may now take the mutation lock and ask this program to stop
   mutation.release();
-  const managed = startedByServiceManager(deps.env ?? process.env, cred.deviceId, proc.pid);
   try {
     const served = await serveStaged(
       deps,
@@ -320,7 +338,8 @@ async function registered(
     clearInterval(ticker);
     keepAwake.dispose();
     if (!("unavailable" in control)) await control.close();
-    proc.off("SIGTERM", onStop);
+    clearTimeout(deadline);
+    proc.off("SIGTERM", terminate);
     proc.off("SIGINT", onStop);
     proc.off("SIGUSR2", onDrain);
     removePid(stateDir, proc.pid);
@@ -361,32 +380,55 @@ async function disposeAndFinishRun(
   if (run !== undefined) await finishRun(run, failures);
 }
 
+const EVENT_SETTLE_MS = 3000;
+
 function startSettleMonitor(
   conn: Connection,
   target: OwnershipTarget,
+  dir: string,
   isOnline: () => boolean,
   onSettled: () => void,
   tickMs: number | undefined,
   settleMs: number | undefined,
 ): () => void {
   let settled = false;
+  const { machineDir, deviceId } = target;
+  const raw = readOperations(machineDir, deviceId);
+  const events =
+    typeof raw !== "string" && raw.logout?.phase === "pending" && pendingHostEvents(dir);
+  const eventOnly =
+    events && !inspectStores(machineDir, deviceId, raw).outstanding.some((o) => o.settleable);
+  const limit = settleMs ?? SETTLE_ONLY_MS;
+  let eventDeadline: NodeJS.Timeout | undefined;
   // ends once connected and the cold reader finds nothing a session clears, or at the deadline
-  const watch = setInterval(() => {
-    if (!isOnline() || settled) return;
-    const left = inspectStores(
-      target.machineDir,
-      target.deviceId,
-      readOperations(target.machineDir, target.deviceId),
-    );
-    if (left.outstanding.some((o) => o.settleable) || left.indeterminate.length > 0) return;
-    settled = true;
-    onSettled();
-    conn.drain();
-  }, tickMs ?? 2000);
+  const watch = setInterval(
+    () => {
+      if (!isOnline() || settled) return;
+      const left = inspectStores(
+        target.machineDir,
+        target.deviceId,
+        readOperations(target.machineDir, target.deviceId),
+      );
+      if (left.outstanding.some((o) => o.settleable) || left.indeterminate.length > 0) return;
+      if (events && pendingHostEvents(dir)) {
+        // Ordinary reports have their own deadline. Do not spend its remainder on events.
+        eventDeadline ??= setTimeout(() => conn.stop(), EVENT_SETTLE_MS).unref();
+        return;
+      }
+      settled = true;
+      onSettled();
+      conn.drain();
+    },
+    tickMs ?? (eventOnly ? 100 : 2000),
+  );
   watch.unref();
-  const deadline = setTimeout(() => conn.stop(), settleMs ?? SETTLE_ONLY_MS);
+  const deadline = setTimeout(
+    () => conn.stop(),
+    eventOnly ? Math.min(limit, EVENT_SETTLE_MS) : limit,
+  );
   deadline.unref();
   return () => {
+    clearTimeout(eventDeadline);
     clearInterval(watch);
     clearTimeout(deadline);
   };
@@ -483,6 +525,7 @@ async function serveStaged(
     stopMonitor = startSettleMonitor(
       conn,
       ctx.target,
+      cred.dir,
       () => online,
       () => {
         settled = true;

@@ -239,3 +239,16 @@ this plan.
   `packages/device/test/os-tests.json`.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
 - The operation record is new; no reader for earlier drafts or files.
+
+### Amendment (2027-01-01, #2410): final host events
+
+On local stop, close admission and cancel commands and all services together under
+the existing ten-second signal. Keep the socket for final host events and their
+provider ACKs for at most two more seconds, capped at fourteen seconds from stop.
+Disposal observes the same service result. On managed SIGTERM a stuck program
+exits deliberately after 18 seconds on macOS or 85 on Linux, leaving unfinished
+work for crash recovery. No timeout supplies evidence. The CLI still waits five seconds.
+
+If numbered frames remain at pending logout, use the existing settle-only path,
+preserving service and sequence. Allow up to three seconds for events alone.
+Failure to report events warns but never blocks offline logout or relaxes either gate.

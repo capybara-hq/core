@@ -12,6 +12,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -21,6 +22,7 @@ import {
   deviceServiceFilesDigest,
   encodeLocalObservationKernelFrame,
   encodeLocalObservationMachineFrame,
+  encodeServiceEventFrame,
   FileSystemGoneError,
   parseDialInMachineFrame,
 } from "@capybara-hq/plugin-sdk";
@@ -52,6 +54,7 @@ import type { MacWorkerRequest } from "../src/exec/operation-worker.js";
 import type { EnvironmentInputs } from "../src/exec/runtime-manifest.js";
 import { LEGACY_RESTART_PENDING } from "../src/legacy-settlement.js";
 import { HostContainment } from "../src/services/host-containment.js";
+import type { HostServiceEvents } from "../src/services/host-events.js";
 import { serveServiceOp } from "../src/services/ops.js";
 import { Placements } from "../src/services/placements.js";
 import {
@@ -1456,6 +1459,73 @@ process.on("SIGTERM", () => process.exit(0));
     expect(body).not.toHaveProperty("keys");
     expect(body).not.toHaveProperty("keysRevision");
   });
+
+  it.each([false, true])(
+    "stops hosts once and waits for event ACK (lost first ACK %s)",
+    async (lost) => {
+      const k = await kernel();
+      const { device } = staged({ cred: credential({ connectUrl: k.url }) });
+      const name = "ext.agent";
+      const events = (device.services as unknown as { hostEvents: HostServiceEvents }).hostEvents;
+      const path = join(root, "event.sock");
+      const server = await events.listen(name, path);
+      const writer = createConnection(path);
+      await once(writer, "connect");
+      const conn = connectStaged(device, { bootId: null, err: () => {} });
+      const ended = conn.done.finally(() => device.dispose());
+      cleanups.push(async () => {
+        writer.destroy();
+        server.close();
+        conn.stop();
+        await ended;
+      });
+      await k.waitFor("hello", () => k.of("hello")[0]);
+      ready(k, 0);
+      send(k, 0, "ready", "resume", { rules: baseline });
+      await res(k, "ready");
+      const stop = vi
+        .spyOn(device.services, "stopAll")
+        .mockImplementation(async ({ includeHost }) => {
+          if (!includeHost) return;
+          writer.end(encodeServiceEventFrame({ seq: 88, body: Buffer.from("turn ended") }));
+          server.close();
+        });
+      conn.stop();
+      conn.stop();
+      const message = await Promise.race([
+        k.waitFor("final event", () => k.of("event")[0]?.body),
+        conn.done.then(() => undefined),
+      ]);
+      expect(message).toMatchObject({ op: "service.event", name, seq: 1 });
+      send(k, 0, "blocked", "create", { limits: LIMITS, rules: baseline });
+      expect(await res(k, "blocked")).toMatchObject({ ok: false });
+      if (lost) {
+        k.sockets[0]?.terminate();
+        await ended;
+        const restarted = staged({ cred: credential({ connectUrl: k.url }) }).device;
+        const retry = connectStaged(restarted, { bootId: null, settleOnly: true, err: () => {} });
+        cleanups.push(async () => {
+          retry.stop();
+          await retry.done;
+          await restarted.dispose();
+        });
+        await k.waitFor("second hello", () => k.of("hello", 1)[0]);
+        ready(k, 1);
+        const replay = await k.waitFor("same event", () => k.of("event", 1)[0]?.body);
+        expect(replay).toEqual(message);
+      }
+      k.send(lost ? 1 : 0, {
+        type: "req",
+        id: "ack",
+        deadlineMs: 5000,
+        body: { op: "service.event.ack", name, seq: 1 },
+      });
+      if (lost) expect(await res(k, "ack")).toMatchObject({ ok: true });
+      expect(await ended).toBe(0);
+      expect(readdirSync(join(deviceDir, "svc-host-events", name))).toEqual([".seq"]);
+      expect(stop.mock.calls.filter(([o]) => o.includeHost)).toHaveLength(1);
+    },
+  );
 
   it("terminal cleanup reports failure once and a deliberate stop still exits zero", async () => {
     const k = await kernel();

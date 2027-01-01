@@ -15,6 +15,7 @@ import { type LogoutRecord, type OperationRecord, readOperations } from "../oper
 import { isAlive, type ProcessLookup, readRunningPid } from "../pid.js";
 import { needsUninstall } from "../service/installed.js";
 import type { RunSystem } from "../service/manager.js";
+import { pendingHostEvents } from "../services/host-events.js";
 import type { StagedDevice } from "../staged-device.js";
 import {
   type Credential,
@@ -458,10 +459,11 @@ async function settle(
   const { machineDir, deviceId } = owner.target;
   const raw = readOperations(machineDir, deviceId);
   const owed = inspectLogout(machineDir, pin, raw).outstanding.some((o) => o.settleable);
-  if (!needsReconcile(raw, hasStores(machineDir, deviceId)) && !owed) return { code: 0 };
   const cred = pinned();
+  const events = cred && pendingHostEvents(cred.dir);
+  if (!needsReconcile(raw, hasStores(machineDir, deviceId)) && !owed && !events) return { code: 0 };
   if (cred === undefined || deps.createStaged === undefined) return { code: 1 };
-  return settleConnection(
+  const result = await settleConnection(
     {
       stateDir: conn.stateDir,
       out: deps.out,
@@ -475,4 +477,9 @@ async function settle(
     owner.target,
     runtime,
   );
+  if (events && pendingHostEvents(cred.dir))
+    (deps.err ?? deps.out)(
+      "Host service events remain unacknowledged. The deployment may not show the final task status.",
+    );
+  return result;
 }

@@ -739,6 +739,38 @@ describe("runs: reconciliation before dispatch", () => {
     return { p, seen, err, launched: () => launched };
   };
 
+  it("leaves an unfinished run unconfirmed at the managed SIGTERM deadline", async () => {
+    writeCredential(dir, cred);
+    const exit = vi.fn();
+    const proc = Object.assign(new EventEmitter(), { pid: 4700, exit });
+    let release!: (value: number) => void;
+    const done = new Promise<number>((resolve) => {
+      release = resolve;
+    });
+    const stop = vi.fn();
+    const s = serve({
+      env: { XPC_SERVICE_NAME: "top.capybara.device.e1" },
+      service: { home: root, platform: "darwin" },
+      proc: proc as never,
+      connectStaged: () => ({ done, stop, drain: () => {} }),
+    });
+    await vi.waitFor(() => expect(record().run?.state).toBe("running"));
+    vi.useFakeTimers();
+    try {
+      proc.emit("SIGTERM");
+      vi.advanceTimersByTime(17_999);
+      expect(exit).not.toHaveBeenCalled();
+      proc.emit("SIGTERM");
+      vi.advanceTimersByTime(1);
+      expect(exit).toHaveBeenCalledExactlyOnceWith(0);
+      expect(record().run?.state).toBe("running");
+    } finally {
+      vi.useRealTimers();
+      release(0);
+      await s.p;
+    }
+  });
+
   it("start reconciles a crashed run before ready", async () => {
     writeCredential(dir, cred);
     seed({ run: crashedRun as RunRecord });

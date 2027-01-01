@@ -897,6 +897,56 @@ describe("logout phases", () => {
     expect(g.sent).toHaveLength(fetches);
   });
 
+  it.each([true, false])(
+    "reconnects only to report kept events before give-up (reachable %s)",
+    async (online) => {
+      const a = connect("dev-a");
+      const dir = join(cred("dev-a").dir, "svc-host-events", "ext.agent");
+      mkdirSync(dir, { recursive: true });
+      const frame = join(dir, "0000000000000001");
+      writeFileSync(frame, "turn ended");
+      const order: string[] = [];
+      const g = giveUps(async () => {
+        order.push("give up");
+        if (!online)
+          throw new TypeError("offline", {
+            cause: Object.assign(Error("connect"), { code: "ECONNREFUSED" }),
+          });
+        return new Response(null, { status: 204 });
+      });
+      const connectStaged: LogoutDeps["connectStaged"] = (_, opts) => {
+        expect(opts?.settleOnly).toBe(true);
+        order.push("connect");
+        if (online) {
+          opts?.onState?.({ connection: "online" });
+          rmSync(frame);
+          order.push("ack");
+        }
+        let finish!: (value: number) => void;
+        const done = new Promise<number>((r) => {
+          finish = r;
+        });
+        return {
+          done,
+          drain: () => finish(0),
+          stop: () => {
+            order.push("deadline");
+            finish(0);
+          },
+        };
+      };
+      expect(
+        await logout(conn(), deps({ fetch: g.fetch, connectStaged, settleMs: online ? 3000 : 1 })),
+      ).toBe(0);
+      expect(order).toEqual(
+        online ? ["connect", "ack", "give up"] : ["connect", "deadline", "give up"],
+      );
+      expect(existsSync(frame)).toBe(!online);
+      expect(readCredential(a)).toBeUndefined();
+      expect(phase()?.outcome).toBe(online ? "acknowledged" : "offline");
+    },
+  );
+
   it("logout phases: known or possible /8 dependency keeps the credential", async () => {
     const a = connect("dev-a");
     const legacy = join(a, `operation-journal-${digest("dev-a")}.json`);

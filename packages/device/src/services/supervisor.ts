@@ -393,6 +393,18 @@ export class ServiceSupervisor {
     this.consentWatch = undefined;
   }
 
+  private terminalStop?: Promise<void>;
+
+  /** Only for program exit. Disposal must observe the same result, including any failure. */
+  stopForExit(signal: AbortSignal): Promise<void> {
+    this.terminalStop ??= this.stopAll({ includeHost: true, signal });
+    return this.terminalStop;
+  }
+
+  flushHostEvents(signal: AbortSignal): Promise<boolean> {
+    return this.hostEvents.flush(signal);
+  }
+
   stopAll(opts: { includeHost: boolean; signal?: AbortSignal }): Promise<void> {
     return stopAllServices(this.ctx, opts);
   }
