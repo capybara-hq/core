@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { DesignProvider, Select } from "../src/index";
@@ -58,7 +58,7 @@ async function openSelect(width = 874) {
   const wrapper = menu.parentElement;
   if (width === 874) {
     await waitFor(() => expect(wrapper?.dataset.selectSplit).toBe("true"));
-    expect(wrapper?.style.getPropertyValue("--cb-select-height")).toBe("62px");
+    expect(wrapper?.style.getPropertyValue("--cb-select-height")).toBe("44px");
   }
   expect(trigger.getAttribute("value")).toBe("1");
 
@@ -72,6 +72,111 @@ it("allows a direct pick with only 78px visible in landscape", async () => {
   ]);
   expect(trigger.getAttribute("value")).toBe("80");
   expect(screen.queryByRole("listbox")).toBeNull();
+});
+
+it("fits a filter above a full row of matches at 594 by 100 without losing focus", async () => {
+  const { viewport, wrapper, filter } = await openSelect();
+  Object.assign(viewport, { width: 594, height: 100 });
+  viewport.dispatchEvent(new Event("resize"));
+  await waitFor(() => expect(wrapper?.hasAttribute("data-select-rows")).toBe(true));
+  expect(wrapper?.style.getPropertyValue("--cb-select-height")).toBe("92px");
+  expect(wrapper?.style.getPropertyValue("--cb-select-top")).toBe("4px");
+  const list = wrapper?.querySelector<HTMLElement>(".cb-cmenu-list");
+  if (!list) throw new Error("Expected a result strip");
+  list.scrollLeft = 80;
+  fireEvent.change(filter, { target: { value: "08" } });
+  expect(list.scrollLeft).toBe(0);
+  fireEvent.change(filter, { target: { value: "080" } });
+  viewport.height = 78;
+  viewport.dispatchEvent(new Event("resize"));
+  await waitFor(() => expect(wrapper?.hasAttribute("data-select-rows")).toBe(false));
+  expect(document.activeElement).toBe(filter);
+  expect((filter as HTMLInputElement).value).toBe("080");
+});
+
+it("drops a transient left safe inset after rotation without another window resize", async () => {
+  let notify = () => {};
+  let swap = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: () => void) {}
+      observe(target: Element, options?: ResizeObserverOptions) {
+        if (target.matches(".cb-cmenu-insets") && options?.box === "border-box") {
+          if (target.hasAttribute("data-inset-corner")) swap = this.callback;
+          else notify = this.callback;
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const { viewport, wrapper, rect, filter } = await openSelect(402);
+  const probe = document.querySelector<HTMLElement>(".cb-cmenu-insets");
+  if (!probe || !wrapper) throw new Error("Expected the menu and its inset probe");
+  const value = (key: string) => wrapper.style.getPropertyValue(`--cb-select-${key}`);
+  rect.mockReturnValue(new DOMRect(43, 86, 508, 32));
+  vi.stubGlobal("innerHeight", 382);
+  Object.assign(viewport, { width: 594, height: 100 });
+  probe.style.paddingLeft = "84px";
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+  });
+  await waitFor(() => expect(value("left")).toBe("92px"));
+  expect(value("width")).toBe("494px");
+  probe.style.padding = "0px 84px 0px 0px";
+  act(() => swap());
+  await waitFor(() => expect(value("left")).toBe("8px"));
+  expect(value("width")).toBe("494px");
+  probe.style.paddingRight = "0px";
+  act(() => notify());
+  await waitFor(() => expect(value("left")).toBe("43px"));
+  expect(value("width")).toBe("508px");
+  expect(document.activeElement).toBe(filter);
+  expect((filter as HTMLInputElement).value).toBe("080");
+});
+
+it("centers within the layout viewport when rotation leaves a stale horizontal offset", async () => {
+  const { viewport, wrapper, rect, filter } = await openSelect(402);
+  if (!wrapper) throw new Error("Expected the open menu");
+  const root = document.documentElement;
+  const width = vi.spyOn(root, "clientWidth", "get").mockReturnValue(594);
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(-84, 0, 594, 382));
+  rect.mockReturnValue(new DOMRect(-41, 66, 508, 32));
+  vi.spyOn(wrapper, "getBoundingClientRect").mockReturnValue(new DOMRect(43, 4, 508, 92));
+  vi.stubGlobal("innerHeight", 382);
+  Object.assign(viewport, { width: 594, height: 100, offsetLeft: 133 });
+  viewport.dispatchEvent(new Event("resize"));
+  const left = () => wrapper.style.getPropertyValue("--cb-select-left");
+  await waitFor(() => expect(left()).toBe("43px"));
+  expect(screen.getByRole("listbox").style.translate).toBe("");
+  expect(document.activeElement).toBe(filter);
+  expect((filter as HTMLInputElement).value).toBe("080");
+  width.mockReturnValue(604);
+  viewport.dispatchEvent(new Event("scroll"));
+  await waitFor(() => expect(left()).toBe("53px"));
+});
+
+it("keeps a wide picker aligned after horizontal panning and keyboard dismissal", async () => {
+  const { viewport, wrapper, rect, filter } = await openSelect();
+  if (!wrapper) throw new Error("Expected the open menu");
+  const menu = screen.getByRole("listbox");
+  rect.mockReturnValue(new DOMRect(43, 86, 508, 32));
+  vi.spyOn(wrapper, "getBoundingClientRect").mockReturnValue(new DOMRect(85, 4, 508, 92));
+  Object.assign(viewport, { width: 594, height: 100, offsetLeft: 42 });
+  viewport.dispatchEvent(new Event("resize"));
+  await waitFor(() => expect(wrapper.style.getPropertyValue("--cb-select-width")).toBe("508px"));
+  expect(menu.style.translate).toBe("");
+  act(() => filter.blur());
+  viewport.height = 382;
+  viewport.dispatchEvent(new Event("resize"));
+  await waitFor(() => expect(wrapper.dataset.selectSplit).toBeUndefined());
+  vi.mocked(wrapper.getBoundingClientRect).mockReturnValue(new DOMRect(92, 122, 508, 130));
+  wrapper.style.transform = "translate(92px, 122px)";
+  await waitFor(() => expect(menu.style.translate).toBe("-49px"));
+  vi.mocked(wrapper.getBoundingClientRect).mockReturnValue(new DOMRect(43, 122, 508, 130));
+  wrapper.style.transform = "translate(43px, 122px)";
+  await waitFor(() => expect(menu.style.translate).toBe(""));
 });
 
 it("stacks again when either side fits and keeps the query across rotation", async () => {
@@ -131,7 +236,7 @@ it("centers within the safe rectangle when the strip moves and the viewport pans
   const probe = document.querySelector<HTMLElement>(".cb-cmenu-insets");
   if (!probe || !wrapper) throw new Error("Expected the live menu and inset probe");
   const value = (key: string) => wrapper.style.getPropertyValue(`--cb-select-${key}`);
-  expect(value("top")).toBe("8px");
+  expect(value("top")).toBe("17px");
   expect(value("left")).toBe("97px");
   probe.style.padding = "12px 0px 6px 48px";
   Object.assign(viewport, { offsetLeft: 10, offsetTop: 20 });
@@ -147,8 +252,8 @@ it("centers within the safe rectangle when the strip moves and the viewport pans
   act(() => {
     window.dispatchEvent(new Event("resize"));
   });
-  await waitFor(() => expect(value("height")).toBe("86px"));
-  expect(value("top")).toBe("37px");
+  await waitFor(() => expect(value("height")).toBe("92px"));
+  expect(value("top")).toBe("34px");
   expect(value("left")).toBe("83px");
 });
 
@@ -172,7 +277,7 @@ it.each([
   };
 
   move(56);
-  await waitFor(() => expect(wrapper?.style.getPropertyValue("--cb-select-top")).toBe("95px"));
+  await waitFor(() => expect(wrapper?.style.getPropertyValue("--cb-select-top")).toBe("92px"));
   expect(wrapper?.dataset.selectSplit).toBe("true");
 
   // Exactly 94px fit below, then one pixel less.

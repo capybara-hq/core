@@ -1351,6 +1351,7 @@ describe("the conversation page (ConversationPage)", () => {
       const dismiss = await screen.findByRole("button", { name: "Dismiss failed message" });
       expect(screen.queryByText(en.chat.status.sending)).toBeNull();
       expect(screen.getByText(en.errors.forbidden).closest('[role="alert"]')).toBeTruthy();
+      expect(screen.getByText(en.errors.forbidden).getAttribute("data-pre")).toBe("true");
       expect(document.activeElement).toBe(retryDescribedBy(rejectedDescription));
       await user.tab();
       expect(document.activeElement).toBe(dismiss);
@@ -3268,6 +3269,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         const { container } = await renderChat(locale);
         await screen.findByText("fix the bug");
         expect(screen.getByText(new RegExp(`Claude Code .*${label}`))).toBeTruthy();
+        expect(container.querySelector('[data-part="process-head"]')?.textContent).toContain(label);
         expect(container.textContent).toContain(hint);
         expect(container.textContent).toContain(reason);
         expect(container.querySelector('[data-state="running"]')).toBeNull();

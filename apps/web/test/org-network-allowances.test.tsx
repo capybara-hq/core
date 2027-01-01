@@ -100,6 +100,8 @@ describe("org internal endpoints", () => {
       },
     });
     const { user, sheet, o } = await openSheet(locale);
+    expect(within(sheet).getByText("acme").closest("dl")?.dataset.wrap).toBe("true");
+    expect(within(sheet).getByText(msgs[locale].admin.orgs.columns.slug)).toBeTruthy();
     expect(await within(sheet).findByText("mcp.internal")).toBeTruthy();
     await user.type(within(sheet).getByRole("textbox", { name: o.field }), " *.corp.example ");
     await user.click(within(sheet).getByRole("button", { name: o.add }));

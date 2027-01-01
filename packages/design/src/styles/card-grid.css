@@ -121,6 +121,12 @@
   font-size: var(--cb-type-body-size);
   line-height: var(--cb-type-body-line);
 }
+/* A service name must remain distinguishable beside its setup state. */
+.cb-object-card-head:has(> .cb-object-card-state):not(:has(> .cb-object-card-chips))
+.cb-object-card-name {
+  overflow-wrap: break-word;
+  white-space: normal;
+}
 .cb-object-card-name[data-mono="true"] {
   font-family: var(--cb-font-code);
 }

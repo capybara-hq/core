@@ -206,6 +206,35 @@ describe("ProcessBlock head", () => {
     expect(h.querySelector('[data-part="spinner"]')).toBeNull();
   });
 
+  it.each([
+    ["zh", "状态未知", "结果未确认"],
+    ["en", "Status unknown", "Unconfirmed"],
+  ] as const)(
+    "distinguishes unconfirmed activity from completed and cancelled work in %s",
+    (locale, state, result) => {
+      const { container } = wrap(
+        <ProcessBlock
+          {...base({
+            state: "unknown",
+            completion: "silent",
+            elapsedMs: null,
+            open: true,
+            summary: { thoughts: 0, tools: 1, errors: 0 },
+          })}
+        >
+          <ToolGroup
+            inRail
+            rows={[{ id: "a1", kind: "tool", name: "Check workspace", status: "unknown" }]}
+          />
+        </ProcessBlock>,
+        locale,
+      );
+      expect(head(container).textContent).toContain(state);
+      expect(container.querySelector('[data-part="tool-meta"]')?.textContent).toContain(result);
+      expect(completionRegion(container)?.textContent ?? "").toBe("");
+    },
+  );
+
   it("stopped and failed heads keep the summary and add the word", () => {
     const stopped = wrap(<ProcessBlock {...base({ state: "stopped" })} />);
     const word = head(stopped.container).querySelector('[data-part="process-state-word"]');

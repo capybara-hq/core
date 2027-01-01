@@ -8,14 +8,17 @@ import {
   formatDateTime,
   ItemList,
   ItemListItem,
+  KeyValue,
   OverviewSection,
   Select,
+  Sheet,
   Stack,
   Text,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
+import { useState } from "react";
 import { replaceAddress } from "../../../../lib/address";
 import { adminExtensionHref } from "../../../../lib/plugin-surface";
 import { adminOrgsQuery } from "../../../../lib/query/admin";
@@ -98,7 +101,12 @@ export function CounterSection() {
     { key: "day", header: t("day"), cell: (row) => row.day },
     { key: "metric", header: t("metric"), cell: (row) => row.metric },
     { key: "unit", header: t("unit"), cell: (row) => row.unit },
-    { key: "count", header: t("count"), cell: (row) => row.count.toLocaleString(locale) },
+    {
+      key: "count",
+      align: "right",
+      header: t("count"),
+      cell: (row) => row.count.toLocaleString(locale),
+    },
     {
       key: "observedAt",
       header: t("observedAt"),
@@ -138,13 +146,11 @@ export function CounterSection() {
               >
                 {source.observations.length > 0 && (
                   <Disclosure summary={t("observations", { count: source.observations.length })}>
-                    <DataTable<UsageCounterObservation>
+                    <ObservationTable
+                      key={orgId}
                       label={t("sourceObservations", { source: source.extension })}
-                      framed={false}
                       columns={columns}
                       rows={source.observations}
-                      rowKey={(row) => JSON.stringify([row.day, row.metric])}
-                      state="ready"
                     />
                   </Disclosure>
                 )}
@@ -154,5 +160,52 @@ export function CounterSection() {
         </Stack>
       )}
     </OverviewSection>
+  );
+}
+
+const observationKey = (row: UsageCounterObservation) => JSON.stringify([row.day, row.metric]);
+
+function ObservationTable({
+  label,
+  columns,
+  rows,
+}: {
+  label: string;
+  columns: Column<UsageCounterObservation>[];
+  rows: UsageCounterObservation[];
+}) {
+  const [key, setKey] = useState<string | null>(null);
+  const selected = key === null ? undefined : rows.find((row) => observationKey(row) === key);
+  if (key !== null && !selected) setKey(null);
+  return (
+    <>
+      <DataTable<UsageCounterObservation>
+        label={label}
+        framed={false}
+        columns={columns}
+        rows={rows}
+        rowKey={observationKey}
+        onOpen={(row) => setKey(observationKey(row))}
+        state="ready"
+      />
+      {selected && (
+        <Sheet
+          open
+          title={label}
+          onOpenChange={(open) => {
+            if (!open) setKey(null);
+          }}
+        >
+          <KeyValue
+            wrap
+            rows={columns.map((column) => ({
+              k: column.header,
+              v: column.cell(selected),
+              mono: column.key === "metric",
+            }))}
+          />
+        </Sheet>
+      )}
+    </>
   );
 }

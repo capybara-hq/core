@@ -13,7 +13,9 @@ import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useState } from "react";
 import { useCatalogErrorLines } from "../../../../components/CatalogParts";
 import { NoAccess } from "../../../../components/NoAccess";
+import { restoreFilterFocus } from "../../../../components/paged-table";
 import { useRouter } from "../../../../i18n/navigation";
+import { replaceAddress } from "../../../../lib/address";
 import { issueLines } from "../../../../lib/api";
 import {
   compareSemver,
@@ -69,6 +71,7 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
   const t = useTranslations("catalog.admin.entries");
   const ta = useTranslations("catalog.admin");
 
+  const paging = useTranslations("common.paging");
   const td = useTranslations("catalog");
   const locale = useLocale();
   const router = useRouter();
@@ -318,7 +321,27 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
       action: { label: t("retry"), variant: "default", onSelect: reload },
     };
   } else if (state.kind === "ready" && rows.length === 0) {
-    empty = { text: filtering ? t("noResults") : t("empty") };
+    empty = filtering
+      ? {
+          text: t("noResults"),
+          action: {
+            label: paging("clearFilters"),
+            variant: "default",
+            onSelect: () => {
+              restoreFilterFocus(t("search"));
+              const url = new URL(window.location.href);
+              if (url.searchParams.has("sourceId") || url.searchParams.has("q")) {
+                url.searchParams.delete("sourceId");
+                url.searchParams.delete("q");
+                replaceAddress(url.pathname + url.search + url.hash);
+              }
+              setSourceId("");
+              setQ("");
+              setQuery("");
+            },
+          },
+        }
+      : { text: t("empty") };
   }
 
   return (

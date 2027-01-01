@@ -217,7 +217,11 @@ export function PendingBubbles({
                   <Text variant="small" tone="warn">
                     {p.rejected ? t("chat.deliveryRejected") : t("chat.deliveryUnknown")}
                   </Text>{" "}
-                  {p.rejected && <Text variant="small">{p.rejected.reason}</Text>}
+                  {p.rejected && (
+                    <Text variant="small" pre>
+                      {p.rejected.reason}
+                    </Text>
+                  )}
                 </Stack>
               </div>
               {!readOnly && (

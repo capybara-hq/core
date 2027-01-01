@@ -32,9 +32,10 @@ import NotFound from "../../not-found";
  * the head's.
  */
 export default function OrgAuditView({ initial }: { initial: PagedUrl<AuditFilters> }) {
+  const t = useTranslations("orgAudit");
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
-  if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
+  if (ws.kind === "noAccess") return <NoAccess need={ws.need} resource={t("title")} />;
   return <OrgAudit key={ws.orgId} orgId={ws.orgId} initial={initial} />;
 }
 
