@@ -4,6 +4,7 @@ import {
   currentTurn,
   LOCAL_SERVICE,
   recoverMessage,
+  refusalState,
 } from "../../../device-access/host-decisions.js";
 import { firstConsent } from "../../../device-access/host-intents.js";
 import type { SkippedHostStart } from "../../../device-access/person-handles.js";
@@ -100,6 +101,19 @@ export async function localReceipt(
   if (row.decision === null && row.recent) return "pending";
   const outcome = (row.decision as { outcome?: string } | null)?.outcome;
   if (outcome === "accepted" || outcome === "already_handled") return outcome;
+  // Only a definitive refusal can age out. A missing acknowledgement stays
+  // on the receipt path even when the original send window has elapsed.
+  if (d.call === "send" && row.closed_at && typeof refusalState(row) !== "string") {
+    const expired = await db
+      .selectFrom("local_send_windows")
+      .select("message_id")
+      .where("org_id", "=", d.orgId)
+      .where("conversation_id", "=", d.conversationId)
+      .where("message_id", "=", messageId)
+      .where("expires_at", "<=", sql<Date>`clock_timestamp()`)
+      .executeTakeFirst();
+    if (expired) return outcome === "unsent" ? "expired_unsent" : "exhausted";
+  }
   const recovery = await recoverMessage(db.db, row);
   return typeof recovery === "string" ? recovery : "retry";
 }
@@ -152,7 +166,13 @@ export async function precheckLocalMessage(
   if (previous === "pending") return { kind: "done" };
   const startedApproved = previous === "approved";
   const valid = await hasValidLocalSendAuthority(db, d, message?.localAuthority);
-  if (!valid || previous === "denied" || previous === "exhausted" || previous === "uncertain")
+  if (
+    !valid ||
+    previous === "denied" ||
+    previous === "expired_unsent" ||
+    previous === "exhausted" ||
+    previous === "uncertain"
+  )
     return { kind: "drop" };
   return { kind: "proceed", startedApproved };
 }
@@ -348,7 +368,13 @@ export async function classifyLocalMessageError(
     (await hasRestartingPlacement(db, d, conv, proof))
   )
     return "done";
-  if (receipt === "denied" || receipt === "uncertain" || receipt === "exhausted" || restarting)
+  if (
+    receipt === "denied" ||
+    receipt === "uncertain" ||
+    receipt === "expired_unsent" ||
+    receipt === "exhausted" ||
+    restarting
+  )
     return "drop";
   return "continue";
 }

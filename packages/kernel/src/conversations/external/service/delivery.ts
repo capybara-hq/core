@@ -505,7 +505,7 @@ async function dropSend(
   await recordUndispatchedSend(db.db, d, { deliverySeq: seq });
   if (w && receipt === "uncertain")
     return recordSendResult(eventLog, d.conversationId, w.message_id, "uncertain");
-  if (w && !receipt && w.expired)
+  if (w && (receipt === "expired_unsent" || (!receipt && w.expired)))
     return recordSendResult(eventLog, d.conversationId, w.message_id, "expired");
   return undefined;
 }

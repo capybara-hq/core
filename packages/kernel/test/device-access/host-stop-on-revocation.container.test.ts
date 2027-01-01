@@ -4527,6 +4527,38 @@ describe("offline follow-ups: admission fences", () => {
     },
   );
 
+  it("settles a proven unsent claim before a late retry can block the queue", async () => {
+    const s = await offlineSession();
+    const admissions = a.app.get(LocalAdmissions);
+    const prepare = admissions.prepare.bind(admissions);
+    const spy = vi.spyOn(admissions, "prepare").mockImplementationOnce(async (...args) => {
+      const result = await prepare(...args);
+      await admissions.finish(result, undefined, true);
+      throw Error("not sent");
+    });
+    try {
+      const id = await s.send("not sent");
+      await s.redeliver(2);
+      s.online();
+      await s.redeliver(2);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await s.delivered(1)).toBe(true);
+      await s.age(20);
+      await s.replay(2);
+      expect(await s.delivered(2)).toBe(true);
+      expect(s.received).toHaveLength(1);
+      expect(
+        (await s.events()).filter((e) => e.type === "external_notice").map((e) => e.payload),
+      ).toEqual([{ code: "local_send", noticeId: id, outcome: "expired" }]);
+      await s.send("next");
+      await s.redeliver(3);
+      expect(s.received).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+      s.restore();
+    }
+  });
+
   it("keeps lost acknowledgement uncertain even after expiry", async () => {
     const s = await offlineSession();
     const finish = vi.spyOn(a.app.get(LocalAdmissions), "finish").mockResolvedValueOnce(undefined);

@@ -400,10 +400,13 @@ export class ExternalConversationsService {
     const owned = await writableExternal(this.db, this.points, orgId, conversationId, accountId);
     if (owned.extension !== "local-agents")
       throw new ApiError("conversation.not_found", "Conversation not found");
-    return this.checkSend(
+    const result = await this.checkSend(
       { orgId, conversationId },
       { deviceId: owned.deviceId, accountId, messageId },
     );
+    if (result === "held" || result === "proceed")
+      throw new ApiError("conversation.not_found", "Conversation not found");
+    return result;
   }
 
   @Transactional()

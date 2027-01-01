@@ -156,7 +156,7 @@ export async function checkSendTx(
   input:
     | (Probe & { seq: number })
     | { deviceId: string | null; accountId: string; messageId: string },
-) {
+): Promise<SendResult | "started" | "held" | "proceed"> {
   const { db } = deps;
   const { orgId, conversationId } = d;
   const { deviceId } = input;
