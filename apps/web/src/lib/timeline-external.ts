@@ -168,6 +168,8 @@ function applyExternalEvent(
   state: {
     out: TimelineEntry[];
     notices: Map<string, ExternalNoticeEntry>;
+    inputs: Map<string, Extract<TimelineEntry, { kind: "user" }>>;
+    waiting: Set<string>;
     activities: Map<string, TimelineTool>;
     requests: Map<string, ExternalRequestItem>;
     redundant: ConversationEvent | undefined;
@@ -176,16 +178,21 @@ function applyExternalEvent(
 ): void {
   const { out, notices, activities, requests, redundant, localAgent } = state;
   switch (e.type) {
-    case "external_user_message":
-      out.push({
+    case "external_user_message": {
+      const { messageId } = e.payload;
+      const input: Extract<TimelineEntry, { kind: "user" }> = {
         kind: "user",
         key: `ext-user:${e.payload.messageId}`,
         seq: e.seq,
         text: e.payload.text,
         files: [],
         attachments: [],
-      });
+      };
+      if (state.waiting.has(messageId)) input.localSend = { messageId, status: "waiting" };
+      state.inputs.set(messageId, input);
+      out.push(input);
       return;
+    }
     case "external_message":
       out.push({
         kind: "prose",
@@ -200,6 +207,20 @@ function applyExternalEvent(
       return;
     case "external_notice": {
       const { noticeId, code } = e.payload;
+      if (code === "local_send") {
+        // A durable result wins over a stale detail response. If the input is
+        // outside the loaded page, keep the notice until history catches up.
+        const input = state.inputs.get(noticeId);
+        if (input) input.localSend = { messageId: noticeId, status: e.payload.outcome };
+        else
+          out.push({
+            kind: "external-notice",
+            key: `local-send:${noticeId}`,
+            code,
+            outcome: e.payload.outcome,
+          });
+        return;
+      }
       const existing = notices.get(noticeId);
       if (existing) existing.code = code;
       else {
@@ -299,6 +320,7 @@ export function buildExternalTimeline(
   localAgent?: string,
   display?: ExternalDisplayState,
   readOnly = false,
+  waits?: readonly string[],
 ): TimelineEntry[] {
   // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
   const ordered = events.toSorted((a, b) => a.seq - b.seq);
@@ -308,6 +330,8 @@ export function buildExternalTimeline(
   const state = {
     out: [] as TimelineEntry[],
     notices: new Map<string, ExternalNoticeEntry>(),
+    inputs: new Map<string, Extract<TimelineEntry, { kind: "user" }>>(),
+    waiting: new Set(localAgent && !readOnly ? waits : undefined),
     activities: new Map<string, TimelineTool>(),
     requests: new Map<string, ExternalRequestItem>(),
     redundant,

@@ -56,8 +56,11 @@ export function useDetailReview(
     );
   useDiscovery(clock, !!discover, !!data?.localStartReview, refresh);
   useLayoutEffect(() => {
-    clock.watch(eligible && data.localTurn?.state === "running" ? [data] : [], () =>
-      refresh({ cancelRefetch: false }),
+    clock.watch(
+      eligible && (data.localTurn?.state === "running" || data.localSendWaits?.length)
+        ? [data]
+        : [],
+      () => refresh({ cancelRefetch: false }),
     );
     clock.watchReviews(eligible && data.localStartReview ? [data] : []);
   });
@@ -86,7 +89,11 @@ export function useDetailReview(
   let localTurn = data?.localTurn?.state;
   if (localTurn === "running" && !(eligible && visible && activityOf(visible, data)))
     localTurn = "unknown";
-  return { localStartReview, localTurn };
+  const localSendWaits = useMemo(() => {
+    if (!eligible || data.localReadOnly || !visible) return;
+    return data.localSendWaits?.filter((wait) => visible.has(wait)).map((wait) => wait.messageId);
+  }, [eligible, data, visible]);
+  return { localStartReview, localTurn, localSendWaits };
 }
 
 // The worker can commit after both streams open, and a missed account hint

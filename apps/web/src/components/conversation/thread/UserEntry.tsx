@@ -3,24 +3,73 @@
 import {
   type BubbleAttachment,
   BubbleAttachments,
+  Button,
   type ComposerTokenData,
   Disclosure,
   formatBytes,
   ImageViewer,
+  Stack,
   Text,
   typeBadge,
   UserBubble,
+  useToast,
 } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { type ReactNode, useState } from "react";
+import { cancelLocalSend } from "../../../lib/conversations";
 import { type PersonRef, usePersonLookup } from "../../../lib/people";
+import { conversationQuery } from "../../../lib/query/conversation";
+import { useAppMutation } from "../../../lib/query/mutation";
 import type { TimelineEntry } from "../../../lib/timeline";
 import { fileDownloadUrl } from "../../../lib/uploads";
+import { useErrorMessage } from "../../../lib/use-error-message";
 import { useOpenDownload } from "../../SessionFilePreview";
 import { useSession } from "../../shell/session";
 import { type EntryContext, imageSrcOf } from "./types";
 
 type UserTimelineEntry = Extract<TimelineEntry, { kind: "user" }>;
+
+function SendStatus({
+  send,
+  c,
+}: {
+  send: NonNullable<UserTimelineEntry["localSend"]>;
+  c: EntryContext;
+}) {
+  const t = useTranslations("chat.external.send");
+  const { orgId, conversationId } = c;
+  const toast = useToast();
+  const message = useErrorMessage();
+  const cancel = useAppMutation({
+    fn: () => cancelLocalSend(orgId, conversationId, send.messageId),
+    invalidates: () => [conversationQuery(orgId, conversationId).queryKey],
+    onSuccess: ({ result }) => {
+      if (result === "started") toast.error(t("started"));
+    },
+    onError: (error) => toast.error(message(error)),
+  });
+  if (send.status !== "waiting")
+    return (
+      <Text variant="small" tone={send.status === "cancelled" ? "muted" : "warn"}>
+        {t(send.status)}
+      </Text>
+    );
+  return (
+    <Stack direction="row" align="center" gap={8} wrap>
+      <Text variant="small" tone="muted">
+        {t("waiting")}
+      </Text>
+      <Button
+        variant="ghost"
+        density="dense"
+        disabled={cancel.isPending}
+        onClick={() => cancel.mutate()}
+      >
+        {t("cancel")}
+      </Button>
+    </Stack>
+  );
+}
 
 function buildUserAttachments(
   e: UserTimelineEntry,
@@ -132,8 +181,9 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
   const shown = pictures[zoomIndex];
   const status = userStatusText(e, t);
   const details =
-    e.instructions !== undefined || status !== undefined ? (
+    e.localSend || e.instructions !== undefined || status !== undefined ? (
       <>
+        {e.localSend ? <SendStatus send={e.localSend} c={c} /> : null}
         {e.instructions !== undefined ? (
           <Disclosure summary={t("skillInstructions")}>
             <Text variant="small" tone="muted" pre>

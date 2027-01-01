@@ -233,3 +233,33 @@ it("rechecks once after a foreground return overtakes the first local detail wit
     visibility.mockRestore();
   }
 });
+
+it("retires an offline send button at the original deadline and only rereads the detail", async () => {
+  const client = testQueryClient();
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(
+      json(200, {
+        conversation: {
+          ...local().conversation,
+          localSendWaits: [{ messageId: "pending", remainingMs: 1000 }],
+        },
+      }),
+    )
+    .mockReturnValue(json(200, local()));
+  const calls = stubApi({ [path]: read });
+  const { result } = renderHook(
+    () => useDetailReview("o1", "c1", "a1", useQuery(query)).localSendWaits,
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    },
+  );
+  await tick(50);
+  expect(result.current).toEqual(["pending"]);
+  await tick(1000);
+  expect(result.current ?? []).toEqual([]);
+  await tick(30000);
+  expect(calls.map((c) => c.method)).toEqual(["GET", "GET"]);
+});

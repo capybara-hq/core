@@ -1,7 +1,12 @@
 import { apiFetch } from "./api";
 import type { ConversationGroupsPage, ConversationListPage } from "./conversation-locations";
 import type { ConversationUsage, QueueItem, QueuePauseReason } from "./conversations/content";
-import { type ConversationEvent, EVENTS_PAGE, HISTORY_PAGE } from "./conversations/events";
+import {
+  type ConversationEvent,
+  EVENTS_PAGE,
+  HISTORY_PAGE,
+  type LocalSendResult,
+} from "./conversations/events";
 import {
   type FirstMessageAnswer,
   type LocalLaunch,
@@ -65,6 +70,7 @@ export {
   EVENTS_PAGE,
   fromStart,
   HISTORY_PAGE,
+  type LocalSendResult,
 } from "./conversations/events";
 export {
   type AgentFirstMessageRequest,
@@ -126,6 +132,12 @@ export const createConversation = (orgId: string, agentId: string) =>
     method: "POST",
     body: JSON.stringify({ agentId }),
   });
+
+export const cancelLocalSend = (orgId: string, id: string, messageId: string) =>
+  apiFetch<{ result: LocalSendResult | "started" }>(
+    `${one(orgId, id)}/local-sends/${encodeURIComponent(messageId)}/cancel`,
+    { method: "POST" },
+  );
 
 export const setLocalMode = (
   orgId: string,

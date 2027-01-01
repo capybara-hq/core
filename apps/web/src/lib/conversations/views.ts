@@ -44,6 +44,7 @@ export interface Conversation {
    * The remaining lifetime is a positive integer up to 600000 ms. It grants no authority.
    */
   localStartReview?: { remainingMs: number };
+  localSendWaits?: { messageId: string; remainingMs: number }[];
   /** Interactive owner display only. The target's stored session state stays unchanged. */
   localTurn?: { state: "running"; remainingMs: number } | { state: "stopped" | "unknown" };
   /** The personal device has signed out. History remains readable. */

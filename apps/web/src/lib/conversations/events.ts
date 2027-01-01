@@ -39,6 +39,14 @@ import type { BackgroundTaskStatus } from "./views";
  * (browser view: timestamps are JSON strings; web never imports kernel code).
  */
 
+export type LocalSendResult =
+  | "cancelled"
+  | "expired"
+  | "archived"
+  | "signed_out"
+  | "unavailable"
+  | "uncertain";
+
 type EventBody =
   | {
       type: "user_message";
@@ -609,7 +617,12 @@ type EventBody =
         deliverySeq: number;
       };
     }
-  | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
+  | {
+      type: "external_notice";
+      payload:
+        | { noticeId: string; code: ExternalNoticeCode }
+        | { noticeId: string; code: "local_send"; outcome: LocalSendResult };
+    }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
   | {
       type: "external_activity";

@@ -58,7 +58,9 @@ export const conversationQuery = (orgId: string, id: string) =>
     },
     // An equal lifetime on a new reply is a different sample, stamped at request start.
     keep: (old, next) =>
-      (next as Conversation)?.localStartReview || (next as Conversation)?.localTurn
+      (next as Conversation)?.localStartReview ||
+      (next as Conversation)?.localSendWaits ||
+      (next as Conversation)?.localTurn
         ? next
         : replaceEqualDeep(old, next),
     freshness: "live",

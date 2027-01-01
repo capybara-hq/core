@@ -2877,6 +2877,81 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       ...extra,
     });
   type ConversationEventLike = ReturnType<typeof ev>;
+  const followUp = x(2, "external_user_message", {
+    messageId: "u2",
+    deliverySeq: 2,
+    text: "Next",
+    interrupt: false,
+  });
+  const waitingDetail = () => ({
+    conversation: {
+      ...external("idle").conversation,
+      localSendWaits: [{ messageId: "u2", remainingMs: 300000 }],
+    },
+  });
+  it.each([
+    ["zh", "等待电脑上线", "取消发送", "已取消发送"],
+    ["en", "Waiting for your computer to come online", "Cancel send", "Send cancelled"],
+  ] as const)(
+    "shows a single offline follow-up after reload and a remote cancellation in %s",
+    async (locale, label, cancel, cancelled) => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const calls = apiExternal("idle", [...log.slice(0, 1), followUp], {
+          [`GET ${BASE}`]: () => json(200, waitingDetail()),
+        });
+        await renderChat(locale);
+        const waiting = await screen.findByText(label);
+        expect(waiting.closest('[data-part="bubble-details"]')).toBeTruthy();
+        expect(screen.getAllByText("Next")).toHaveLength(1);
+        expect(screen.getByRole("button", { name: cancel })).toBeTruthy();
+        await act(async () =>
+          FakeEventSource.instances
+            .at(-1)
+            ?.emit(
+              "event",
+              x(3, "external_notice", { noticeId: "u2", code: "local_send", outcome: "cancelled" }),
+            ),
+        );
+        await screen.findByText(cancelled);
+        expect(screen.queryByText(label)).toBeNull();
+        expect(
+          calls.filter((c) => c.method === "POST" && c.url.includes("local-sends")),
+        ).toHaveLength(0);
+        cleanup();
+      }
+    },
+  );
+  it("addresses only the waiting input and reports a lost cancellation race", async () => {
+    let waiting = true;
+    const cancel = `${BASE}/local-sends/u2/cancel`;
+    const calls = apiExternal("idle", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () => json(200, waiting ? waitingDetail() : external("running")),
+      [`POST ${cancel}`]: () => {
+        waiting = false;
+        return json(200, { result: "started" });
+      },
+    });
+    await renderChat("zh");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "取消发送" }));
+    await screen.findByText("消息已开始投递，无法取消。仍可停止任务。");
+    expect(posts(calls, cancel)).toHaveLength(1);
+    expect(posts(calls, `${BASE}/abort`)).toHaveLength(0);
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+  it("permanently replaces a stale offline follow-up button with a single expiry result", async () => {
+    const result = x(3, "external_notice", {
+      noticeId: "u2",
+      code: "local_send",
+      outcome: "expired",
+    });
+    const calls = apiExternal("idle", [...log.slice(0, 1), followUp, result], {
+      [`GET ${BASE}`]: () => json(200, waitingDetail()),
+    });
+    await renderChat("zh");
+    await screen.findByText("已过 10 分钟送达期限，消息未送达。需要时请重新发送。");
+    expect(screen.queryByRole("button", { name: "取消发送" })).toBeNull();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
   const projected = (state: "unknown" | "stopped" | "running", loggedOut = false) => {
     const data = external("running");
     return {

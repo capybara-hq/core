@@ -149,7 +149,10 @@ function refreshForEvent(
   if (isPlatformCallDone(e)) void invalidateAfterPlatformCall(qc);
   // A turn is durable but its state notification is not. A failed turn can leave
   // the session idle, ended or already running again. Only the row can tell us.
-  if (e.type === "external_turn") {
+  if (
+    e.type === "external_turn" ||
+    (e.type === "external_notice" && e.payload.code === "local_send")
+  ) {
     if (!refreshingSideKeys) invalidateLive(qc, keys.org(orgId).conversation(conversationId).row());
     invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
   }
@@ -214,6 +217,7 @@ export type SendResult =
 
 export type ConversationState = {
   localStartReview?: boolean;
+  localSendWaits?: readonly string[] | undefined;
   localTurn?: "running" | "unknown" | "stopped" | undefined;
   state: ChatState;
   /** The cached window of the log (its latest part; earlier pages once loaded). */
