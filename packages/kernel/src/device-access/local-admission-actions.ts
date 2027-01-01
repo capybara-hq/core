@@ -15,7 +15,7 @@ import {
   requireTakeover,
 } from "./host-decisions.js";
 import { firstConsent } from "./host-intents.js";
-import { claimHeldSend } from "./local-send-claim.js";
+import { claimHeldSend, enrollmentKey } from "./local-send-claim.js";
 import type { HostInvocation } from "./person-handles.js";
 
 export type LocalWorkBinding = Selectable<KernelDatabase["device_work_bindings"]>;
@@ -342,6 +342,7 @@ export async function prepareMessageAction(
     | {
         text: string;
         interrupt: boolean;
+        localEnrollment?: string;
         localAuthority?: { bindingId?: string; revision?: number; modeId?: string };
       }
     | undefined;
@@ -349,6 +350,8 @@ export async function prepareMessageAction(
   if (
     !origin ||
     payload?.text !== req.text ||
+    (payload.localEnrollment !== undefined &&
+      payload.localEnrollment !== enrollmentKey(placement.machine_id, placement.epoch)) ||
     (req.op === "send" && payload.interrupt !== req.interrupt) ||
     (b && scope?.initiator === "agent"
       ? origin.bindingId !== b.id || origin.revision !== b.revision

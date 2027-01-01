@@ -78,8 +78,8 @@ export async function clearStops(deps: Services, d: Scope, seq?: number) {
   if (eventLog) afterCommit(() => eventLog.publishChanged(conversationId, "external_state"));
   const {
     rows: [next],
-  } = await sql<{ seq: string }>`
-    SELECT c.external_delivered_seq+1 AS seq FROM capybara.conversations c
+  } = await sql<{ seq: string; tx: string }>`
+    SELECT c.external_delivered_seq+1 AS seq,pg_current_xact_id()::text AS tx FROM capybara.conversations c
     JOIN capybara.conversation_events e ON e.org_id=c.org_id AND e.conversation_id=c.id
       AND e.type='external_user_message' AND (e.payload->>'deliverySeq')::bigint=c.external_delivered_seq+1
     WHERE c.org_id=${orgId} AND c.id=${conversationId} AND c.archived_at IS NULL AND c.deleted_at IS NULL AND c.external_delivered_seq>0
@@ -88,7 +88,11 @@ export async function clearStops(deps: Services, d: Scope, seq?: number) {
     LIMIT 1`.execute(db.db);
   if (next)
     await outbox.add(
-      externalCallJob({ orgId, conversationId, seq: Number(next.seq), call: "send" }, "after-stop"),
+      // A second stop can settle while the first wake is still active in BullMQ.
+      externalCallJob(
+        { orgId, conversationId, seq: Number(next.seq), call: "send" },
+        `after-stop-${next.tx}`,
+      ),
     );
   return true;
 }
