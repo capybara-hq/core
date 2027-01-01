@@ -19,7 +19,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useState } from "react";
-import { Link, useRouter } from "../i18n/navigation";
+import { Link, useRouter, useSearchParams } from "../i18n/navigation";
 import { useClientPaging } from "../lib/client-paging";
 import {
   COMPONENT_ROUTES,
@@ -39,6 +39,7 @@ import { adminOrgsQuery, deploymentSettingsQuery } from "../lib/query/admin";
 import { retryOnMountOf } from "../lib/query/client";
 import { componentChangeKeys } from "../lib/query/components";
 import { useAppMutation } from "../lib/query/mutation";
+import { useUrlParam } from "../lib/url-tab";
 import { useErrorMessage } from "../lib/use-error-message";
 import {
   ComponentDisableDialog,
@@ -516,6 +517,10 @@ export function useComponentActions(
   return { actions: lockWhileRunning(actions), menu, dialog };
 }
 
+function parseOwner(raw: string | null): "all" | "platform" | "org" {
+  return raw === "platform" || raw === "org" ? raw : "all";
+}
+
 /** The 全部 / 平台 / 组织创建 tabs of a component list, with their counts and filtered rows. */
 export function useOwnerTabs(rows: PlatformComponent[] | null): {
   items: { id: string; label: string; count?: number; onSelect(): void }[];
@@ -523,7 +528,8 @@ export function useOwnerTabs(rows: PlatformComponent[] | null): {
   rows: PlatformComponent[] | null;
 } {
   const t = useTranslations("adminComponents.tabs");
-  const [active, setActive] = useState<"all" | "platform" | "org">("all");
+  const initial = parseOwner(useSearchParams().get("owner"));
+  const [active, setActive] = useUrlParam("owner", initial, parseOwner, "all");
   const platform = rows?.filter(platformOwned) ?? null;
   const org = rows?.filter((c) => !platformOwned(c)) ?? null;
   const count = (r: PlatformComponent[] | null) => (r === null ? {} : { count: r.length });
