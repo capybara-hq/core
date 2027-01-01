@@ -733,6 +733,22 @@ const admittedAnswer = {
     },
   },
 };
+it.each([true, false])(
+  "certifies a signed answer as unsent during exit without contacting the service (draining=%s)",
+  async (draining) => {
+    const { request, services } = serviceFixture();
+    const f = await fixture(true, { services });
+    f.state.draining = draining;
+    f.state.exiting = true;
+    expect(await f.serviceRequest(admittedAnswer)).toEqual(notSent);
+    expect(await f.serviceRequest(serviceBody("answer"))).toMatchObject({
+      ok: false,
+      error: { kind: "denied" },
+    });
+    expect(request).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["settled", "disconnected", "cancelled"])(
   "holds an admitted answer behind a queued reduction (%s)",
   async (mode) => {
