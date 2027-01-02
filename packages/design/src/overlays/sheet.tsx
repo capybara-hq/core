@@ -49,13 +49,13 @@ export function Sheet({
 }: SheetProps) {
   const t = useDesignT();
   const Link = useDesignLink();
-  const sheetFocus = useSheetFocus(undefined, dirty);
+  const panel = useRef<HTMLDivElement | null>(null);
+  const sheetFocus = useSheetFocus(panel, undefined, dirty);
   const [confirming, setConfirming] = useState(false);
   const requestClose = () => {
     if (dirty) setConfirming(true);
     else onOpenChange(false);
   };
-  const panel = useRef<HTMLDivElement | null>(null);
   // The head drags the sheet toward its edge; a release past 40 % closes it as the close button does.
   const drag = useDragDismiss({
     axis: "x",

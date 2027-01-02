@@ -91,7 +91,12 @@ export function useFocusReturn(findNeighbour = true) {
     restore(e: Event, dismissedFrom?: Element | null) {
       const origin = returnTo.current;
       returnTo.current = null;
-      if (!origin) return;
+      if (!origin) {
+        if (document.activeElement !== document.body) return;
+        const main = document.querySelector<HTMLElement>('main[tabindex="-1"]');
+        if (main && tryFocus(main)) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       // A nonmodal sheet may receive Escape from outside. Respect any later focus move.
       if (document.activeElement !== document.body && document.activeElement !== dismissedFrom)
@@ -104,7 +109,11 @@ export function useFocusReturn(findNeighbour = true) {
 
 // Escape can reach a nonmodal sheet while a sibling control has focus.
 // Leave a text caret in place, but return from other controls to the opener.
-export function useSheetFocus(veto?: (event: KeyboardEvent) => void, dirty = false) {
+export function useSheetFocus(
+  panel: RefObject<HTMLElement | null>,
+  veto?: (event: KeyboardEvent) => void,
+  dirty = false,
+) {
   const focus = useFocusReturn();
   const escapeFrom = useRef<Element | null>(null);
   return {
@@ -129,6 +138,12 @@ export function useSheetFocus(veto?: (event: KeyboardEvent) => void, dirty = fal
       )
         return;
       escapeFrom.current = active;
+      // A controlled owner can decline the close. Keep the origin only through an actual exit,
+      // including the animation before Radix dispatches onCloseAutoFocus.
+      setTimeout(() => {
+        if (panel.current?.dataset.state === "open" && escapeFrom.current === active)
+          escapeFrom.current = null;
+      }, 0);
     },
     onCloseAutoFocus(event: Event) {
       const from = escapeFrom.current;

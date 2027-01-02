@@ -13,7 +13,16 @@ import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentMapDialog } from "../src/conversation/agent-map/shared";
 import { ImageViewer } from "../src/conversation/image-viewer";
-import { Button, DesignProvider, Dialog, Menu, Popover, Select, Tooltip } from "../src/index";
+import {
+  Button,
+  DesignProvider,
+  Dialog,
+  Menu,
+  Popover,
+  Select,
+  Sheet,
+  Tooltip,
+} from "../src/index";
 import { useFocusReturn } from "../src/overlays/focus-return";
 import { DrawerLayer } from "../src/shell/sidebar/layers";
 import { ConversationsFilterBar } from "../src/shell/sidebar-conversations-helpers";
@@ -277,10 +286,12 @@ it("does not resubmit a textarea action on a held Enter", () => {
   expect(submit).toHaveBeenCalledOnce();
 });
 
-it("does not treat an unrelated click as the opener of a later programmatic dialog", async () => {
+it("returns a programmatic dialog to main after an unrelated click", async () => {
   const show = (open: boolean) => (
     <DesignProvider locale="en">
-      <Button>Unrelated</Button>
+      <main tabIndex={-1}>
+        <Button>Unrelated</Button>
+      </main>
       <Dialog open={open} title="Notice" footer={<Button>Dismiss</Button>} onOpenChange={vi.fn()} />
     </DesignProvider>
   );
@@ -304,7 +315,7 @@ it("does not treat an unrelated click as the opener of a later programmatic dial
   } finally {
     vi.useRealTimers();
   }
-  expect(document.activeElement).not.toBe(unrelated);
+  expect(document.activeElement).toBe(screen.getByRole("main"));
 });
 
 it("leaves Escape to the editor beside a permanently displayed tooltip", () => {
@@ -321,4 +332,35 @@ it("leaves Escape to the editor beside a permanently displayed tooltip", () => {
   field.focus();
   fireEvent.keyDown(field, { key: "Escape" });
   expect(cancel).toHaveBeenCalledOnce();
+});
+
+it("forgets external Escape after cancelling discard on a dirty sheet", async () => {
+  const close = vi.fn();
+  const page = (open: boolean) => (
+    <DesignProvider locale="en">
+      <Button>Launch</Button>
+      <Button>Outside</Button>
+      <Sheet title="Edit" dirty open={open} onOpenChange={close} />
+    </DesignProvider>
+  );
+  const { rerender } = render(page(false));
+  screen.getByRole("button", { name: "Launch" }).focus();
+  const outside = screen.getByRole("button", { name: "Outside" });
+  rerender(page(true));
+  outside.focus();
+  vi.useFakeTimers();
+  try {
+    fireEvent.keyDown(outside, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Edit" })).toBeTruthy();
+    // The owner can remove the sheet before Radix finishes returning focus from the dialog.
+    rerender(page(false));
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+    expect(document.activeElement).toBe(outside);
+  } finally {
+    vi.useRealTimers();
+  }
 });

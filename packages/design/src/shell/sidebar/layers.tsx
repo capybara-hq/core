@@ -65,8 +65,8 @@ export function DrawerLayer({ onClose, children }: { onClose(): void; children: 
  */
 export function SheetLayer({ p, onClose }: { p: SidebarProps; onClose(): void }) {
   const t = useDesignT();
-  const sheetFocus = useSheetFocus(keepSidebarEdit);
   const panel = useRef<HTMLDivElement | null>(null);
+  const sheetFocus = useSheetFocus(panel, keepSidebarEdit);
   // A drag toward the rail dismisses it (spec §6.7, §6.13).
   const drag = useDragDismiss({
     axis: "x",
