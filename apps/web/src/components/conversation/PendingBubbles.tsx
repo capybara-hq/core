@@ -270,10 +270,12 @@ export function useLeftovers(
 
 /** The leftover queued messages after the thread, as pending bubbles. */
 export function LeftoverBubbles({
+  readOnly,
   orgId,
   conversationId,
   events,
 }: {
+  readOnly: boolean;
   orgId: string;
   conversationId: string;
   events: readonly ConversationEvent[] | undefined;
@@ -316,11 +318,12 @@ export function LeftoverBubbles({
           />
         </div>
       ))}
-      {left.paused ? (
+      {left.paused && !readOnly ? (
         <QueuePaused
           count={left.items.length}
           busy={resume.isPending}
-          {...(left.pauseReason === "author_cannot_send" ||
+          {...(left.pauseReason === "direct_disabled" ||
+          left.pauseReason === "author_cannot_send" ||
           left.pauseReason === "skill_not_invocable"
             ? { text: t(`queuePaused.${left.pauseReason}`) }
             : {})}

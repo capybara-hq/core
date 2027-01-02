@@ -1935,6 +1935,8 @@
     }
   },
   "chat": {
+    "directChat": "直接聊",
+    "directReadOnly": "平台已关闭直接聊。你仍可查看记录、停止当前任务和回答待处理的请求。排队消息已保留，恢复后需手动继续发送。",
     "deliveryRejected": "消息未发送",
     "dismissRejected": "移除失败消息",
     "deliveryUnknown": "尚未确认送达",
@@ -2008,6 +2010,7 @@
     "interjectionIncluded": "已计入模型请求",
     "interjectionPending": "待处理",
     "queuePaused": {
+      "direct_disabled": "直接聊曾被关闭，排队消息没有发出。确认后可继续发送。",
       "author_cannot_send": "队列已暂停：第一条消息的发送人已不能使用这个会话。",
       "skill_not_invocable": "队列已暂停：第一条消息调用的技能已不能在这个智能体上使用。可以删除它或继续发送。"
     },

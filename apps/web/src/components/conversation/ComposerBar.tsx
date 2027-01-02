@@ -129,6 +129,7 @@ export function ComposerBar({
   usage,
   placeholder,
   sendDisabled,
+  suspended,
   initialDraft,
   onBlocked,
   onCompact,
@@ -178,6 +179,8 @@ export function ComposerBar({
   placeholder: string;
   /** Nothing can be sent yet (a new conversation whose agent, or a thread, is still loading). */
   sendDisabled?: boolean;
+  /** Keep the draft mounted while the deployment suspends direct chat. */
+  suspended?: boolean | undefined;
   /** A failed send's draft to start from (read at mount). */
   initialDraft?: ComposerDraft | undefined;
   /** ↵ with a draft while `sendDisabled` (the caller says why; the draft stays). */
@@ -453,6 +456,7 @@ export function ComposerBar({
   const hint = resolveComposerHint(waiting, running, t);
   const runState = useRunStateValue().state;
 
+  if (suspended) return null;
   const refusedBanner =
     firstRefused !== undefined
       ? {

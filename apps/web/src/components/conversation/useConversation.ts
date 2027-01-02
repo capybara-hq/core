@@ -434,7 +434,12 @@ export function useConversation(
       }
       const before = qc.getQueryData<Conversation>(queryKey);
       if (disposed || !before) return;
-      if (before.kind !== "external" && (titleChecked || before.title !== null)) return;
+      if (
+        before.entry !== "direct" &&
+        before.kind !== "external" &&
+        (titleChecked || before.title !== null)
+      )
+        return;
       titleChecked = true;
       await qc.refetchQueries({ queryKey, exact: true });
       const after = qc.getQueryData<Conversation>(queryKey);
@@ -444,6 +449,7 @@ export function useConversation(
         (!!after.localStartReview !== !!before.localStartReview ||
           after.localTurn?.state !== before.localTurn?.state ||
           after.localReadOnly !== before.localReadOnly ||
+          after.directReadOnly !== before.directReadOnly ||
           after.title !== before.title ||
           after.external?.state !== before.external?.state)
       ) {
@@ -618,7 +624,10 @@ export function useConversation(
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
         const closed = e instanceof ApiClientError && e.code === "conversation.request_closed";
-        if (closed && external?.extension === "local-agents") {
+        if (
+          (closed && external?.extension === "local-agents") ||
+          (e instanceof ApiClientError && e.code === "conversation.direct_disabled")
+        ) {
           void qc.invalidateQueries({
             queryKey: keys.org(orgId).conversation(conversationId).row(),
           });

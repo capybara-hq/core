@@ -58,6 +58,17 @@ afterEach(() => {
 });
 
 describe("setup layout scope", () => {
+  it.each(["enabled", "history"] as const)(
+    "keeps owned direct history accessible without a Bot or model (%s)",
+    (directChat) => {
+      resetNavigation("/chat/c1");
+      renderFrame({ readiness: { ...NOT_READY, directChat } });
+      expect(setupSidebar()).toBeNull();
+      expect(workSidebar()).not.toBeNull();
+      expect(screen.getByText("page body")).toBeTruthy();
+    },
+  );
+
   it("not ready on /: the setup home in the setup sidebar's frame, with the org and the account", async () => {
     renderFrame();
     expect(screen.getByRole("heading", { level: 1, name: s.title })).toBeTruthy();

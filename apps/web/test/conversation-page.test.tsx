@@ -425,6 +425,52 @@ describe("the conversation page (ConversationPage)", () => {
     },
   );
 
+  it.each(["en", "zh"] as const)(
+    "keeps direct history, Stop and the unsent draft through rollback (%s)",
+    async (locale) => {
+      const labels = locale === "en" ? en.chat : zh.chat;
+      const direct = CONV("c1", { entry: "direct", agentId: null, title: "History" });
+      let locked = false;
+      const row = () => ({ ...direct.conversation, ...(locked && { directReadOnly: true }) });
+      const calls = api({
+        [`GET ${BASE}`]: () => json(200, { conversation: row() }),
+        [`GET ${BASE}/events`]: () =>
+          json(200, { events: [userMsg(1, "original text"), runStarted(2)] }),
+        [`GET ${BASE}/queue`]: () =>
+          json(200, {
+            items: [{ id: "q", text: "saved in queue", files: [], clientMessageId: "queued" }],
+            paused: true,
+            pauseReason: "direct_disabled",
+          }),
+        [`POST ${BASE}/abort`]: () => json(202, { runId: "r1" }),
+      });
+      const { client } = await renderChat(locale);
+      typeComposer("still typing");
+      const toggle = async (off: boolean) => {
+        locked = off;
+        await act(async () => {
+          await client.invalidateQueries({ queryKey: keys.org("o1").conversation("c1").row() });
+        });
+      };
+      await toggle(true);
+      expect(await screen.findByText(labels.directReadOnly)).toBeTruthy();
+      expect(screen.getByText("original text")).toBeTruthy();
+      expect(screen.getByText("saved in queue")).toBeTruthy();
+      const resume = locale === "en" ? "Continue sending" : "继续发送";
+      expect(screen.queryByRole("button", { name: resume })).toBeNull();
+      expect(
+        screen.queryByLabelText(labels.inputLabel, { selector: "[contenteditable]" }),
+      ).toBeNull();
+      await userEvent.setup().click(screen.getByRole("button", { name: labels.stop }));
+      expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+      await toggle(false);
+      expect(await screen.findByRole("button", { name: resume })).toBeTruthy();
+      expect(draftText()).toBe("still typing");
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+      expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(0);
+    },
+  );
+
   it("a stop whose request fails says so inline, once, and logs the browser's reason (AC5)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     api({

@@ -62,6 +62,7 @@ export function useConversationRows(
   groups: ConversationGroup[] = [],
 ): ConversationListItem[] {
   const identity = useTargetIdentity();
+  const t = useTranslations("chat");
   const devicesById = new Map(
     groups.flatMap(({ location }) =>
       location.kind === "unbound" ? [] : [[location.deviceId, location] as const],
@@ -73,6 +74,7 @@ export function useConversationRows(
   const devices = devicesQuery(orgId);
   const d = useQuery({ ...devices, enabled, retryOnMount: retryOnMountOf(devices.queryKey) }).data;
   function agentOf(c: ConversationListRow) {
+    if (c.entry === "direct") return { name: t("directChat"), avatar: null };
     if (c.agent) return { name: c.agent.name, avatar: avatarValue(c.agent, orgId) };
     const ext = c.external;
     if (!ext) return { name: c.agentId ?? "", avatar: null };
@@ -95,6 +97,7 @@ export function useConversationRows(
     updatedAt: c.updatedAt,
     href: `/chat/${encodeURIComponent(c.id)}`,
     agent: agentOf(c),
+    ...(c.directReadOnly && { canDelete: false }),
     activity: displayActivity(c),
   }));
 }

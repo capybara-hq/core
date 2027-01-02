@@ -117,7 +117,13 @@ export function ConversationComposer({
   return (
     <Stack gap={8}>
       {error !== undefined && <FormError message={error} />}
-      {permissionNotice}
+      {conversation?.directReadOnly ? (
+        <Text variant="prose" tone="muted">
+          {t("directReadOnly")}
+        </Text>
+      ) : (
+        permissionNotice
+      )}
       <StopNotice
         conversation={conversation}
         uncertain={uncertain}
@@ -127,7 +133,8 @@ export function ConversationComposer({
       />
       <ComposerBar
         orgId={orgId}
-        sendDisabled={sendDisabled}
+        suspended={conversation?.directReadOnly}
+        sendDisabled={sendDisabled || conversation?.directReadOnly === true}
         agentId={conversation?.agentId ?? undefined}
         {...(agent !== undefined && canEditAgent(session.me, agent)
           ? { skillsHref: `/agents/${encodeURIComponent(agent.id)}?s=skills` }
@@ -210,7 +217,7 @@ function StopNotice({
   const session = useSession();
   const status =
     conversation?.accountId === session.me.account.id ? conversation?.localStop : undefined;
-  const showButton = !active && (uncertain || status);
+  const showButton = conversation?.directReadOnly ? active : !active && (uncertain || status);
   return (
     <>
       {status && (

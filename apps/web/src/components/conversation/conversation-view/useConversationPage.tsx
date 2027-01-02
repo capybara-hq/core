@@ -216,14 +216,16 @@ function ConversationThread({
           // a sub-agent conversation's trajectory is gated on the parent's agent: no link
           trajectory: !conv.conversation?.parentConversationId && !isExternal,
         }}
-        {...(tl.active || conv.conversation?.localReadOnly ? {} : { onRetry })}
+        {...(tl.active || conv.conversation?.localReadOnly || conv.conversation?.directReadOnly
+          ? {}
+          : { onRetry })}
         {...(slotThread ?? {})}
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
       <PendingBubbles
         items={tl.pending.shown}
         composer={composer}
-        readOnly={conv.conversation?.localReadOnly}
+        readOnly={conv.conversation?.localReadOnly || conv.conversation?.directReadOnly}
       />
       {tl.delivery ? (
         // The page's persistent status region announces this line once.
@@ -281,7 +283,14 @@ function buildConversationPageProps(opts: {
     },
     thread,
     // messages an older version queued, until the kernel sends them (run input spec D3)
-    queue: <LeftoverBubbles orgId={orgId} conversationId={conversationId} events={conv.events} />,
+    queue: (
+      <LeftoverBubbles
+        readOnly={!conv.conversation || conv.conversation.directReadOnly === true}
+        orgId={orgId}
+        conversationId={conversationId}
+        events={conv.events}
+      />
+    ),
     composer,
     // the run state for screen readers (the composer's meter shows the context, the properties
     // panel the rounds)
@@ -345,7 +354,11 @@ export function useConversationPage(
   const externalState = reviewing
     ? "waiting"
     : (conv.conversation?.localTurn?.state ?? external?.state ?? "idle");
-  const path = usePagePath("org", ...titlePathTail(agent, external));
+  const tail =
+    conv.conversation?.entry === "direct"
+      ? [{ label: t("directChat") }]
+      : titlePathTail(agent, external);
+  const path = usePagePath("org", ...tail);
   // The agent's segment leads with its avatar (16, spec §6.30), from the cached agents.
   const avatar = titleAvatar(agent, external, orgId);
   const titlePath = path.map((seg, i) =>
@@ -389,7 +402,7 @@ export function useConversationPage(
   const permission = useConversationPermission({
     orgId,
     conversationId,
-    row: isExternal ? undefined : conv.conversation,
+    row: isExternal || conv.conversation?.directReadOnly ? undefined : conv.conversation,
     events: conv.events,
     deviceLabel,
   });

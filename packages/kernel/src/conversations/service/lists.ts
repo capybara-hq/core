@@ -144,6 +144,7 @@ async function listRows(
   );
   return rows.map((r, i) => ({
     ...toView(r, icons[i] ?? null),
+    ...(r.is_direct && !host.directChatEnabled && { directReadOnly: true as const }),
     agent: r.agent_id === null ? null : (agents.get(r.agent_id) ?? null),
   }));
 }
