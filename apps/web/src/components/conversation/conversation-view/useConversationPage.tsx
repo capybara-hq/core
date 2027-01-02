@@ -10,7 +10,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, useMemo } from "react";
 import { type Agent, avatarValue } from "../../../lib/agents";
 import { targetAvatar } from "../../../lib/conversation-targets";
 import type { ExternalConversationView, ExternalDisplayState } from "../../../lib/conversations";
@@ -180,6 +180,8 @@ function ConversationThread({
   onRetry: ReturnType<typeof useConversationActions>["retry"];
   slotThread: RightAreaSlot["thread"] | undefined;
 }) {
+  const icon = external?.icon;
+  const localAvatar = useMemo(() => (icon ? targetAvatar(icon) : null), [icon]);
   return (
     <>
       <StartedBy orgId={orgId} taskId={conv.conversation?.automationId ?? null} />
@@ -203,6 +205,9 @@ function ConversationThread({
       <Thread
         orgId={orgId}
         conversationId={conversationId}
+        localName={external?.label}
+        localAvatar={localAvatar}
+        localPlace={[deviceLabel, conv.conversation?.project?.name].filter(Boolean).join(" · ")}
         entries={tl.threadEntries}
         read={tl.read}
         {...(tl.latestPrompt ? { latestPrompt: tl.latestPrompt } : {})}

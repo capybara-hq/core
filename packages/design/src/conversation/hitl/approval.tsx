@@ -30,6 +30,7 @@ import {
   SCOPE_LABEL,
 } from "./approval-types";
 import { CommandApproval } from "./command-approval";
+import { LocalApproval } from "./local-approval";
 import { NetworkApproval } from "./network-approval";
 import { SecureInputApproval } from "./secure-input";
 import { fillWho, stackActions, useActionOrder } from "./shared";
@@ -159,51 +160,6 @@ function ToolArgsSection({
   );
 }
 
-function ToolExplicitActions({
-  review,
-  actions,
-  busy,
-}: {
-  review: ApprovalText;
-  actions: NonNullable<ApprovalBlockProps["actions"]>;
-  busy: boolean;
-}): JSX.Element {
-  const actionOrder = useActionOrder();
-  const primary = actions.find((o) => o.kind === "once");
-  const accept = actions
-    .filter((o) => o.kind !== "reject")
-    .sort((a, b) => Number(b === primary) - Number(a === primary));
-  const reject = actions
-    .filter((o) => o.kind === "reject")
-    .map((o) => (
-      <Button key={o.id} disabled={busy || o.disabled === true} onClick={o.onSelect}>
-        {o.label}
-      </Button>
-    ));
-  return (
-    <div className="cb-hcard-actions" data-stack={stackActions(actions.length)}>
-      {actionOrder(
-        reviewActions(
-          review,
-          accept.map((o) => (
-            <ScopeChoice
-              key={o.id}
-              primary={o === primary}
-              disabled={busy || o.disabled === true}
-              label={o.label}
-              hint={undefined}
-              onClick={o.onSelect}
-            />
-          )),
-          true,
-        ),
-        reject,
-        reject,
-      )}
-    </div>
-  );
-}
-
 function ToolScopeActions({
   review,
   scopes,
@@ -266,10 +222,7 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
   const [showInput, setShowInput] = useState(false);
   const inputId = useId();
   const s = p.state;
-  const review = useApprovalText(
-    p.externalReview?.text ?? (typeof p.input.command === "string" ? p.input.command : ""),
-    p.externalReview?.id,
-  );
+  const review = useApprovalText(typeof p.input.command === "string" ? p.input.command : "");
 
   if (s.kind === "decided") {
     return (
@@ -285,13 +238,12 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
   }
 
   const busy = s.busy === true;
+  if (p.actions) return <LocalApproval approval={p} actions={p.actions} busy={busy} />;
   const hasCommand = typeof p.input.command === "string";
   const args = approvalArgs(p.input, p.keyArgs).filter(([k]) => !hasCommand || k !== "command");
   const title = t("hitl.approvalNeeded");
   let actions: ReactNode;
-  if (p.actions) {
-    actions = <ToolExplicitActions review={review} actions={p.actions} busy={busy} />;
-  } else if (denying) {
+  if (denying) {
     actions = (
       <ApprovalDenyForm
         inputId={inputId}
@@ -343,12 +295,11 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
       ) : null}
       {p.facts ? <ApprovalFacts facts={p.facts} /> : null}
       {p.workingRoot !== undefined ? <WorkingRoot path={p.workingRoot} /> : null}
-      {p.externalReview && <ApprovalCode review={review} external />}
-      {hasCommand && !p.externalReview && <ApprovalCode review={review} title="command" />}
+      {hasCommand && <ApprovalCode review={review} title="command" />}
       <ToolArgsSection
         args={args}
         input={p.input}
-        hasExplicitActions={p.actions !== undefined || hasCommand}
+        hasExplicitActions={hasCommand}
         showInput={showInput}
         onToggleInput={() => setShowInput((o) => !o)}
       />

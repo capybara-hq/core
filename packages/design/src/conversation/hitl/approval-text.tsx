@@ -3,7 +3,8 @@ import { Button } from "../../controls/button";
 import { CodeBlock } from "../../display/chat";
 import { useDesignT } from "../../provider";
 import { fillCopy } from "../tool-copy";
-import { reviewFields } from "./review-fields";
+import type { ApprovalBlockProps } from "./approval-types";
+import type { ReviewRow } from "./review-fields";
 
 const HALF = 150;
 const LINES = 5;
@@ -71,14 +72,23 @@ function previewOf(text: string) {
 }
 
 /** The preview and its only positive action share one identity and one source string. */
-export function useApprovalText(text: string, id = "") {
+export function useApprovalText(
+  text: string,
+  id = "",
+  local?: ApprovalBlockProps["local"],
+  rows?: ReviewRow[],
+) {
   const t = useDesignT();
   const [opened, setOpened] = useState<{ id: string; text: string }>();
   const focus = useRef(false);
-  const expanded = opened?.id === id && opened.text === text;
+  const expanded = local?.expanded ?? (opened?.id === id && opened.text === text);
   if (opened && !expanded) setOpened(undefined);
-  const preview = previewOf(text);
-  const long = preview !== undefined;
+  // The original threshold still gates the action. Never use a raw JSON slice
+  // for the visible preview, and count decoded newlines in edits as well.
+  const preview = previewOf(
+    rows ? rows.map((r) => [r.label, r.value].filter(Boolean).join("  ")).join("\n") : text,
+  );
+  const long = preview !== undefined || (!!rows && !!previewOf(text));
   const collapsed = long && !expanded;
   return {
     text,
@@ -88,10 +98,11 @@ export function useApprovalText(text: string, id = "") {
     collapsed,
     expand: {
       approvalExpand: true,
-      label: t("hitl.viewFull"),
+      label: t(local || rows ? "local.viewFull" : "hitl.viewFull"),
       onSelect: () => {
         focus.current = true;
-        setOpened({ id, text });
+        if (local) local.onExpand();
+        else setOpened({ id, text });
       },
     },
   };
@@ -99,40 +110,30 @@ export function useApprovalText(text: string, id = "") {
 
 export type ApprovalText = ReturnType<typeof useApprovalText>;
 
-function ExternalText({ text }: { text: string }) {
-  const fields = reviewFields(text);
-  if (!fields) return <CodeBlock text={visibleCommand(text)} framed={false} />;
-  return (
-    <>
-      {fields.map(({ offset, name, value }) => (
-        <div data-part="review-field" key={offset}>
-          <pre className="cb-code-pre" dir="ltr">
-            <code>{visibleCommand(name)}</code>
-          </pre>
-          <pre className="cb-hcard-json" dir="ltr">
-            {visibleCommand(value)}
-          </pre>
-        </div>
-      ))}
-    </>
-  );
+function ExternalText({ rows }: { rows: ReviewRow[] }) {
+  return rows.map(({ offset, label, value, depth }) => (
+    <div data-part="review-field" key={offset} data-depth={depth}>
+      {label && <span className="cb-muted">{visibleCommand(label)}</span>}
+      {value && <pre dir="ltr">{visibleCommand(value)}</pre>}
+    </div>
+  ));
 }
 
 export function ApprovalCode({
   review,
   title,
-  external = false,
+  external,
   incomplete = false,
 }: {
   review: ApprovalText;
   title?: string | undefined;
-  external?: boolean;
+  external?: ReviewRow[] | undefined;
   incomplete?: boolean;
 }) {
   const t = useDesignT();
   const root = useRef<HTMLDivElement>(null);
   const preview = incomplete ? undefined : review.preview;
-  const expanded = review.long && !preview;
+  const expanded = review.long && (incomplete || !review.collapsed);
   const focus = review.focus;
   useLayoutEffect(() => {
     if (expanded && focus.current) {
@@ -159,7 +160,7 @@ export function ApprovalCode({
           {t("hitl.incompleteCommand")}
         </div>
       )}
-      {external && !preview && <ExternalText text={review.text} />}
+      {external && !preview && <ExternalText rows={external} />}
       {(!external || preview) &&
         (review.text === "" ? (
           <span className="cb-muted cb-small">{t("hitl.emptyCommand")}</span>

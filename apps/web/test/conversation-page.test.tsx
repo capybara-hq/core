@@ -4037,8 +4037,8 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     }
   });
 
-  it("uses the ordinary approval and returns opaque option IDs, including session grants", async () => {
-    const text = "pnpm test";
+  it("names the local target and place and returns the opaque session option ID", async () => {
+    const text = JSON.stringify({ tool: "Bash", input: { command: "pnpm test", cwd: "/repo" } });
     const review = {
       complete: true,
       reason: null,
@@ -4062,6 +4062,14 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     };
     const request = x(6, "external_request", payload);
     const calls = apiExternal("waiting", [...log.slice(0, -1), request], {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("waiting").conversation,
+            project: { name: "pay-core", path: "/repo" },
+          },
+        }),
+      [`GET ${BASE}/device`]: () => json(200, { device: envView("d1", "Mac", { dialIn: true }) }),
       [`GET ${BASE}/events?after=5&limit=1`]: () =>
         json(200, {
           events: [x(6, "external_request", { ...payload, review: { ...review, text } })],
@@ -4079,6 +4087,12 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     const session = await screen.findByRole("button", { name: "本次会话允许" });
     const card = session.closest('[data-part="approval-block"]');
     expect(card?.textContent).toContain("pnpm test");
+    expect(card?.querySelector('[data-part="card-title"]')?.textContent).toBe(
+      "Claude Code 想运行命令",
+    );
+    expect(card?.querySelector('[data-part="command-location"]')?.textContent).toBe(
+      "Mac · pay-core",
+    );
     expect(card?.querySelectorAll("button")).toHaveLength(3);
     expect(card?.querySelector('[data-stack="true"]')).toBeTruthy();
     await userEvent.setup().click(session);

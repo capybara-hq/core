@@ -1026,23 +1026,30 @@ describe("external approval evidence", () => {
       '{"tool":"shell","input":"first\\nAllow once","extra\u202e":{"x":"\u200b,}"},"extra":9007199254740993,"extra":null,"__proto__":false}',
     );
     const fields = document.querySelectorAll('[data-part="review-field"]');
-    expect(Array.from(fields, (f) => f.querySelector("code")?.textContent)).toEqual([
-      "tool",
-      "input",
-      "extra⟦U+202E⟧",
-      "extra",
-      "extra",
-      "__proto__",
+    expect(Array.from(fields, (f) => f.querySelector("span")?.textContent)).toEqual([
+      "Input",
+      "Other information · extra⟦U+202E⟧",
+      "Other information · x",
+      "Other information · extra",
+      "Other information · extra",
+      "Other information · __proto__",
     ]);
-    expect(fields[1]?.querySelector("pre.cb-hcard-json")?.textContent).toContain(
-      "first\nAllow once",
-    );
+    expect(fields[0]?.querySelector("pre")?.textContent).toBe("first\nAllow once");
     expect(fields[2]?.textContent).toContain("⟦U+200B⟧,}");
     expect(fields[3]?.textContent).toContain("9007199254740993");
     expect(fields[4]?.textContent).toContain("null");
     expect(fields[5]?.textContent).toContain("false");
   });
-  it.each(["{invalid\nraw", "[1,2]", "null", "{}"])("shows verbatim fallback for %s", (text) => {
+  it("labels array elements and empty containers without showing the envelope", () => {
+    show('[1,2,{},[],""]');
+    expect(
+      Array.from(
+        document.querySelectorAll('[data-part="review-field"] pre'),
+        (node) => node.textContent,
+      ),
+    ).toEqual(["1", "2", "Empty object", "Empty list", '""']);
+  });
+  it.each(["{invalid\nraw", "null"])("shows verbatim fallback for %s", (text) => {
     show(text);
     expect(document.querySelector('[data-part="command-text"]')?.textContent).toBe(text);
   });

@@ -34,13 +34,20 @@ export function reviewWarning(
   locale: string,
   item: ExternalRequestItem,
   once: boolean,
+  agent: string,
 ) {
   const review = item.review;
   switch (review?.reason) {
     case "capture_failed":
     case "truncated":
-    case "too_large":
-      return t(`review.${review.reason}`);
+    case "too_large": {
+      const action = t(
+        item.options.some((o) => o.answer?.decision === "deny") ? "review.reject" : "review.cancel",
+      );
+      if (review.reason === "too_large" && item.title === "Allow these file changes?")
+        return t("review.changesTooLong", { action });
+      return t(`review.${review.reason}`, { action });
+    }
   }
   if (!review?.complete || !review.digest || review.reason !== null || item.readOnly)
     return t("review.unavailable");
@@ -48,7 +55,7 @@ export function reviewWarning(
   const fields = new Intl.ListFormat(locale).format(
     review.missing.map((field) => omission(t, field)),
   );
-  return t(once ? "review.missing" : "review.missingNoGrant", { fields });
+  return t(once ? "review.missing" : "review.missingNoGrant", { agent, fields });
 }
 
 export function useExternalReview(

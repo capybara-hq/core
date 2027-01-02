@@ -4,6 +4,7 @@ import {
   ApprovalBlock,
   ApprovalGuard,
   type ApprovalState,
+  type AvatarValue,
   QuestionBlock,
   type QuestionState,
   useApprovalPresence,
@@ -11,7 +12,7 @@ import {
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiClientError } from "../lib/api";
 import { answerExternalRequest } from "../lib/conversations";
 import { invalidateLive } from "../lib/query/client";
@@ -102,11 +103,11 @@ function approvalStateOf(
 function approvalActionKind(
   item: ExternalRequestItem,
   option: ExternalRequestItem["options"][number],
-): "once" | "session" | "reject" | "other" {
+): "once" | "turn" | "session" | "reject" | "other" {
   const decision = option.answer?.decision;
   if (decision === "deny" || decision === "cancel") return "reject";
   const scope = scopeOf(item.review, option);
-  if (scope === "once" || scope === "session") return scope;
+  if (scope) return scope;
   return "other";
 }
 
@@ -159,7 +160,13 @@ function ExternalRequestCardContent({
   orgId,
   conversationId,
   item,
+  agentName,
+  avatar,
+  place,
 }: {
+  agentName?: string | undefined;
+  avatar?: AvatarValue | undefined;
+  place?: string | undefined;
   orgId: string;
   conversationId: string;
   item: ExternalRequestItem;
@@ -218,7 +225,14 @@ function ExternalRequestCardContent({
     item,
     permission && state.kind === "pending",
   );
+  const expansion = useReviewExpansion(
+    orgId,
+    conversationId,
+    item,
+    permission && state.kind === "pending",
+  );
   if (permission) {
+    const agent = agentName || t("review.agent");
     const status = review.status ?? review.detailStatus;
     const warning =
       status && !status.loading
@@ -228,38 +242,43 @@ function ExternalRequestCardContent({
             locale,
             item,
             review.options.some((o) => scopeOf(item.review, o) === "once"),
+            agent,
           );
     const decision = item.options.find((o) => o.id === item.answered?.optionId)?.answer?.decision;
     const result = approvalResultLabel(item, lateAnswer, state, labelOf, t);
     return (
-      <>
-        {status && <ApprovalReadStatus {...status} />}
-        <ApprovalBlock
-          tool={item.title}
-          toolKey=""
-          input={{}}
-          scopes={[]}
-          state={approvalStateOf(state, decision)}
-          {...(warning && !status?.loading ? { summary: warning } : {})}
-          {...(review.data
-            ? { externalReview: { id: review.data.digest, text: review.data.text } }
-            : {})}
-          {...(result
-            ? { resultLabel: result, awaitingResult: !decision || decision === "choice" }
-            : {})}
-          actions={review.options.map((o) => {
-            const kind = approvalActionKind(item, o);
-            return {
-              id: o.id,
-              label: labelOf(o.id),
-              kind,
-              disabled: review.blocked && kind !== "reject",
-              onSelect: () =>
-                void answer(o.id, kind === "reject" ? undefined : review.data?.digest),
-            };
-          })}
-        />
-      </>
+      <ApprovalBlock
+        tool={agent}
+        local={{
+          avatar,
+          place,
+          title: item.title,
+          status: status && <ApprovalReadStatus {...status} />,
+          ...expansion,
+        }}
+        toolKey=""
+        input={{}}
+        scopes={[]}
+        state={approvalStateOf(state, decision)}
+        {...(warning && !status?.loading ? { summary: warning } : {})}
+        {...(review.data
+          ? { externalReview: { id: review.data.digest, text: review.data.text } }
+          : {})}
+        {...(result
+          ? { resultLabel: result, awaitingResult: !decision || decision === "choice" }
+          : {})}
+        actions={review.options.map((o) => {
+          const kind = approvalActionKind(item, o);
+          return {
+            id: o.id,
+            label: labelOf(o.id),
+            kind,
+            deny: o.answer?.decision === "deny",
+            disabled: review.blocked && kind !== "reject",
+            onSelect: () => void answer(o.id, kind === "reject" ? undefined : review.data?.digest),
+          };
+        })}
+      />
     );
   }
   return (
@@ -283,4 +302,36 @@ function ExternalRequestCardContent({
       }}
     />
   );
+}
+
+// Only remember the disclosure state. The keyed guard resets local state on replacement,
+// and the exact event must be read and verified again even after a page reload.
+function useReviewExpansion(
+  org: string,
+  conversation: string,
+  item: ExternalRequestItem,
+  pending: boolean,
+) {
+  const key = `capybara.reviewOpen.${JSON.stringify([org, conversation, item.seq, item.requestId])}`;
+  const digest = item.review?.digest;
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    if (!digest) return;
+    try {
+      const previous = window.sessionStorage.getItem(key);
+      if (pending && previous === digest) setExpanded(true);
+      else if (previous) window.sessionStorage.removeItem(key);
+    } catch {
+      // Storage can be disabled in an embedded browser.
+    }
+  }, [digest, key, pending]);
+  function onExpand() {
+    setExpanded(true);
+    try {
+      if (digest) window.sessionStorage.setItem(key, digest);
+    } catch {
+      // Keep the disclosure in mounted state.
+    }
+  }
+  return { expanded, onExpand };
 }

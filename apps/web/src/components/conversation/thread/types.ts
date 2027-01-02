@@ -1,4 +1,4 @@
-import type { ToolGroupProps } from "@capybara-hq/design";
+import type { AvatarValue, ToolGroupProps } from "@capybara-hq/design";
 import type { ReactNode, RefCallback } from "react";
 import type { ModelRef, ToolInfo } from "../../../lib/conversations";
 import type { ModelConfigViewer } from "../../../lib/model-config";
@@ -17,6 +17,9 @@ export const modelName = (m: ModelRef | null) => (m === null ? "—" : m.model);
 export type ThreadProps = {
   orgId: string;
   conversationId: string;
+  localName?: string | undefined;
+  localAvatar?: AvatarValue | undefined;
+  localPlace?: string | undefined;
   /** The timeline after `groupProcess` (lib/process.ts): a run's process is one `process` entry. */
   entries: ThreadEntry[];
   read?: { seq: number; ref: RefCallback<HTMLDivElement> } | undefined;
@@ -123,6 +126,9 @@ export type BlockUi = {
 export type EntryContext = {
   orgId: string;
   conversationId: string;
+  localName?: string | undefined;
+  localAvatar?: AvatarValue | undefined;
+  localPlace?: string | undefined;
   info: ReadonlyMap<string, ToolInfo>;
   reasoningOf(m: ModelRef): boolean | undefined;
   sizes: ReadonlyMap<string, number>;

@@ -8,6 +8,7 @@ import { pageElement, renderPage, testQueryClient } from "./support/render";
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -132,7 +133,7 @@ it.each([true, false])(
     await screen.findByText("tool input");
     expect(document.body.textContent).toContain("执行目录");
     expect(document.body.textContent).toContain("adapter_setting");
-    expect(button("本轮内允许")).toBeNull();
+    expect(button("本轮允许")).toBeNull();
     expect(button("本次会话允许")).toBeNull();
     expect(button("Deny")).toBeTruthy();
     if (!once) expect(button("允许一次")).toBeNull();
@@ -150,9 +151,9 @@ it.each([true, false])(
 
 it.each([
   ["legacy", "older", "旧版组件"],
-  ["capture_failed", "could not be captured", "未能收全审批内容"],
-  ["truncated", "cut short", "审批内容被截断"],
-  ["too_large", "too large", "审批内容过大"],
+  ["capture_failed", "could not be captured", "没有收全这次操作的内容"],
+  ["truncated", "cut short", "内容被截断"],
+  ["too_large", "too large", "内容太长"],
 ] as const)(
   "explains %s in both languages and keeps denial available without exposing internal codes",
   async (reason, en, zh) => {
@@ -165,15 +166,18 @@ it.each([
     );
     const view = renderPage(request, { locale: "zh" });
     expect(document.body.textContent).toContain(zh);
-    expect(document.body.textContent).toContain("无法批准");
+    expect(document.body.textContent).toContain(reason === "legacy" ? "无法批准" : "不能允许");
     expect(document.body.textContent).not.toMatch(/capture_failed|too_large|truncated/);
-    if (reason !== "legacy") expect(document.body.textContent).toContain("拆分操作");
+    if (reason !== "legacy") expect(document.body.textContent).toContain("分几次做");
     view.rerender(pageElement(request, { locale: "en" }));
     expect(document.body.textContent).toContain("Cannot approve");
     expect(document.body.textContent).toContain(en);
     expect(document.body.textContent).not.toMatch(/capture_failed|too_large|truncated/);
     if (reason !== "legacy") expect(document.body.textContent).toContain("split");
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Deny", "Cancel"]);
+    expect(screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Deny",
+      "Cancel",
+    ]);
     fireEvent.click(await waitButton("Deny"));
     await waitFor(() => expect(calls.map(bodyOf)).toEqual([{ optionId: "no" }]));
   },
@@ -220,7 +224,10 @@ it("opens long evidence even when only broader options existed and all grants we
     {
       tool: "shell",
       input: { cmd: "x".repeat(400) },
-      permissionSuggestions: [true],
+      permissionSuggestions: [
+        { type: "addRules", destination: "userSettings", marker: "original" },
+      ],
+      appliedSessionPermissions: [{ type: "addRules", destination: "session", marker: "applied" }],
       launchCwd: { path: "/start", note: "launch only" },
       missing: ["cwd"],
       options: [{ id: "t", effect: "for this turn" }],
@@ -234,9 +241,15 @@ it("opens long evidence even when only broader options existed and all grants we
   const calls = stubApi({ [read]: () => json(200, { events: [event] }) });
   renderPage(card(item));
   fireEvent.click(await waitButton("View full text"));
-  expect(
-    Array.from(document.querySelectorAll('[data-part="review-field"] code'), (e) => e.textContent),
-  ).toEqual(["tool", "input", "permissionSuggestions", "launchCwd", "missing", "options"]);
+  expect(document.body.textContent).not.toMatch(
+    /permissionSuggestions|launchCwd|\{"tool"|rawInput/,
+  );
+  expect(document.body.textContent).toContain("Suggested permissions");
+  expect(document.body.textContent).not.toMatch(/addRules|userSettings|appliedSessionPermissions/);
+  for (const word of ["Add rules", "User settings", "This session", "original", "applied"])
+    expect(document.body.textContent).toContain(word);
+  expect(document.body.textContent).toContain("Launch directory");
+  expect(document.body.textContent).toContain("x".repeat(400));
   expect(document.body.textContent).toContain("launch only");
   expect(document.body.textContent).toContain("for this turn");
   expect(button("Allow once")).toBeNull();
@@ -307,4 +320,309 @@ it("releases private text on settlement and never adds it to history", async () 
   rerender(pageElement(card({ ...item, closed: "expired" }), { client }));
   await waitFor(() => expect(cached()).toHaveLength(0));
   expect(screen.queryByText("private-text-only")).toBeNull();
+});
+
+const samples = [
+  {
+    agent: "Codex",
+    tool: "execCommandApproval",
+    input: { command: ["pnpm", "test", ""], cwd: "/repo" },
+    value: "pnpm",
+    gap: { tool: "item/fileChange/requestApproval", input: { grantRoot: "/reports" } },
+    missing: "diff",
+    zh: "改动内容",
+    en: "the changes",
+  },
+  {
+    agent: "Claude Code",
+    tool: "Bash",
+    input: { command: "echo ok", cwd: "/repo" },
+    value: "echo ok",
+    gap: { tool: "Bash", input: { command: "echo ok" }, launchCwd: { path: "/repo" } },
+    missing: "cwd",
+    zh: "执行目录",
+    en: "the execution directory",
+  },
+  {
+    agent: "Antigravity",
+    tool: "execute",
+    input: { kind: "execute", rawInput: { command: "make test", cwd: "/repo" } },
+    value: "make test",
+    gap: { tool: "execute", input: { kind: "execute", title: "Run tests" } },
+    missing: "command",
+    zh: "命令",
+    en: "the command",
+  },
+  {
+    agent: "GitHub Copilot CLI",
+    tool: "fetch",
+    input: { kind: "fetch", rawInput: { url: "https://example.test" } },
+    value: "https://example.test",
+    gap: { tool: "fetch", input: { kind: "fetch", title: "Read docs" } },
+    missing: "target",
+    zh: "操作目标",
+    en: "the target",
+  },
+  {
+    agent: "Qwen Code",
+    tool: "edit",
+    input: {
+      kind: "edit",
+      rawInput: { file_path: "/a", old_string: "old", new_string: "updated", replace_all: true },
+    },
+    value: "updated",
+    gap: { tool: "edit", input: { kind: "edit", rawInput: { file_path: "/a" } } },
+    missing: "diff",
+    zh: "改动内容",
+    en: "the changes",
+  },
+  {
+    agent: "Kimi Code CLI",
+    tool: "edit",
+    input: {
+      kind: "edit",
+      content: [{ type: "diff", path: "/b", oldText: "alpha", newText: "beta" }],
+    },
+    value: "beta",
+    gap: { tool: "edit", input: { locations: [{ path: "/b" }] } },
+    missing: "diff",
+    zh: "改动内容",
+    en: "the changes",
+  },
+];
+
+for (const locale of ["en", "zh"] as const) {
+  const zh = locale === "zh";
+  const once = zh ? "允许一次" : "Allow once";
+  const full = zh ? "看完整内容" : "View full text";
+  const turn = zh ? "本轮允许" : "Allow for this turn";
+  const deny = zh ? "拒绝" : "Deny";
+  const place = "MacBook Pro · pay-core";
+  const localOptions = options.map((o) => ({
+    ...o,
+    label: { ...o.label, zh: o.id === "no" ? "拒绝" : o.label.zh },
+  }));
+  function local(agent: string, item: Parameters<typeof card>[0]) {
+    return (
+      <ExternalRequestCard
+        orgId="o1"
+        conversationId="c1"
+        item={{ ...item, options: localOptions }}
+        agentName={agent}
+        place={place}
+      />
+    );
+  }
+
+  it.each(samples)(
+    `shows complete, omitted and lost evidence for $agent in ${locale}`,
+    async (sample) => {
+      const { agent, tool, input, value, gap, missing } = sample;
+      const complete = fixture(
+        JSON.stringify(
+          {
+            tool,
+            input,
+            extraField: { nestedFlag: "keep this", toolCallId: "visible here" },
+            rawOptions: [{ optionId: "internal", extraFlag: "also visible" }],
+            options: [
+              {
+                id: "internal",
+                decision: "allow",
+                scope: "once",
+                effect: "Allow this action once (ACP optionId: private)",
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+      );
+      const omitted = fixture(JSON.stringify(gap), [missing]);
+      let event = complete.event;
+      const calls = stubApi({ [read]: () => json(200, { events: [event] }), [post]: conflict });
+      const { rerender } = renderPage(local(agent, complete.item), { locale });
+      const expand = await waitButton(full);
+      expect(document.body.textContent).not.toMatch(
+        /rawInput|toolCallId.*internal|optionId|\{"tool"|file_path|new_string/,
+      );
+      fireEvent.click(expand);
+      const shown = document.body.textContent;
+      for (const part of [
+        agent,
+        place,
+        value,
+        "extraField",
+        "nestedFlag",
+        "keep this",
+        "visible here",
+        "also visible",
+        zh ? "其他信息" : "Other information",
+      ])
+        expect(shown).toContain(part);
+      expect(shown).not.toMatch(
+        /rawInput|rawOptions|optionId|internal|file_path|new_string|replace_all|execCommandApproval/,
+      );
+      expect(button(once)).toBeTruthy();
+
+      event = omitted.event;
+      rerender(pageElement(local(agent, omitted.item), { locale }));
+      await waitButton(once);
+      expect(document.querySelector('[data-part="summary"]')?.textContent).toContain(
+        sample[locale],
+      );
+      expect(button(turn)).toBeNull();
+      expect(button(zh ? "本次会话允许" : "Allow for session")).toBeNull();
+      if (agent === "Codex") {
+        const text = document.body.textContent ?? "";
+        const sequence = [
+          zh ? "Codex 想修改文件" : "Codex wants to edit files",
+          "/reports",
+          zh ? "Codex 没给出改动内容，所以只能允许这一次。" : "Codex did not provide the changes.",
+          place,
+          deny,
+          once,
+        ];
+        let rest = text;
+        for (const part of sequence) {
+          expect(rest).toContain(part);
+          rest = rest.slice(rest.indexOf(part) + part.length);
+        }
+      }
+
+      rerender(
+        pageElement(
+          local(agent, {
+            ...omitted.item,
+            title: "Allow these file changes?",
+            review: { complete: false, digest: null, reason: "too_large", missing: [], scopes: {} },
+          }),
+          { locale },
+        ),
+      );
+      expect(document.body.textContent).toContain(
+        zh ? "改动太长，没有收全，不能允许。拒绝后可以让它分几次改。" : "changes were too large",
+      );
+      expect(button(deny)).toBeTruthy();
+      expect(button(once)).toBeNull();
+      expect(button(turn)).toBeNull();
+      fireEvent.keyDown(document, { key: "Enter", metaKey: true });
+      await act(async () => {});
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+    },
+  );
+
+  it(`labels the real network scope and shows the destination in ${locale}`, async () => {
+    const target = { host: "api.example.test", protocol: "https" };
+    const { item, event } = fixture(
+      JSON.stringify({
+        tool: "item/commandExecution/requestApproval",
+        input: { threadId: "private", networkApprovalContext: target },
+        networkApproval: {
+          ...target,
+          port: null,
+          note: "Port is not provided by the network approval context; pending requests to the same target may be approved together.",
+        },
+      }),
+    );
+    event.payload.options = [...options.slice(2), ...options.slice(1, 2)];
+    stubApi({ [read]: () => json(200, { events: [event] }) });
+    renderPage(local("Codex", item), { locale });
+    fireEvent.click(await waitButton(full));
+    const text = document.body.textContent;
+    expect(text).not.toMatch(/threadId|private|networkApproval|requestApproval/);
+    for (const label of [
+      zh ? "主机" : "Host",
+      zh ? "协议" : "Protocol",
+      zh ? "未提供端口" : "Port not provided",
+      zh ? "一起获准" : "approved together",
+      "api.example.test",
+      "https",
+    ])
+      expect(text).toContain(label);
+    expect(document.querySelector("[data-approval-grant]")?.getAttribute("aria-label")).toBe(turn);
+    expect(button(once)).toBeNull();
+  });
+}
+
+it("keeps expansion through refetch and remount, with no shortcut grant on the preview", async () => {
+  const text = JSON.stringify({
+    tool: "Bash",
+    input: { command: `echo ${"x".repeat(600)} end` },
+  });
+  const { item, event } = fixture(text);
+  const calls = stubApi({
+    [read]: () => json(200, { events: [event] }),
+    [post]: conflict,
+    [`GET ${base}/events`]: () => json(200, { events: [] }),
+  });
+  const view = renderPage(card(item));
+  const expand = await waitButton("View full text");
+  expect(button("Allow once")).toBeNull();
+  fireEvent.keyDown(expand, { key: "Enter", metaKey: true });
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  expect(button("Allow once")).toBeNull();
+  fireEvent.click(expand);
+  expect(button("Allow once")).toBeTruthy();
+  expect(JSON.stringify(window.sessionStorage)).not.toContain("echo");
+  fireEvent(document, new Event("visibilitychange"));
+  await waitButton("Allow once");
+  expect(calls.filter((c) => `GET ${c.url}` === read)).toHaveLength(2);
+  vi.useFakeTimers({ toFake: ["performance"] });
+  view.unmount();
+  renderPage(card(item));
+  await waitButton("Allow once");
+  expect(calls.filter((c) => `GET ${c.url}` === read)).toHaveLength(3);
+  expect(document.body.textContent).toContain("x".repeat(600));
+  // The previous card's settlement still blocks a carried-over key press.
+  fireEvent.keyDown(document, { key: "Enter", metaKey: true });
+  await act(async () => {});
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  vi.advanceTimersByTime(601);
+  fireEvent.keyDown(document, { key: "Enter", metaKey: true });
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === "POST").map(bodyOf)).toEqual([
+      { optionId: "__proto__", digest: item.review.digest },
+    ]),
+  );
+});
+
+it("limits shortcuts to the focused or sole approval and ignores typing, repeats and IME", async () => {
+  const { item, event } = fixture();
+  const calls = stubApi({ [read]: () => json(200, { events: [event] }), [post]: conflict });
+  const view = renderPage(
+    <>
+      <textarea />
+      {card(item)}
+    </>,
+  );
+  const grant = await waitButton("Allow once");
+  const input = screen.getByRole("textbox");
+  input.focus();
+  fireEvent.keyDown(input, { key: "Enter", metaKey: true });
+  fireEvent.keyDown(input, { key: "Escape" });
+  grant.focus();
+  for (const props of [{ isComposing: true }, { keyCode: 229 }, { repeat: true }]) {
+    fireEvent.keyDown(grant, { key: "Enter", metaKey: true, ...props });
+    fireEvent.keyDown(grant, { key: "Escape", ...props });
+  }
+  grant.blur();
+  view.rerender(
+    pageElement(
+      <>
+        <textarea />
+        {card(item)}
+        {card({ ...item, requestId: "other", review: { ...item.review, complete: false } })}
+      </>,
+    ),
+  );
+  fireEvent.keyDown(document, { key: "Enter", metaKey: true });
+  fireEvent.keyDown(document, { key: "Escape" });
+  await act(async () => {});
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  grant.focus();
+  fireEvent.keyDown(grant, { key: "Escape" });
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === "POST").map(bodyOf)).toEqual([{ optionId: "no" }]),
+  );
 });
