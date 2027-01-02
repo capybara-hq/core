@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import { answerWindow } from "../../../device-access/host-decisions.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
 import type { OutboxService } from "../../../infra/outbox/outbox.service.js";
 import { externalCallJob, LOCAL_SEND_QUEUE } from "../external-calls.js";
@@ -54,6 +55,13 @@ export async function wakeDeviceSends(
       .where("org_id", "=", orgId)
       .where("device_id", "=", deviceId)
       .where("kind", "=", "request")
+      .where(answerWindow)
+      .where(sql<boolean>`EXISTS (
+        SELECT 1 FROM capybara.conversations c
+        WHERE c.org_id=device_host_decisions.org_id AND c.id=device_host_decisions.conversation_id
+          AND c.device_id=device_host_decisions.device_id AND c.account_id=device_host_decisions.account_id
+          AND c.external->>'extension'='local-agents' AND c.deleted_at IS NULL AND c.archived_at IS NULL
+      )`)
       .where("closed_at", "is", null)
       .where("dispatched_at", "is", null)
       .where(sql<string>`decision->>'decision'`, "in", ["deny", "cancel"])

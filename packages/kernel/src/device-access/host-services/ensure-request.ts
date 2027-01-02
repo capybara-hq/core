@@ -11,6 +11,7 @@ import { readEnrollment } from "../../devices/owner-consent.js";
 import { afterCommit } from "../../infra/database/after-commit.js";
 import { nameOnlySpec } from "../../sandbox/device-services.js";
 import { baselineRules } from "../../sandbox/operation-rules.js";
+import { OfflineBeforeEnqueue } from "../../sandbox/request-not-sent.js";
 import { assertServiceSpec } from "../../sandbox/service-spec.js";
 import { callScopeOf, whileDeviceStarting } from "../../tools/call-scope.js";
 import type { DeviceAccessCaller } from "../device-access.service.js";
@@ -375,7 +376,9 @@ export async function requestHostService(
           await host.admissions.finish(
             prepared,
             undefined,
-            !invoked || (prepared.admission.action.kind === "answer" && isDeviceRequestNotSent(e)),
+            !invoked ||
+              (prepared.admission.action.kind === "answer" &&
+                (isDeviceRequestNotSent(e) || e instanceof OfflineBeforeEnqueue)),
           );
         throw e;
       }

@@ -12,6 +12,7 @@ import { sql } from "kysely";
 import { z } from "zod";
 import { EventLog } from "../conversations/event-log.js";
 import { answerNotice } from "../conversations/external/answer-notice.js";
+import { holdUnsentAnswerTx } from "../conversations/external/service/delivery-local.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
   confirmTree,
@@ -42,7 +43,7 @@ import {
   type LocalOwner,
   recordUndispatchedSend,
 } from "./host-decisions.js";
-import { lockHostDevice } from "./host-gate.js";
+import { lockHostAuthority, lockHostDevice } from "./host-gate.js";
 import { missing, restarting } from "./host-intents.js";
 import {
   prepareAnswerAction,
@@ -125,6 +126,7 @@ export function dispatchReceipt(raw?: Uint8Array) {
   return refused.success ? refused.data.reason : "uncertain";
 }
 type Prepared = {
+  dispatchId?: string;
   proof?: AnswerProof;
   admission: ServiceAdmission;
   id: string;
@@ -402,8 +404,13 @@ export class LocalAdmissions {
     let initialMode: string | undefined;
     let action: ServiceAdmission["action"];
     let id: string;
+    let dispatchId: string | undefined;
     if (req.op === "answer") {
-      ({ id, action } = await prepareAnswerAction(this.db, { key, b, req, invocation }, reject));
+      ({ id, action, dispatchId } = await prepareAnswerAction(
+        this.db,
+        { key, b, req, invocation },
+        reject,
+      ));
     } else {
       ({ id, action, initialMode, held } = await prepareMessageAction(
         this.db,
@@ -443,6 +450,7 @@ export class LocalAdmissions {
       detail: { bindingId, initiator, treeId: key.treeId, placementId, revision: b?.revision ?? 1 },
     });
     const prepared = {
+      ...(dispatchId && { dispatchId }),
       ...(req.op === "answer" && {
         proof: {
           ...(req.digest && { digest: req.digest }),
@@ -535,6 +543,8 @@ export class LocalAdmissions {
       .executeTakeFirst();
     if (!d) throw closed();
     if (a.action.kind === "answer") {
+      const claim = d.decision as { receipt?: string; dispatchId?: string };
+      if (claim?.receipt !== "pending" || claim.dispatchId !== p.dispatchId) throw closed();
       const expected = answerProof(d.decision, d.expires_at);
       if (
         !expected ||
@@ -561,64 +571,39 @@ export class LocalAdmissions {
   async finish(p: Prepared, raw?: Uint8Array, unsent = false) {
     const a = p.admission;
     const { orgId, deviceId } = a;
-    await lockHostDevice(this.db, this.authority, { orgId, deviceId });
-    // Release only a proven unsent answer. An ambiguous call keeps its claim forever.
-    if (a.action.kind === "answer" && unsent) {
-      await this.db
-        .updateTable("device_host_decisions")
-        .set({ dispatched_at: null })
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("id", "=", p.id)
-        .where("kind", "=", "request")
-        .where("tree_id", "=", a.treeId)
-        .where("placement_id", "=", a.placementId)
-        .where("request_id", "=", a.action.requestId)
-        .execute();
-      return;
-    }
-    // Only the invocation which reached serviceRequest can lose its reply.
-    // A duplicate delivery rejected before admission never reaches finish.
-    if (a.action.kind === "answer" && raw === undefined) {
-      await answerNotice(
-        this.events,
-        a.conversationId,
-        a.action.requestId,
-        p.id,
-        "answer_uncertain",
-      );
-      return;
-    }
-    // Mirror delivery holds the conversation while it locks the binding and
-    // closes message claims. Serialize before taking those locks in reverse.
-    if (a.action.kind !== "answer")
-      await this.db
-        .selectFrom("conversations")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("id", "=", a.conversationId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
+    if (a.action.kind === "answer")
+      await lockHostAuthority(this.db, this.authority, { orgId, deviceId });
+    else await lockHostDevice(this.db, this.authority, { orgId, deviceId });
+    // Match the conversation -> decision lock order of mirror and recovery.
+    await this.db
+      .selectFrom("conversations")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("id", "=", a.conversationId)
+      .forNoKeyUpdate()
+      .executeTakeFirst();
     const outcome = unsent ? "unsent" : dispatchReceipt(raw);
-    if (a.action.kind !== "answer") {
-      const recorded = await this.db
-        .updateTable("device_host_decisions")
-        .set({
-          decision: JSON.stringify({
-            outcome,
-            ...(a.action.kind === "launch" && { launch: true }),
-          }),
-        })
-        .where("org_id", "=", orgId)
-        .where("id", "=", p.id)
-        .where("tree_id", "=", a.treeId)
-        .where("placement_id", "=", a.placementId)
-        .where("kind", "=", "message")
-        .where("decision", "is", null)
-        .returning("id")
-        .executeTakeFirst();
-      if (!recorded) return;
+    if (a.action.kind === "answer") {
+      await this.finishAnswer(p, outcome);
+      return;
     }
+    const recorded = await this.db
+      .updateTable("device_host_decisions")
+      .set({
+        decision: JSON.stringify({
+          outcome,
+          ...(a.action.kind === "launch" && { launch: true }),
+        }),
+      })
+      .where("org_id", "=", orgId)
+      .where("id", "=", p.id)
+      .where("tree_id", "=", a.treeId)
+      .where("placement_id", "=", a.placementId)
+      .where("kind", "=", "message")
+      .where("decision", "is", null)
+      .returning("id")
+      .executeTakeFirst();
+    if (!recorded) return;
     const accepted =
       outcome === "accepted" &&
       (a.action.kind !== "launch" || (await confirmTree(this.db, a, p.revision)));
@@ -634,6 +619,61 @@ export class LocalAdmissions {
         .executeTakeFirst();
       if (outcome === "accepted" && (launch?.death_reported || launch?.stop_acknowledged))
         publishConversationState(this.hints, a.accountId);
+    }
+  }
+  private async finishAnswer(p: Prepared, outcome: ReturnType<typeof dispatchReceipt> | "unsent") {
+    const a = p.admission;
+    if (a.action.kind !== "answer" || !p.dispatchId) return;
+    const { orgId, deviceId, conversationId } = a;
+    const { requestId, optionId } = a.action;
+    // Restart reasons describe a launch refusal. Neither proves that an
+    // answer on an existing tree did not reach its driver.
+    const receipt =
+      outcome === "placement_sealed" || outcome === "reconciliation_pending"
+        ? "uncertain"
+        : outcome;
+    const changed = await this.db
+      .updateTable("device_host_decisions")
+      .set({
+        decision: sql`decision || jsonb_build_object('receipt',${receipt}::text)`,
+        ...(receipt === "unsent" && { dispatched_at: null }),
+      })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", p.id)
+      .where("conversation_id", "=", conversationId)
+      .where("kind", "=", "request")
+      .where("tree_id", "=", a.treeId)
+      .where("placement_id", "=", a.placementId)
+      .where("request_id", "=", requestId)
+      .where(sql<string>`decision->>'dispatchId'`, "=", p.dispatchId)
+      .where(sql<string>`decision->>'receipt'`, "=", "pending")
+      .returning("decision")
+      .executeTakeFirst();
+    if (!changed) return;
+    if (receipt === "unsent") {
+      // A target can finish after its caller timed out. Owe the retry in
+      // the transaction releasing the claim, even if the caller is gone.
+      await holdUnsentAnswerTx(
+        this.kdb,
+        this.outbox,
+        {
+          orgId,
+          conversationId,
+          requestId,
+          optionId,
+          decisionId: p.id,
+          call: "answer",
+          answerWake: true,
+        },
+        this.events,
+      );
+    } else if (receipt === "uncertain") {
+      await answerNotice(this.events, conversationId, requestId, p.id, "answer_uncertain");
+    } else if (receipt === "tree_gone") {
+      await this.closeUnconfirmed(p, receipt);
+    } else if ((changed.decision as { appliedBy?: string }).appliedBy === "kernel") {
+      await answerNotice(this.events, conversationId, requestId, p.id, "allow_declined");
     }
   }
   private async closeUnconfirmed(

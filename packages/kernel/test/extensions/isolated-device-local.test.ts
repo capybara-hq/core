@@ -1835,3 +1835,28 @@ it.each([
     }
   },
 );
+
+it.each([true, false])(
+  "treats a correlated device denial as unsent only for an answer (%s)",
+  async (answer) => {
+    const { call, options } = setup(
+      "serviceRequest",
+      { ...service, name: tree.service, admission: answer ? answerAdmission : admission },
+      26,
+      () => ({
+        type: "res",
+        id: "r26",
+        body: { ok: false, error: { kind: "denied", message: "Host permission denied" } },
+      }),
+    );
+    try {
+      const t = prepareLocal(call, options);
+      await expect(t.dispatch(call, t.step)).resolves.toMatchObject({
+        ok: false,
+        error: { kind: answer ? "notSent" : "scope" },
+      });
+    } finally {
+      call.dispose();
+    }
+  },
+);

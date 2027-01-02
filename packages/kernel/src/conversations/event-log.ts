@@ -205,13 +205,13 @@ const eventColumns = (conversationId: string) =>
     "run_id",
     sql<unknown>`CASE WHEN type <> 'external_request' THEN payload
     WHEN (SELECT c.external->>'extension' FROM capybara.conversations c
-          WHERE c.id=${conversationId}) <> 'local-agents' THEN payload - 'review'
+          WHERE c.id=${conversationId}) IS DISTINCT FROM 'local-agents' THEN payload - 'review' - 'localApproval'
     WHEN payload ? 'review' OR payload->>'purpose'='approval'
       OR payload->'options' @> '[{"answer":{"decision":"allow"}}]'::jsonb
       OR payload->'options' @> '[{"answer":{"decision":"allow-session"}}]'::jsonb
       OR NOT payload->'options' @> '[{"answer":{"decision":"choice"}}]'::jsonb
-    THEN ((payload - 'detail') #- '{review,text}') || '{"localApproval":true}'::jsonb
-    ELSE payload END`.as("payload"),
+    THEN ((payload - 'localApproval' - 'detail') #- '{review,text}') || '{"localApproval":true}'::jsonb
+    ELSE payload - 'localApproval' END`.as("payload"),
     "created_at",
   ] as const;
 

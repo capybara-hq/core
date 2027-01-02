@@ -220,12 +220,13 @@ function applyExternalNotice(
   // Expiry and a lost receipt for the subsequent denial are distinct outcomes.
   const key = requestId ? JSON.stringify([noticeId, code]) : noticeId;
   const existing = notices.get(key);
-  if (existing) existing.code = code;
+  const displayCode = e.payload.pending ? "allow_pending" : code;
+  if (existing) existing.code = displayCode;
   else {
     const entry: ExternalNoticeEntry = {
       kind: "external-notice",
       key: `ext-notice:${key}`,
-      code,
+      code: displayCode,
     };
     notices.set(key, entry);
     out.push(entry);

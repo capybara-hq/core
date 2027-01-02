@@ -387,17 +387,27 @@ export async function recoverMessage(db: KernelSchemaDb, row: RefusedMessage) {
   return { ...prior, relaunch, placementId: current.placement_id };
 }
 
-// A stop supersedes an automatic fallback for its turn, including a reconnect
-// after the stop acknowledgement. A user's own denial needs no grant window.
-export const answerWindow = sql<boolean>`CASE
-  WHEN decision->>'appliedBy' = 'kernel' THEN NOT EXISTS (
+// A pending stop blocks the whole turn. After settlement, only a request
+// strictly newer than the click may receive an automatic fallback.
+export const fallbackWindow = sql<boolean>`NOT EXISTS (
     SELECT 1 FROM capybara.local_stop_intents s
     JOIN capybara.conversation_events input ON input.org_id=s.org_id
       AND input.conversation_id=s.conversation_id AND input.seq=s.message_seq
     WHERE s.org_id=device_host_decisions.org_id
       AND s.conversation_id=device_host_decisions.conversation_id
       AND s.click_seq IS NOT NULL AND input.payload->>'messageId'=device_host_decisions.turn_id
-  )
+      AND (s.pending_enrollment IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM capybara.conversation_events request
+        WHERE request.org_id=s.org_id AND request.conversation_id=s.conversation_id
+          AND request.type='external_request' AND request.seq>s.click_seq
+          AND request.idem_key='external-request:' || device_host_decisions.request_id
+          AND request.payload->>'turnId'=device_host_decisions.turn_id
+          AND request.payload->>'treeId'=device_host_decisions.tree_id
+      ))
+  )`;
+
+export const answerWindow = sql<boolean>`CASE
+  WHEN decision->>'appliedBy' = 'kernel' THEN ${fallbackWindow}
   ELSE decision->>'decision' IN ('deny','cancel') OR expires_at > clock_timestamp()
 END`;
 
