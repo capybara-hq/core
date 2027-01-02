@@ -2,9 +2,11 @@
 
 import {
   ApprovalBlock,
+  ApprovalGuard,
   type ApprovalState,
   QuestionBlock,
   type QuestionState,
+  useApprovalPresence,
   useToast,
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
@@ -13,11 +15,13 @@ import { useState } from "react";
 import { ApiClientError } from "../lib/api";
 import { answerExternalRequest } from "../lib/conversations";
 import { invalidateLive } from "../lib/query/client";
-import { appendEvents } from "../lib/query/conversation";
+import { appendEvents, catchUpEvents } from "../lib/query/conversation";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import type { ExternalRequestItem } from "../lib/timeline";
 import { useErrorMessage } from "../lib/use-error-message";
+import { useApprovalResume } from "./approval-card/resume";
+import { ApprovalReadStatus } from "./approval-card/review";
 
 type ExternalTranslator = ReturnType<typeof useTranslations<"chat.external">>;
 type OptionDecision = NonNullable<ExternalRequestItem["options"][number]["answer"]>["decision"];
@@ -108,7 +112,15 @@ function approvalResultLabel(
  * (`external_request_closed`, or 409 `conversation.request_closed` before its event arrives) has no
  * buttons and shows the reason reported by the local agent.
  */
-export function ExternalRequestCard({
+export function ExternalRequestCard(props: Parameters<typeof ExternalRequestCardContent>[0]) {
+  return (
+    <ApprovalGuard id={props.item.requestId}>
+      <ExternalRequestCardContent {...props} />
+    </ApprovalGuard>
+  );
+}
+
+function ExternalRequestCardContent({
   orgId,
   conversationId,
   item,
@@ -160,7 +172,13 @@ export function ExternalRequestCard({
   }
 
   // The decision selects the presentation only. The target owns every opaque answer ID.
-  if (item.options.some((o) => o.answer && o.answer.decision !== "choice")) {
+  const permission = item.options.some((o) => o.answer && o.answer.decision !== "choice");
+  useApprovalPresence(permission && state.kind === "pending");
+  const resume = useApprovalResume(
+    permission && state.kind === "pending" ? item.requestId : undefined,
+    () => catchUpEvents(qc, orgId, conversationId),
+  );
+  if (permission) {
     const decision = item.options.find((o) => o.id === item.answered?.optionId)?.answer?.decision;
     const result = approvalResultLabel(item, lateAnswer, state, labelOf, t);
     const approval: ApprovalState =
@@ -174,23 +192,30 @@ export function ExternalRequestCard({
             ...(state.kind === "cancelled" && state.label ? { reason: state.label } : {}),
           };
     return (
-      <ApprovalBlock
-        tool={item.title}
-        toolKey=""
-        input={{}}
-        scopes={[]}
-        state={approval}
-        {...(item.detail ? { summary: item.detail } : {})}
-        {...(result
-          ? { resultLabel: result, awaitingResult: !decision || decision === "choice" }
-          : {})}
-        actions={item.options.map((o) => ({
-          id: o.id,
-          label: labelOf(o.id),
-          kind: approvalActionKind(o.answer?.decision),
-          onSelect: () => void answer(o.id),
-        }))}
-      />
+      <>
+        {resume.blocked && <ApprovalReadStatus loading={resume.checking} retry={resume.check} />}
+        <ApprovalBlock
+          tool={item.title}
+          toolKey=""
+          input={{}}
+          scopes={[]}
+          state={approval}
+          {...(item.detail ? { summary: item.detail } : {})}
+          {...(result
+            ? { resultLabel: result, awaitingResult: !decision || decision === "choice" }
+            : {})}
+          actions={item.options.map((o) => {
+            const kind = approvalActionKind(o.answer?.decision);
+            return {
+              id: o.id,
+              label: labelOf(o.id),
+              kind,
+              disabled: resume.blocked && kind !== "reject",
+              onSelect: () => void answer(o.id),
+            };
+          })}
+        />
+      </>
     );
   }
   return (
