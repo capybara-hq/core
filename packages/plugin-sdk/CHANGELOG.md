@@ -1,5 +1,14 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.167
+
+### Patch Changes
+
+- 34f815f: Add V2 workspace theme color tokens (`subtle`, `code-bg`, `brand-codex`, `brand-cc`, `bubble-user`).
+- 54ef9b8: Add optional approval review evidence to external requests, shared validation and encoded size checks, and optional digest and absolute expiry fields to conversation target answers.
+  
+  Show a localized `approval_unavailable` notice when approval details are incomplete and the tool offers neither rejection nor cancellation.
+
 ## 0.1.0-rc.166
 
 ### Patch Changes

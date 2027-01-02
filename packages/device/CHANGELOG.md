@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.88
+
+### Patch Changes
+
+- a9eef83: Fence outstanding host tasks together on exit, give slow stops bounded time, and recover exact stop receipts after lost replies and restarts.
+
 ## 0.1.0-rc.87
 
 ### Patch Changes

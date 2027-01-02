@@ -1,5 +1,46 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.288
+
+### Patch Changes
+
+- 2672850: Identify the current approval by its subject and position on narrow screens. Recheck pending approvals when returning to the page before accepting a decision.
+- 9246855: Keep direct chat off by default during mixed-version upgrades. Enable it with
+  `CAPYBARA_DIRECT_CHAT=true` after draining older replicas. Disabling it preserves history and lets
+  the current turn finish its sub-agent work. Queued messages wait for the owner to resume sending.
+- c058f91: Start a direct conversation without creating a public agent and filter history by entry.
+- 54ef9b8: Add optional approval review evidence to external requests, shared validation and encoded size checks, and optional digest and absolute expiry fields to conversation target answers.
+  
+  Show a localized `approval_unavailable` notice when approval details are incomplete and the tool offers neither rejection nor cancellation.
+- 43a0e40: Let people cancel follow-ups while a previous turn is stopping. Start a fresh ten-minute
+  wait on each confirmed disconnect and clear the timer on reconnect.
+  Wake them after repeated stops and restore offline waiting after a confirmed refusal.
+  Reject stale device enrollments on the first attempt and report unsent follow-ups if startup fails.
+  
+  Hide brief stop waits and remove Cancel as soon as the waiting message is claimed.
+  Recover early or lost connectivity checks and poll less often after stop retries run out.
+  Settle withdrawn messages before older workers can claim them during a rolling upgrade.
+  
+  Apply migration 0328 before upgrading workers and API replicas. Older workers can still
+  expire online waits using the legacy timestamp. Run erasure with upgraded workers.
+  Refresh older clients to see Cancel.
+- 58faffb: Keep the original approval and its result in view when another window answers. Prevent a held key or pointer from approving a replacement request.
+- 15dc6c2: Show the complete command to the signed-in device owner before granting private network access.
+  Verify the saved command at decision time and leave incomplete or older requests open for denial.
+- b0add29: Keep computer access tied to the root conversation and support starting a chat without a computer.
+- 959b0e5: Keep keyboard actions in the active overlay. Protect input method composition, avoid repeated confirmations and restore focus near a removed trigger.
+- d7041be: Require full review of commands over 300 characters or ten lines in chat and the inbox. Show invisible characters while preserving emoji and copying the original command, keep denial available after a failed read, and explain when a private network command may be incomplete.
+- d19ea62: Record fixed-enum internal refusal reasons and correlation/relay IDs at gateway take/write/reply checks and before isolated device-access broker error compression, keeping wire frames, admission decisions, and user/plugin errors unchanged.
+- 7706ae2: Exclude already `stopping` or `stopped` bindings before taking `FOR UPDATE` in `stopTreeBinding`, preventing a lock-order deadlock (`40P01`) when `tree_ended` mirroring runs concurrently with restart settlement.
+- Updated dependencies [9246855]
+- Updated dependencies [c058f91]
+- Updated dependencies [43a0e40]
+- Updated dependencies [15dc6c2]
+- Updated dependencies [b0add29]
+- Updated dependencies [d19ea62]
+- Updated dependencies [7706ae2]
+  - @capybara-hq/kernel@0.1.0-rc.248
+
 ## 0.1.0-rc.287
 
 ### Patch Changes
