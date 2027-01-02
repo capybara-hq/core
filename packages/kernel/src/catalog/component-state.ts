@@ -477,6 +477,7 @@ export async function agentDefinitionRefs(
 ): Promise<({ id: string; name: string } & DefinitionRefs)[]> {
   const rows = await db
     .selectFrom("agents as a")
+    .where("a.is_direct", "=", false)
     .innerJoin("agent_versions as v", (j) =>
       j.onRef("v.agent_id", "=", "a.id").onRef("v.version", "=", "a.current_version"),
     )

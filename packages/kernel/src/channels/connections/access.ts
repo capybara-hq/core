@@ -67,12 +67,13 @@ export function liveConnections(db: KernelSchemaDb, orgId: string) {
 }
 
 export async function assertAgent(
-  host: ChannelConnectionsHost,
+  host: Pick<ChannelConnectionsHost, "db">,
   orgId: string,
   agentId: string,
 ): Promise<void> {
   const a = await host.db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .select("id")
     .where("id", "=", agentId)
     .where("org_id", "=", orgId)
@@ -83,7 +84,7 @@ export async function assertAgent(
 
 /** Refuses an agent the account does not own in the org (`channel.not_owner`). */
 export async function assertOwnAgent(
-  host: ChannelConnectionsHost,
+  host: Pick<ChannelConnectionsHost, "db">,
   orgId: string,
   agentId: string,
   accountId: string,
@@ -91,6 +92,7 @@ export async function assertOwnAgent(
 ): Promise<void> {
   const a = await host.db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .select("owner_account_id")
     .where("id", "=", agentId)
     .where("org_id", "=", orgId)
@@ -253,6 +255,7 @@ export async function viewsFor(
   if (agentIds.length > 0) {
     const rows = await host.db
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .select("id")
       .where("org_id", "=", orgId)
       .where("id", "in", agentIds)

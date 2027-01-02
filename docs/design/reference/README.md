@@ -24,7 +24,7 @@ Every HTML file in [src/pages](src/pages) is a separate entry point with its ini
 `data-start`. Set `?theme=light` or `?theme=dark` to override it. Reload to reset interactions.
 Use a 1440 × 900 window or 390 × 844 for states beginning with `narrow`.
 
-For the first delivery of direct chat, check the 19 `page-direct-*` states first.
+For the first delivery of direct chat, check the 23 `page-direct-*` states first.
 The original 27 pages, including `page-chat-*`, remain the approved target for the final
 experience. Where the two cover the same state, each milestone uses its own reference.
 
@@ -40,7 +40,8 @@ starts its own reference server. Set `REFERENCE_PORT` to a free port if 3200 is 
 The test compares live parts and viewport pixels in the same browser, without stored images.
 Register the real component by full id in [whole-pages.ts](../../../apps/web/src/dev/catalog/whole-pages.ts).
 For example, the drawer belongs at `/dev/ui/whole/page-chat-narrow-drawer`. The route supplies the
-viewport root, its single `data-ref-block` and the `whole-page-ready` hydration marker. Register
+`<main>` background (`--cb-sidebar`), a transparent `<section data-ref-block>` spanning the
+viewport and the `whole-page-ready` hydration marker. Register
 only the page contents. Keep them out of component state lists. Mark transparent hit extensions
 with `data-hit` (§9.10). Phone comparisons use a touch context. Desktop comparisons also exercise
 hover actions. React pages must show keyboard focus when reached with Tab.

@@ -79,7 +79,7 @@ const WAKE_EVENT_TYPES = ["background_task_finished", "subagent_delivery"] as co
 // org-filter: conv was locked and resolved in its org by the caller (RunQueue)
 export async function wakeDecisionIn(
   t: KernelSchemaDb,
-  conv: { id: string; orgId: string; rootId: string },
+  conv: { id: string; orgId: string; rootId: string; finishingDirect?: boolean },
   consumed: number,
   deploymentOn: boolean,
   canSend: (accountId: string) => Promise<boolean>,
@@ -118,11 +118,14 @@ export async function wakeDecisionIn(
   // decided after its commit
   const root = await t
     .selectFrom("conversations")
-    .select(["queue_paused", "deleted_at", "tree_stopped_at"])
+    .select(["queue_paused", "queue_pause_reason", "deleted_at", "tree_stopped_at"])
     .where("id", "=", conv.rootId)
     .where("org_id", "=", conv.orgId)
     .executeTakeFirst();
-  if (!root || root.queue_paused || !isLive(root.deleted_at)) return null;
+  if (!root || !isLive(root.deleted_at)) return null;
+  // A deployment hold freezes user messages, not work owed by the active direct turn.
+  if (root.queue_paused && !(conv.finishingDirect && root.queue_pause_reason === "direct_disabled"))
+    return null;
   const treeStopped = root.tree_stopped_at !== null;
   const candidates = [...finishes, ...(treeStopped ? [] : deliveries)]
     .sort((a, b) => Number(b.seq) - Number(a.seq))

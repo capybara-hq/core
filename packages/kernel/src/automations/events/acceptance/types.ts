@@ -17,6 +17,7 @@ import type { HintPublisher } from "../../../invalidation/audiences.js";
 import type { KernelLogger } from "../../../log.js";
 import type { OrgLock } from "../../../orgs/org-lock.js";
 import type { EffectiveAutomationSettings } from "../../effective-settings.js";
+import type { AutomationCaller } from "../../service/types.js";
 import type { EventCause, EventRow } from "../deliver.js";
 
 /** How long a work offer stays open (collaboration spec §4.4). */
@@ -118,6 +119,7 @@ export interface AcceptanceHost {
     orgId: string,
     accountId: string,
     rules: readonly { source: string; mode: AcceptanceMode | null }[],
+    caller: AutomationCaller,
     actorTokenId?: string,
   ): Promise<void>;
   acceptIn(

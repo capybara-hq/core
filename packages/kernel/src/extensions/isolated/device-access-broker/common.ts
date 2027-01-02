@@ -1,11 +1,27 @@
 import {
   DeviceAccessError,
   type DevicePersonScope,
+  DialInStreamElsewhereError,
+  isDeviceOfflineError,
+  isDeviceReplacementRequired,
+  isDeviceRequestNotSent,
+  isDialInAnswerTimeoutError,
+  isFileSystemGoneError,
+  isSandboxGoneError,
+  isSandboxOperationOutcomeUnknownError,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import { personOf } from "../../../device-access/person-handles.js";
 import { ApiError } from "../../../errors.js";
+import {
+  logRefusal,
+  type RefusalReason,
+  withRelayIdCollector,
+} from "../../../infra/logging/refusal-diagnostics.js";
+import type { KernelLogger } from "../../../log.js";
+import { SandboxProviderUnreachableError } from "../../../sandbox/unreachable.js";
 import { liveCallIdentity } from "../../../tools/call-scope.js";
+import { IsolatedGrantUncertain } from "../authorization.js";
 import {
   type DeviceAccessReply,
   type DeviceCallIdentity,
@@ -20,8 +36,91 @@ import type { CodecScope } from "../codecs/index.js";
 import type { Invocation } from "../lanes.js";
 import { IsolatedRpcError } from "../rpc.js";
 
+export type BrokerRefusalLogger = Pick<KernelLogger, "warn">;
+
 export function refuse(): never {
   throw new IsolatedRpcError("refused");
+}
+
+/**
+ * Classifies, reads correlation metadata, and logs a broker refusal without ever throwing,
+ * so callers can unconditionally run {@link refuse}.
+ */
+export function recordBrokerRefusal(
+  log: BrokerRefusalLogger | undefined,
+  stage: "broker.auth" | "broker.device_access",
+  scope: Invocation,
+  classify: () => RefusalReason | undefined,
+  relayId?: string,
+): void {
+  if (!log) return;
+  try {
+    let reason: RefusalReason | undefined;
+    try {
+      reason = classify();
+    } catch {
+      reason = "CHECK_FAILED";
+    }
+    if (reason === undefined) return;
+    logRefusal(log, {
+      stage,
+      reason,
+      correlationId: scope.refusalCorrelation?.correlationId,
+      attempt: scope.refusalCorrelation?.attempt,
+      relayId,
+    });
+  } catch {
+    // Classification, correlation lookup, and logging must never alter refusal semantics.
+  }
+}
+
+function refuseAuth(
+  log: BrokerRefusalLogger | undefined,
+  scope: Invocation,
+  reason: RefusalReason,
+): never {
+  recordBrokerRefusal(log, "broker.auth", scope, () => reason);
+  return refuse();
+}
+
+function classifyBrokerRefusal(
+  error: unknown,
+  scope: Invocation,
+  signal: AbortSignal,
+  timedOut: boolean,
+): RefusalReason | undefined {
+  if (timedOut) return "TRANSPORT_UNAVAILABLE";
+  if (signal.aborted) {
+    return scope.authoritySignal?.aborted ? "GRANT_STALE" : undefined;
+  }
+  if (
+    isDeviceOfflineError(error) ||
+    isDialInAnswerTimeoutError(error) ||
+    error instanceof DialInStreamElsewhereError ||
+    isDeviceRequestNotSent(error) ||
+    isSandboxOperationOutcomeUnknownError(error) ||
+    error instanceof SandboxProviderUnreachableError
+  ) {
+    return "TRANSPORT_UNAVAILABLE";
+  }
+  if (error instanceof IsolatedGrantUncertain) return "GRANT_STALE";
+  if (
+    isSandboxGoneError(error) ||
+    isFileSystemGoneError(error) ||
+    isDeviceReplacementRequired(error)
+  ) {
+    return "IDENTITY_CHANGED";
+  }
+  if (error instanceof IsolatedRpcError) {
+    if (error.code === "cancelled" || error.code === "closed") return undefined;
+    if (error.code === "deadline" || error.code === "draining" || error.code === "overloaded") {
+      return "TRANSPORT_UNAVAILABLE";
+    }
+    if (error.code === "refused" && scope.authoritySignal?.aborted) {
+      return "GRANT_STALE";
+    }
+  }
+  return "CHECK_FAILED";
 }
 
 export type Dispatch = (
@@ -47,10 +146,13 @@ export function liveCall(
   org: string,
   sent: DeviceCallIdentity,
   watch: "refuse" | "accept" = "refuse",
+  log?: BrokerRefusalLogger,
 ): LiveCall {
   const watcher = scope.toolCall === undefined && watch === "accept";
   const call = (watcher ? scope.watchCall : scope.toolCall) as ToolCallContext | undefined;
-  if (call === undefined || call === null || typeof call !== "object") return refuse();
+  if (call === undefined || call === null || typeof call !== "object") {
+    return refuseAuth(log, scope, "IDENTITY_CHANGED");
+  }
   const identity = liveCallIdentity(call);
   if (
     identity === undefined ||
@@ -59,7 +161,7 @@ export function liveCall(
     call.callId !== sent.callId ||
     identity.conversationId !== sent.conversationId
   )
-    return refuse();
+    return refuseAuth(log, scope, "IDENTITY_CHANGED");
   return { call, identity };
 }
 
@@ -75,6 +177,7 @@ export function personUse(
   org: string,
   requester: CodecScope | undefined,
   sent: DevicePersonAt,
+  log?: BrokerRefusalLogger,
 ): DevicePersonScope {
   if (
     scope.toolCall !== undefined ||
@@ -82,18 +185,19 @@ export function personUse(
     scope.route !== undefined ||
     scope.mode !== "org"
   )
-    return refuse();
+    return refuseAuth(log, scope, "IDENTITY_CHANGED");
   let handle: DevicePersonScope["person"];
   if (scope.target !== undefined) {
     if (requester === undefined || requester.orgId !== org || scope.person !== undefined)
-      return refuse();
+      return refuseAuth(log, scope, "IDENTITY_CHANGED");
     handle = scope.target.person(requester, sent.person, sent.deviceId);
   } else if (scope.person !== undefined && sent.person === INVOCATION_PERSON) {
-    if (!(scope.person.deadline > performance.now())) return refuse();
+    if (!(scope.person.deadline > performance.now()))
+      return refuseAuth(log, scope, "TRANSPORT_UNAVAILABLE");
     handle = scope.person.handle;
-  } else return refuse();
+  } else return refuseAuth(log, scope, "IDENTITY_CHANGED");
   const owner = personOf(handle);
-  if (owner === null || owner.orgId !== org) return refuse();
+  if (owner === null || owner.orgId !== org) return refuseAuth(log, scope, "IDENTITY_CHANGED");
   return { person: handle, deviceId: sent.deviceId };
 }
 
@@ -102,6 +206,7 @@ export function personOwner(
   scope: Invocation,
   org: string,
   requester: CodecScope | undefined,
+  log?: BrokerRefusalLogger,
 ): { orgId: string; accountId: string } {
   if (
     scope.toolCall !== undefined ||
@@ -109,21 +214,21 @@ export function personOwner(
     scope.route !== undefined ||
     scope.mode !== "org"
   )
-    return refuse();
+    return refuseAuth(log, scope, "IDENTITY_CHANGED");
   let owner: { orgId: string; accountId: string } | null;
   if (scope.target !== undefined) {
     if (requester === undefined || requester.orgId !== org || scope.person !== undefined)
-      return refuse();
+      return refuseAuth(log, scope, "IDENTITY_CHANGED");
     owner = scope.target.owner(requester);
   } else if (scope.person !== undefined && scope.person.deadline > performance.now()) {
     owner = personOf(scope.person.handle);
-  } else return refuse();
-  if (owner === null || owner.orgId !== org) return refuse();
+  } else return refuseAuth(log, scope, "TRANSPORT_UNAVAILABLE");
+  if (owner === null || owner.orgId !== org) return refuseAuth(log, scope, "IDENTITY_CHANGED");
   return { orgId: owner.orgId, accountId: owner.accountId };
 }
 
 /** The remaining time of the invocation's trusted deadline (`performance.now()` clock). */
-export function remainingMs(scope: Invocation): number {
+export function remainingMs(scope: Invocation, log?: BrokerRefusalLogger): number {
   // a unary route's device access budget bounds it too (5.1e PR 3b), and a UI call's limit
   // (5.1e PR 4p)
   const deadline = Math.min(
@@ -131,9 +236,9 @@ export function remainingMs(scope: Invocation): number {
     scope.route?.deadline ?? Infinity,
     scope.person?.deadline ?? Infinity,
   );
-  if (!Number.isFinite(deadline)) return refuse();
+  if (!Number.isFinite(deadline)) return refuseAuth(log, scope, "CHECK_FAILED");
   const left = Math.floor(deadline - performance.now());
-  return left > 0 ? left : refuse();
+  return left > 0 ? left : refuseAuth(log, scope, "TRANSPORT_UNAVAILABLE");
 }
 
 /**
@@ -146,19 +251,32 @@ export async function answer(
   signal: AbortSignal,
   run: () => Promise<unknown> | unknown,
   method?: DeviceRouteMethod | "ensureHostService",
+  log?: BrokerRefusalLogger,
 ): Promise<DeviceAccessReply> {
-  const ms = remainingMs(scope);
+  const ms = remainingMs(scope, log);
   signal.throwIfAborted();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stop: (() => void) | undefined;
+  let timedOut = false;
+  let relayId: string | undefined;
   const ended = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new IsolatedRpcError("refused")), ms);
+    timer = setTimeout(() => {
+      timedOut = true;
+      reject(new IsolatedRpcError("refused"));
+    }, ms);
     stop = () => reject(new IsolatedRpcError("refused"));
     signal.addEventListener("abort", stop, { once: true });
   });
   ended.catch(() => {});
   try {
-    const value = await Promise.race([Promise.resolve().then(run), ended]);
+    const value = await Promise.race([
+      Promise.resolve().then(() =>
+        withRelayIdCollector((id) => {
+          relayId = id;
+        }, run),
+      ),
+      ended,
+    ]);
     return value === undefined ? { ok: true } : { ok: true, value };
   } catch (error) {
     if (error instanceof DeviceAccessError) {
@@ -177,6 +295,13 @@ export async function answer(
       const failure = routeApiFailure(method, error.code);
       if (failure) return { ok: false, error: failure };
     }
+    recordBrokerRefusal(
+      log,
+      "broker.device_access",
+      scope,
+      () => classifyBrokerRefusal(error, scope, signal, timedOut),
+      relayId,
+    );
     return refuse();
   } finally {
     clearTimeout(timer);

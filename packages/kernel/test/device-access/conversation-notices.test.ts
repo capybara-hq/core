@@ -31,7 +31,7 @@ import { DeviceServices } from "../../src/sandbox/device-services.js";
 import { CommandReviewService } from "../../src/sandbox/review/review.service.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
-import { attachCallScope } from "../../src/tools/call-scope.js";
+import { attachCallScope, markCallLive } from "../../src/tools/call-scope.js";
 import { echoServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
 import { fakeServiceStateDir } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
@@ -158,7 +158,7 @@ beforeEach(async () => {
   const liveConversationId = await createConv(req, orgId, agentId);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "in", [conversationId, liveConversationId])
     .execute();
   s = { accountId, req, deviceId, conversationId, liveConversationId, agentId };
@@ -196,6 +196,7 @@ const callOf = (): ToolCallContext => {
     unattended: false,
     agentVersion: 1,
   });
+  markCallLive(call);
   return call;
 };
 
@@ -444,7 +445,7 @@ describe("conversation-deleted notice", () => {
       const conversationId = await createConv(s.req, orgId, s.agentId);
       await db
         .updateTable("conversations")
-        .set({ device_id: s.deviceId, deleted_at: sql<Date>`now()` })
+        .set({ device_policy: "auto", device_id: s.deviceId, deleted_at: sql<Date>`now()` })
         .where("id", "=", conversationId)
         .execute();
       const id = randomUUID();
@@ -572,7 +573,7 @@ describe("conversation notice lease (two replicas)", () => {
     const conversationId = await createConv(s.req, orgId, s.agentId);
     await db
       .updateTable("conversations")
-      .set({ device_id: s.deviceId, deleted_at: sql<Date>`now()` })
+      .set({ device_policy: "auto", device_id: s.deviceId, deleted_at: sql<Date>`now()` })
       .where("id", "=", conversationId)
       .execute();
     const id = randomUUID();

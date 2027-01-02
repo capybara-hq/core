@@ -191,6 +191,7 @@ export const AUDIT_ACTION_KEYS: Readonly<Record<string, string>> = {
   "browser.view": "browserView",
   "browser.view_closed": "browserViewClosed",
   "device.owner_ceiling_changed": "deviceOwnerCeilingChanged",
+  "conversation.direct_provisioned": "conversationDirectProvisioned",
   "conversation.permission_profile_changed": "conversationPermissionProfileChanged",
   "eval.case_added": "evalCaseAdded",
   "eval.case_removed": "evalCaseRemoved",

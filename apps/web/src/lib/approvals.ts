@@ -172,7 +172,8 @@ export interface Approval {
   connector: { id: string; name: string; slug: string } | null;
   /** An extension tool's plugin and its display name. */
   extension?: { name: string; displayName: { zh: string; en: string } } | null;
-  agent: { id: string; name: string };
+  /** Direct chat has no public Bot. */
+  agent: { id: string; name: string } | null;
   /**
    * The live device of a private-host network ask (its id and display name); null for other
    * approvals or when the device is unavailable.

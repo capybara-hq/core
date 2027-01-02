@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { directChatSql } from "../agents/direct.js";
 import { type AppendEvent, EventLog } from "../conversations/event-log.js";
 import type { ConversationEvent } from "../conversations/events.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -128,7 +129,7 @@ export class FileDeliveries {
     const trx = this.db.db;
     const conv = await trx
       .selectFrom("conversations")
-      .select(["account_id", "agent_id"])
+      .select(["account_id", "agent_id", directChatSql.as("is_direct")])
       .where("id", "=", conversationId)
       .where("org_id", "=", orgId)
       .executeTakeFirst();
@@ -146,7 +147,7 @@ export class FileDeliveries {
           size: r.size,
           origin: r.origin,
           status: "ready" as const,
-          agent_id: conv.agent_id,
+          agent_id: conv.is_direct ? null : conv.agent_id,
           source_conversation_id: conversationId,
           source_path: r.sourcePath,
           // the reference the model may see stays this blob's after a later merge

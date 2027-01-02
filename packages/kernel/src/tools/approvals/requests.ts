@@ -9,6 +9,7 @@ import {
   NETWORK_HOST_MAX_CHARS,
   SECURE_INPUT_MAX_FIELDS,
 } from "../../conversations/events.js";
+import { deviceRoot } from "../../devices/conversation-policy.js";
 import { staleDecision } from "../../devices/owner-consent.js";
 import { ApiError } from "../../errors.js";
 import { exactBrowserHost } from "../../sandbox/private-destination.js";
@@ -52,6 +53,13 @@ export async function requestToolInCore(
   const hours = deps.config.get().tools.approvalTimeoutHours;
   const t = deps.db.db;
   await lockConversationRow(deps, input.orgId, input.conversationId);
+  const root = await deviceRoot(t, input.orgId, input.conversationId);
+  let scopes: ApprovalScope[] | null = input.scopes ?? null;
+  if (input.detail?.orgAskRevisions) scopes = ["once"];
+  else if (root?.is_direct)
+    scopes = (scopes ?? (input.requestedFor === null ? ["once"] : ["once", "session"])).filter(
+      (s) => s !== "always",
+    );
   const attempt = input.attempt ?? 1;
   if (input.supersedesOrgAsk !== undefined) {
     const superseded = await t
@@ -83,7 +91,7 @@ export async function requestToolInCore(
       requested_for: input.requestedFor,
       approver_role: input.approverRole,
       summary: input.summary === undefined ? null : JSON.stringify(input.summary),
-      scopes: input.detail?.orgAskRevisions ? ["once"] : (input.scopes ?? null),
+      scopes,
       ...(input.detail !== undefined && { detail: JSON.stringify(input.detail) }),
       scope: null,
       decided_by: null,

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   type ConversationTarget,
   type ConversationTargetCall,
@@ -14,6 +15,10 @@ import {
 import { ApiError } from "../../../errors.js";
 import type { PointProvider } from "../../../extensions/point-defaults.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
+import {
+  currentExternalCallCorrelation,
+  withExternalCallCorrelation,
+} from "../../../infra/logging/refusal-diagnostics.js";
 import { EXTERNAL_CALL_OPTS } from "../../../infra/outbox/job-options.js";
 import { linkSignals } from "../../../linked-signal.js";
 import type { KernelLogger } from "../../../log.js";
@@ -243,8 +248,8 @@ export async function callTargetProvider<T>(
     who.invocation,
     who.authority,
   );
-  try {
-    return await untilAborted(
+  const runCall = () =>
+    untilAborted(
       Promise.resolve().then(() =>
         fn({
           orgId: who.orgId,
@@ -256,6 +261,10 @@ export async function callTargetProvider<T>(
       ),
       signal,
     );
+  try {
+    return await (currentExternalCallCorrelation() !== undefined
+      ? runCall()
+      : withExternalCallCorrelation({ correlationId: randomUUID(), attempt: 1 }, runCall));
   } finally {
     revokePersonHandle(person);
     bounded.dispose();

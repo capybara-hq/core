@@ -55,6 +55,12 @@ const notFound = () => new ApiError("agent.not_found", "Agent not found");
  * share liveness check asks whether each share's creator still sees the agent, in one query.
  */
 export function visibleTo(viewerAccountId: string | Expression<string> | null) {
+  return (eb: ExpressionBuilder<KernelDatabase, "agents">) =>
+    eb.and([eb("agents.is_direct", "=", false), conversationVisibleTo(viewerAccountId)(eb)]);
+}
+
+/** Only for authenticated conversation history and execution after checking its owner. */
+export function conversationVisibleTo(viewerAccountId: string | Expression<string> | null) {
   return (eb: ExpressionBuilder<KernelDatabase, "agents">) => {
     const orgLive = eb.exists(
       eb
@@ -158,6 +164,19 @@ export class AgentLookup {
       .executeTakeFirst();
     if (!row) throw notFound();
     return this.view(agentId);
+  }
+
+  async forConversation(orgId: string, agentId: string, viewerAccountId: string) {
+    const row = await this.db
+      .selectFrom("agents")
+      .select("id")
+      .where("id", "=", agentId)
+      .where("org_id", "=", orgId)
+      .where("deleted_at", "is", null)
+      .where(conversationVisibleTo(viewerAccountId))
+      .executeTakeFirst();
+    if (!row) throw notFound();
+    return this.view(row.id);
   }
 
   /** 组织内对 viewer 可见的全部 agent（按创建时间）。 */

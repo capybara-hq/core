@@ -1,12 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
+import { directDisabled, isDirect } from "../agents/direct.js";
 import { DeviceAccess } from "../devices/access.js";
+import { computerRequired } from "../devices/conversation-policy.js";
 import { Delegations } from "../devices/delegations.service.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { staleDecision } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
   TransactionHost,
@@ -33,6 +36,7 @@ type OwnerTarget = {
 @Injectable()
 export class PermissionProfilesService {
   constructor(
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(PermissionTransitions) private readonly transitions: PermissionTransitions,
     @Inject(PermissionFacts) private readonly facts: PermissionFacts,
     @Inject(PermissionProfileStore) private readonly store: PermissionProfileStore,
@@ -45,8 +49,17 @@ export class PermissionProfilesService {
     @Inject(Delegations) private readonly delegations: Delegations,
     @Inject(EventLog) private readonly events: EventLog,
   ) {}
-  preview(orgId: string, accountId: string, deviceId: string, project?: string) {
-    return this.facts.preview(orgId, accountId, deviceId, project);
+  async previewWithoutDevice(orgId: string) {
+    return {
+      devicePolicy: "none" as const,
+      allowedProfiles: await this.facts.allowedProfiles(orgId),
+    };
+  }
+  async preview(orgId: string, accountId: string, deviceId: string, project?: string) {
+    return {
+      devicePolicy: "selected" as const,
+      ...(await this.facts.preview(orgId, accountId, deviceId, project)),
+    };
   }
   async get(orgId: string, id: string, accountId: string) {
     return this.facts.peopleView(
@@ -259,6 +272,15 @@ export class PermissionProfilesService {
     target?: OwnerTarget,
   ) {
     const row = await this.store.own(orgId, id, accountId);
+    // A device owner must still be able to revoke an existing grant.
+    if (
+      !target?.revoke &&
+      !this.config.get().directChat &&
+      (await isDirect(this.db.db, orgId, row.agent_id))
+    )
+      throw directDisabled();
+    if (row.device_policy === "none" && (body.deviceGrant || body.consentScopeRevision))
+      throw computerRequired();
     if (target && target.deviceId !== row.device_id)
       throw new ApiError("conflict", "The device changed.");
     const subject = {
@@ -353,6 +375,8 @@ export class PermissionProfilesService {
     target?: OwnerTarget,
   ) {
     const row = await this.store.own(orgId, id, accountId);
+    if (row.device_policy === "none" && (body.deviceGrant || body.consentScopeRevision))
+      throw computerRequired();
     this.assertSetPreconditions(row, body, binding);
     const subject = {
       orgId,

@@ -54,6 +54,7 @@ interface TaskRunInsertBase {
   trial: boolean;
   /** A person's "run now" (default false: a tick of the schedule). */
   manual?: boolean;
+  noComputer?: boolean;
   status?: TaskRunStatus;
   skipReason?: TaskRun["skipReason"];
   firedAt?: Date | null;
@@ -105,6 +106,7 @@ const toTask = (r: Selectable<AutomationsTable>): Automation => ({
   model: r.model,
   effort: r.effort,
   deviceId: r.device_id,
+  ...(r.no_computer && { noComputer: true as const }),
   deviceGrantRevision: r.device_grant_revision,
   unattendedAsk: r.unattended_ask,
   origin: r.origin,
@@ -199,6 +201,7 @@ export class AutomationStore {
         model: json(task.model),
         effort: task.effort,
         device_id: task.deviceId,
+        no_computer: task.noComputer ?? false,
         unattended_ask: task.unattendedAsk ?? null,
         origin: task.origin ?? "person",
         template_ref: task.templateRef == null ? null : JSON.stringify(task.templateRef),
@@ -433,6 +436,7 @@ export class AutomationStore {
             : (run.triggerKey ?? run.scheduledFor.toISOString()),
         trial: run.trial,
         manual: run.manual ?? false,
+        no_computer: run.noComputer ?? false,
         status: run.status ?? "pending",
         skip_reason: run.skipReason ?? null,
         fired_at: run.firedAt ?? null,

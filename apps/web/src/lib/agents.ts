@@ -553,6 +553,7 @@ export type OptionalStepId = (typeof OPTIONAL_STEP_IDS)[number];
  * step leads there, `modelConfigHref`); `none`: only the super admin can help.
  */
 export interface OrgReadiness {
+  directChat?: "enabled" | "history";
   modelProvider: "ready" | "no_models" | "org_fixable" | "none";
   /**
    * With `org_fixable` (or `no_models`, other providers): the providers an org admin can make
@@ -572,9 +573,13 @@ export interface OrgReadiness {
   sandboxPaused?: true;
 }
 
-/** Whether a conversation can start: a loaded model provider and an agent the viewer can see. */
+/** Keep the workspace reachable for direct chat and the viewer’s own rollback history. */
 export function setupReady(r: OrgReadiness): boolean {
-  return r.modelProvider === "ready" && r.agents > 0;
+  return (
+    r.directChat === "enabled" ||
+    r.directChat === "history" ||
+    (r.modelProvider === "ready" && r.agents > 0)
+  );
 }
 
 export const getReadiness = (orgId: string) => apiFetch<OrgReadiness>(`${base(orgId)}/readiness`);

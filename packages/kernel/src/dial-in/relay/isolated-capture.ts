@@ -11,6 +11,7 @@ import type { Keyring } from "../../ctx/secrets.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import { currentStore } from "../../infra/database/transaction-host.js";
+import { recordRelayId } from "../../infra/logging/refusal-diagnostics.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
 import { DeviceRequestNotSentError } from "../../sandbox/request-not-sent.js";
@@ -265,6 +266,7 @@ export async function captureIsolated(
     const { generation } = facts;
     let { pin, body } = facts;
     const id = randomUUID();
+    recordRelayId(id);
     const encode = () =>
       encodeIsolated({
         type: "isolated.req.v1",

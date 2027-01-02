@@ -138,7 +138,7 @@ beforeEach(async () => {
   const conversationId = await createConv(req, orgId, agentId);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
   s = { accountId, req, deviceId, conversationId };
@@ -499,7 +499,7 @@ describe("network asks for extension service calls", () => {
     setFakeDeviceAccessBeforeReport(async () => {
       await db
         .updateTable("conversations")
-        .set({ device_id: other })
+        .set({ device_policy: "auto", device_id: other })
         .where("id", "=", s.conversationId)
         .execute();
     });

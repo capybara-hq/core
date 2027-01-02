@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 umask 077
+unset CAPYBARA_DIRECT_CHAT
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 home=$tmp/home
@@ -71,6 +72,20 @@ launch
 diff -qr "$state" "$home/snapshot"
 grep -q "volume rm capybara-personal_store-api-control" "$home/log"
 if grep -Eq 'volume rm .*data|synthetic-private-value' "$home/log" "$home/output" "$home/model"; then exit 1; fi
+launch stop
+(export CAPYBARA_DIRECT_CHAT=true; refuse other-env; refuse invalid-old)
+(export CAPYBARA_DIRECT_CHAT=yes; refuse invalid-flag)
+test -e "$home/stopped"
+(export CAPYBARA_DIRECT_CHAT=true; launch) || { tail -1 "$home/output"; exit 1; }
+test "$(cat "$home/direct")" = true
+(export CAPYBARA_DIRECT_CHAT=false; refuse running)
+tail -1 "$home/output" | grep -q 'personal.sh stop'
+test ! -e "$home/stopped"
+launch stop
+launch
+test "$(cat "$home/direct")" = false
+diff -qr "$state" "$home/snapshot"
+if grep -Eq 'volume rm .*data' "$home/log"; then exit 1; fi
 launch stop
 refuse interrupt
 test -f "$home/interrupted"

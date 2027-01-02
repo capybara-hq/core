@@ -633,6 +633,7 @@ document.addEventListener("input", (e) => {
   }
 });
 document.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
   const t = e.target,
     p = $("#pop .menu");
   if (e.key === "Escape") {
@@ -652,7 +653,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (S.dlg) {
     if (e.key === "Escape") return act("nodlg");
-    if (e.key === "Enter" && t.tagName === "INPUT" && !e.isComposing) {
+    if (e.key === "Enter" && t.tagName === "INPUT") {
       const b = S.dlg === "search" ? $(".pl .mi") : $(".dlg .pri");
       if (b) act(b.dataset.a, b);
     }
@@ -666,7 +667,7 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (t.dataset?.f) return;
-  if (t.tagName === "TEXTAREA" && e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+  if (t.tagName === "TEXTAREA" && e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     return send();
   }
@@ -674,7 +675,13 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     return act(t.dataset.a, t);
   }
-  if (S.view === "codex" && S.code === "wait" && e.key === "Enter" && (e.metaKey || e.ctrlKey))
+  if (
+    S.view === "codex" &&
+    S.code === "wait" &&
+    e.key === "Enter" &&
+    (e.metaKey || e.ctrlKey) &&
+    S.ask !== "lost"
+  )
     act(S.full ? "allow" : "full");
   if (S.view === "duty" && S.duty === "wait" && t.tagName !== "TEXTAREA" && "123".includes(e.key))
     act("duty:" + (e.key - 1));

@@ -1,5 +1,13 @@
 import { randomUUID } from "node:crypto";
+import type { ModelRef } from "../../agents/definition.js";
+import {
+  directDefinition,
+  directDisabled,
+  firstChatModel,
+  provisionDirect,
+} from "../../agents/direct.js";
 import type { NewConversationDevice } from "../../devices/conversation-devices.js";
+import { lockSelectedDevice, placement } from "../../devices/conversation-policy.js";
 import { ApiError } from "../../errors.js";
 import { projectSkillOf } from "../../runtime/context/project-root.js";
 import { permissionScopeHash } from "../../sandbox/permission-facts.js";
@@ -8,7 +16,7 @@ import type { LocationRef } from "../conversation-locations.js";
 import type { ConversationEvent } from "../events.js";
 import { userMessageIdemKey } from "../idem-keys.js";
 import { NO_SELECTION, type Selection } from "../selection.js";
-import { messageFiles, toTargetView, viewColumns } from "./sql-helpers.js";
+import { conversationView, messageFiles, viewColumns } from "./sql-helpers.js";
 import {
   COLUMNS,
   type ConversationsHost,
@@ -47,6 +55,19 @@ async function bindingFor(
   return host.projects.resolveForBinding(orgId, deviceId, accountId, name);
 }
 
+// Backfill marked every bound root selected, even when the server had
+// picked the default. Only explicit choices can conflict on a hashless row.
+function matchesLegacyPlacement(
+  row: { device_policy: string; device_id: string | null; project_name: string | null },
+  pick: NewConversationDevice,
+) {
+  return (
+    (pick.devicePolicy === undefined || row.device_policy === pick.devicePolicy) &&
+    (pick.deviceId === undefined || row.device_id === pick.deviceId) &&
+    (pick.project === undefined || row.project_name === pick.project)
+  );
+}
+
 /**
  * The conversation (and its first event) an earlier first send with this id created. The id used
  * for another agent's conversation → `conflict` (the caller only checked access to `agentId`, so
@@ -56,9 +77,10 @@ async function findCreated(
   host: ConversationsHost,
   orgId: string,
   accountId: string,
-  agentId: string,
+  agentId: string | null,
   clientMessageId: string,
-  requestHash?: string,
+  requestHash: string,
+  pick: NewConversationDevice | undefined,
 ): Promise<{
   conversation: ConversationView;
   event: ConversationEvent;
@@ -77,8 +99,10 @@ async function findCreated(
   // Both conversation kinds share the request ID. Reject a collision before any project reads.
   if (
     row.kind !== "chat" ||
-    row.agent_id !== agentId ||
-    row.create_request_hash !== (requestHash ?? null)
+    (row.is_direct ? null : row.agent_id) !== agentId ||
+    (row.create_request_hash !== null
+      ? row.create_request_hash !== requestHash
+      : !pick || !matchesLegacyPlacement(row, pick))
   ) {
     throw new ApiError(
       "conflict",
@@ -86,14 +110,17 @@ async function findCreated(
     );
   }
   const event = await host.eventLog.findByIdem(row.id, userMessageIdemKey(clientMessageId));
-  if (!event) return null;
+  if (!event || !(await host.isAccessible(orgId, row.id, accountId)))
+    throw new ApiError("conflict", "This first message is no longer available.");
   // what the first send wrote: the log from its start up to the message
   const events = (await host.eventLog.readAfter(row.id, 0, event.seq)).filter(
     (e) => e.seq <= event.seq,
   );
-  await host.runs.ensureRunAfterCommit(row.id);
+  // Recover a lost receipt even during rollback, without waking the conversation.
+  const conversation = await conversationView(host, row);
+  if (!conversation.directReadOnly) await host.runs.ensureRunAfterCommit(row.id);
   return {
-    conversation: await toTargetView(host.targetIcons, row),
+    conversation,
     event,
     events,
     created: false,
@@ -105,8 +132,8 @@ async function rowView(
   orgId: string,
   id: string,
 ): Promise<ConversationView> {
-  return toTargetView(
-    host.targetIcons,
+  return conversationView(
+    host,
     await host.db
       .selectFrom("conversations")
       .select(viewColumns())
@@ -125,7 +152,9 @@ export async function createConversationTx(
   opts: NewConversationOptions,
 ): Promise<ConversationView> {
   await host.agents.get(orgId, agentId, accountId);
-  const deviceId = await host.devices.forNew(orgId, accountId, pick);
+  const devicePolicy = placement(pick);
+  const deviceId =
+    devicePolicy === "none" ? null : await host.devices.forNew(orgId, accountId, pick);
   const id = randomUUID();
   await host.permissions.lockInitial(orgId, id, deviceId);
   const profile = await host.permissions.defaultProfile(orgId, deviceId);
@@ -138,6 +167,7 @@ export async function createConversationTx(
       permission_profile: profile,
       agent_id: agentId,
       account_id: accountId,
+      device_policy: devicePolicy,
       device_id: deviceId,
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,
@@ -146,14 +176,32 @@ export async function createConversationTx(
     })
     .returning(COLUMNS)
     .executeTakeFirstOrThrow();
-  return toTargetView(host.targetIcons, row);
+  return conversationView(host, row);
+}
+
+function firstPick(agentId: string | null, input: UserMessageInput, model: ModelRef) {
+  if (agentId !== null || input.model) return input;
+  return { ...input, model };
+}
+
+async function firstExecutor(
+  host: ConversationsHost,
+  orgId: string,
+  accountId: string,
+  agentId: string | null,
+) {
+  if (agentId !== null) return host.agents.get(orgId, agentId, accountId);
+  const model = await firstChatModel(host.providers, orgId);
+  if (!model) throw new ApiError("agent.model_unavailable", "Choose an enabled chat model.");
+  // A fresh ID gives skill preflight only the org catalog. No agent-owned skills can be shared.
+  return { id: randomUUID(), definition: directDefinition(model) };
 }
 
 export async function createWithMessageFlow(
   host: ConversationsHost,
   orgId: string,
   accountId: string,
-  agentId: string,
+  agentId: string | null,
   input: UserMessageInput & { clientMessageId: string },
   pick: NewConversationDevice & { locationRef?: LocationRef; projectBinding?: string },
   internal: InternalMessageOptions & NewConversationOptions,
@@ -163,70 +211,92 @@ export async function createWithMessageFlow(
   events: ConversationEvent[];
   created: boolean;
 }> {
-  const requestHash = internal.initialPermission
-    ? permissionScopeHash({ agentId, input, pick, permission: internal.initialPermission })
-    : undefined;
-  const effectiveInternal = requestHash
-    ? { ...internal, createRequestHash: requestHash }
-    : internal;
-  const agent = await host.agents.get(orgId, agentId, accountId);
-  const prior = await findCreated(
-    host,
-    orgId,
-    accountId,
-    agentId,
-    input.clientMessageId,
-    requestHash,
-  );
-  if (prior) return prior;
-  const location =
-    pick.locationRef || pick.projectBinding
-      ? await host.locations.validatePick(orgId, accountId, pick)
-      : undefined;
-  const deviceId = location?.deviceId ?? (await host.devices.forNew(orgId, accountId, pick));
-  const next = await host.planSwitch(orgId, agent.definition, NO_SELECTION, input);
   const readsProject =
     input.tokens?.some((t) => t.type === "projectFile") ||
     (input.skill !== undefined && projectSkillOf(input.skill.name) !== undefined);
-  const project = readsProject
-    ? (location?.project ?? (await bindingFor(host, orgId, accountId, deviceId, pick.project)))
-    : undefined;
-  if (project && effectiveInternal.initialPermission)
-    await host.permissions.preflightInitial(
+  const requestHash = internal.initialPermission
+    ? permissionScopeHash({ agentId, input, pick, permission: internal.initialPermission })
+    : permissionScopeHash({ agentId, pick });
+  const effectiveInternal = { ...internal, createRequestHash: requestHash };
+  const replay = () =>
+    findCreated(
+      host,
       orgId,
       accountId,
-      deviceId,
-      project.path,
-      project.name,
-      effectiveInternal.initialPermission,
+      agentId,
+      input.clientMessageId,
+      requestHash,
+      internal.initialPermission ? undefined : pick,
     );
-  const extra = await host.resolveExtra(
-    orgId,
-    accountId,
-    input,
-    { deviceId, project, signal: effectiveInternal.signal },
-    // no sandbox conversation yet: the row is written after the resolution (its id with it), so
-    // the device-bound builtins are listed as for a conversation without one; a connector's
-    // tools never depend on it, only the tool search threshold's count may
-    { agent: agent.definition, source: effectiveInternal.source },
-  );
-  const invoked = await host.prepareSkill(
-    orgId,
-    accountId,
-    agentId,
-    { conversationId: undefined, deviceId, ...(project !== undefined && { project }) },
-    agent.definition,
-    { ...(input.skill !== undefined && { skill: input.skill }), text: extra.text ?? input.text },
-  );
-  const id = randomUUID();
+  const prior = await replay();
+  if (prior) return prior;
+  if (agentId === null && !host.directChatEnabled) throw directDisabled();
   let all: ConversationEvent[] | undefined;
+  const id = randomUUID();
   try {
+    const agent = await firstExecutor(host, orgId, accountId, agentId);
+    const devicePolicy = placement(
+      pick,
+      [
+        readsProject,
+        internal.initialPermission?.deviceGrant,
+        internal.initialPermission?.consentScopeRevision,
+      ].some(Boolean),
+    );
+    const location =
+      pick.locationRef || pick.projectBinding
+        ? await host.locations.validatePick(orgId, accountId, pick)
+        : undefined;
+    const deviceId =
+      devicePolicy === "none" ? null : await host.devices.forNew(orgId, accountId, pick);
+    // Even if another sender wins provisioning, this chat uses the choice resolved here.
+    const next = await host.planSwitch(
+      orgId,
+      agent.definition,
+      NO_SELECTION,
+      firstPick(agentId, input, agent.definition.model),
+      agentId === null,
+    );
+    const project = readsProject
+      ? (location?.project ?? (await bindingFor(host, orgId, accountId, deviceId, pick.project)))
+      : undefined;
+    if (project && effectiveInternal.initialPermission)
+      await host.permissions.preflightInitial(
+        orgId,
+        accountId,
+        deviceId,
+        project.path,
+        project.name,
+        effectiveInternal.initialPermission,
+      );
+    const extra = await host.resolveExtra(
+      orgId,
+      accountId,
+      input,
+      { deviceId, project, signal: effectiveInternal.signal },
+      // The root does not exist yet. Carry only the restriction into connector discovery.
+      {
+        agent: agent.definition,
+        source: effectiveInternal.source,
+        noComputer: devicePolicy === "none",
+      },
+    );
+    const invoked = await host.prepareSkill(
+      orgId,
+      accountId,
+      agent.id,
+      { conversationId: undefined, deviceId, ...(project !== undefined && { project }) },
+      agent.definition,
+      { ...(input.skill !== undefined && { skill: input.skill }), text: extra.text ?? input.text },
+    );
     all = await host.createIn(
       {
         id,
         orgId,
         accountId,
-        agentId,
+        agentId: agent.id,
+        ...(agentId === null && { directModel: agent.definition.model }),
+        devicePolicy,
         deviceId,
         project: pick.project,
         locationRef: pick.locationRef,
@@ -241,28 +311,13 @@ export async function createWithMessageFlow(
   } catch (e) {
     // a concurrent first send with this id created the conversation while this one resolved its
     // binding: a refusal here (the project just went away) answers with what the first created
-    if (!(e instanceof ApiError)) throw e;
-    const raced = await findCreated(
-      host,
-      orgId,
-      accountId,
-      agentId,
-      input.clientMessageId,
-      requestHash,
-    );
+    const raced = await replay();
     if (!raced) throw e;
     return raced;
   }
   const written = all?.at(-1);
   if (!all || !written) {
-    const raced = await findCreated(
-      host,
-      orgId,
-      accountId,
-      agentId,
-      input.clientMessageId,
-      requestHash,
-    );
+    const raced = await replay();
     if (!raced) throw new ApiError("conflict", "The conversation is being created; retry");
     return raced;
   }
@@ -287,6 +342,26 @@ export async function createConversationInTx(
   internal: InternalMessageOptions & NewConversationOptions,
 ): Promise<ConversationEvent[] | undefined> {
   const { id, orgId, accountId } = conv;
+  if (conv.directModel) {
+    await host.orgLock.lockAndAuthorize(orgId, accountId, "agents.use");
+    const winner = await host.db
+      .selectFrom("conversations")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("create_request_id", "=", input.clientMessageId)
+      .executeTakeFirst();
+    if (winner) return undefined;
+  } else if (internal.initialPermission) {
+    await host.orgLock.precheck(orgId, accountId, "agents.use");
+  }
+  // A device grant already checks and locks the owner in lockInitial.
+  if (
+    internal.initialPermission &&
+    conv.devicePolicy === "selected" &&
+    !internal.initialPermission.deviceGrant
+  )
+    await lockSelectedDevice(host.db.db, orgId, accountId, conv.deviceId);
   await host.permissions.lockInitial(
     orgId,
     id,
@@ -294,6 +369,9 @@ export async function createConversationInTx(
     internal.initialPermission?.deviceGrant ? accountId : undefined,
     internal.initialPermission?.deviceGrant?.outsideConsent?.enabled === false,
   );
+  // A normal Bot does not need provisioning. Keep independent first sends concurrent.
+  if (internal.initialPermission && !conv.directModel)
+    await host.agents.get(orgId, conv.agentId, accountId);
   const profile = await host.permissions.defaultProfile(orgId, conv.deviceId);
   const project =
     conv.locationRef || conv.projectBinding
@@ -303,14 +381,18 @@ export async function createConversationInTx(
   if (extra.projectRoot !== undefined && extra.projectRoot !== project?.path) {
     throw new ApiError("conflict", "The project changed while the message was sent; retry");
   }
+  const agentId = conv.directModel
+    ? await provisionDirect(host.db.db, orgId, accountId, conv.directModel)
+    : conv.agentId;
   const row = await host.db
     .insertInto("conversations")
     .values({
       id,
       org_id: orgId,
-      agent_id: conv.agentId,
+      agent_id: agentId,
       permission_profile: profile,
       account_id: accountId,
+      device_policy: conv.devicePolicy,
       device_id: conv.deviceId,
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,
@@ -329,7 +411,7 @@ export async function createConversationInTx(
     .returning("id")
     .executeTakeFirst();
   // a concurrent retry committed first: answer with its conversation below
-  if (!row) return undefined;
+  if (!row) throw new ApiError("conflict", "This first message already exists.");
   const initialEvents = internal.initialPermission
     ? await host.permissions.initialize(
         orgId,

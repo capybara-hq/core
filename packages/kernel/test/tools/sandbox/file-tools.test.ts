@@ -651,10 +651,21 @@ describe("the review's facts name the working root", () => {
     await appendProjectRoot(conv, { project: "app", root: "/srv/app", skills: [] });
     expect(await facts(conv)).toMatchObject({ workspace: "/workspace", workingRoot: "/srv/app" });
     // a sub-agent's call reads the root conversation's
+    const child = await createConv(owner, orgId, agentId);
+    await db
+      .updateTable("conversations")
+      .set({ kind: "subagent", parent_conversation_id: conv, device_id: null })
+      .where("id", "=", child)
+      .execute();
+    await withOrgScope(orgId, async () => {
+      expect(
+        await k.app.get(ConversationDevices).reviewFacts(orgId, conv, randomUUID()),
+      ).toBeNull();
+    });
     expect(
       (
         await withOrgScope(orgId, () =>
-          k.app.get(ConversationDevices).reviewFacts(orgId, conv, randomUUID()),
+          k.app.get(ConversationDevices).reviewFacts(orgId, conv, child),
         )
       )?.workingRoot,
     ).toBe("/srv/app");

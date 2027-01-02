@@ -15,6 +15,7 @@ The defaults of secret fields do not appear in this document.
 
 | Key | Env var | Type | Default | Hot | Secret | Description |
 | --- | --- | --- | --- | --- | --- | --- |
+| `directChat` | `CAPYBARA_DIRECT_CHAT` | `boolean` | `false` | no | no | Enable the direct chat workspace and execution only after every old API, worker, gateway and web replica has drained (see the upgrade guide). |
 | `platform.name` | `CAPYBARA_PLATFORM__NAME` | `string` | optional | yes | no | The platform's display name (1 to 64 characters): the product name people see in the web app, the installed web app and native clients (GET /api/v1/meta), IM bot replies, git gateway messages, OAuth client registrations and the attribution defaults; unset: Capybara |
 | `deployment.id` | `CAPYBARA_DEPLOYMENT__ID` | `string` | optional | no | no | This deployment's identity (a UUID the installer writes into .env as CAPYBARA_DEPLOYMENT_ID), shared by every device transport: the Docker route compares it with the device-engine guard's answer and the Engine pairing record, and cloud routes stamp it on what they create. Unset means no Docker or cloud device route is available |
 | `db.url` | `CAPYBARA_DB__URL` or `CAPYBARA_DB__URL_FILE` | `string` | required | no | yes | PostgreSQL runtime connection URL |

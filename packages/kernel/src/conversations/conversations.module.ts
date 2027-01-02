@@ -6,6 +6,7 @@ import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LibraryReadModule } from "../files/library-read.module.js";
 import { InboxItemsModule } from "../inbox/inbox-items.service.js";
 import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
+import { OrgLockModule } from "../orgs/org-lock.js";
 import { ProvidersModule } from "../runtime/providers.js";
 import { RuntimeModule } from "../runtime/runtime.module.js";
 import { OperationAuthorityModule } from "../sandbox/operation-authority.module.js";
@@ -39,6 +40,7 @@ import { ReadPositions } from "./read-positions.js";
  */
 @Module({
   imports: [
+    OrgLockModule,
     InvalidationHintsModule,
     ConversationLocationsModule,
     ServiceNetworksModule,

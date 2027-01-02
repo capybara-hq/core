@@ -13,6 +13,7 @@ import {
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { sql } from "kysely";
 import { AgentLookup, AgentLookupModule } from "../agents/agent-lookup.js";
+import { directChatSql } from "../agents/direct.js";
 import type { AgentAvatarView } from "../agents/profile.js";
 import { agentIdOf } from "../conversations/conversation-agent.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
@@ -78,6 +79,7 @@ export class PluginReadsService {
       .where("deleted_at", "is", null)
       // an external conversation has no agent (and never a subject)
       .where("kind", "<>", "external")
+      .where(directChatSql, "=", false)
       .where(sql<string>`subject->>'source'`, "=", plugin)
       .where(sql<string>`subject->>'kind'`, "=", subject.kind)
       .where(sql<string>`subject->>'id'`, "=", subject.id)

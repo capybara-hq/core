@@ -49,6 +49,7 @@ describe("background poll per device provider", () => {
       {
         failAbandonedLaunches: async () => [],
         pruneFinished: async () => 0,
+        ownsDevice: async () => true,
         owedCancels: async () => [],
         runningManaged: async () => [task("t1", "env-device"), task("t2", "env-cloud")],
       } as never,

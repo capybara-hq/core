@@ -33,6 +33,7 @@ export async function checkOrgAgent(
 ): Promise<OrgAgentCheck> {
   const row = await db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .innerJoin("agent_versions", (j) =>
       j
         .onRef("agent_versions.agent_id", "=", "agents.id")

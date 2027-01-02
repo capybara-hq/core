@@ -3,7 +3,7 @@ import type { KernelDb } from "../infra/database/kernel-db.js";
 import {
   type ConversationGroup,
   type Filters,
-  locationKey,
+  groupKey,
   type PendingAction,
   type Scope,
   type SidebarOptions,
@@ -59,12 +59,12 @@ export async function attachSidebarHints(
   `;
   const visible = visibleConversations(db, scope, opts).select([
     "id",
-    locationKey.as("group_key"),
+    groupKey(opts.entry).as("group_key"),
     displayId.as("display_id"),
   ]);
   const candidates = groups.length
     ? visible.where(
-        locationKey,
+        groupKey(opts.entry),
         "in",
         groups.map((group) => group.key),
       )

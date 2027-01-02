@@ -379,6 +379,43 @@ describe("recipients when the fanout runs", () => {
     }
   });
 
+  it("localizes direct approval push titles for each recipient", async () => {
+    const conv = await seedConv(ids.admin1 as string);
+    const hidden = randomUUID();
+    await db
+      .insertInto("agents")
+      .values({
+        id: hidden,
+        org_id: orgId,
+        owner_account_id: ids.owner as string,
+        visibility: "org",
+        current_version: 1,
+        is_direct: true,
+      })
+      .execute();
+    await db
+      .insertInto("agent_versions")
+      .values({
+        agent_id: hidden,
+        version: 1,
+        definition: JSON.stringify({ name: "Internal name" }),
+        created_by: ids.admin1 as string,
+      })
+      .execute();
+    await db
+      .updateTable("conversations")
+      .set({ agent_id: hidden })
+      .where("id", "=", conv)
+      .execute();
+    const runId = await seedRun(conv, ids.admin1 as string);
+    const approvalId = await seedApproval(conv, runId, { approverRole: "admin" });
+    const data = await seedEvent(conv, "approval_requested", { approvalId }, runId);
+    expect(await fanout().run(data)).toBe(2);
+    const got = await delivered(data.eventId, 2);
+    expect(got.get(ids["reg-admin2"] as string)?.title).toBe("直接聊");
+    expect(got.get(ids["reg-owner"] as string)?.title).toBe("Direct chat");
+  });
+
   it("an approval escalated to admin reaches the org's admins, not its initiator, a member or another org", async () => {
     const conv = await seedConv(ids.admin1 as string, { title: "Deploy check" });
     const runId = await seedRun(conv, ids.admin1 as string);

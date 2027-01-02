@@ -44,6 +44,7 @@ import type {
   AgentToolFacts,
   AutomationActor,
   AutomationAttention,
+  AutomationCaller,
   AutomationGrantView,
   AutomationListItem,
   AutomationNextRun,
@@ -236,8 +237,9 @@ export class AutomationsService {
     accountId: string,
     id: string,
     patch: UpdateTaskInput,
+    caller: AutomationCaller,
   ): Promise<Automation> {
-    return mutationOps.updateTask(this.host(), orgId, accountId, id, patch);
+    return mutationOps.updateTask(this.host(), orgId, accountId, id, patch, caller);
   }
 
   /** The creator, or an org admin (`automations.manage`); a task not active is returned as is. */
@@ -251,8 +253,13 @@ export class AutomationsService {
    * are not caught up) and the failure count starts over. An ended task cannot be resumed.
    */
   @Transactional()
-  async resume(orgId: string, actor: AutomationActor, id: string): Promise<Automation> {
-    return mutationOps.resumeTask(this.host(), orgId, actor, id);
+  async resume(
+    orgId: string,
+    actor: AutomationActor,
+    id: string,
+    caller: AutomationCaller,
+  ): Promise<Automation> {
+    return mutationOps.resumeTask(this.host(), orgId, actor, id, caller);
   }
 
   /** The creator, or an org admin. */
@@ -402,7 +409,7 @@ export class AutomationsService {
     orgId: string,
     accountId: string,
     id: string,
-    opts: { trial: boolean },
+    opts: { trial: boolean; caller: AutomationCaller },
   ): Promise<TaskRun> {
     return mutationOps.runTaskNow(this.host(), orgId, accountId, id, opts);
   }

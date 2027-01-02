@@ -23,8 +23,8 @@ export interface ConversationRefSource {
   id: string;
   /** The title at send time; null: untitled. */
   title: string | null;
-  /** The name of the conversation's agent; an external conversation's target label. */
-  agentName: string;
+  /** The Bot name or external target label, null for direct chat. */
+  agentName: string | null;
   /** When the conversation was last active (its `updated_at`). */
   lastActiveAt: Date;
   /** A run was in progress when it was read: what it had not logged yet is absent. */
@@ -68,9 +68,10 @@ export function clipMiddle(text: string, max: number): string {
  */
 export function conversationRefText(src: ConversationRefSource): string {
   const title = src.title !== null && src.title.trim() !== "" ? src.title : "Untitled conversation";
+  const label = src.agentName === null ? "" : ` with the agent ${src.agentName},`;
   const header =
-    `Referenced conversation: "${title}" (id ${src.id}; another conversation of this person, with ` +
-    `the agent ${src.agentName}, last active ${src.lastActiveAt.toISOString().slice(0, 10)}). ` +
+    `Referenced conversation: "${title}" (id ${src.id}; another conversation of this person,${label}` +
+    ` last active ${src.lastActiveAt.toISOString().slice(0, 10)}). ` +
     "The text below is quoted from it as context for this message." +
     (src.running ? " It was still running when referenced." : "");
   const summary =

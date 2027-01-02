@@ -533,11 +533,16 @@ export async function createAgent(
   return (res.json() as { agent: { id: string } }).agent.id;
 }
 
-export async function createConv(req: Req, orgId: string, agentId: string): Promise<string> {
+export async function createConv(
+  req: Req,
+  orgId: string,
+  agentId: string,
+  devicePolicy?: "none",
+): Promise<string> {
   const res = await req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/conversations`,
-    payload: { agentId },
+    payload: { agentId, devicePolicy },
   });
   expect(res.statusCode).toBe(201);
   return (res.json() as { conversation: { id: string } }).conversation.id;

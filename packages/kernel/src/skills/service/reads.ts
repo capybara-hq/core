@@ -187,6 +187,7 @@ async function countAgentsOff(
   if (ids.some((id) => builtinIds.has(id))) return 0;
   const rows = await db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .innerJoin("agent_versions", (j) =>
       j
         .onRef("agent_versions.agent_id", "=", "agents.id")
