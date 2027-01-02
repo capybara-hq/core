@@ -38,8 +38,9 @@ export type SidebarConversation = {
   agentAvatar?: AvatarValue;
   href: string;
   activity: SidebarActivity;
-  /** Keep the reported activity for filtering when execution is unconfirmed. */
+  /** Local agent target key used for the workspace tool icon. */
   localTarget?: string;
+  /** Keep the reported activity for filtering when execution is unconfirmed. */
   suppressRunning?: boolean;
   /** The caller removes expired observations. Absence does not imply a stopped process. */
   localProcess?:
@@ -56,8 +57,9 @@ export type SidebarGroup = {
   /** Opaque and scoped. Never use a display name or filesystem path. */
   key: string;
   title: string;
-  /** Optional display parts. The full title still labels the toggle and the new chat action. */
+  /** Project name when it uniquely identifies the folder. */
   shortTitle?: string;
+  /** Optional display parts. The full title still labels the toggle and the new chat action. */
   folderLabel?: { device: string; directory: string; qualifier?: string };
   kind: "folder" | "device" | "unbound";
   /** All matching conversations, including unloaded pages. */

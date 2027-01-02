@@ -11,7 +11,15 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { usePathname, useRouter, useSearchParams } from "../../i18n/navigation";
 import type { Conversation } from "../../lib/conversations";
 import { deviceName } from "../../lib/devices";
@@ -156,6 +164,16 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
   const search = () => visit("/conversations");
   const newChat = () => visit(`/?new=${newClientMessageId()}`);
   const { sidebar, menu, dialog } = useDirectLists(org.orgId, lists, { visit, newChat, close });
+  // Groups include fresh callbacks on each render. Key the context only by
+  // membership, independently of sidebar ordering and other row changes.
+  const runningKey = JSON.stringify(
+    sidebar.groups
+      .flatMap((group) =>
+        group.items.filter((item) => item.status === "run").map((item) => item.id),
+      )
+      .sort(),
+  );
+  const running = useMemo(() => new Set<string>(JSON.parse(runningKey)), [runningKey]);
   const menus = useMenus(props, visit, newChat, !row);
   const labels = useTranslations();
   const title = row?.title || t("ws.directChat");
@@ -190,17 +208,7 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
           onCollapse: toggle,
         }}
       >
-        <RunningContext.Provider
-          value={
-            new Set(
-              sidebar.groups.flatMap((group) =>
-                group.items.filter((item) => item.status === "run").map((item) => item.id),
-              ),
-            )
-          }
-        >
-          {children}
-        </RunningContext.Provider>
+        <RunningContext.Provider value={running}>{children}</RunningContext.Provider>
       </WorkspaceShell>
       {dialog}
     </DirectContext.Provider>

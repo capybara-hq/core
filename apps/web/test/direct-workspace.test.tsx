@@ -1,10 +1,12 @@
 import { workspaceTimeFormatter } from "@capybara-hq/design";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useContext, useEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChatView from "../src/app/(app)/chat/[conversationId]/view";
 import NewChatView from "../src/app/(app)/view";
 import { Thread } from "../src/components/conversation/Thread";
+import { RunningContext } from "../src/components/direct/DirectFrame";
 import { firstDraftKey } from "../src/components/direct/use-direct-draft";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { groupProcess } from "../src/lib/process";
@@ -24,7 +26,7 @@ import {
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
 import { ME, renderPage } from "./support/render";
-import { NOT_READY, renderFrame, shellOf } from "./support/shell";
+import { locationHistory, NOT_READY, renderFrame, shellOf } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 const base = "/api/v1/orgs/o1";
@@ -56,6 +58,37 @@ function api(
     ...extra,
   });
 }
+it("preserves running membership across shell refreshes and updates it when a run ends", async () => {
+  let active = true;
+  api(accepted, {
+    [`GET ${base}/conversations/groups`]: ({ url }) => {
+      const page = locationHistory();
+      const row = page.groups[0]?.conversations[0];
+      if (active && row) row.activity = "running";
+      return json(200, url.includes("entry=target") ? page : { ...page, groups: [] });
+    },
+  });
+  const observed: ReadonlySet<string>[] = [];
+  function Probe() {
+    const running = useContext(RunningContext);
+    useEffect(() => {
+      observed.push(running);
+    });
+    return null;
+  }
+  const shell = () => shellOf(ME, { readiness: { ...NOT_READY, directChat: "enabled" } });
+  const frame = renderFrame(shell(), <Probe />);
+  await waitFor(() => expect(observed.at(-1)?.has("c1")).toBe(true));
+  const running = observed.at(-1);
+  frame.update(shell(), <Probe />);
+  expect(observed.at(-1)).toBe(running);
+  active = false;
+  await act(async () => {
+    await frame.client.invalidateQueries();
+  });
+  await waitFor(() => expect(observed.at(-1)?.size).toBe(0));
+});
+
 function home(me = ME) {
   return renderFrame(
     shellOf(me, { readiness: { ...NOT_READY, directChat: "enabled" } }),
