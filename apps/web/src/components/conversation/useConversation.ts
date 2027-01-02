@@ -57,11 +57,10 @@ import { useErrorMessage } from "../../lib/use-error-message";
 import {
   type ConversationFailure,
   deliveryUnknown,
-  draftFailure,
   failureText,
   isDraftError,
-  localRefusal,
   type SendAttempt,
+  sendFailure,
 } from "./delivery";
 import { useDetailReview } from "./use-detail-review";
 
@@ -611,35 +610,28 @@ export function useConversation(
         const inline = source === "pending" || (m.retryOf === undefined && unconfirmed);
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
-        const closed =
-          e instanceof ApiClientError && e.code === "conversation.request_closed" ? e : undefined;
-        if (closed && external?.extension === "local-agents") {
+        const failure = sendFailure({
+          error: e,
+          message: m,
+          extension: external?.extension,
+          unconfirmedRevision,
+          fromDraft,
+          retry: source === "pending",
+          t,
+          owner,
+          errorMessage,
+        });
+        if (failure.refresh)
           void qc.invalidateQueries({
             queryKey: keys.org(orgId).conversation(conversationId).row(),
           });
-        }
-        const reason = localRefusal(
-          closed,
-          m,
-          external?.extension,
-          unconfirmedRevision,
-          source === "pending",
-          t,
-          owner,
-        );
-        if (reason) {
-          if (!inline) setFailure(draftFailure(fromDraft, reason));
-          return { ok: false, error: e, reason };
-        }
-        // Delegated sends can succeed even with a revoked personal mode.
-        if (!inline) {
-          setFailure(
-            closed && unconfirmedRevision !== undefined
-              ? { revision: unconfirmedRevision }
-              : draftFailure(fromDraft, errorMessage(e)),
-          );
-        }
-        return { ok: false, error: e, unconfirmed };
+        if (!inline) setFailure(failure.notice);
+        return {
+          ok: false,
+          error: e,
+          unconfirmed,
+          ...(failure.reason && { reason: failure.reason }),
+        };
       }
     },
     [
@@ -666,7 +658,7 @@ export function useConversation(
     conversationId,
     state.events,
     catchUp,
-    loaded && pendingLocalStop(row.data, accountId),
+    pendingLocalStop(row.data, accountId, loaded),
   );
   const interrupted = archiveChange === conversationId || stopState.requested || log.isError;
   const blocked = interrupted || row.data?.localReadOnly || Object.keys(externalFrames).length;

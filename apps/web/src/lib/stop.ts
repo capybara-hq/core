@@ -41,8 +41,12 @@ type Attempt = {
 };
 
 /** Only the owner sees a pending local stop after refresh. */
-export function pendingLocalStop(row: Conversation | undefined, accountId: string | undefined) {
-  return Boolean(accountId && row?.accountId === accountId && row.localStop);
+export function pendingLocalStop(
+  row: Conversation | undefined,
+  accountId: string | undefined,
+  loaded: boolean,
+) {
+  return Boolean(loaded && accountId && row?.accountId === accountId && row.localStop);
 }
 
 /** Bind a request to its run. An end or another start retires the request, not the new run. */

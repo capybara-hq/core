@@ -28,13 +28,13 @@ export function isDraftError(failure: ConversationFailure) {
   return typeof failure === "object" && "draftError" in failure;
 }
 
-export function draftFailure(fromDraft: boolean, reason: string) {
+function draftFailure(fromDraft: boolean, reason: string) {
   return fromDraft ? { draftError: reason } : reason;
 }
 
 export type SendAttempt = { m: MessageInput; checking: (() => void) | undefined; again: boolean };
 
-export function localRefusal(
+function localRefusal(
   closed: ApiClientError | undefined,
   message: MessageInput,
   extension: string | undefined,
@@ -51,4 +51,39 @@ export function localRefusal(
   // The composer tracks the revision until confirmation. A retry owns its own inline notice.
   if (unconfirmedRevision !== undefined) return retry ? t("reconfirmMode") : undefined;
   return reason === "permission_revoked" ? t("localPermissionRevoked") : t("localSendClosed");
+}
+
+/** A refused retry owns its feedback. Only a composer notice follows a mode revision. */
+export function sendFailure(input: {
+  error: unknown;
+  message: MessageInput;
+  extension: string | undefined;
+  unconfirmedRevision: number | undefined;
+  fromDraft: boolean;
+  retry: boolean;
+  t: ReturnType<typeof useTranslations<"chat">>;
+  owner: ReturnType<typeof useTranslations<"owner">>;
+  errorMessage: (error: unknown) => string;
+}) {
+  const {
+    error,
+    message,
+    extension,
+    unconfirmedRevision,
+    fromDraft,
+    retry,
+    t,
+    owner,
+    errorMessage,
+  } = input;
+  const closed =
+    error instanceof ApiClientError && error.code === "conversation.request_closed"
+      ? error
+      : undefined;
+  const reason = localRefusal(closed, message, extension, unconfirmedRevision, retry, t, owner);
+  const notice =
+    !reason && closed && unconfirmedRevision !== undefined
+      ? { revision: unconfirmedRevision }
+      : draftFailure(fromDraft, reason ?? errorMessage(error));
+  return { refresh: !!closed && extension === "local-agents", notice, reason };
 }
