@@ -102,18 +102,31 @@ export async function sendTreeStop(
   tree: TreeStop,
   signal: AbortSignal,
 ): Promise<TreeStop> {
+  const ack = await exchangeTreeStop(ctx, r, tree, signal);
+  ctx.placements.settled(tree);
+  return ack;
+}
+
+export async function exchangeTreeStop(
+  ctx: SupervisorContext,
+  r: Running,
+  tree: TreeStop,
+  signal: AbortSignal,
+  progress?: { sent: boolean; replied: boolean },
+): Promise<TreeStop> {
   const conn = await ctx.dial(r, signal);
   try {
-    const data = await exchangeMessage(
-      tree.service,
-      conn,
-      encodeServiceControlEnvelope({ kind: "stopTree", ...tree }),
-      { signal, timeoutMs: 30000 },
-    );
-    const ack = parseTreeStop(JSON.parse(Buffer.from(data).toString("utf8")), tree);
-    ctx.placements.settled(tree);
-    return ack;
+    signal.throwIfAborted();
+    // Only individual controls hold the service queue across the exchange.
+    // Withdrawal workers already own a distinct set of tree IDs.
+    if (!r.stopping) r.activeTreeStop = tree.treeId;
+    const body = encodeServiceControlEnvelope({ kind: "stopTree", ...tree });
+    if (progress) progress.sent = true;
+    const data = await exchangeMessage(tree.service, conn, body, { signal, timeoutMs: 30000 });
+    if (progress) progress.replied = true;
+    return parseTreeStop(JSON.parse(Buffer.from(data).toString("utf8")), tree);
   } finally {
+    if (!ctx.admissionClosed.aborted) delete r.activeTreeStop;
     conn.destroy();
   }
 }
@@ -141,7 +154,9 @@ export async function handleServiceControl(
   if (kind !== "stopTree") throw Error("Invalid service control");
   const tree = parseTreeStop(target);
   const name = tree.service;
+  ctx.assertAdmitting();
   return ctx.serialize(name, async () => {
+    ctx.assertAdmitting();
     signal.throwIfAborted();
     const bucket = ctx.placements.read(name);
     if (bucket?.retired === tree.placementId) {
@@ -159,7 +174,7 @@ export async function handleServiceControl(
     }
     if (ctx.placements.recover(tree)) return tree;
     if (!r?.spec.host || r.stopping) throw Error("Host tree cleanup pending");
-    return sendTreeStop(ctx, r, tree, signal);
+    return sendTreeStop(ctx, r, tree, AbortSignal.any([signal, ctx.admissionClosed]));
   });
 }
 
@@ -258,6 +273,7 @@ function writeConnectionHeader(
     if (admission && dispatchGeneration)
       ctx.placements.markAttempted(admission, dispatchGeneration);
     const frame = encodeServiceMessage(envelope);
+    ctx.assertAdmitting();
     cancelFirst = undefined;
     conn.write(frame);
   } catch (error) {
@@ -297,7 +313,14 @@ export async function connectToService(
       throw new ServiceNotRunningError(name);
     }
     if (admission) reserveAdmission(ctx, name, r, admission);
-    const conn = await dialOrRevive(ctx, name, r, admission, route, signal);
+    const conn = await dialOrRevive(
+      ctx,
+      name,
+      r,
+      admission,
+      route,
+      AbortSignal.any([signal, ctx.admissionClosed]),
+    );
     writeConnectionHeader(ctx, name, kind, r, conn, admission, route, signal, launchSignal);
     return conn;
   };

@@ -8,6 +8,7 @@ import { currentBootId } from "../../boot-id.js";
 import { validHostPath } from "../../consent/consent-store.js";
 import { HOST_DIGEST_RE, HostConsentNeededError } from "../host-consent.js";
 import type { Placements } from "../placements.js";
+import { stopHostForExit } from "./exit.js";
 import { sendTreeStop } from "./transport.js";
 import {
   type DispatchCut,
@@ -92,6 +93,7 @@ export async function withdrawHostService(
 ): Promise<void> {
   r.stopping = true;
   r.hostLaunch?.retire();
+  if (ctx.exit) return stopHostForExit(ctx, name, r, signal, ctx.exit, graceMs);
   try {
     const b = ctx.placements.read(name);
     if (!b) throw Error("Missing host placement");
@@ -162,16 +164,11 @@ export class MissingStopReceipt extends Error {}
 
 export function recoverPlacementStops(placements: Placements, name: string): void {
   const b = placements.requireExit(name);
-  let pending = false;
-  for (const treeId of b.pending) {
-    const tree = { service: name, placementId: b.placementId, treeId };
-    try {
-      if (!placements.fence(tree) && !placements.recover(tree)) pending = true;
-    } catch {
-      pending = true;
-    }
-  }
+  const pending = b.pending.length && placements.drain(name, "fence").pending.length;
   if (pending) throw new MissingStopReceipt("Host tree cleanup pending");
+  // A previous rename may be visible even if its parent directory was never synced.
+  if (!b.pending.length) placements.syncPlacement(name);
+  placements.clearExitDiagnostic(name);
 }
 
 // The gateway authenticates machineId before delivery. Only the installed
@@ -369,6 +366,7 @@ async function sweepRemainingHostPlacements(
     const bucket = ctx.placements.read(name);
     if (typeof bucket?.launch !== "object") {
       if (bucket?.pending.length) ctx.recoverStops(name);
+      else if (ctx.exit && bucket?.launch === "exited") ctx.placements.clearExitDiagnostic(name);
       continue;
     }
     signal.throwIfAborted();
