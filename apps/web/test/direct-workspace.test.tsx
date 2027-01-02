@@ -10,6 +10,7 @@ import { RunningContext } from "../src/components/direct/DirectFrame";
 import { firstDraftKey } from "../src/components/direct/use-direct-draft";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { groupProcess } from "../src/lib/process";
+import { readinessQuery } from "../src/lib/query/shell";
 import { broadcastSession } from "../src/lib/session-sync";
 import { buildTimeline, type TimelineEntry } from "../src/lib/timeline";
 import { DEFAULT_LIMITS } from "../src/lib/uploads";
@@ -26,7 +27,7 @@ import {
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
 import { ME, renderPage } from "./support/render";
-import { locationHistory, NOT_READY, renderFrame, shellOf } from "./support/shell";
+import { locationHistory, NOT_READY, READY, renderFrame, shellOf } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 const base = "/api/v1/orgs/o1";
@@ -166,8 +167,7 @@ it("replays only the frozen first message on explicit retry after reload", async
   expect(posts(calls)[1]?.body).toEqual(posts(calls)[0]?.body);
 });
 
-function thread(extra: Parameters<typeof stubApi>[0] = {}) {
-  resetNavigation("/chat/c1");
+function threadApi(extra: Parameters<typeof stubApi>[0] = {}) {
   const path = `${base}/conversations/c1`;
   const events = [
     userMsg(1, "original"),
@@ -179,7 +179,7 @@ function thread(extra: Parameters<typeof stubApi>[0] = {}) {
     }),
     ev(4, "run_finished", { consumedUpToSeq: 1 }),
   ];
-  const calls = api(accepted, {
+  return api(accepted, {
     ...snapshotDefaults(),
     [`GET ${path}`]: () =>
       json(200, CONV("c1", { entry: "direct", agentId: null, devicePolicy: "none", lastSeq: 4 })),
@@ -188,6 +188,11 @@ function thread(extra: Parameters<typeof stubApi>[0] = {}) {
       json(200, permissionsView({ allowedProfiles: ["request-approval", "approve-for-me"] })),
     ...extra,
   });
+}
+
+function thread(extra: Parameters<typeof stubApi>[0] = {}) {
+  resetNavigation("/chat/c1");
+  const calls = threadApi(extra);
   const view = renderFrame(
     shellOf(ME, { readiness: { ...NOT_READY, directChat: "enabled" } }),
     <ChatView conversationId="c1" />,
@@ -247,6 +252,144 @@ it("uses server totals even with no rows loaded and hides Bot creation from gues
   });
   await screen.findByText("76");
   expect(screen.queryByText("New Bot")).toBeNull();
+  expect(screen.queryByText("Automations")).toBeNull();
+  expect(screen.queryByText("Plugins")).toBeNull();
+});
+
+it.each(["guest", "member", "owner"] as const)(
+  "groups the %s organization menu without empty sections",
+  async (role) => {
+    api();
+    const me = {
+      ...ME,
+      canCreateOrg: role === "owner",
+      account: { ...ME.account, isSuperAdmin: role === "owner" },
+      memberships: ME.memberships.map((m) => ({ ...m, role })),
+    };
+    const view = renderFrame(
+      shellOf(me, {
+        readiness: { ...READY, directChat: "enabled", checklistDismissed: role !== "owner" },
+      }),
+      undefined,
+      { locale: "en" },
+    );
+    const org = view.container.querySelector<HTMLButtonElement>("[data-part=organization]");
+    if (!org) throw new Error("Missing organization switcher");
+    await userEvent.setup().click(org);
+    const menu = await screen.findByRole("menu");
+    const groups: string[][] = [[]];
+    for (const node of menu.children) {
+      if (node.getAttribute("role") === "separator") groups.push([]);
+      else groups.at(-1)?.push(node.textContent ?? "");
+    }
+    expect(groups[0]).toEqual(role === "owner" ? ["Acme", "Create organization…"] : ["Acme"]);
+    expect(groups[1]?.[0]).toBe("All conversations");
+    expect(groups.at(-1)).toEqual(["Leave organization…"]);
+    expect(groups.flat()).not.toContain("Other chat options");
+    expect(groups.flat()).not.toContain("More");
+    expect(groups).toHaveLength({ guest: 3, member: 4, owner: 5 }[role]);
+    if (role === "member") expect(groups[2]).toEqual(["Members", "Organization settings"]);
+    if (role === "owner") {
+      expect(groups[2]).toEqual(["Members", "Organization settings", "Admin console"]);
+      expect(groups[3]).toHaveLength(1);
+    }
+  },
+);
+
+it("keeps the classic shell mounted between home and inbox when direct chat is off", () => {
+  api();
+  const data = shellOf(ME);
+  const view = renderFrame(data);
+  const sidebar = view.container.querySelector(".cb-sidebar");
+  const shell = view.container.querySelector(".cb-shell");
+  expect(sidebar).toBeTruthy();
+  for (const path of ["/inbox", "/"]) {
+    resetNavigation(path);
+    view.update(data, <p>{path}</p>);
+    expect(view.container.querySelector(".cb-shell")).toBe(shell);
+    expect(view.container.querySelector(".cb-sidebar")).toBe(sidebar);
+    expect(view.container.querySelector(".cb-ws")).toBeNull();
+  }
+});
+
+it("keeps the workspace sidebar mounted while an uncached chat resolves", async () => {
+  let resolveRow!: (response: Response) => void;
+  const row = new Promise<Response>((resolve) => {
+    resolveRow = resolve;
+  });
+  const path = `${base}/conversations/c1`;
+  const calls = threadApi({
+    [`GET ${path}`]: () => row,
+    [`GET ${base}/conversations`]: () => json(200, { conversations: [], next: null, total: 1 }),
+    [`GET ${base}/conversations/groups`]: ({ url }) => {
+      const history = locationHistory();
+      return json(200, url.includes("entry=direct") ? history : { ...history, groups: [] });
+    },
+  });
+  const data = shellOf(ME, { readiness: { ...READY, directChat: "enabled" } });
+  const view = renderFrame(data, undefined, { locale: "en" });
+  const sidebar = view.container.querySelector(".cb-ws-side");
+  expect(sidebar).toBeTruthy();
+  fireEvent.click(await screen.findByText("Report"));
+  await waitFor(() => expect(router.push).toHaveBeenCalledWith("/chat/c1"));
+  resetNavigation("/chat/c1");
+  view.update(data, <ChatView conversationId="c1" />);
+  await waitFor(() => expect(calls.some((c) => c.url === path)).toBe(true));
+  expect(view.container.querySelector(".cb-ws-side")).toBe(sidebar);
+  expect(view.container.querySelector(".cb-sidebar")).toBeNull();
+  resolveRow(
+    json(200, CONV("c1", { entry: "direct", agentId: null, devicePolicy: "none", lastSeq: 4 })),
+  );
+  await screen.findByText("answer");
+  await waitFor(() => expect(view.container.querySelector(".cb-ws-bar")).toBeTruthy());
+  expect(view.container.querySelector(".cb-ws-side")).toBe(sidebar);
+  await waitFor(() =>
+    expect(
+      // The two content views currently subscribe in sequence on a cold link.
+      FakeEventSource.instances.filter(
+        (stream) => stream.url.includes(`${path}/stream`) && stream.readyState !== 2,
+      ),
+    ).toHaveLength(1),
+  );
+});
+
+it("keeps a settings form mounted through both rollout changes", async () => {
+  resetNavigation("/settings/appearance");
+  api();
+  const view = renderFrame(
+    shellOf(ME, { readiness: { ...NOT_READY, directChat: "enabled" } }),
+    <input aria-label="Form" />,
+  );
+  const field = screen.getByLabelText<HTMLInputElement>("Form");
+  fireEvent.change(field, { target: { value: "unfinished" } });
+  for (const directChat of ["history", "enabled"]) {
+    act(() => {
+      view.client.setQueryData(readinessQuery("o1").queryKey, { ...NOT_READY, directChat });
+    });
+    await waitFor(() =>
+      expect(!!view.container.querySelector(".cb-ws-side")).toBe(directChat === "enabled"),
+    );
+    expect(screen.getByLabelText("Form")).toBe(field);
+    expect(field.value).toBe("unfinished");
+  }
+});
+
+it("keeps the sidebar and its collapse choice when opening plugin pages", async () => {
+  resetNavigation("/inbox");
+  api();
+  const shell = shellOf(ME, {
+    readiness: { ...NOT_READY, directChat: "enabled" },
+    pending: { count: 7, more: false },
+  });
+  const view = renderFrame(shell, <p>Inbox page</p>, { locale: "en" });
+  const side = view.container.querySelector(".cb-ws-side");
+  expect(side?.querySelector("[data-active]")?.textContent).toContain("7");
+  fireEvent.click(view.container.querySelector(".cb-ws-top button:last-child") as HTMLElement);
+  resetNavigation("/p/demo/report");
+  view.update(shell, <p>Report page</p>);
+  expect(view.container.querySelector(".cb-ws-side")).toBe(side);
+  expect(side?.hasAttribute("inert")).toBe(true);
+  expect(side?.querySelector("[data-active]")?.textContent).toContain("Plugins");
 });
 
 it.each(["/capabilities/models", "/admin/capabilities/models"])(
@@ -423,6 +566,8 @@ it.each([
   await screen.findByText(scenario === "no answer" ? "my request" : "Need the repository");
   expect(container.querySelector("[data-part=process-head]")).toBeTruthy();
   if (scenario === "details") {
+    expect(container.querySelector(".cb-ws-side")).toBeTruthy();
+    expect(container.querySelector(".cb-ws-bar")).toBeNull();
     expect(container.querySelector("[data-part=handoff]")).toBeNull();
     fireEvent.click(container.querySelector("[data-part=process-head] button") as HTMLElement);
     expect(container.querySelector("[data-part=process-rail]")?.textContent).toContain("Bash");
@@ -463,6 +608,8 @@ it("hands off the message consumed by the tool step, never a later interjection"
   expect(action?.previousElementSibling?.textContent).toBe("before");
 });
 it.each([
+  "?target=codex",
+  "?onboarding=skills",
   "?agent=a1",
   "?deviceId=d1",
   "?files=f1",
@@ -477,7 +624,8 @@ it.each([
     <p>Legacy entry</p>,
     { locale: "en" },
   );
-  expect(view.container.querySelector(".cb-ws")).toBeNull();
+  expect(view.container.querySelector(".cb-ws")).toBeTruthy();
+  expect(view.container.querySelector(".cb-ws-bar")).toBeNull();
   expect(screen.getByText("Legacy entry")).toBeTruthy();
   expect(posts(calls)).toEqual([]);
 });

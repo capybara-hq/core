@@ -1,7 +1,12 @@
-import { Fragment, type KeyboardEvent, type Ref, useState } from "react";
-import { guardActivation, guardRowActivation } from "../controls/activation";
+import { Fragment, type KeyboardEvent, type Ref, useRef, useState } from "react";
+import { guardActivation, guardRowActivation, isCompositionKey } from "../controls/activation";
 import { initialOf } from "../display/initial";
+import type { DragDismiss } from "../overlays/drag";
+import { useLongPress } from "../overlays/long-press";
 import { useDesignT } from "../provider";
+import { ConversationsFilterBar } from "../shell/sidebar-conversations-helpers";
+import { useCollapsed, useRoving } from "../shell/sidebar-navigation";
+import { useSizeClass } from "../shell/size-class";
 import { formatWorkspaceCopy } from "./copy";
 import {
   ActivityMark,
@@ -35,7 +40,7 @@ function SidebarIconButton({
   className,
   onClick,
 }: {
-  icon: "search" | "panel-left" | "plus" | "archive" | "monitor-smartphone" | "settings";
+  icon: "x" | "search" | "panel-left" | "plus" | "archive" | "monitor-smartphone" | "settings";
   label: string;
   className?: string | undefined;
   onClick?: ((e: React.MouseEvent<HTMLButtonElement>) => void) | undefined;
@@ -59,15 +64,20 @@ function SidebarIconButton({
 function ConversationRow({ item }: { item: WorkspaceConversationItem }) {
   const t = useDesignT();
   const [menuOpen, setMenuOpen] = useState(false);
+  const press = useLongPress(() => setMenuOpen(true));
   const live = item.status === "run" || item.status === "wait";
   const colored = live || Boolean(item.unread);
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: row contains nested action buttons and matches V2 div[role=button]
     <div
+      {...press}
+      data-rove={item.id}
       data-part="conversation-row"
+      data-cap-part="sidebar.item"
       className="cb-ws-row"
       data-sub="true"
+      aria-current={item.active ? "page" : undefined}
       data-active={item.active ? "true" : undefined}
       data-live={live ? "true" : undefined}
       data-unread={item.unread ? "true" : undefined}
@@ -137,11 +147,20 @@ function ConversationRow({ item }: { item: WorkspaceConversationItem }) {
   );
 }
 
-function GroupHeader({ group }: { group: WorkspaceConversationGroup }) {
+function GroupHeader({
+  group,
+  onToggle,
+  collapsed,
+}: {
+  group: WorkspaceConversationGroup;
+  onToggle?: (() => void) | undefined;
+  collapsed: boolean;
+}) {
   const t = useDesignT();
   const [menuOpen, setMenuOpen] = useState(false);
 
-  if (!group.onNewSession && !group.menuItems?.length)
+  const activate = onToggle ?? group.onNewSession;
+  if (!activate && !group.menuItems?.length)
     return (
       <div data-part="group-label" className="cb-ws-row" data-kind="folder">
         <WorkspaceIcon name={group.icon} size={16} />
@@ -161,9 +180,10 @@ function GroupHeader({ group }: { group: WorkspaceConversationGroup }) {
       tabIndex={0}
       onKeyDownCapture={guardRowActivation}
       onKeyDown={(e) => {
-        if (group.onNewSession) activateRow(e, group.onNewSession);
+        if (activate) activateRow(e, activate);
       }}
-      onClick={() => group.onNewSession?.()}
+      aria-expanded={onToggle ? !collapsed : undefined}
+      onClick={activate}
     >
       <HitArea />
       <WorkspaceIcon name={group.icon} size={16} />
@@ -326,7 +346,7 @@ function BotRow({ bot }: { bot: WorkspaceBotItem }) {
         </div>
       </div>
       {count > 0 && bot.sessions ? (
-        <div className="cb-ws-tree" data-open={open ? "true" : undefined}>
+        <div className="cb-ws-tree" data-open={open ? "true" : undefined} inert={!open}>
           <div>
             {bot.sessions.map((session) => (
               <ConversationRow key={session.id} item={session} />
@@ -339,13 +359,122 @@ function BotRow({ bot }: { bot: WorkspaceBotItem }) {
   );
 }
 
+function SessionHeading({
+  tools,
+  empty,
+  count,
+  onNew,
+  compact,
+}: {
+  tools: WorkspaceSidebarProps["sessionTools"];
+  empty: boolean | undefined;
+  count: number | undefined;
+  onNew: WorkspaceSidebarProps["onNewSession"];
+  compact: boolean;
+}) {
+  const t = useDesignT();
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const bar = useRef<HTMLFieldSetElement>(null);
+  const focusFilter = useRef(false);
+  const active = !!tools && (!!tools.filter.q || tools.filter.state !== "all");
+  const close = () => {
+    tools?.filter.onChange({ q: "", state: "all" });
+    setOpen(false);
+    trigger.current?.focus();
+  };
+  const title = t("ws.section.sessions");
+  const menu = tools && (
+    <WorkspaceMenu
+      label={t("ws.sessions.menu")}
+      onCloseAutoFocus={(event) => {
+        if (!focusFilter.current) return;
+        focusFilter.current = false;
+        event.preventDefault();
+        bar.current?.querySelector("input")?.focus();
+      }}
+      trigger={
+        <button
+          type="button"
+          ref={trigger}
+          className={compact ? "cb-ws-session-title" : "cb-ws-ib"}
+          aria-label={t("ws.sessions.menu")}
+          title={t("ws.sessions.menu")}
+          onKeyDownCapture={guardActivation}
+        >
+          {compact ? title : <WorkspaceIcon name="more-horizontal" size={16} />}
+          <HitArea />
+        </button>
+      }
+      items={[
+        {
+          kind: "item",
+          id: "filter",
+          label: t("sidebar.filter"),
+          onSelect: () => {
+            focusFilter.current = true;
+            setOpen(true);
+          },
+        },
+        { kind: "item", id: "refresh", label: t("sidebar.refresh"), onSelect: tools.onRefresh },
+        { kind: "separator", id: "separator" },
+        { kind: "item", id: "other", label: tools.otherLabel, onSelect: tools.onOther },
+      ]}
+    />
+  );
+  return (
+    <>
+      <div data-part="convlist-section-label" className="cb-ws-sec">
+        {compact && tools ? menu : title} {count === undefined ? null : <i>{count}</i>}
+        <span className="cb-ws-sp" />
+        <span className="cb-ws-acts">
+          {!compact && menu}
+          <SidebarIconButton icon="plus" label={t("ws.row.newSession")} onClick={onNew} />
+        </span>
+      </div>
+      {tools && (open || active) && (
+        <fieldset
+          className="cb-ws-filter"
+          ref={bar}
+          data-filtered={active || undefined}
+          aria-label={t("sidebar.filter")}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || isCompositionKey(event.nativeEvent)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+          }}
+        >
+          <ConversationsFilterBar
+            filter={tools.filter}
+            suffix={<SidebarIconButton icon="x" label={t("sidebar.clearFilter")} onClick={close} />}
+          />
+          <p>{t("ws.sessions.filterScope")}</p>
+          {tools.noResults && (
+            <p role="status" className="cb-ws-empty">
+              {t("ws.sessions.noResults")}
+            </p>
+          )}
+        </fieldset>
+      )}
+      {empty && !open && (
+        <p data-part="empty" className="cb-ws-empty">
+          {t("ws.sessions.empty")}
+        </p>
+      )}
+    </>
+  );
+}
+
 function NavRow({ item }: { item: WorkspaceNavItem }) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: nav item matches approved V2 div[role=button] reference
     <div
       data-part="nav-item"
+      data-cap-part="sidebar.item"
       className="cb-ws-row"
       data-kind="nav"
+      aria-current={item.active ? "page" : undefined}
       data-active={item.active ? "true" : undefined}
       role="button"
       tabIndex={0}
@@ -361,7 +490,8 @@ function NavRow({ item }: { item: WorkspaceNavItem }) {
       <span className="cb-ws-end">
         {item.badge && item.badge > 0 ? (
           <span data-part="nav-count" className="cb-ws-num">
-            {item.badge}
+            {Math.min(99, item.badge)}
+            {item.badge > 99 || item.countMore ? "+" : ""}
           </span>
         ) : (
           (item.shortcut ?? null)
@@ -373,6 +503,8 @@ function NavRow({ item }: { item: WorkspaceNavItem }) {
 
 /** Shared V2 272 px workspace sidebar. */
 export function WorkspaceSidebar({
+  brand,
+  drag,
   organizationName,
   organizationMenu,
   onSearch,
@@ -382,6 +514,8 @@ export function WorkspaceSidebar({
   pinnedBots,
   bots,
   botTotal = bots.length,
+  sessionTools,
+  scope,
   afterBots,
   afterGroups,
   botsEmpty,
@@ -402,23 +536,41 @@ export function WorkspaceSidebar({
   asideRef,
 }: WorkspaceSidebarProps & {
   inert?: boolean | undefined;
+  drag?: DragDismiss | undefined;
   asideRef?: Ref<HTMLElement> | undefined;
 }) {
   const t = useDesignT();
+  const compact = useSizeClass() === "compact";
+  const [collapsed, toggle] = useCollapsed(
+    undefined,
+    null,
+    scope ? `workspace.${scope}` : undefined,
+  );
+
+  const roving = useRoving(undefined);
   const pinnedTotal = (pinnedBots?.length ?? 0) + (pinnedItems?.length ?? 0);
   const memberInitial = initialOf(memberName);
 
   return (
     <aside
       ref={asideRef}
+      {...drag?.handleProps}
+      {...drag?.panelProps}
+      data-cap-part="sidebar"
+      data-context="work"
       data-part="sidebar"
       className="cb-ws-side"
       inert={inert || undefined}
       aria-hidden={inert || undefined}
     >
-      <div data-part="brand-row" className="cb-ws-top">
+      <div data-part="brand-row" data-cap-part="sidebar.brand" className="cb-ws-top">
+        {brand}
         <WorkspaceMenu
-          items={organizationMenu}
+          items={
+            compact
+              ? organizationMenu.filter((n) => n.kind !== "item" || n.compact !== "hidden")
+              : organizationMenu
+          }
           label={t("ws.org.heading")}
           trigger={
             <button
@@ -427,14 +579,14 @@ export function WorkspaceSidebar({
               className="cb-ws-org"
               onKeyDownCapture={guardActivation}
             >
-              <WorkspaceBrandMark />
+              {brand ? null : <WorkspaceBrandMark />}
               <span className="cb-ws-cut">{organizationName}</span>
               <WorkspaceIcon name="chevron-down" size={14} />
               <HitArea />
             </button>
           }
         />
-        <span className="cb-ws-sp" />
+        <span className="cb-ws-sp cb-drag-fill" />
         <SidebarIconButton icon="search" label={t("ws.searchShortcut")} onClick={onSearch} />
         <SidebarIconButton icon="panel-left" label={t("ws.collapseSidebar")} onClick={onCollapse} />
       </div>
@@ -443,7 +595,8 @@ export function WorkspaceSidebar({
         <NavRow key={item.id} item={item} />
       ))}
 
-      <div data-part="sidebar-scroll" className="cb-ws-scroll">
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: delegate arrow keys from conversation rows */}
+      <div data-part="sidebar-scroll" className="cb-ws-scroll" onKeyDown={roving.onKeyDown}>
         {pinnedTotal > 0 ? (
           <>
             <div data-part="convlist-section-label" className="cb-ws-sec">
@@ -498,28 +651,26 @@ export function WorkspaceSidebar({
         )}
         {afterBots}
 
-        <div data-part="convlist-section-label" className="cb-ws-sec">
-          {t("ws.section.sessions")}{" "}
-          {sessionsEmpty || sessionCount === undefined ? null : <i>{sessionCount}</i>}
-          <span className="cb-ws-sp" />
-          <span className="cb-ws-acts">
-            <SidebarIconButton icon="plus" label={t("ws.row.newSession")} onClick={onNewSession} />
-          </span>
-        </div>
+        <SessionHeading
+          tools={sessionTools}
+          empty={sessionsEmpty}
+          compact={compact}
+          count={sessionsEmpty ? undefined : sessionCount}
+          onNew={onNewSession}
+        />
 
-        {sessionsEmpty ? (
-          <p data-part="empty" className="cb-ws-empty">
-            {t("ws.sessions.empty")}
-          </p>
-        ) : (
+        {!sessionsEmpty && (
           <>
             {groups.map((group) => (
               <Fragment key={group.id}>
-                <GroupHeader group={group} />
-                {group.items.map((item) => (
-                  <ConversationRow key={item.id} item={item} />
-                ))}
-                {group.afterItems}
+                <GroupHeader
+                  group={group}
+                  onToggle={scope ? () => toggle(group.id) : undefined}
+                  collapsed={collapsed.has(group.id)}
+                />
+                {!(scope && collapsed.has(group.id)) &&
+                  group.items.map((item) => <ConversationRow key={item.id} item={item} />)}
+                {!(scope && collapsed.has(group.id)) && group.afterItems}
               </Fragment>
             ))}
             {afterGroups}

@@ -234,6 +234,8 @@ function history(needs: boolean, reply?: string) {
   return {
     events,
     conversation: active,
+    bot,
+    codex,
     recent: [codex, icon, build],
     groups: {
       direct: [group("unbound", directRows)],
@@ -248,7 +250,7 @@ function history(needs: boolean, reply?: string) {
 
 export async function directApi(page: Page, id: string, errors: string[], reply?: string) {
   const empty = id === "page-direct-first";
-  const { events, conversation, recent, groups } = history(
+  const { events, conversation, recent, groups, bot, codex } = history(
     id === "page-direct-needs-computer",
     reply,
   );
@@ -257,6 +259,7 @@ export async function directApi(page: Page, id: string, errors: string[], reply?
     "/readiness": { ...READY, agents: empty ? 0 : agents.length, directChat: "enabled" },
     "/agents": { agents: empty ? [] : agents },
     "/devices": { items: [], providers: [] },
+    "/conversation-targets": { targets: [] },
     "/models": { providers },
     "/direct-chat": {
       enabled: true,
@@ -280,7 +283,20 @@ export async function directApi(page: Page, id: string, errors: string[], reply?
     "/inbox": { items: [], next: null },
     "/ui/contributions": { items: [] },
     "/connectors": { connectors },
-    "/automations": { items: [] },
+    "/automations": { items: [], page: 1, size: 20, total: 0 },
+    "/automations/acceptance": { items: [], directedDefault: "auto" },
+    "/settings": { settings: { automations: { enabled: true, minIntervalMinutes: 60 } } },
+    "/catalog": { items: [] },
+    "/extensions": { extensions: [] },
+    "/themes": {
+      themes: [],
+      resolved: null,
+      org: { id: null, personal: "allowed" },
+      avatars: { hidden: [], presets: [] },
+    },
+    "/components": { components: [] },
+    "/platform/theme": null,
+    "/ui/arrangement": { slots: [] },
     "/conversations/c1": { conversation },
     "/conversations/c1/events": { events, turnsBefore: 0, people: {} },
     "/conversations/c1/permissions": {
@@ -298,6 +314,52 @@ export async function directApi(page: Page, id: string, errors: string[], reply?
     "/conversations/c1/device": { device: null },
     "/conversations/c1/usage": { usage: events.at(-2)?.payload },
   };
+  const localEvents = [
+    {
+      type: "external_user_message",
+      payload: { messageId: "u1", text: sessions.docs.m[0], interrupt: false, deliverySeq: 1 },
+    },
+    {
+      type: "external_message",
+      payload: { messageId: "a1", role: "assistant", text: sessions.docs.m[1] },
+    },
+  ].map((event, index) => ({
+    ...event,
+    seq: index + 1,
+    runId: null,
+    createdAt: time(5 - index),
+    conversationId: codex.id,
+  }));
+  for (const row of [bot, codex]) {
+    for (const [key, value] of Object.entries(responses)) {
+      if (key.startsWith("/conversations/c1/"))
+        responses[key.replace("/c1/", `/${row.id}/`)] = value;
+    }
+    const log =
+      row === codex ? localEvents : events.map((event) => ({ ...event, conversationId: row.id }));
+    responses[`/conversations/${row.id}`] = { conversation: { ...row, lastSeq: log.length } };
+    responses[`/conversations/${row.id}/events`] = {
+      events: log,
+      turnsBefore: 0,
+      people: {},
+    };
+    responses[`/conversations/${row.id}/permissions`] = {
+      ...(responses["/conversations/c1/permissions"] as object),
+      rootConversationId: row.id,
+    };
+  }
+  responses["/conversations/codex/device"] = {
+    device: {
+      id: "mac",
+      name: computer,
+      ownerKind: "personal",
+      available: true,
+      dialIn: true,
+      online: true,
+      provider: { id: "local" },
+    },
+  };
+  for (const agent of agents) responses[`/agents/${agent.id}`] = { agent };
   await page.route("**/api/v1/**", (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname.replace(/^\/api\/v1(?:\/orgs\/o1)?/, "");
@@ -318,8 +380,10 @@ export async function directApi(page: Page, id: string, errors: string[], reply?
           total: list.reduce((sum, g) => sum + g.total, 0),
         },
       });
+    // A fulfilled mock stream ends immediately. Avoid a synthetic reconnect
+    // invalidating the local process observations during a screenshot.
     if (path.endsWith("/stream"))
-      return route.fulfill({ contentType: "text/event-stream", body: ": open\n\n" });
+      return route.fulfill({ contentType: "text/event-stream", body: "retry: 60000\n: open\n\n" });
     if (path.endsWith("read-position")) return route.fulfill({ status: 204 });
     if (path in responses) return route.fulfill({ json: responses[path] });
     errors.push(path);

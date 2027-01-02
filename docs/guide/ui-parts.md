@@ -55,7 +55,7 @@ The left sidebar.
 
 - Version: 1
 - States: none
-- Owner: `packages/design/src/shell/sidebar.tsx`
+- Owner: `packages/design/src/shell/sidebar.tsx`, `packages/design/src/workspace/sidebar.tsx`
 - Selector: `[data-cap-part~="sidebar"]`
 
 ## `sidebar.brand`
@@ -64,7 +64,7 @@ The brand row of the sidebar.
 
 - Version: 1
 - States: none
-- Owner: `packages/design/src/shell/sidebar.tsx`
+- Owner: `packages/design/src/shell/sidebar.tsx`, `packages/design/src/workspace/sidebar.tsx`
 - Selector: `[data-cap-part~="sidebar.brand"]`
 
 ## `sidebar.item`
@@ -73,7 +73,7 @@ A navigation or conversation row of the sidebar.
 
 - Version: 1
 - States: `aria-current`
-- Owner: `packages/design/src/shell/sidebar.tsx`, `packages/design/src/shell/sidebar-conversations.tsx`
+- Owner: `packages/design/src/shell/sidebar.tsx`, `packages/design/src/shell/sidebar-conversations.tsx`, `packages/design/src/workspace/sidebar.tsx`
 - Selector: `[data-cap-part~="sidebar.item"]`
 
 ## `title-bar`

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { AvatarValue } from "../display/avatar";
 import type { PresetId } from "../display/avatar-presets";
 import type { IconName } from "../icons/paths";
+import type { SidebarConversations } from "../shell/sidebar-conversations";
 
 export type WorkspaceIconName = IconName | "folder-dashed";
 
@@ -19,6 +20,7 @@ export type WorkspaceMenuEntry =
       icon?: WorkspaceIconName;
       tool?: WorkspaceToolKind;
       avatar?: WorkspaceAvatarSource;
+      compact?: "kept" | "drawer" | "hidden" | undefined;
       checked?: boolean;
       danger?: boolean;
       onSelect(): void;
@@ -32,6 +34,7 @@ export interface WorkspaceNavItem {
   label: string;
   active?: boolean;
   badge?: number;
+  countMore?: boolean | undefined;
   shortcut?: string;
   onSelect(): void;
 }
@@ -85,6 +88,7 @@ export interface WorkspacePendingNotice {
 }
 
 export interface WorkspaceSidebarProps {
+  brand?: ReactNode;
   organizationName: string;
   organizationMenu: WorkspaceMenuEntry[];
   onSearch(): void;
@@ -94,7 +98,17 @@ export interface WorkspaceSidebarProps {
   pinnedBots?: WorkspaceBotItem[] | undefined;
   bots: WorkspaceBotItem[];
   botTotal?: number | null | undefined;
+  sessionTools?:
+    | {
+        filter: SidebarConversations["filter"];
+        noResults: boolean;
+        onRefresh(): void;
+        otherLabel: string;
+        onOther(): void;
+      }
+    | undefined;
   afterBots?: ReactNode;
+  scope?: string | undefined;
   afterGroups?: ReactNode;
   botsEmpty?: boolean | undefined;
   emptyBotSummary?: string;

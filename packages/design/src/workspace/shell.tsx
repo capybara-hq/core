@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { guardActivation, isCompositionKey, useEscapeKey } from "../controls/activation";
+import { useDragDismiss } from "../overlays/drag";
 import { useFocusReturn } from "../overlays/focus-return";
 import { FIRST_FOCUSABLE, focusOnOpen } from "../overlays/quiet-focus";
 import { useOverlayHistory } from "../overlays/use-overlay-history";
@@ -42,9 +43,7 @@ function TitleControl({ titleBar }: { titleBar?: WorkspaceTitleBarProps | undefi
 }
 
 /** Shared V2 outer workspace shell: sidebar, drawer scrim, title bar, main panel and toast. */
-export function WorkspaceShell({
-  fillViewport,
-  sidebar,
+export function useWorkspaceShell({
   titleBar,
   collapsed = false,
   drawerOpen,
@@ -52,9 +51,7 @@ export function WorkspaceShell({
   onToggleSidebar,
   onCloseDrawer,
   onOpenSearch,
-  toast,
-  children,
-}: WorkspaceShellProps) {
+}: Omit<WorkspaceShellProps, "children" | "sidebar">) {
   const t = useDesignT();
   const compact = useSizeClass() === "compact";
   const [ownDrawer, setOwnDrawer] = useState(false);
@@ -160,61 +157,82 @@ export function WorkspaceShell({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [onOpenSearch]);
 
+  const drag = useDragDismiss({
+    axis: "x",
+    size: () => sidebarRef.current?.offsetWidth ?? 0,
+    onDismiss: closeDrawer,
+    direction: -1,
+  });
   const sidebarInert = compact ? !isDrawerOpen : collapsed;
   const panelInert = compact && isDrawerOpen;
 
-  return (
-    <>
-      <div
-        className="cb-ws"
-        data-viewport={fillViewport}
-        data-collapsed={collapsed ? "true" : undefined}
-        data-drawer={isDrawerOpen ? "true" : undefined}
-      >
+  const toggle = (
+    <button
+      ref={openSidebarRef}
+      type="button"
+      data-part="icon-button"
+      className="cb-ws-ib cb-ws-only"
+      aria-label={t("ws.openSidebar")}
+      title={t("ws.openSidebar")}
+      onKeyDownCapture={guardActivation}
+      onClick={() => {
+        if (compact) setDrawer(!isDrawerOpen);
+        else onToggleSidebar();
+      }}
+    >
+      <WorkspaceIcon name="panel-left" size={16} />
+      <HitArea />
+    </button>
+  );
+  return {
+    root: {
+      "data-collapsed": collapsed ? "true" : undefined,
+      "data-drawer": isDrawerOpen ? "true" : undefined,
+    },
+    navigation: (sidebar: WorkspaceShellProps["sidebar"]) => (
+      <>
         <WorkspaceSidebar
           {...sidebar}
           asideRef={sidebarRef}
+          drag={panelInert ? drag : undefined}
           inert={sidebarInert}
           onCollapse={compact ? closeDrawer : sidebar.onCollapse}
         />
         <div
           data-part="sidebar-drawer-scrim"
           className="cb-ws-scrim"
+          {...(panelInert && drag.scrimProps)}
           aria-hidden="true"
           onClick={closeDrawer}
         />
-        <div
-          data-part="panel"
-          className="cb-ws-main"
-          inert={panelInert || undefined}
-          aria-hidden={panelInert || undefined}
-        >
-          <header data-part="title-bar" className="cb-ws-bar">
-            <button
-              ref={openSidebarRef}
-              type="button"
-              data-part="icon-button"
-              className="cb-ws-ib cb-ws-only"
-              aria-label={t("ws.openSidebar")}
-              title={t("ws.openSidebar")}
-              onKeyDownCapture={guardActivation}
-              onClick={() => {
-                if (compact) setDrawer(!isDrawerOpen);
-                else onToggleSidebar();
-              }}
-            >
-              <WorkspaceIcon name="panel-left" size={16} />
-              <HitArea />
-            </button>
-            <TitleControl titleBar={titleBar} />
-            <span className="cb-ws-sp" />
-          </header>
+      </>
+    ),
+    panel: { inert: panelInert || undefined, "aria-hidden": panelInert || undefined },
+    toggle,
+    header: (
+      <header data-part="title-bar" className="cb-ws-bar">
+        {toggle}
+        <TitleControl titleBar={titleBar} />
+        <span className="cb-ws-sp cb-drag-fill" />
+      </header>
+    ),
+  };
+}
+
+export function WorkspaceShell(props: WorkspaceShellProps) {
+  const shell = useWorkspaceShell(props);
+  return (
+    <>
+      <div className="cb-ws" data-viewport={props.fillViewport} {...shell.root}>
+        {shell.navigation(props.sidebar)}
+        <div data-part="panel" className="cb-ws-main" {...shell.panel}>
+          {shell.header}
           <div data-part="panel-body" className="cb-ws-panel">
-            <section className="cb-ws-conv">{children}</section>
+            <section className="cb-ws-conv">{props.children}</section>
           </div>
         </div>
       </div>
-      <WorkspaceToast toast={toast} />
+      <WorkspaceToast toast={props.toast} />
     </>
   );
 }

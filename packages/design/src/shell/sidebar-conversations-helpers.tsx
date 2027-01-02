@@ -120,10 +120,12 @@ export function ConversationsEmpty({
 
 export function ConversationsFilterBar({
   filter,
+  suffix,
   onClose,
 }: {
   filter: SidebarFilter & { onChange(f: SidebarFilter): void };
-  onClose: () => void;
+  suffix?: ReactNode;
+  onClose?: () => void;
 }) {
   const t = useDesignT();
   return (
@@ -133,10 +135,11 @@ export function ConversationsFilterBar({
         aria-label={t("sidebar.filterQuery")}
         placeholder={t("sidebar.filterQuery")}
         prefix={<Icon name="search" size={14} />}
+        suffix={suffix}
         value={filter.q}
         onChange={(e) => filter.onChange({ q: e.target.value, state: filter.state })}
         onKeyDown={(e) => {
-          if (e.key === "Escape") {
+          if (onClose && e.key === "Escape") {
             e.stopPropagation();
             e.preventDefault();
             onClose();

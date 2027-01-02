@@ -59,6 +59,7 @@ const searchFilter = (_value: string, query: string, keywords?: string[]): numbe
 export function WorkspaceMenu({
   trigger,
   items,
+  onCloseAutoFocus,
   effortHeading,
   effortChoices,
   open,
@@ -67,6 +68,7 @@ export function WorkspaceMenu({
 }: {
   trigger: ReactElement<Record<string, unknown>>;
   items: WorkspaceMenuEntry[];
+  onCloseAutoFocus?: (event: Event) => void;
   effortHeading?: string | undefined;
   effortChoices?: WorkspaceEffortChoice[] | undefined;
   open?: boolean | undefined;
@@ -104,7 +106,10 @@ export function WorkspaceMenu({
             overlayKeys.onKeyDown(e);
             if (e.key === " ") e.stopPropagation();
           }}
-          onCloseAutoFocus={fallback.restore}
+          onCloseAutoFocus={(event) => {
+            onCloseAutoFocus?.(event);
+            fallback.restore(event);
+          }}
         >
           {items.map((entry) => {
             if (entry.kind === "separator") {

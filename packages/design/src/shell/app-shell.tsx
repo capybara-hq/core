@@ -2,7 +2,6 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
-  useEffect,
   useId,
   useMemo,
   useRef,
@@ -13,8 +12,8 @@ import type { ConvMenuEntry } from "../conversation/menu";
 import type { NativeNavHandle } from "../native";
 import type { MenuItem } from "../overlays/menus";
 import { type CommandGroup, Palette } from "../overlays/palette";
-import { useDesignT } from "../provider";
 import { DesktopOnlyNotice, type DesktopOnlyNoticeProps } from "../templates/desktop-only";
+import type { WorkspaceSidebarProps, WorkspaceTitleBarProps } from "../workspace/types";
 import {
   buildStateTokens,
   FloatingBarTrailing,
@@ -26,7 +25,9 @@ import {
   useRouteSlide,
   useSetupSteps,
   useShellKeyboardInset,
+  useShellLayout,
   useShellShortcuts,
+  useShellSidebar,
 } from "./app-shell-helpers";
 import { BandSearch } from "./band-search";
 import { CompactDrawer } from "./compact-drawer";
@@ -38,7 +39,7 @@ import type { OnboardingChecklistProps } from "./onboarding-checklist";
 import { SetupSteps } from "./setup-steps";
 import { useShellEnvironment } from "./shell-environment";
 import { type ShellPage, ShellPageContext } from "./shell-page";
-import { Sidebar, type SidebarProps, useSidebarWidthMode } from "./sidebar";
+import { Sidebar, type SidebarProps } from "./sidebar";
 import { useShortWindow, useSizeClass } from "./size-class";
 import { useManagementHandoff } from "./touch";
 import { useHydrated } from "./use-media-query";
@@ -47,6 +48,18 @@ import { useHydrated } from "./use-media-query";
 type PaletteSource = "search" | "shortcut" | null;
 
 export type AppShellProps = {
+  /** Switch the navigation in place, keeping the page mounted across a rollout. */
+  workspace?:
+    | {
+        sidebar(
+          render: (data: Omit<WorkspaceSidebarProps, "onSearch" | "onCollapse">) => ReactNode,
+        ): ReactNode;
+        direct: boolean;
+        titleBar?: WorkspaceTitleBarProps | undefined;
+        drawerOpen: boolean;
+        onDrawerOpenChange(open: boolean): void;
+      }
+    | undefined;
   sidebar: Omit<
     SidebarProps,
     | "onboardingChecklist"
@@ -139,6 +152,7 @@ export type AppShellProps = {
  * palette.
  */
 export function AppShell({
+  workspace,
   sidebar,
   drawer,
   onboardingChecklist: checklist,
@@ -157,10 +171,8 @@ export function AppShell({
   desktopOnly,
   children,
 }: AppShellProps) {
-  const t = useDesignT();
   const mainId = `cb-main-${useId().replace(/[^\w-]/g, "")}`;
   const [palette, setPalette] = useState<PaletteSource>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const railRef = reference !== undefined && "rail" in reference;
   const hydrated = useHydrated();
   const handoff = useManagementHandoff();
@@ -172,19 +184,8 @@ export function AppShell({
   // in the desktop's top band (below); it never changes the collapsed choice.
   const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
   const nativeDrawer = nativeNav !== undefined || shellKind === "mobile";
-  const drawerRoute = useRef(pathname);
-  useEffect(() => {
-    if (sizeClass !== "compact" || drawerRoute.current !== pathname) setDrawerOpen(false);
-    drawerRoute.current = pathname;
-  }, [pathname, sizeClass]);
-  const [ownCollapsed, setOwnCollapsed] = useState(false);
-  const collapsed = collapsedProp ?? ownCollapsed;
-  const setCollapsed = (next: boolean) => {
-    if (collapsedProp === undefined) setOwnCollapsed(next);
-    onCollapsedChange?.(next);
-  };
-  // the sidebar's mode by size class (one place: sidebar.tsx)
-  const widthMode = useSidebarWidthMode(collapsed);
+  const { drawerOpen, setDrawerOpen, collapsed, setCollapsed, widthMode, shortcutSize } =
+    useShellSidebar(workspace, pathname, sizeClass, collapsedProp, onCollapsedChange);
   // Public mirror of the sidebar's mode (`data-mode` is internal); none before hydration, when
   // both panels are drawn and CSS picks one, and none on compact, which has no sidebar.
   const sidebarMode = resolveSidebarMode(hydrated, railRef, reference, widthMode);
@@ -234,7 +235,7 @@ export function AppShell({
     searchable,
     resolveCollapseHandler(
       reference,
-      sizeClass,
+      shortcutSize,
       () => setCollapsed(!collapsed),
       () => setSidebarDrawerOpen((open) => !open),
     ),
@@ -289,6 +290,19 @@ export function AppShell({
     searchable,
   });
 
+  const layout = useShellLayout({
+    workspace,
+    sidebar,
+    collapsed,
+    drawerOpen,
+    setDrawerOpen,
+    toggle: () => setCollapsed(!collapsed),
+    search: () => setPalette("search"),
+    mainId,
+    sizeClass,
+    slide,
+    titleAway,
+  });
   const pageBody = (
     <AppShellPageBody
       desktopOnly={desktopOnly}
@@ -305,7 +319,7 @@ export function AppShell({
       <div
         ref={shellRef}
         onKeyDownCapture={onKeyDownCapture}
-        className="cb-shell"
+        {...layout.root}
         data-cap-part="shell"
         data-cap-state={stateTokens}
         data-banner={banner ? "true" : undefined}
@@ -317,12 +331,10 @@ export function AppShell({
               desktop, drawn only under `<html data-shell>` by CSS. */}
         <div className="cb-shell-band" aria-hidden="true" />
         {/* The first tab stop: past the sidebar to the page (m9); visible only when focused. */}
-        <a className="cb-skip-link" href={`#${mainId}`}>
-          {t("shell.skipToContent")}
-        </a>
+        {layout.skip}
         <TopRowSidebarToggle
-          topRowToggle={topRowToggle}
-          topRowDrawerToggle={topRowDrawerToggle}
+          topRowToggle={!workspace && topRowToggle}
+          topRowDrawerToggle={!workspace && topRowDrawerToggle}
           sidebarDrawerOpen={sidebarDrawerOpen}
           onExpand={() => setCollapsed(false)}
           onToggleDrawer={() => setSidebarDrawerOpen((open) => !open)}
@@ -332,62 +344,54 @@ export function AppShell({
             {banner}
           </div>
         ) : null}
-        <Sidebar
-          {...sidebar}
-          {...(onboardingChecklist ? { onboardingChecklist } : {})}
-          {...(nativeNav ? { nativeNav: true } : {})}
-          collapsed={collapsed}
-          onCollapsedChange={setCollapsed}
-          drawerOpen={sidebarDrawerOpen}
-          onDrawerOpenChange={setSidebarDrawerOpen}
-          onOpenCommands={() => setPalette("search")}
-          {...(railRef ? { mode: "rail" as const } : {})}
-        />
-        <div
-          className="cb-shell-column"
-          data-part="shell-content"
-          data-title-away={titleAway ? "true" : undefined}
-        >
-          {/* The ground above the paper (from 600 up): a window drag region in a desktop
+        {layout.navigation ?? (
+          <Sidebar
+            {...sidebar}
+            {...(onboardingChecklist ? { onboardingChecklist } : {})}
+            {...(nativeNav ? { nativeNav: true } : {})}
+            collapsed={collapsed}
+            onCollapsedChange={setCollapsed}
+            drawerOpen={sidebarDrawerOpen}
+            onDrawerOpenChange={setSidebarDrawerOpen}
+            onOpenCommands={() => setPalette("search")}
+            {...(railRef ? { mode: "rail" as const } : {})}
+          />
+        )}
+        {layout.column(
+          pageBody,
+          <>
+            {/* The ground above the paper (from 600 up): a window drag region in a desktop
                 shell, an empty filler across the column (shell.css, shell-environment.css). */}
-          <DragFill className="cb-shell-gutter" />
-          {/* Drawn always, shown below 600 by CSS: the server render is right at every width. */}
-          <div className="cb-shell-float" data-part="floating-bar-slot">
-            <FloatingBar
-              lead={lead}
-              title={titleAway ? page.title : undefined}
-              trailing={
-                <FloatingBarTrailing
-                  webPath={webPath}
-                  showMenuButton={showFloatingMenu}
-                  segments={segments}
-                  pageTitle={page.title}
-                  overflow={overflow}
-                  onOpenDrawer={() => setDrawerOpen(true)}
-                />
-              }
-            />
-          </div>
-          <main
-            className="cb-shell-main"
-            id={mainId}
-            tabIndex={-1}
-            // The slide of the last push or pop (compact only, none under reduced motion).
-            data-nav={slide ? `${slide.direction}-${slide.n}` : undefined}
-          >
-            {pageBody}
-          </main>
-        </div>
+            <DragFill className="cb-shell-gutter" />
+            {/* Drawn always, shown below 600 by CSS: the server render is right at every width. */}
+            <div className="cb-shell-float" data-part="floating-bar-slot">
+              <FloatingBar
+                lead={lead}
+                title={titleAway ? page.title : undefined}
+                trailing={
+                  <FloatingBarTrailing
+                    webPath={webPath}
+                    showMenuButton={showFloatingMenu}
+                    segments={segments}
+                    pageTitle={page.title}
+                    overflow={overflow}
+                    onOpenDrawer={() => setDrawerOpen(true)}
+                  />
+                }
+              />
+            </div>
+          </>,
+        )}
         {/* The ground band's search field (desktop shell, maintainer decision 2026-11-28): CSS
             shows it only in a band and band-search.tsx only where it fits. After the content
             column in DOM order: Chromium resolves app-region in DOM order, so a drag filler drawn
             later (the paper's gutter, a head's filler under the field) would take its clicks
             (#1120). The keyboard reaches it after the page, as the window's top row; ⌘K / Ctrl+K
             opens the palette from anywhere. */}
-        {showBandSearch ? <BandSearch onOpen={() => setPalette("search")} /> : null}
+        {showBandSearch && !workspace ? <BandSearch onOpen={() => setPalette("search")} /> : null}
       </div>
       <AppShellOverlays
-        drawer={drawer}
+        drawer={workspace ? undefined : drawer}
         nativeDrawer={nativeDrawer}
         sidebar={sidebar}
         drawerOpen={drawerOpen}
@@ -457,6 +461,7 @@ function focusShellSearch(shell: HTMLElement | null) {
   // still in the DOM for measuring. The catalog can have no drawer at all.
   for (const selector of [
     ":scope > .cb-band-search",
+    ":scope > .cb-ws-side .cb-ws-top > button.cb-ws-ib",
     ':scope > .cb-sidebar [data-part="search"]',
     ".cb-shell-float .cb-shell-menu-btn, .cb-shell-float .cb-web-path > button",
     ":scope > .cb-skip-link",

@@ -40,6 +40,7 @@ export {
   type NavDrawerProps,
 } from "./nav-drawer";
 export type { OnboardingChecklistProps } from "./onboarding-checklist";
+export { OnboardingChecklistSheet } from "./onboarding-checklist";
 export {
   assertHeader,
   type HeaderAction,
@@ -88,6 +89,7 @@ export {
   sidebarModeOf,
   untitledLabel,
 } from "./sidebar";
+export { DeleteConfirm as SidebarDeleteConfirm } from "./sidebar-conversations";
 export {
   INLINE_RIGHT_AREA_BELOW,
   INLINE_RIGHT_AREA_QUERY,
