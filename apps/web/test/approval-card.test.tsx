@@ -1517,6 +1517,74 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
     },
   );
 
+  it.each([
+    [
+      "zh",
+      "允许一次",
+      "在这台设备上记住",
+      "仅允许本次运行访问此目标。",
+      "命令已经运行过，批准只放行网络访问，不会再次运行命令。",
+    ],
+    [
+      "en",
+      "Allow once",
+      "Remember on this device",
+      "Allow access to this destination for this run only.",
+      "The command already ran. Approval only grants network access and will not run it again.",
+    ],
+  ] as const)(
+    "shows one private destination and places each scope under its button (%s)",
+    async (locale, once, remember, runHint, body) => {
+      stubWindowWidth(390);
+      const client = testQueryClient();
+      client.setQueryData(
+        keys.org("o1").approval("ap1"),
+        APPROVAL_PRIVATE({
+          scopes: ["once", "always"],
+          device: { id: "d1", name: "Work MacBook" },
+        }),
+      );
+      const { container } = renderPage(
+        <div role="log">
+          <ApprovalCard orgId="o1" item={privateItem()} />
+        </div>,
+        { client, locale },
+      );
+      await act(async () => {});
+      expect(container.querySelector('[data-part="network-body"]')?.textContent).toBe(body);
+      expect(container.textContent?.split("db.internal:5432")).toHaveLength(2);
+      expect(container.querySelector('[data-part="approval-context"]')).toBeNull();
+      const hint = (name: string) =>
+        screen
+          .getByRole("button", { name })
+          .closest('[data-part="scope-choice"]')
+          ?.querySelector('[data-part="scope-hint"]')?.textContent;
+      expect(hint(once)).toBe(runHint);
+      expect(hint(remember)).toContain("Work MacBook");
+      expect(hint(remember)).toMatch(/撤销或解除关联|revoked or unlinked/);
+    },
+  );
+
+  it("keeps the compact position when another pending request shares the log", async () => {
+    stubWindowWidth(390);
+    const client = testQueryClient();
+    client.setQueryData(keys.org("o1").approval("ap1"), APPROVAL_PRIVATE());
+    client.setQueryData(keys.org("o1").approval("ap2"), APPROVAL_COMMAND({ id: "ap2" }));
+    const { container } = renderPage(
+      <div role="log">
+        <ApprovalCard orgId="o1" item={privateItem()} />
+        <ApprovalCard orgId="o1" item={item({ approvalId: "ap2" })} />
+      </div>,
+      { client },
+    );
+    await act(async () => {});
+    const first = container.querySelector(
+      '[data-approval-id="ap1"] [data-part="approval-context"]',
+    );
+    expect(first?.textContent).toContain("1 of 2");
+    expect(first?.textContent).toContain("db.internal:5432");
+  });
+
   it("private access defaults to this run and remembers only by explicit choice", async () => {
     const calls = stubApi({
       "GET /api/v1/orgs/o1/approvals/ap1": () =>
@@ -1537,7 +1605,7 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       name: "Allow access to db.internal:5432?",
     });
     const allow = await screen.findByRole("button", { name: /^Remember on this device/ });
-    expect(card.querySelector("button")?.textContent).toMatch(/^Allow this time/);
+    expect(card.querySelector("button")?.textContent).toBe("Allow once");
     expect(card.textContent).toMatch(/already ran.*will not run it again/i);
     await userEvent.setup().click(allow);
     expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({

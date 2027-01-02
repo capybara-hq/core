@@ -142,7 +142,7 @@ export function resolvePrivateDevice(
 function privateHint(view: Approval | null | undefined, device: string, t: ApprovalTranslator) {
   const command = privateCommandOf(view);
   if (!command) return t("network.privateHint", { device });
-  if (privateReview(view)) return t("network.privateCommand", { device });
+  if (privateReview(view)) return t("network.privateCommand");
   return t(command.reason === "too_large" ? "network.tooLarge" : "network.unverified");
 }
 
@@ -164,10 +164,12 @@ export function resolveNetworkBlockProps({
   retiredPublic: boolean;
   privateDevice: string;
   t: ApprovalTranslator;
-}): Partial<Pick<ApprovalBlockProps, "network" | "scopeLabels">> {
+}): Partial<Pick<ApprovalBlockProps, "network" | "scopeLabels" | "scopeHints">> {
   if (privateHost && state.kind === "pending" && netAsk !== undefined) {
+    const command = privateCommandOf(view);
     return {
       network: {
+        ...(command && { variant: "private-command" as const }),
         hosts: netAsk.hosts,
         command: netAsk.command,
         ...(netAsk.emptyCommand ? { emptyCommand: true } : {}),
@@ -176,6 +178,12 @@ export function resolveNetworkBlockProps({
         body: privateHint(view, privateDevice, t),
       },
       scopeLabels: { always: t("network.remember") },
+      ...(command && {
+        scopeHints: {
+          once: t("network.privateOnceHint"),
+          always: t("network.privateRememberHint", { device: privateDevice }),
+        },
+      }),
     };
   }
   if (network === undefined) return {};
