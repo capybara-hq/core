@@ -15,6 +15,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KernelEvents } from "../infra/events/kernel-events.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { OrgLock } from "../orgs/org-lock.js";
 import { ProviderRegistry } from "../runtime/providers.js";
 import { RunControl as RunControlService } from "../runtime/run-control.js";
 import { RunDeletion } from "../runtime/run-deletion.js";
@@ -160,12 +161,14 @@ export class ConversationsService {
     >,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(EventLog) private readonly eventLog: EventLog,
-    @Inject(AgentLookup) private readonly agents: Pick<AgentLookup, "get">,
+    @Inject(OrgLock) private readonly orgLock: Pick<OrgLock, "lockAndAuthorize" | "precheck">,
+    @Inject(AgentLookup) private readonly agents: Pick<AgentLookup, "get" | "forConversation">,
     @Inject(ConversationAccess) private readonly access: Pick<ConversationAccess, "isAccessible">,
     /** Starts and stops the conversation's runs. */
     @Inject(RunControlService) private readonly runs: RunControl,
     /** Resolves a switched-to model and its declared parameters (UI refresh B). */
-    @Inject(ProviderRegistry) private readonly providers: Pick<ProviderRegistry, "resolve">,
+    @Inject(ProviderRegistry)
+    private readonly providers: Pick<ProviderRegistry, "resolve" | "list">,
     /** Reads `@` resources with the sender's credentials. */
     @Inject(ConnectorContent)
     private readonly content: Pick<ConnectorContent, "readResources">,
@@ -221,6 +224,7 @@ export class ConversationsService {
       permissions: this.permissions,
       db: this.db,
       eventLog: this.eventLog,
+      orgLock: this.orgLock,
       agents: this.agents,
       access: this.access,
       runs: this.runs,
@@ -257,7 +261,7 @@ export class ConversationsService {
       listEvents: (o, c, v, af, l) => this.listEvents(o, c, v, af, l),
       listEventsBefore: (o, c, v, bf, l) => this.listEventsBefore(o, c, v, bf, l),
       postIn: (o, c, a, i, n, e, iv, ex) => this.postIn(o, c, a, i, n, e, iv, ex),
-      planSwitch: (o, ag, cur, i) => planModelSwitch(this.host(), o, ag, cur, i),
+      planSwitch: (o, ag, cur, i, direct) => planModelSwitch(this.host(), o, ag, cur, i, direct),
       skipWaitsIn: (c, a, s) => this.skipWaitsIn(c, a, s),
       announceSkipped: (sk) => this.announceSkipped(sk),
       writeMessage: (o, c, a, i, n, e, b, iv, int) =>
@@ -290,7 +294,7 @@ export class ConversationsService {
   async createWithMessage(
     orgId: string,
     accountId: string,
-    agentId: string,
+    agentId: string | null,
     input: UserMessageInput & { clientMessageId: string },
     pick: NewConversationDevice & { locationRef?: LocationRef; projectBinding?: string } = {},
     internal: InternalMessageOptions & NewConversationOptions,

@@ -236,6 +236,7 @@ export class ConversationsController {
       ...(interactive &&
         q.locationKey &&
         !q.archived && { observations: this.observations.projection }),
+      ...(q.entry && { entry: q.entry }),
       limit: q.limit,
       total: q.withTotal === "true" && q.after === undefined,
       facets: q.withFacets === "true",
@@ -264,6 +265,7 @@ export class ConversationsController {
       interactive,
       ...(interactive && !q.archived && { relay: this.relay }),
       ...(interactive && !q.archived && { observations: this.observations.projection }),
+      ...(q.entry && { entry: q.entry }),
       perGroup: q.perGroup,
       limit: q.limit,
       ...(q.after !== undefined && { after: q.after }),

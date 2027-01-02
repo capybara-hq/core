@@ -459,6 +459,7 @@ describe("targets and the first message", () => {
     };
     const id = out.conversation.id;
     expect(out.conversation).toMatchObject({
+      entry: "target",
       kind: "external",
       agentId: null,
       title: "hello there",
@@ -505,6 +506,14 @@ describe("targets and the first message", () => {
     const again = await owner({ method: "POST", url, payload: body });
     expect(again.statusCode, again.body).toBe(200);
     expect((again.json() as { conversation: ConversationOut }).conversation.id).toBe(id);
+    for (const change of [
+      { deviceId: randomUUID() },
+      { mode: "different" },
+      { message: { ...body.message, text: "changed" } },
+    ]) {
+      const conflict = await owner({ method: "POST", url, payload: { ...body, ...change } });
+      expect(conflict.statusCode, conflict.body).toBe(409);
+    }
     expect(callsOf(id, "start")).toHaveLength(1);
 
     // the conversation reads back through the messages route's answer and the view

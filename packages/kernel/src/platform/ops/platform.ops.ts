@@ -1,8 +1,14 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
-import type { AgentView } from "../../agents/agent-lookup.js";
-import { AgentsService } from "../../agents/agents.service.js";
+import { AgentLookup, type AgentView } from "../../agents/agent-lookup.js";
+import { directChatSql } from "../../agents/direct.js";
 import { productName } from "../../config/product-name.js";
+import { accessibleTo } from "../../conversations/access.js";
+import {
+  effectiveDefinition,
+  NO_SELECTION,
+  type Selection,
+} from "../../conversations/selection.js";
 import { conversationSourceOf } from "../../conversations/source.js";
 import { AccountsService } from "../../identity/accounts.js";
 import { PreferencesSchema } from "../../identity/me.schemas.js";
@@ -62,7 +68,7 @@ export class PlatformOperationsProvider implements OnModuleInit {
   constructor(
     @Inject(PlatformOperations) private readonly registry: PlatformOperations,
     @Inject(PlatformActor) private readonly actor: PlatformActor,
-    @Inject(AgentsService) private readonly agents: AgentsService,
+    @Inject(AgentLookup) private readonly agents: AgentLookup,
     @Inject(OrgSettingsService) private readonly settings: OrgSettingsService,
     @Inject(ToolRegistry) private readonly tools: ToolRegistry,
     @Inject(AccountsService) private readonly accounts: AccountsService,
@@ -117,6 +123,56 @@ export class PlatformOperationsProvider implements OnModuleInit {
     };
   }
 
+  // Only the authenticated conversation can identify a direct executor. Never
+  // resolve a caller-supplied Bot ID using the internal lookup.
+  private async currentAgent(ctx: {
+    orgId: string;
+    agentId: string;
+    actorAccountId: string;
+    conversationId: string;
+  }) {
+    const { orgId, agentId, actorAccountId, conversationId } = ctx;
+    const direct = await this.db
+      .selectFrom("conversations")
+      .select("selection")
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .where("agent_id", "=", agentId)
+      .where(directChatSql)
+      .where(accessibleTo(actorAccountId))
+      .executeTakeFirst();
+    if (direct) {
+      const agent = await this.agents.forConversation(orgId, agentId, actorAccountId);
+      return {
+        identity: {
+          entry: "direct",
+          description:
+            "Direct chat uses the current person's permissions, has no public Bot profile and does not retain cross-chat memory.",
+        },
+        definition: effectiveDefinition(
+          agent.definition,
+          (direct.selection as Selection | null) ?? NO_SELECTION,
+        ),
+      };
+    }
+    const agent = await this.agents.get(orgId, agentId, actorAccountId);
+    const { id, visibility, currentVersion, profile, definition } = agent;
+    return {
+      identity: {
+        id,
+        name: definition.name,
+        visibility,
+        version: currentVersion,
+        profile: {
+          avatar: profile.avatar,
+          description: profile.description,
+          quickActions: profile.quickActions,
+        },
+      },
+      definition,
+    };
+  }
+
   onModuleInit(): void {
     this.registry.register([
       defineOperation({
@@ -156,15 +212,14 @@ export class PlatformOperationsProvider implements OnModuleInit {
       defineOperation({
         id: "platform.me",
         description:
-          "Show this agent as configured: its model, the tools it has now by the keys you call them by (every tool the org offers unless the agent turns it off; connector tools as mcp__<connector>__<tool>, with those that cannot load now and why), the tools it turns off (disabledTools), the skills in its catalog now by name with their plugin (every skill on in the org unless the agent turns it off, its own and builtin plugins' skills always; manual-only skills are not in the catalog), the skills it turns off (disabledSkills), sub-agents, whether it has sandbox tools and the sandbox mode and public network policy for a new device without an owner, and its profile (avatar, description, quick actions). Secrets are never shown.",
+          "Show direct chat capabilities without a Bot identity, or this agent as configured: its model, the tools it has now by the keys you call them by (every tool the org offers unless the agent turns it off; connector tools as mcp__<connector>__<tool>, with those that cannot load now and why), the tools it turns off (disabledTools), the skills in its catalog now by name with their plugin (every skill on in the org unless the agent turns it off, its own and builtin plugins' skills always; manual-only skills are not in the catalog), the skills it turns off (disabledSkills), sub-agents, whether it has sandbox tools and the sandbox mode and public network policy for a new device without an owner, and its profile (avatar, description, quick actions). Secrets are never shown.",
         input: EMPTY,
         example: {},
         authz: { orgAction: "agents.use" },
         mirrors: [],
         confirm: "read",
         run: async (_input, ctx) => {
-          const agent = await this.agents.get(ctx.orgId, ctx.agentId, ctx.actorAccountId);
-          const d = agent.definition;
+          const { identity, definition: d } = await this.currentAgent(ctx);
           const [{ keys: toolKeys, unavailable }, skills] = await Promise.all([
             this.toolKeys(ctx, d),
             this.skillNames(ctx, d),
@@ -176,10 +231,7 @@ export class PlatformOperationsProvider implements OnModuleInit {
             ? (await this.settings.view(ctx.orgId, null)).effectiveNetwork
             : undefined;
           return {
-            id: agent.id,
-            name: d.name,
-            visibility: agent.visibility,
-            version: agent.currentVersion,
+            ...identity,
             model: d.model,
             fallback: d.fallback,
             tools: toolKeys,
@@ -196,11 +248,6 @@ export class PlatformOperationsProvider implements OnModuleInit {
                   network: network.mode === "open" ? "open-public" : "allowlist",
                 }
               : { enabled: false },
-            profile: {
-              avatar: agent.profile.avatar,
-              description: agent.profile.description,
-              quickActions: agent.profile.quickActions,
-            },
           };
         },
       }),

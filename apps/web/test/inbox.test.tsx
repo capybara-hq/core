@@ -166,6 +166,19 @@ describe("收件箱（InboxPage）", () => {
     },
   );
 
+  it.each(LOCALES)("labels direct approval rows and omits the Bot fact (%s)", async (locale) => {
+    const m = msgs[locale];
+    const { container } = await renderInbox(
+      { [LIST]: () => json(200, inbox([approval("a", { agent: null })])) },
+      { locale },
+    );
+    const list = await screen.findByRole("list", { name: m.inbox.listLabel });
+    expect(within(list).getByText(locale === "zh" ? "直接聊" : "Direct chat")).toBeTruthy();
+    const detail = container.querySelector('[data-approval-id="a"]') as HTMLElement;
+    expect(detail).toBeTruthy();
+    expect(within(detail).queryByText(m.approval.agent)).toBeNull();
+  });
+
   it.each(LOCALES)(
     "a secure input request has no Submit, one way to the conversation (%s)",
     async (locale) => {

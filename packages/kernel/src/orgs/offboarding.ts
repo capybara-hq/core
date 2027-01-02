@@ -1,6 +1,7 @@
 import { DIRECTORY_EXTENSION_POINT } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
+import { directOwner } from "../agents/direct.js";
 import { retargetSetupRequests } from "../agents/pending-connector-requests.js";
 import { EventLog } from "../conversations/event-log.js";
 import { lockConversationTrees } from "../conversations/tree.js";
@@ -212,9 +213,9 @@ export class Offboarding {
     // deleted or re-keyed, so NO KEY UPDATE: it still excludes FOR SHARE and other writers, but not
     // the foreign key checks (FOR KEY SHARE) of a transaction that writes rows referencing them,
     // which may already hold a conversation row this transaction waits for (40P01)
-    await this.db
+    const ownedAgents = await this.db
       .selectFrom("agents")
-      .select("id")
+      .select(["id", "is_direct"])
       .where("org_id", "=", orgId)
       .where("owner_account_id", "=", accountId)
       .where("deleted_at", "is", null)
@@ -349,8 +350,25 @@ export class Offboarding {
       });
     }
 
+    if (ownedAgents.some((a) => a.is_direct)) {
+      const successor = await directOwner(this.db.db, orgId);
+      if (!successor)
+        throw new ApiError("org.last_owner", "Direct chat requires an active organization owner.");
+      await this.db
+        .updateTable("agents")
+        .set({
+          owner_account_id: successor.account_id,
+          needs_reassignment: false,
+          updated_at: sql<Date>`now()`,
+        })
+        .where("org_id", "=", orgId)
+        .where("owner_account_id", "=", accountId)
+        .where("is_direct", "=", true)
+        .execute();
+    }
     const agents = await this.db
       .updateTable("agents")
+      .where("is_direct", "=", false)
       .set({
         owner_account_id: owner.account_id,
         needs_reassignment: true,

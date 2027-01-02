@@ -1,3 +1,4 @@
+import { directChatSql } from "../agents/direct.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 
@@ -45,12 +46,36 @@ export function placement(
   return pick.deviceId ? "selected" : "auto";
 }
 
+/** Recheck a personal choice at commit, before taking any permission authority locks. */
+export async function lockSelectedDevice(
+  db: KernelSchemaDb,
+  orgId: string,
+  accountId: string,
+  deviceId: string | null,
+) {
+  const device =
+    deviceId &&
+    (await db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .where("owner_kind", "=", "personal")
+      .where("owner_account_id", "=", accountId)
+      .where("deleted_at", "is", null)
+      .forShare()
+      .executeTakeFirst());
+  if (!device) throw new ApiError("device.not_found", "Device not found");
+}
+
 /** Resolve the actual caller's parent chain again, including on retry and wake. */
 export async function deviceRoot(db: KernelSchemaDb, orgId: string, conversationId: string) {
   let id = conversationId;
   for (let depth = 0; depth <= 16; depth++) {
     const row = await db
       .selectFrom("conversations")
+      // Calculated from the immutable agent marker, separate from device listing inputs.
+      .select(directChatSql.as("is_direct"))
       .select([
         "id",
         "agent_id",

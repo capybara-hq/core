@@ -23,6 +23,7 @@ import type { KernelDb } from "../../infra/database/kernel-db.js";
 import type { TransactionHost } from "../../infra/database/transaction-host.js";
 import type { KernelEvents } from "../../infra/events/kernel-events.js";
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
+import type { OrgLock } from "../../orgs/org-lock.js";
 import type { ProviderRegistry } from "../../runtime/providers.js";
 import type { RunDeletion } from "../../runtime/run-deletion.js";
 import type { PermissionCeilingWrites } from "../../sandbox/permission-ceiling-writes.js";
@@ -53,7 +54,8 @@ export interface ConversationView {
   orgId: string;
   /** What kind of conversation it is: `external` is held with a conversation target (no agent). */
   kind: ConversationKind;
-  /** Its agent; null exactly for an external conversation. */
+  entry: "bot" | "direct" | "target";
+  /** Public Bot ID. Null for direct chats and external targets. */
   agentId: string | null;
   /**
    * The conversation target an external conversation is held with (local agents spec Part 2) and
@@ -482,6 +484,7 @@ export interface DeletionExpiry {
 }
 
 export interface CreateInConv {
+  directModel?: ModelRef;
   devicePolicy: ConversationDevicePolicy;
   id: string;
   orgId: string;
@@ -495,6 +498,7 @@ export interface CreateInConv {
 }
 
 export interface ListMineOptions extends SidebarOptions {
+  entry?: ConversationView["entry"];
   locationKey?: string;
   facets?: boolean;
   after?: string;
@@ -519,10 +523,11 @@ export interface ConversationsHost {
   >;
   readonly db: KernelDb;
   readonly eventLog: EventLog;
-  readonly agents: Pick<AgentLookup, "get">;
+  readonly orgLock: Pick<OrgLock, "lockAndAuthorize" | "precheck">;
+  readonly agents: Pick<AgentLookup, "get" | "forConversation">;
   readonly access: Pick<ConversationAccess, "isAccessible">;
   readonly runs: RunControl;
-  readonly providers: Pick<ProviderRegistry, "resolve">;
+  readonly providers: Pick<ProviderRegistry, "resolve" | "list">;
   readonly content: Pick<ConnectorContent, "readResources">;
   readonly libraryFiles: Pick<
     LibraryFilesService,
@@ -607,6 +612,7 @@ export interface ConversationsHost {
     agent: AgentDefinition,
     current: Selection,
     input: Pick<UserMessageInput, "model" | "effort">,
+    direct?: boolean,
   ): Promise<Selection | null>;
   skipWaitsIn(
     conversationId: string,

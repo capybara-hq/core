@@ -23,6 +23,7 @@ export async function lockForWrite(
   if (agent.owner_account_id === actorAccountId || roleAtLeast(role, "admin")) return agent;
   const visible = await t
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .select("id")
     .where("id", "=", agentId)
     .where("org_id", "=", orgId)
@@ -45,6 +46,7 @@ export async function lockAgentRow(
   // block the agent foreign key check of an append already holding one of them (40P01)
   const agent = await host.db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .select(["owner_account_id", "needs_reassignment", "visibility", "current_version"])
     .where("id", "=", agentId)
     .where("org_id", "=", orgId)
@@ -67,6 +69,7 @@ export async function lockForPlatform(
   // org-filter: platform path (super admin, checked by the caller): finds the agent's org
   const found = await host.db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .select("org_id")
     .where("id", "=", agentId)
     .where("deleted_at", "is", null)

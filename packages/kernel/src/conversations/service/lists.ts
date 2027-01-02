@@ -1,6 +1,7 @@
 import type { CacheWriteByTtl } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { visibleTo } from "../../agents/agent-lookup.js";
+import { directChatSql } from "../../agents/direct.js";
 import {
   activitySql,
   type ConversationGroup,
@@ -80,6 +81,7 @@ export async function listMineConversations(
   const visible = visibleConversations(host.db, scope, opts);
   let q = visible
     .select(COLUMNS)
+    .select(directChatSql.as("is_direct"))
     .select(activitySql("conversations").as("activity"))
     .$if(opts.total === true, (qb) => qb.select(sql<string>`count(*) OVER ()`.as("total_count")))
     .orderBy("updated_at", "desc")
@@ -116,7 +118,7 @@ export async function listMineConversations(
     ...(opts.total && { total: Number(rows[0]?.total_count ?? 0) }),
     ...(opts.facets &&
       opts.after === undefined && {
-        facets: await historyFacets(host.db, scope, !!opts.archived, host.targetIcons),
+        facets: await historyFacets(host.db, scope, !!opts.archived, host.targetIcons, opts.entry),
       }),
   };
   // No further I/O after projecting the remaining lifetime of a live hint.
@@ -154,7 +156,7 @@ export async function listConversationGroups(
 ): Promise<GroupsPage> {
   const scope = await host.locations.scope(orgId, accountId);
   const rows = await locationRows(host.db, scope, opts);
-  const summary = await historySummary(host.db, scope);
+  const summary = await historySummary(host.db, scope, opts.entry);
   const groups: ConversationGroup[] = [];
   const views = await listRows(host, orgId, accountId, rows);
   let current: ConversationGroup | undefined;
@@ -167,10 +169,12 @@ export async function listConversationGroups(
         break;
       }
       current = {
+        ...(opts.entry && { entry: opts.entry }),
         key: row.group_key,
-        location: locationOf(row),
+        location:
+          opts.entry === "bot" || opts.entry === "direct" ? { kind: "unbound" } : locationOf(row),
         latestAt: row.updated_at,
-        canNew: row.can_new,
+        canNew: opts.entry !== "bot" && opts.entry !== "direct" && row.can_new,
         total: Number(row.total),
         more: Number(row.total) > opts.perGroup,
         next: null,

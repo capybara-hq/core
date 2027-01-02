@@ -317,6 +317,22 @@ describe("approvals waiting for me (Review Focus 5)", () => {
 });
 
 describe("the org inbox", () => {
+  it("describes direct approvals without a Bot in the list and detail", async () => {
+    await db.updateTable("agents").set({ is_direct: true }).where("id", "=", agentId).execute();
+    try {
+      const out = (await run("inbox.list", {}, iniId)) as Rows;
+      expect(out.items[0]?.summary).toContain("(Direct chat)");
+      expect(await run("approvals.waiting", {}, iniId)).toMatchObject({
+        items: [{ id: mine, agent: null }],
+      });
+      expect(await run("approvals.get", { id: mine }, iniId)).toMatchObject({
+        approval: { agent: null },
+      });
+    } finally {
+      await db.updateTable("agents").set({ is_direct: false }).where("id", "=", agentId).execute();
+    }
+  });
+
   it("a member's inbox: their approval as a compact row with the summary, no input", async () => {
     const out = (await run("inbox.list", {}, iniId)) as Rows & { truncated: boolean };
     expect(out.items).toEqual([

@@ -10,6 +10,7 @@ import {
   PendingConnectorParams,
 } from "../../agents/agents.schemas.js";
 import type { AgentsService } from "../../agents/agents.service.js";
+import { isDirect } from "../../agents/direct.js";
 import type { AgentsFromTemplate } from "../../agents/from-template.service.js";
 import type { OrgAgentTemplates } from "../../agents/org-templates.js";
 import type { PendingConnectorsService } from "../../agents/pending-connectors.service.js";
@@ -214,7 +215,10 @@ export function buildAgentManageOperations(deps: AgentManageOpsDeps): PlatformOp
           .where("id", "=", rootId)
           .where("org_id", "=", ctx.orgId)
           .executeTakeFirst();
-        if (i.agentId === ctx.agentId || i.agentId === root?.agent_id) {
+        if (
+          (i.agentId === ctx.agentId || i.agentId === root?.agent_id) &&
+          !(await isDirect(deps.kdb.db, ctx.orgId, i.agentId))
+        ) {
           return {
             ok: false,
             code: "agent.delete_current",

@@ -1,7 +1,8 @@
 import type { SandboxHandle } from "@capybara-hq/plugin-sdk";
 import { type SqlBool, sql } from "kysely";
-import { visibleTo } from "../agents/agent-lookup.js";
+import { conversationVisibleTo } from "../agents/agent-lookup.js";
 import { avatarView } from "../agents/avatar-view.js";
+import { directChatSql } from "../agents/direct.js";
 import type { AgentAvatar } from "../agents/profile.js";
 import type { DialInRelay } from "../dial-in/relay.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
@@ -73,7 +74,9 @@ export interface Scope {
   accountId: string;
   serving: string[];
 }
+export type Entry = "bot" | "direct" | "target";
 export interface Filters {
+  entry?: Entry;
   conversationId?: string;
   agentId?: string;
   deviceId?: string;
@@ -91,6 +94,7 @@ export interface SidebarOptions {
 }
 
 export interface GroupOptions extends SidebarOptions {
+  entry?: Entry;
   perGroup: number;
   limit: number;
   after?: string;
@@ -113,6 +117,7 @@ type Location =
 export type PendingAction = "approval" | "question" | "unknown";
 
 export interface ConversationGroup {
+  entry?: Entry;
   /** Includes matching conversations beyond the current row page. */
   pendingActions?: PendingAction[];
   /**
@@ -146,6 +151,14 @@ export const locationKey = sql<string>`encode(sha256(convert_to(jsonb_build_arra
   CASE WHEN conversations.device_id IS NOT NULL THEN conversations.project_path END
 )::text, 'UTF8')), 'hex') COLLATE "C"`;
 
+// Native entry tabs group by visible Bot or as one direct group. Unfiltered history
+// and the target tab retain exact device and directory keys for location actions.
+export function groupKey(entry?: Entry) {
+  if (entry !== "bot" && entry !== "direct") return locationKey;
+  const bot = entry === "bot" ? sql`conversations.agent_id` : sql`NULL::text`;
+  return sql<string>`encode(sha256(convert_to(jsonb_build_array(conversations.org_id,conversations.account_id,${entry}::text,${bot})::text,'UTF8')),'hex') COLLATE "C"`;
+}
+
 export function visibleConversations(db: KernelDb, scope: Scope, opts: Filters) {
   const { orgId, accountId, serving } = scope;
   const agents = db
@@ -153,7 +166,7 @@ export function visibleConversations(db: KernelDb, scope: Scope, opts: Filters) 
     .select("agents.id")
     .where("agents.org_id", "=", orgId)
     .where("agents.deleted_at", "is", null)
-    .where(visibleTo(accountId));
+    .where(conversationVisibleTo(accountId));
   let q = db
     .selectFrom("conversations")
     .where("org_id", "=", orgId)
@@ -161,9 +174,13 @@ export function visibleConversations(db: KernelDb, scope: Scope, opts: Filters) 
     .where("deleted_at", "is", null)
     .where(sql<boolean>`((conversations.kind='chat' AND conversations.agent_id IN ${agents})
       OR ${externalOf(serving, "conversations")})`);
+  if (opts.entry === "target") q = q.where("kind", "=", "external");
+  if (opts.entry === "bot" || opts.agentId !== undefined)
+    q = q.where("kind", "=", "chat").where(directChatSql, "=", false);
+  if (opts.entry === "direct") q = q.where(directChatSql);
   if (opts.conversationId !== undefined) q = q.where("id", "=", opts.conversationId);
   if (opts.archived !== "all") q = q.where("archived_at", opts.archived ? "is not" : "is", null);
-  if (opts.locationKey !== undefined) q = q.where(locationKey, "=", opts.locationKey);
+  if (opts.locationKey !== undefined) q = q.where(groupKey(opts.entry), "=", opts.locationKey);
   if (opts.agentId !== undefined) q = q.where("agent_id", "=", opts.agentId);
   if (opts.target !== undefined) q = q.where(targetIs(opts.target, "conversations"));
   if (opts.deviceId !== undefined) q = q.where("device_id", "=", opts.deviceId);
@@ -175,9 +192,12 @@ export function visibleConversations(db: KernelDb, scope: Scope, opts: Filters) 
 }
 
 // The archived entry and the native picker both ignore the sidebar's search and cursor.
-export async function historySummary(db: KernelDb, scope: Scope) {
-  const visible = visibleConversations(db, scope, { archived: "all" }).select([
-    "agent_id",
+export async function historySummary(db: KernelDb, scope: Scope, entry?: Entry) {
+  const visible = visibleConversations(db, scope, {
+    archived: "all",
+    ...(entry && { entry }),
+  }).select([
+    sql<string | null>`CASE WHEN NOT ${directChatSql} THEN agent_id END`.as("agent_id"),
     "archived_at",
     "updated_at",
   ]);
@@ -254,7 +274,8 @@ export async function locationRows(
   const visible = visibleConversations(db, scope, opts).select([
     "id",
     "updated_at",
-    locationKey.as("group_key"),
+    groupKey(opts.entry).as("group_key"),
+    directChatSql.as("is_direct"),
   ]);
   // Freeze the original page boundary to microsecond precision. New activity in the cursor
   // group can't push already returned groups onto the next page. Still require a visible anchor.
@@ -277,7 +298,7 @@ export async function locationRows(
       SELECT group_key,updated_at FROM ranked WHERE rn=1 ${cursor}
       ORDER BY updated_at DESC,group_key DESC LIMIT ${opts.limit + 1}
     )
-    SELECT r.group_key, r.total,
+    SELECT r.group_key, r.total,r.is_direct,
       ${rowCursor("c")} AS row_cursor,
       r.group_key || '.' || (extract(epoch FROM page.updated_at)*1000000)::bigint::text AS cursor,
       d.name AS device_name,d.id IS NOT NULL AS device_available,
@@ -359,15 +380,18 @@ export async function historyFacets(
   scope: Scope,
   archived: boolean,
   icons: Pick<TargetIcons, "resolve">,
+  entry?: Entry,
 ): Promise<HistoryFacet[]> {
-  const visible = visibleConversations(db, scope, { archived }).select([
-    "id",
-    "updated_at",
-    "agent_id",
-    sql`CASE WHEN kind='external' THEN device_id END`.as("device_id"),
-    sql`external->>'extension'`.as("extension"),
-    sql`external->>'targetKey'`.as("target_key"),
-  ]);
+  const visible = visibleConversations(db, scope, { archived, ...(entry && { entry }) })
+    .where(directChatSql, "=", false)
+    .select([
+      "id",
+      "updated_at",
+      "agent_id",
+      sql`CASE WHEN kind='external' THEN device_id END`.as("device_id"),
+      sql`external->>'extension'`.as("extension"),
+      sql`external->>'targetKey'`.as("target_key"),
+    ]);
   const { rows } = await sql<{
     agent_id: string | null;
     name: string | null;

@@ -299,8 +299,9 @@ export async function appendQueuedIn(
 }
 
 /** The model of the conversation agent's current version (inside `t`). */
-async function agentModel(t: KernelTrx, conversationId: string): Promise<ModelRef> {
-  return (await currentAgent(t, conversationId)).definition.model;
+async function agentModel(t: KernelTrx, conversationId: string): Promise<ModelRef | null> {
+  const agent = await currentAgent(t, conversationId);
+  return agent.direct ? null : agent.definition.model;
 }
 
 /** The conversation's org, agent and the agent's current definition (inside `t`). */
@@ -313,11 +314,12 @@ async function currentAgent(t: KernelTrx, conversationId: string) {
     .innerJoin("agent_versions as v", (j) =>
       j.onRef("v.agent_id", "=", "a.id").onRef("v.version", "=", "a.current_version"),
     )
-    .select(["c.org_id", "c.agent_id", "v.definition"])
+    .select(["c.org_id", "c.agent_id", "a.is_direct", "v.definition"])
     .where("c.id", "=", conversationId)
     .executeTakeFirstOrThrow();
   return {
     orgId: row.org_id,
+    direct: row.is_direct,
     agentId: agentIdOf(row),
     definition: normalizeStoredDefinition(row.definition),
   };

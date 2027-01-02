@@ -17,6 +17,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { PluginContextService } from "../../src/runtime/plugin-context.service.js";
 import { RUN_JOB, RUN_QUEUE_NAME } from "../../src/runtime/run-jobs.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
@@ -85,6 +86,7 @@ beforeAll(async () => {
         roles: ["api", "worker"],
         extensions: [
           MODEL_FAKE,
+          fileURLToPath(new URL("../fixtures/plugins/direct-memory/index.ts", import.meta.url)),
           fileURLToPath(
             new URL("../fixtures/plugins/context-capabilities/index.ts", import.meta.url),
           ),
@@ -479,5 +481,84 @@ it("composes platform and org context pauses and leaves a sibling point serving"
   } finally {
     await set(path, true);
     await set(orgPath, true);
+  }
+});
+
+it("keeps context and memory tools out of two people's direct chats and their children", async () => {
+  const r = await owner({
+    method: "PUT",
+    url: `/api/v1/orgs/${orgId}/extensions/memory`,
+    payload: { enabled: true },
+  });
+  expect(r.statusCode, r.body).toBe(200);
+  const tool = "plugin__memory__note";
+  const keys = async (id: string) =>
+    withOrgScope(orgId, async () =>
+      (
+        await k.app
+          .get(ToolRegistry)
+          .forAgent(orgId, { sandboxConversationId: id, disabledTools: [], source: "web" })
+      ).tools.map((t) => t.key),
+    );
+  const bot = await createConv(owner, orgId, agentId);
+  expect(await keys(bot)).toContain(tool);
+  await run(owner, bot, 1);
+  expect(calls().length).toBeGreaterThan(0);
+  calls().length = 0;
+  const open = async (req: Req, text: string) => {
+    const result = await req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+      payload: {
+        direct: true,
+        devicePolicy: "none",
+        permission: { profile: "request-approval" },
+        message: { text, clientMessageId: randomUUID() },
+      },
+    });
+    expect(result.statusCode, result.body).toBe(201);
+    const id = result.json().conversation.id as string;
+    const ends = await waitForTerminal(db, id, 1, 20_000);
+    expect(ends[0]?.type).toBe("run_finished");
+    return id;
+  };
+  const prompt = `tool:${tool}:{}`;
+  const a = await open(owner, prompt);
+  const b = await open(
+    member,
+    "tool:Agent:" +
+      JSON.stringify({ description: "Look", prompt, subagent_type: "general-purpose" }),
+  );
+  const dispatch = (await eventsOf(db, b)).find((e) => e.type === "subagent_dispatched");
+  if (!dispatch) throw new Error("Missing subagent dispatch");
+  const child = (dispatch.payload as { subagentId: string }).subagentId;
+  await waitForTerminal(db, child, 1, 20_000);
+  expect(calls()).toEqual([]);
+  const hidden = await db
+    .selectFrom("agents")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("is_direct", "=", true)
+    .executeTakeFirstOrThrow();
+  const dispatchAudit = await db
+    .selectFrom("audit_events")
+    .selectAll()
+    .where("action", "=", "tool.called")
+    .where("target", "=", b)
+    .executeTakeFirstOrThrow();
+  expect(dispatchAudit.detail).toMatchObject({ toolKey: "Agent", conversationId: b });
+  expect(dispatchAudit.detail).not.toHaveProperty("agentId");
+  expect(dispatchAudit.detail).not.toHaveProperty("agentVersion");
+  for (const id of [a, b, child]) {
+    expect(JSON.stringify(await eventsOf(db, id))).not.toContain(hidden.id);
+    expect(await contexts(id)).toEqual([]);
+    expect(await keys(id)).not.toContain(tool);
+    if (id !== b) {
+      const result = (await eventsOf(db, id)).find((e) => e.type === "tool_result");
+      expect(result?.payload).toMatchObject({
+        isError: true,
+        content: expect.stringContaining("Memory is unavailable"),
+      });
+    }
   }
 });

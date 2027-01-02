@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import { directOwner } from "../agents/direct.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { asPlatform, currentScope } from "../infra/database/org-scope.js";
 import { PURGE_BATCH_SIZE } from "../retention/purge-batch.js";
@@ -553,19 +554,21 @@ async function transferAgent(
 ): Promise<Result> {
   const {
     rows: [agent],
-  } = await sql<{ id: string; visibility: string }>`
-    SELECT id,visibility FROM capybara.agents WHERE org_id = ${orgId} AND owner_account_id = ${accountId}
+  } = await sql<{ id: string; visibility: string; is_direct: boolean }>`
+    SELECT id,visibility,is_direct FROM capybara.agents WHERE org_id = ${orgId} AND owner_account_id = ${accountId}
     ORDER BY id LIMIT 1 FOR UPDATE`.execute(db);
   if (!agent) return transferSharedSkill(db, orgId, accountId);
   if (agent.visibility === "private") return removePrivateAgent(db, orgId, agent.id);
-  const {
-    rows: [next],
-  } = await sql<{ account_id: string }>`
+  const next = agent.is_direct
+    ? await directOwner(db, orgId, true)
+    : (
+        await sql<{ account_id: string }>`
     SELECT m.account_id FROM capybara.memberships m JOIN capybara.accounts a ON a.id = m.account_id
     WHERE m.org_id = ${orgId} AND m.role = 'owner' AND a.status = 'active' AND NOT a.erasure_requested
     AND (${agent.visibility}::text = 'org' OR EXISTS (SELECT FROM capybara.agent_members am
       WHERE am.agent_id = ${agent.id} AND am.account_id = a.id))
-    ORDER BY m.account_id LIMIT 1 FOR UPDATE OF m,a`.execute(db);
+    ORDER BY m.account_id LIMIT 1 FOR UPDATE OF m,a`.execute(db)
+      ).rows[0];
   if (!next) return blocked("shared-agent-successor");
   await sql`UPDATE capybara.agents SET owner_account_id = ${next.account_id}, updated_at = now()
     WHERE id = ${agent.id} AND org_id = ${orgId} AND owner_account_id = ${accountId}`.execute(db);

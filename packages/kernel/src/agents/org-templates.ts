@@ -104,6 +104,7 @@ export class OrgAgentTemplates {
     await this.orgLock.lockAndAuthorize(orgId, actor, "agents.manage");
     const live = await t
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .select("id")
       .where("id", "=", agentId)
       .where("org_id", "=", orgId)

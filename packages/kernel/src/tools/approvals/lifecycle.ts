@@ -204,13 +204,15 @@ export async function listGrantsCore(
     .orderBy("created_at", "desc")
     .execute();
   const names = await agentNames(deps, [...new Set(rows.map((r) => r.agent_id))]);
-  return rows.map((r) => ({
-    agentId: r.agent_id,
-    agentName: names.get(r.agent_id) ?? "",
-    toolKey: r.tool_key,
-    specHash: r.spec_hash,
-    createdAt: iso(r.created_at),
-  }));
+  return rows
+    .filter((r) => names.has(r.agent_id))
+    .map((r) => ({
+      agentId: r.agent_id,
+      agentName: names.get(r.agent_id) ?? "",
+      toolKey: r.tool_key,
+      specHash: r.spec_hash,
+      createdAt: iso(r.created_at),
+    }));
 }
 
 /** Revoke one standing grant for `accountId` (idempotent when missing); runs in a transaction. */
@@ -225,6 +227,15 @@ export async function revokeGrantInCore(
   const t = deps.db.db;
   const res = await t
     .deleteFrom("tool_grants")
+    .where(
+      "agent_id",
+      "in",
+      t
+        .selectFrom("agents")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("is_direct", "=", false),
+    )
     .where("org_id", "=", orgId)
     .where("account_id", "=", accountId)
     .where("agent_id", "=", agentId)

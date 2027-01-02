@@ -439,6 +439,49 @@ it("clears an erased account's decision on a directory of another person's conve
   ).toEqual([{ id: "dir-kept", granted_by: null }]);
 });
 
+it("transfers a direct identity to the earliest active owner with a stable tie break", async () => {
+  const db = kernelDb(pool);
+  await sql`
+    INSERT INTO capybara.orgs(id,slug,name) VALUES('direct','direct','Direct');
+    INSERT INTO capybara.accounts(id,display_name,status,erasure_requested) VALUES
+      ('direct-removed','Old','disabled',true),
+      ('direct-aa','Inactive','disabled',false),
+      ('direct-ab','Erasing','active',true),
+      ('direct-b','Late','active',false),
+      ('direct-d','First','active',false),
+      ('direct-c','First too','active',false);
+    INSERT INTO capybara.memberships(org_id,account_id,role,created_at) VALUES
+      ('direct','direct-aa','owner','2020-01-01'),
+      ('direct','direct-ab','owner','2020-01-01'),
+      ('direct','direct-b','owner','2022-01-01'),
+      ('direct','direct-d','owner','2021-01-01'),
+      ('direct','direct-c','owner','2021-01-01');
+    INSERT INTO capybara.agents(id,org_id,visibility,owner_account_id,current_version,is_direct)
+      VALUES('direct-reserved','direct','org','direct-removed',1,true)`.execute(db);
+  await withOrgScope("direct", () =>
+    db.transaction().execute(async (tx) => {
+      await accountErasureBatch(tx, "direct-removed", "direct");
+      // Probe from another connection while the transfer still holds its successor lock.
+      const unlocked = await db
+        .selectFrom("accounts")
+        .select("id")
+        .where("id", "in", ["direct-b", "direct-c", "direct-d"])
+        .orderBy("id")
+        .forUpdate()
+        .skipLocked()
+        .execute();
+      expect(unlocked).toEqual([{ id: "direct-b" }, { id: "direct-d" }]);
+    }),
+  );
+  expect(
+    await db
+      .selectFrom("agents")
+      .select("owner_account_id")
+      .where("id", "=", "direct-reserved")
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ owner_account_id: "direct-c" });
+});
+
 it("transfers members-only agents only to an active owner on the access list", async () => {
   const db = kernelDb(pool);
   await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES('team','team','Team')`.execute(db);

@@ -57,6 +57,7 @@ export class OrgToolSwitches {
   ): Promise<AffectedAgent[]> {
     const rows = await this.db
       .selectFrom("agents as a")
+      .where("a.is_direct", "=", false)
       .innerJoin("agent_versions as v", (j) =>
         j.onRef("v.agent_id", "=", "a.id").onRef("v.version", "=", "a.current_version"),
       )

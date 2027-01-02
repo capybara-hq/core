@@ -656,39 +656,46 @@ describe("runTitleJob (direct)", () => {
     expect(await convRow(id)).toMatchObject({ title: "Offsite plan" });
   });
 
-  it("a denied model.request skips the title, uses up every attempt and is audited once", async () => {
-    const { id, log } = await seeded();
-    const hooks: HookRunner = {
-      has: () => true,
-      run: async () => ({ allowed: false, plugin: "dlp", reason: "nope", cause: "deny" }),
-    };
-    const seen = { sent: 0 };
-    await runTitleJob(
-      { db, eventLog: log, purposes: sending(seen, ok), log: console, hooks },
-      id,
-      0,
-    );
-    expect(seen.sent).toBe(0);
-    // a policy denial is deterministic: no retry (review M4)
-    expect(await convRow(id)).toEqual({
-      title: null,
-      title_source: null,
-      title_attempts: TITLE_MAX_ATTEMPTS,
-    });
-    expect(await titleUsage(id)).toEqual([]);
-    const rows = await db
-      .selectFrom("audit_events")
-      .select(["action", "detail"])
-      .where("action", "=", "hook.denied")
-      .where("target", "=", id)
-      .execute();
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.detail).toMatchObject({
-      purpose: "title",
-      plugin: "dlp",
-      mount: "model.request",
-    });
-  });
+  it.each([false, true])(
+    "a denied model.request skips the title and respects audit visibility (direct %s)",
+    async (direct) => {
+      const { id, log } = await seeded();
+      if (direct)
+        await db.updateTable("agents").set({ is_direct: true }).where("id", "=", agentId).execute();
+      const hooks: HookRunner = {
+        has: () => true,
+        run: async () => ({ allowed: false, plugin: "dlp", reason: "nope", cause: "deny" }),
+      };
+      const seen = { sent: 0 };
+      await runTitleJob(
+        { db, eventLog: log, purposes: sending(seen, ok), log: console, hooks },
+        id,
+        0,
+      );
+      expect(seen.sent).toBe(0);
+      // a policy denial is deterministic: no retry (review M4)
+      expect(await convRow(id)).toEqual({
+        title: null,
+        title_source: null,
+        title_attempts: TITLE_MAX_ATTEMPTS,
+      });
+      expect(await titleUsage(id)).toEqual([]);
+      const rows = await db
+        .selectFrom("audit_events")
+        .select(["action", "detail"])
+        .where("action", "=", "hook.denied")
+        .where("target", "=", id)
+        .execute();
+      expect(rows).toHaveLength(1);
+      if (direct) expect(rows[0]?.detail).not.toHaveProperty("agentId");
+      else expect(rows[0]?.detail).toHaveProperty("agentId", agentId);
+      expect(rows[0]?.detail).toMatchObject({
+        purpose: "title",
+        plugin: "dlp",
+        mount: "model.request",
+      });
+    },
+  );
 
   it("a policy extension expected on model.request but not loaded here denies the title (fail closed)", async () => {
     const { id, log } = await seeded();

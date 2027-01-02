@@ -85,7 +85,16 @@ export class MentionableConnectorsService {
   ): Promise<{ connectors: MentionableConnector[] }> {
     const { orgId } = org;
     const agent = await this.agents.get(orgId, agentId, accountId);
-    const disabled = agent.definition.disabledTools ?? [];
+    return this.forDefinition(org, accountId, agent.definition);
+  }
+
+  async forDefinition(
+    org: Pick<OrgContext, "orgId" | "role">,
+    accountId: string,
+    definition: Pick<AgentDefinition, "disabledTools">,
+  ) {
+    const { orgId } = org;
+    const disabled = definition.disabledTools ?? [];
     // no conversation yet: the listing names no sandbox conversation, which only decides the
     // device-bound builtins, never a connector's tools
     const { tools } = await this.registry.forAgent(orgId, {

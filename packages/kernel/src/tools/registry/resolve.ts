@@ -310,7 +310,14 @@ async function resolveTools(
     !!(def.sandboxConversationId && !def.replay && !root);
   await resolveBuiltins(deps, orgId, disabled, def.subagents, scope, acc, blocked);
 
-  const pluginTools = deps.host.tools().filter((t) => !blocked || !t.deviceAccess);
+  const pluginTools = deps.host.tools().filter((t) => {
+    if (
+      t.plugin === "memory" &&
+      (root?.is_direct || (def.sandboxConversationId && !def.replay && !root))
+    )
+      return false;
+    return !blocked || !t.deviceAccess;
+  });
   const apps = await loadOrgConnectors(deps.db, orgId, { includeDeleted: false });
   const enabledPlugins =
     pluginTools.length > 0 || apps.length > 0

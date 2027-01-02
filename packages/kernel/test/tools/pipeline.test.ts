@@ -727,6 +727,26 @@ describe("validateInput", () => {
 });
 
 describe("ToolPipeline.runStep", () => {
+  it("omits the direct identity from a tool audit without dropping the call or actor", async () => {
+    await db
+      .updateTable("agents")
+      .set({ is_direct: true })
+      .where("id", "=", seed.agentId)
+      .execute();
+    await runCalls([{ id: "c1", name: "plugin__probe__echo", input: { text: "hi" } }]);
+    const row = await db
+      .selectFrom("audit_events")
+      .selectAll()
+      .where("action", "=", "tool.called")
+      .executeTakeFirstOrThrow();
+    expect(row).toMatchObject({
+      actor_account_id: seed.accountId,
+      detail: { toolKey: "plugin__probe__echo", callId: "c1", conversationId: seed.conversationId },
+    });
+    expect(row.detail).not.toHaveProperty("agentId");
+    expect(row.detail).not.toHaveProperty("agentVersion");
+  });
+
   it("ignores command preview metadata supplied by an extension", async () => {
     const text = "ok\n[exit code: 0]";
     handlers.plugin__probe__echo = async () => ({

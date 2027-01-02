@@ -1,5 +1,6 @@
 import type { ExternalConversationState } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
+import { directChatSql } from "../../agents/direct.js";
 import type {
   ConversationKind,
   ConversationSubject,
@@ -43,7 +44,11 @@ export function projectStateSql(ref: string) {
 
 /** The columns of a single-conversation response: {@link COLUMNS} and its project state. */
 export const viewColumns = () =>
-  [...COLUMNS, projectStateSql("conversations").as("project_state")] as const;
+  [
+    ...COLUMNS,
+    directChatSql.as("is_direct"),
+    projectStateSql("conversations").as("project_state"),
+  ] as const;
 
 /**
  * The model-visible text of one referenced project file (composer menus §5): English, logged in
@@ -120,6 +125,8 @@ export const conversationRefUnavailable = (details: { id: string; reason?: "empt
 export const projectFileUnavailable = (message: string, details: unknown[]): ApiError =>
   new ApiError("conversation.project_file_unavailable", message, details);
 
+const nativeOrTarget = (kind: ConversationKind) => (kind === "external" ? "target" : "bot");
+
 /** A conversation row (its {@link COLUMNS}) as the {@link ConversationView} the routes answer. */
 export function toView(
   r: {
@@ -127,6 +134,7 @@ export function toView(
     org_id: string;
     kind: ConversationKind;
     agent_id: string | null;
+    is_direct?: boolean;
     external: ExternalRef | null;
     external_state: ExternalConversationState;
     account_id: string;
@@ -154,7 +162,8 @@ export function toView(
     id: r.id,
     orgId: r.org_id,
     kind: r.kind,
-    agentId: r.agent_id,
+    entry: r.is_direct ? "direct" : nativeOrTarget(r.kind),
+    agentId: r.is_direct ? null : r.agent_id,
     external:
       r.external === null
         ? null

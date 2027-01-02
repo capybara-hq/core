@@ -446,6 +446,7 @@ export interface AgentsTable {
   visibility: "private" | "org" | "members";
   org_role: Generated<"admin" | "member" | "guest">;
   current_version: number;
+  is_direct: Generated<boolean>;
   needs_reassignment: Generated<boolean>;
   /** 0067: the profile (display data, outside the versions). */
   profile_avatar: ColumnType<

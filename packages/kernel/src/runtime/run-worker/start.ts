@@ -1,6 +1,7 @@
 import type { ConversationSource } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { type AgentDefinition, normalizeStoredDefinition } from "../../agents/definition.js";
+import { isDirect } from "../../agents/direct.js";
 import type { ConversationEvent } from "../../conversations/events.js";
 import {
   effectiveDefinition,
@@ -391,10 +392,11 @@ export async function startQueuedRun(
   const runId = run.id;
   const conversationId = conv.id;
   let agent = setup.agent;
+  const direct = conv.kind === "chat" && (await isDirect(host.db, conv.org_id, conv.agent_id));
 
   if (!setup.existingStart) {
     await host.hooks?.beforeRunStarted?.(runId, conversationId);
-    if (setup.saved !== undefined) {
+    if (!direct && setup.saved !== undefined) {
       await fallBackIfUnavailable(host, conv.org_id, conversationId, runId, setup.saved);
     }
     const started = await host.appendRunStarted(conversationId, run, agent, setup.saved);
@@ -441,23 +443,25 @@ export async function startQueuedRun(
   // plugin context (memory plugin spec §6.1): after the run context, still before the run is
   // running; the providers are asked outside any transaction, a chat run only, so a stop may
   // end the run meanwhile: its append transaction re-reads the run under the locks
-  const pluginContexted = await host.pluginContext.record({
-    orgId: conv.org_id,
-    conversationId,
-    runId,
-    agentId: conv.agent_id,
-    agentName: agent.name,
-    ownerAccountId: conv.account_id,
-    // only a chat run asks the providers
-    ownerName: conv.kind === "chat" ? await accountName(host.db, conv.account_id) : "",
-    triggerAccountId: run.trigger_account_id,
-    source: conv.source,
-    role: setup.role,
-    kind: conv.kind,
-    toolKeysByPlugin: () => pluginToolKeys(host, conv, agent),
-    // the run's own abort watch starts with its execution below: until then, the shutdown
-    signal: state.shutdown.signal,
-  });
+  const pluginContexted =
+    direct ||
+    (await host.pluginContext.record({
+      orgId: conv.org_id,
+      conversationId,
+      runId,
+      agentId: conv.agent_id,
+      agentName: agent.name,
+      ownerAccountId: conv.account_id,
+      // only a chat run asks the providers
+      ownerName: conv.kind === "chat" ? await accountName(host.db, conv.account_id) : "",
+      triggerAccountId: run.trigger_account_id,
+      source: conv.source,
+      role: setup.role,
+      kind: conv.kind,
+      toolKeysByPlugin: () => pluginToolKeys(host, conv, agent),
+      // the run's own abort watch starts with its execution below: until then, the shutdown
+      signal: state.shutdown.signal,
+    }));
   if (!pluginContexted) return { terminal: true };
 
   // project knowledge (project root spec §4.4): a conversation bound to a project reads its

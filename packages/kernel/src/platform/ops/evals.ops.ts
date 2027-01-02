@@ -143,6 +143,7 @@ export class EvalsOperations implements OnModuleInit {
         precheck: async (i, ctx) => {
           const a = await this.kdb.db
             .selectFrom("agents")
+            .where("agents.is_direct", "=", false)
             .select("id")
             .where("id", "=", i.agentId)
             .where("org_id", "=", ctx.orgId)

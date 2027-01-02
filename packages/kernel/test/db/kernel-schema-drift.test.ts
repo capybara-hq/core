@@ -1,4 +1,7 @@
 import { readFileSync } from "node:fs";
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,6 +11,7 @@ import { createDb } from "../../src/db/pool.js";
 import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import { matchesOrgScopePredicate } from "../../src/infra/database/rls-role.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
+import { seedConversation } from "../helpers/tool-fixtures.js";
 
 /**
  * The hand-written Kysely types (`src/db/kernel-schema.ts`) against a freshly migrated database:
@@ -539,4 +543,57 @@ it("backfills only bound roots as selected and preserves explicit placement on r
       { id: "old", device_policy: "auto", device_id: null },
     ]);
   });
+});
+
+it("upgrades pre-direct history without relabeling and enforces one reserved identity per org", async () => {
+  const server = await startTestPostgres();
+  const pool = createDb(server.url, 2);
+  const dir = await mkdtemp(join(tmpdir(), "capybara-before-direct-"));
+  try {
+    await cp(KERNEL_MIGRATIONS_DIR, dir, {
+      recursive: true,
+      filter: (path) =>
+        path === KERNEL_MIGRATIONS_DIR ||
+        basename(path) === "migrations" ||
+        basename(path) < "0330",
+    });
+    await migrate(server.url, { schema: "capybara", dir });
+    const old = await seedConversation(pool);
+    const history = () =>
+      kernelDb(pool)
+        .selectFrom("conversations")
+        .selectAll()
+        .where("id", "=", old.conversationId)
+        .executeTakeFirstOrThrow();
+    const before = await history();
+    await migrate(server.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    expect(await history()).toMatchObject(before);
+    const t = kernelDb(pool);
+    expect(
+      await t
+        .selectFrom("agents")
+        .select("is_direct")
+        .where("id", "=", old.agentId)
+        .executeTakeFirst(),
+    ).toEqual({ is_direct: false });
+    const insert = (id: string) =>
+      t
+        .insertInto("agents")
+        .values({
+          id,
+          org_id: old.orgId,
+          owner_account_id: old.accountId,
+          visibility: "org",
+          current_version: 1,
+          is_direct: true,
+        })
+        .execute();
+    await insert("first");
+    await expect(insert("second")).rejects.toMatchObject({ code: "23505" });
+    expect(await orgCatalogDrift(t)).toBeUndefined();
+  } finally {
+    await pool.destroy();
+    await server.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

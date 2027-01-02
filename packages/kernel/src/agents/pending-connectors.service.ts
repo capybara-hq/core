@@ -213,6 +213,7 @@ export class PendingConnectorsService {
     }
     const owner = await this.kdb.db
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .select("owner_account_id")
       .where("id", "=", agentId)
       .where("org_id", "=", orgId)
@@ -241,6 +242,7 @@ export class PendingConnectorsService {
     const [agent, member] = await Promise.all([
       t
         .selectFrom("agents")
+        .where("agents.is_direct", "=", false)
         .select("owner_account_id")
         .where("id", "=", agentId)
         .where("org_id", "=", orgId)
