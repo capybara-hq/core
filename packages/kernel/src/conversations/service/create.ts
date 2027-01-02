@@ -48,6 +48,21 @@ async function bindingFor(
   return host.projects.resolveForBinding(orgId, deviceId, accountId, name);
 }
 
+// Older first sends recorded only the effective placement. An automatic
+// binding may have been filled later and need not be repeated by the client.
+function matchesLegacyPlacement(
+  row: { device_policy: string; device_id: string | null; project_name: string | null },
+  pick: NewConversationDevice,
+) {
+  if (pick.devicePolicy === "none" && pick.deviceId !== undefined) return false;
+  const policy = pick.devicePolicy ?? (pick.deviceId ? "selected" : "auto");
+  return (
+    row.device_policy === policy &&
+    (policy !== "selected" || row.device_id === pick.deviceId) &&
+    row.project_name === (pick.project ?? null)
+  );
+}
+
 /**
  * The conversation (and its first event) an earlier first send with this id created. The id used
  * for another agent's conversation → `conflict` (the caller only checked access to `agentId`, so
@@ -59,7 +74,8 @@ async function findCreated(
   accountId: string,
   agentId: string,
   clientMessageId: string,
-  requestHash?: string,
+  requestHash: string,
+  pick: NewConversationDevice,
 ): Promise<{
   conversation: ConversationView;
   event: ConversationEvent;
@@ -79,7 +95,9 @@ async function findCreated(
   if (
     row.kind !== "chat" ||
     row.agent_id !== agentId ||
-    row.create_request_hash !== (requestHash ?? null)
+    (row.create_request_hash !== null
+      ? row.create_request_hash !== requestHash
+      : !matchesLegacyPlacement(row, pick))
   ) {
     throw new ApiError(
       "conflict",
@@ -170,20 +188,10 @@ export async function createWithMessageFlow(
   const readsProject =
     input.tokens?.some((t) => t.type === "projectFile") ||
     (input.skill !== undefined && projectSkillOf(input.skill.name) !== undefined);
-  const devicePolicy = placement(
-    pick,
-    [
-      readsProject,
-      internal.initialPermission?.deviceGrant,
-      internal.initialPermission?.consentScopeRevision,
-    ].some(Boolean),
-  );
   const requestHash = internal.initialPermission
     ? permissionScopeHash({ agentId, input, pick, permission: internal.initialPermission })
-    : undefined;
-  const effectiveInternal = requestHash
-    ? { ...internal, createRequestHash: requestHash }
-    : internal;
+    : permissionScopeHash({ agentId, pick });
+  const effectiveInternal = { ...internal, createRequestHash: requestHash };
   const agent = await host.agents.get(orgId, agentId, accountId);
   const prior = await findCreated(
     host,
@@ -192,8 +200,17 @@ export async function createWithMessageFlow(
     agentId,
     input.clientMessageId,
     requestHash,
+    pick,
   );
   if (prior) return prior;
+  const devicePolicy = placement(
+    pick,
+    [
+      readsProject,
+      internal.initialPermission?.deviceGrant,
+      internal.initialPermission?.consentScopeRevision,
+    ].some(Boolean),
+  );
   const location =
     pick.locationRef || pick.projectBinding
       ? await host.locations.validatePick(orgId, accountId, pick)
@@ -265,6 +282,7 @@ export async function createWithMessageFlow(
       agentId,
       input.clientMessageId,
       requestHash,
+      pick,
     );
     if (!raced) throw e;
     return raced;
@@ -278,6 +296,7 @@ export async function createWithMessageFlow(
       agentId,
       input.clientMessageId,
       requestHash,
+      pick,
     );
     if (!raced) throw new ApiError("conflict", "The conversation is being created; retry");
     return raced;

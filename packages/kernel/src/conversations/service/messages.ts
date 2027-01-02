@@ -446,6 +446,7 @@ export async function prepareQueuedSkillFlow(
   input: Pick<UserMessageInput, "skill" | "text">,
 ): Promise<RenderedInvocation | undefined> {
   if (input.skill === undefined) return undefined;
+  if (conv.devicePolicy === "none" && projectSkillOf(input.skill.name)) throw computerRequired();
   const agent = await host.agents.get(orgId, agentIdOfView(conv), accountId);
   return host.prepareSkill(
     orgId,

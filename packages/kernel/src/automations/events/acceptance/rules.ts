@@ -2,8 +2,10 @@ import { sql } from "kysely";
 import type { AcceptanceMode } from "../../../db/kernel-schema.js";
 import { ApiError } from "../../../errors.js";
 import { audit } from "../../../identity/audit.js";
+import { authorizeAcceptance } from "../../computer-policy.js";
 import { readAutomationSettings } from "../../effective-settings.js";
 import { eventSourceUnavailable } from "../../errors.js";
+import type { AutomationCaller } from "../../service/types.js";
 import { directedSources } from "./shared.js";
 import type { AcceptanceHost, AcceptanceRulesView } from "./types.js";
 
@@ -60,6 +62,7 @@ export async function setAcceptanceRules(
   orgId: string,
   accountId: string,
   rules: readonly { source: string; mode: AcceptanceMode | null }[],
+  caller: AutomationCaller,
   actorTokenId?: string,
 ): Promise<AcceptanceRulesView> {
   const settings = await readAutomationSettings(host.db, host.config, orgId);
@@ -73,7 +76,7 @@ export async function setAcceptanceRules(
       );
     }
   }
-  await host.writeRules(orgId, accountId, rules, actorTokenId);
+  await host.writeRules(orgId, accountId, rules, caller, actorTokenId);
   return getAcceptanceRules(host, orgId, accountId);
 }
 
@@ -83,11 +86,13 @@ export async function writeAcceptanceRulesIn(
   orgId: string,
   accountId: string,
   rules: readonly { source: string; mode: AcceptanceMode | null }[],
+  caller: AutomationCaller,
   actorTokenId?: string,
 ): Promise<void> {
   const db = host.db;
   // Serialize even the first override with other writers and org default changes.
   await host.orgLock.lockAndAuthorize(orgId, accountId, "automations.use");
+  await authorizeAcceptance(db, orgId, caller, rules);
   if (actorTokenId !== undefined) {
     const { directedDefault } = await readAutomationSettings(db, host.config, orgId);
     const stored = await db

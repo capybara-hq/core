@@ -225,7 +225,10 @@ export class AutomationsOperations implements OnModuleInit {
           };
         },
         run: async (input, ctx) =>
-          this.acceptance.setRules(ctx.orgId, ctx.actorAccountId, input.rules),
+          this.acceptance.setRules(ctx.orgId, ctx.actorAccountId, input.rules, {
+            kind: "conversation",
+            conversationId: ctx.conversationId,
+          }),
       }),
       defineOperation({
         id: "automations.event-sources",
@@ -365,10 +368,12 @@ export class AutomationsOperations implements OnModuleInit {
             task: await this.tasks.create(
               ctx.orgId,
               ctx.actorAccountId,
-              { approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none" },
+              {
+                caller: { kind: "conversation", conversationId: ctx.conversationId },
+                approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none",
+              },
               create,
               browserTimeZone,
-              ctx.deviceDenied,
             ),
           };
         },
@@ -425,7 +430,7 @@ export class AutomationsOperations implements OnModuleInit {
               ctx.actorAccountId,
               automationId,
               updateInputOf(patch),
-              ctx.deviceDenied,
+              { kind: "conversation", conversationId: ctx.conversationId },
             ),
           };
         },
@@ -515,12 +520,10 @@ export class AutomationsOperations implements OnModuleInit {
         },
         run: async (input, ctx) => ({
           task: row(
-            await this.tasks.resume(
-              ctx.orgId,
-              this.actor(ctx),
-              input.automationId,
-              ctx.deviceDenied,
-            ),
+            await this.tasks.resume(ctx.orgId, this.actor(ctx), input.automationId, {
+              kind: "conversation",
+              conversationId: ctx.conversationId,
+            }),
           ),
         }),
       }),
@@ -562,7 +565,7 @@ export class AutomationsOperations implements OnModuleInit {
           run: runRow(
             await this.tasks.runNow(ctx.orgId, ctx.actorAccountId, input.automationId, {
               trial: input.trial === true,
-              noComputer: ctx.deviceDenied === true,
+              caller: { kind: "conversation", conversationId: ctx.conversationId },
             }),
           ),
         }),
@@ -652,7 +655,10 @@ export class AutomationsOperations implements OnModuleInit {
               ctx.actorAccountId,
               input.automationId,
               grantsOf(input.grants),
-              { approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none" },
+              {
+                caller: { kind: "conversation", conversationId: ctx.conversationId },
+                approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none",
+              },
             )
           ).map((g) => ({ toolKey: g.toolKey, connectorId: g.connectorId })),
         }),

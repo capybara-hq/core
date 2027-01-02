@@ -13,6 +13,7 @@ import {
   readOrgToolPolicies,
   readOrgToolPolicy,
 } from "../../tools/org-tool-policies.js";
+import { authorizeAutomationWrite } from "../computer-policy.js";
 import { grantNotAllowed } from "../errors.js";
 import {
   GIT_GRANT_SPEC_HASH,
@@ -133,6 +134,7 @@ export async function addTaskGrants(
   const { role } = await host.orgLock.lockAndAuthorize(orgId, accountId, "automations.use");
   const t = host.db;
   const task = await host.lockOwn(orgId, accountId, role, id);
+  await authorizeAutomationWrite(t, orgId, accountId, source.caller, task);
   const agent = await host.agents.get(orgId, task.agentId, accountId);
   const resolved = await host.resolveGrants(
     orgId,

@@ -756,3 +756,71 @@ it("rejects pre-migration evidence and a changed command, directory or environme
     ).rejects.toMatchObject({ code: "forbidden" });
   }
 });
+
+import {
+  readAuthoritySnapshot,
+  readSubjectFor,
+  readWorkingRootFor,
+} from "../../src/sandbox/operation-authority/base-scope.js";
+
+const deniedRoot = { id: "root", device_policy: "none" };
+const refusal = { details: [expect.objectContaining({ reason: "device_policy_none" })] };
+it.each(["subject", "working", "initial", "locked"])(
+  "boundary authority %s refuses before reading device facts",
+  async (kind) => {
+    const owned = vi.fn().mockResolvedValue(deniedRoot);
+    if (kind === "locked") owned.mockResolvedValueOnce({ ...deniedRoot, device_policy: "auto" });
+    const profiles = {
+      readOwnedRoot: owned,
+      readRoot: async () => deniedRoot,
+    } as unknown as PermissionProfileStore;
+    const ctx = {
+      ...facts,
+      holderConversationId: "root",
+      actor: { accountId: "owner", conversationId: "root" },
+    } as unknown as Parameters<typeof readSubjectFor>[1];
+    const view = vi.fn(async () => ({ deviceId: "device" }));
+    const host = {
+      profiles,
+      facts: { view },
+      locks: { acquire: async () => {} },
+      isActiveMember: async () => true,
+      publication: { assertCurrent: async () => {} },
+    };
+    if (kind === "subject")
+      await expect(readSubjectFor(profiles, ctx)).rejects.toMatchObject(refusal);
+    else if (kind === "working")
+      await expect(readWorkingRootFor(profiles, {} as never, facts)).rejects.toMatchObject(refusal);
+    else
+      await expect(
+        readAuthoritySnapshot(host as never, ctx, {} as never, new AbortController().signal),
+      ).rejects.toMatchObject(refusal);
+    expect(view).toHaveBeenCalledTimes(kind === "locked" ? 1 : 0);
+  },
+);
+
+it.each(["current", "issue", "directories"])(
+  "boundary permission grant %s rereads the root before device access",
+  async (kind) => {
+    const grants = k.app.get(PermissionCallGrants);
+    const built = candidate("Write", { file_path: "/outside/reports/report.txt" });
+    if (built.kind !== "proposal") throw new Error("expected a proposal");
+    const c = built.candidate;
+    vi.spyOn(k.app.get(PermissionAuthorityLock), "assertHeld").mockImplementation(() => {});
+    vi.spyOn(k.app.get(PermissionProfileStore), "readOwnedRoot").mockResolvedValue(
+      deniedRoot as never,
+    );
+    const view = vi
+      .spyOn(k.app.get(PermissionFacts), "view")
+      .mockRejectedValue(new Error("unexpected device read"));
+    if (kind !== "current") vi.spyOn(grants, "assertCurrent").mockResolvedValue({});
+    const decision = { source: "human" as const, approvalId: "approval", decidedBy: "owner" };
+    const check = async () => {
+      if (kind === "current") return grants.assertCurrent(c.binding);
+      if (kind === "issue") return grants.issueLocked(c, decision);
+      return grants.grantDirectoriesLocked(c, decision);
+    };
+    await expect(grants.txHost.run(check)).rejects.toMatchObject(refusal);
+    expect(view).not.toHaveBeenCalled();
+  },
+);

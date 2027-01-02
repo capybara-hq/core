@@ -2604,3 +2604,46 @@ describe("ctx.deviceAccess loopback port grants", () => {
     expect(await auditsOf("device.loopback_granted")).toHaveLength(0);
   });
 });
+
+import * as policy from "../../src/devices/conversation-policy.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
+
+it("boundary discovery hides deviceAccess plugins and pre-creation sandbox tools", async () => {
+  const registry = k.app.get(ToolRegistry);
+  const list = (noComputer: boolean) =>
+    withOrgScope(orgId, () =>
+      registry.forAgent(orgId, { source: "web", disabledTools: [], noComputer }),
+    );
+  const keys = async (restricted: boolean) => (await list(restricted)).tools.map((t) => t.key);
+  expect(await keys(false)).toEqual(expect.arrayContaining([ECHO_TOOL, "Bash"]));
+  const restricted = await keys(true);
+  expect(restricted).not.toContain(ECHO_TOOL);
+  expect(restricted).not.toContain("Bash");
+});
+it.each(["callUse", "scopedDevice"])(
+  "boundary device access %s refuses even a stale binding",
+  async (method) => {
+    const scope = { orgId, accountId: s.accountId, conversationId: s.conversationId };
+    const root = await policy.deviceRoot(db, orgId, s.conversationId);
+    if (!root) throw new Error("missing root");
+    // A stale device snapshot must not mask removal of the explicit policy check.
+    const lookup = vi
+      .spyOn(policy, "deviceRoot")
+      .mockResolvedValue({ ...root, device_policy: "none" });
+    const probe = vi.spyOn(access["access"], "usable");
+    const bind = vi.spyOn(access["devices"], "forTool");
+    try {
+      const invoke = async () => {
+        if (method === "callUse") return access["callUse"](scope as never, root.id, {} as never);
+        return access["scopedDevice"](CALLER, scope);
+      };
+      await expect(withOrgScope(orgId, invoke)).rejects.toMatchObject({ code: "no_device" });
+      expect(probe).not.toHaveBeenCalled();
+      expect(bind).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+      probe.mockRestore();
+      bind.mockRestore();
+    }
+  },
+);

@@ -44,6 +44,7 @@ import type {
   AgentToolFacts,
   AutomationActor,
   AutomationAttention,
+  AutomationCaller,
   AutomationGrantView,
   AutomationListItem,
   AutomationNextRun,
@@ -225,17 +226,8 @@ export class AutomationsService {
     source: GrantWriteSource,
     input: CreateTaskInput,
     browserTimeZone?: string,
-    noComputer = false,
   ): Promise<Automation> {
-    return mutationOps.createTask(
-      this.host(),
-      orgId,
-      accountId,
-      source,
-      input,
-      browserTimeZone,
-      noComputer,
-    );
+    return mutationOps.createTask(this.host(), orgId, accountId, source, input, browserTimeZone);
   }
 
   /** Creator only: an org admin gets `automation.forbidden`, anyone else `automation.not_found`. */
@@ -245,9 +237,9 @@ export class AutomationsService {
     accountId: string,
     id: string,
     patch: UpdateTaskInput,
-    noComputer = false,
+    caller: AutomationCaller,
   ): Promise<Automation> {
-    return mutationOps.updateTask(this.host(), orgId, accountId, id, patch, noComputer);
+    return mutationOps.updateTask(this.host(), orgId, accountId, id, patch, caller);
   }
 
   /** The creator, or an org admin (`automations.manage`); a task not active is returned as is. */
@@ -265,9 +257,9 @@ export class AutomationsService {
     orgId: string,
     actor: AutomationActor,
     id: string,
-    noComputer = false,
+    caller: AutomationCaller,
   ): Promise<Automation> {
-    return mutationOps.resumeTask(this.host(), orgId, actor, id, noComputer);
+    return mutationOps.resumeTask(this.host(), orgId, actor, id, caller);
   }
 
   /** The creator, or an org admin. */
@@ -417,7 +409,7 @@ export class AutomationsService {
     orgId: string,
     accountId: string,
     id: string,
-    opts: { trial: boolean; noComputer?: boolean },
+    opts: { trial: boolean; caller: AutomationCaller },
   ): Promise<TaskRun> {
     return mutationOps.runTaskNow(this.host(), orgId, accountId, id, opts);
   }

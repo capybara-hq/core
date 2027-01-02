@@ -193,7 +193,6 @@ export async function executeCall(
   if (!verdict.ok) throw new ToolError(unavailableOpText(op.id, verdict.reason));
   const role: ErrorRole = errorRoleOf(f);
   const octx: OperationContext = {
-    ...(f.deviceDenied && { deviceDenied: true }),
     orgId: ctx.orgId,
     actorAccountId: ctx.accountId,
     agentId: ctx.agentId,

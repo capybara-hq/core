@@ -100,6 +100,21 @@ beforeEach(async () => {
     }),
   );
   agentId = r.agent.id;
+  for (const id of [ownerId, aliceId, bobId]) {
+    for (const device_policy of ["none", "auto"] as const) {
+      await db
+        .insertInto("conversations")
+        .values({
+          id: id + device_policy,
+          org_id: orgId,
+          account_id: id,
+          agent_id: agentId,
+          source: "web",
+          device_policy,
+        })
+        .execute();
+    }
+  }
 });
 
 const op = (id: string) => {
@@ -110,8 +125,8 @@ const op = (id: string) => {
 const ctxOf = (accountId: string): OperationContext => ({
   orgId,
   actorAccountId: accountId,
-  agentId: randomUUID(),
-  conversationId: randomUUID(),
+  agentId,
+  conversationId: `${accountId}auto`,
   runId: randomUUID(),
   signal: new AbortController().signal,
 });
@@ -332,7 +347,7 @@ describe("automations operations", () => {
 });
 
 it("creates, edits, resumes and runs a daily reminder without provisioning, probing or binding", async () => {
-  const ctx = { ...ctxOf(aliceId), agentId, deviceDenied: true };
+  const ctx = { ...ctxOf(aliceId), agentId, conversationId: `${aliceId}none` };
   const devices = k.app.get(DevicesService);
   const binding = k.app.get(ConversationDevices);
   const spies = [
@@ -385,7 +400,7 @@ it("creates, edits, resumes and runs a daily reminder without provisioning, prob
   }
 });
 it("refuses implicit default targets and explicit picks from none but allows an existing none conversation", async () => {
-  const ctx = { ...ctxOf(aliceId), agentId, deviceDenied: true };
+  const ctx = { ...ctxOf(aliceId), agentId, conversationId: `${aliceId}none` };
   const legacy = await createTask();
   const target = { automationId: legacy.id };
   await run("automations.pause", target, ctx);
@@ -404,17 +419,6 @@ it("refuses implicit default targets and explicit picks from none but allows an 
   await expect(
     run("automations.create", { ...input, deviceId: randomUUID() }, ctx),
   ).rejects.toThrow(/new chat using a computer/);
-  await db
-    .insertInto("conversations")
-    .values({
-      org_id: orgId,
-      id: ctx.conversationId,
-      agent_id: agentId,
-      account_id: aliceId,
-      source: "web",
-      device_policy: "none",
-    })
-    .execute();
   const out = (await run(
     "automations.create",
     { ...input, mode: "conversation", conversationId: ctx.conversationId },
@@ -443,7 +447,7 @@ it("admits a manager resuming a computer-free reminder without exposing it to ot
       mode: "new",
       timeZone: "Asia/Shanghai",
     },
-    { ...ctxOf(aliceId), deviceDenied: true },
+    { ...ctxOf(aliceId), conversationId: `${aliceId}none` },
   )) as { task: { id: string } };
   const params = { automationId: task.id };
   await run("automations.pause", params, ctxOf(aliceId));
@@ -452,6 +456,36 @@ it("admits a manager resuming a computer-free reminder without exposing it to ot
   expect(await admitted(bobId)).toBe(false);
   expect(await admitted(ownerId)).toBe(true);
   await expect(
-    run("automations.resume", params, { ...ctxOf(ownerId), deviceDenied: true }),
+    run("automations.resume", params, { ...ctxOf(ownerId), conversationId: `${ownerId}none` }),
   ).resolves.toMatchObject({ task: { status: "active" } });
+});
+
+it("rejects grants-add and automatic acceptance from none but permits confirmation", async () => {
+  const ctx = {
+    ...ctxOf(aliceId),
+    conversationId: `${aliceId}none`,
+    personallyConfirmed: true as const,
+  };
+  const task = await createTask();
+  const child = randomUUID();
+  await db
+    .insertInto("conversations")
+    .values({
+      id: child,
+      parent_conversation_id: ctx.conversationId,
+      kind: "subagent",
+      agent_id: agentId,
+      org_id: orgId,
+      account_id: aliceId,
+      source: "web",
+    })
+    .execute();
+  ctx.conversationId = child;
+  await expect(
+    run("automations.grants-add", { automationId: task.id, grants: [{ toolKey: "Bash" }] }, ctx),
+  ).rejects.toThrow(/computer/);
+  const set = (mode: string) =>
+    run("automations.acceptance-set", { rules: [{ source: "fake-trigger-source", mode }] }, ctx);
+  await expect(set("auto")).rejects.toThrow(/computer/);
+  await expect(set("confirm")).resolves.toBeDefined();
 });

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AutomationStore } from "../../src/automations/store.js";
 import { BACKGROUND_POLL_JOB, BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { AnonymousGuests } from "../../src/channels/threads.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
@@ -682,19 +683,21 @@ describe("binding a conversation to a project", () => {
     const first = await createWith(m.req, { agentId, deviceId: device, project: "core", message });
     expect(first.statusCode, first.body).toBe(201);
     const id = (first.json() as { conversation: { id: string } }).conversation.id;
-    // the project is re-pointed and the retry names another one: neither moves the conversation
+    // An identical retry keeps the original path. Changing the requested project conflicts.
     await db
       .updateTable("device_projects")
       .set({ path: "/Users/o/elsewhere" })
       .where("device_id", "=", device)
       .where("name", "=", "core")
       .execute();
-    const retry = await createWith(m.req, {
+    const conflict = await createWith(m.req, {
       agentId,
       deviceId: device,
       project: "plugins",
       message,
     });
+    expect(conflict.statusCode, conflict.body).toBe(409);
+    const retry = await createWith(m.req, { agentId, deviceId: device, project: "core", message });
     expect(retry.statusCode, retry.body).toBe(200);
     expect((retry.json() as { conversation: { id: string } }).conversation.id).toBe(id);
     expect(await bindingOf(id)).toEqual({
@@ -1053,4 +1056,96 @@ describe("project skills before a conversation's first run (design 2026-11-28)",
     expect(text).toContain(`last recorded for this project has the digest ${"b".repeat(64)}`);
     expect(text.endsWith("\n\n1063")).toBe(true);
   });
+});
+
+it("checks placement on first-send retries with and without stored hashes", async () => {
+  const m = await member();
+  const deviceId = await newDevice(m.req, "Choice");
+  for (const pick of [{}, { deviceId }, { devicePolicy: "none" }]) {
+    const payload = { agentId, message: firstMessage(), ...pick };
+    const created = await createWith(m.req, payload);
+    expect(created.statusCode, created.body).toBe(201);
+    const { id } = created.json().conversation;
+    for (const legacy of [false, true]) {
+      if (legacy)
+        await db
+          .updateTable("conversations")
+          .set({ create_request_hash: null })
+          .where("id", "=", id)
+          .execute();
+      expect((await createWith(m.req, payload)).statusCode).toBe(200);
+      for (const changed of [{ deviceId: randomUUID() }, { devicePolicy: "none" }, {}]) {
+        if (JSON.stringify(changed) === JSON.stringify(pick)) continue;
+        const r = await createWith(m.req, { agentId, message: payload.message, ...changed });
+        expect(r.statusCode, r.body).toBe(409);
+      }
+    }
+  }
+});
+
+it("rejects a queued project skill before reading it in none", async () => {
+  const m = await member();
+  const conv = await newConversation(m.req, undefined, "none");
+  await expect(
+    withOrgScope(orgId, () =>
+      k.app.get(ConversationsService).prepareQueuedSkill(orgId, conv as never, m.id, {
+        text: "fix",
+        skill: { name: "project:fix" },
+      }),
+    ),
+  ).rejects.toMatchObject({ details: [expect.objectContaining({ reason: "device_policy_none" })] });
+});
+
+it("blocks bound task edits, grants and automatic acceptance before approval", async () => {
+  const m = await member();
+  const conv = await newConversation(m.req, undefined, "none");
+  const deviceId = await newDevice(m.req, "Bound");
+  const t = await new AutomationStore().insertTask(db, {
+    id: randomUUID(),
+    orgId,
+    accountId: m.id,
+    agentId,
+    name: "Bound",
+    prompt: "Unchanged",
+    trigger: { kind: "cron", expr: "0 9 * * *", timeZone: "UTC" },
+    mode: "new",
+    conversationId: null,
+    chat: null,
+    model: null,
+    effort: null,
+    deviceId,
+    status: "active",
+    nextRunAt: new Date(Date.now() + 86400000),
+    jitterSeconds: 0,
+    expiresAt: null,
+  });
+  const calls = [
+    { key: "AutomationUpdate", input: { id: t.id, prompt: "Changed", approvedTools: ["Bash"] } },
+    {
+      key: "Platform",
+      input: {
+        action: "call",
+        operation: "automations.grants-add",
+        params: { automationId: t.id, grants: [{ toolKey: "Bash" }] },
+      },
+    },
+    {
+      key: "Platform",
+      input: {
+        action: "call",
+        operation: "automations.acceptance-set",
+        params: { rules: [{ source: "events", mode: "auto" }] },
+      },
+    },
+  ];
+  for (const [i, c] of calls.entries()) {
+    const result = await call(m.req, conv.id, c.key, c.input, i + 1);
+    expect(result.deviceRefusal).toEqual({
+      reason: "device_policy_none",
+      action: "start_new_chat_with_device",
+    });
+  }
+  expect((await eventsOf(db, conv.id)).filter((e) => e.type === "approval_requested")).toEqual([]);
+  expect(await new AutomationStore().listGrants(db, t.id)).toEqual([]);
+  expect((await new AutomationStore().getTask(db, orgId, t.id))?.prompt).toBe("Unchanged");
 });

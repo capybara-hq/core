@@ -642,3 +642,25 @@ describe("skills.get-change", () => {
     expect(op("skills.get-change").confirm).toBe("read");
   });
 });
+
+it("lists invocable skills for the current none conversation only", async () => {
+  const agentId = await agentOf(ownerId, "private");
+  const ctx = { ...ctxOf(ownerId), agentId };
+  await db
+    .insertInto("conversations")
+    .values({
+      id: ctx.conversationId,
+      org_id: orgId,
+      account_id: ownerId,
+      agent_id: agentId,
+      source: "web",
+      device_policy: "none",
+    })
+    .execute();
+  await expect(
+    run("agents.invocable-skills", { agentId, conversationId: ctx.conversationId }, ctx),
+  ).resolves.toHaveProperty("items");
+  await expect(
+    run("agents.invocable-skills", { agentId, conversationId: randomUUID() }, ctx),
+  ).rejects.toThrow(/computer/);
+});

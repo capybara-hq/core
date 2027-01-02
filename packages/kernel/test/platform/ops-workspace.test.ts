@@ -4,6 +4,7 @@ import { ToolError } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { OrgAgentTemplates } from "../../src/agents/org-templates.js";
+import { isAutomationDispatch } from "../../src/automations/computer-policy.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
@@ -308,6 +309,20 @@ it("classifies every Platform operation before it can delegate work from a compu
       .filter(requiresComputer)
       .sort(),
   ).toEqual(blocked);
+  expect(
+    ops
+      .all()
+      .map((op) => op.id)
+      .filter(isAutomationDispatch)
+      .sort(),
+  ).toEqual([
+    "automations.acceptance-set",
+    "automations.create",
+    "automations.grants-add",
+    "automations.resume",
+    "automations.run",
+    "automations.update",
+  ]);
 });
 
 it.each([

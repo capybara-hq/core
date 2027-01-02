@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import { normalizeStoredDefinition } from "../../agents/definition.js";
+import { authorizeAutomationWrite } from "../../automations/computer-policy.js";
 import { invalidateDeviceGrant } from "../../automations/device-grant.js";
 import {
   GIT_GRANT_SPEC_HASH,
@@ -20,12 +21,19 @@ async function saveTrialPolicy(
   orgId: string,
   accountId: string,
   taskId: string,
+  conversationId: string,
   grant: AutomationGrant,
 ) {
   const t = deps.db.db;
   const creator = await t
     .selectFrom("automations")
-    .select("id")
+    .select([
+      "agent_id as agentId",
+      "mode",
+      "device_id as deviceId",
+      "conversation_id as conversationId",
+      "no_computer as noComputer",
+    ])
     .where("id", "=", taskId)
     .where("org_id", "=", orgId)
     .where("account_id", "=", accountId)
@@ -33,6 +41,13 @@ async function saveTrialPolicy(
     .forUpdate()
     .executeTakeFirst();
   if (!creator) return;
+  await authorizeAutomationWrite(
+    t,
+    orgId,
+    accountId,
+    { kind: "conversation", conversationId },
+    creator,
+  );
   if (await deps.automations.addGrant(t, taskId, grant)) {
     await invalidateDeviceGrant(t, deps.outbox, deps.networks, orgId, taskId, accountId);
   }
@@ -92,7 +107,7 @@ export async function keepTrialGrant(
     orgPolicy: orgPolicy.policy,
   });
   if (why !== null) return;
-  await saveTrialPolicy(deps, a.orgId, decidedBy, served.taskId, {
+  await saveTrialPolicy(deps, a.orgId, decidedBy, served.taskId, a.conversationId, {
     toolKey: a.toolKey,
     specHash: a.specHash,
     connectorId: a.connectorId,
@@ -156,7 +171,7 @@ export async function keepTrialGitGrant(
   const key = gitPushGrantKey(a.git.repo);
   const gitDenials = await readOrgGitPushDenials(t, a.orgId);
   if (gitGrantRefusal(key, { gitDenials }) !== null) return;
-  await saveTrialPolicy(deps, a.orgId, decidedBy, served.taskId, {
+  await saveTrialPolicy(deps, a.orgId, decidedBy, served.taskId, a.conversationId, {
     toolKey: key,
     specHash: GIT_GRANT_SPEC_HASH,
     connectorId: null,

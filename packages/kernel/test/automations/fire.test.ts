@@ -273,7 +273,7 @@ const dmTask = (name: string) =>
     svc().create(
       orgId,
       ownerId,
-      { approvedBy: "session" },
+      { caller: { kind: "web" }, approvedBy: "session" },
       {
         agentId,
         name,
@@ -759,7 +759,9 @@ describe("scanning and firing", () => {
           .map((a) => a.reason),
       ).toEqual(["failures"]);
       // a trial run's start failure does not count
-      await withOrgScope(orgId, () => svc().resume(orgId, { accountId: ownerId }, t.id));
+      await withOrgScope(orgId, () =>
+        svc().resume(orgId, { accountId: ownerId }, t.id, { kind: "web" }),
+      );
       const trial = await store.insertRun(db, {
         id: randomUUID(),
         taskId: t.id,
@@ -789,7 +791,7 @@ describe("scanning and firing", () => {
     expect(await taskOf(t.id)).toMatchObject({ status: "paused", pauseReason: "creator" });
     // the creator's "run now" on the paused task runs it
     const now = await withOrgScope(orgId, () =>
-      svc().runNow(orgId, ownerId, t.id, { trial: false }),
+      svc().runNow(orgId, ownerId, t.id, { caller: { kind: "web" }, trial: false }),
     );
     expect(now.manual).toBe(true);
     expect((await settled(now.id)).status).toBe("completed");
@@ -800,7 +802,7 @@ describe("scanning and firing", () => {
       svc().create(
         orgId,
         ownerId,
-        { approvedBy: "session" },
+        { caller: { kind: "web" }, approvedBy: "session" },
         {
           agentId,
           name: "Run now",
@@ -811,14 +813,14 @@ describe("scanning and firing", () => {
       ),
     );
     const run = await withOrgScope(orgId, () =>
-      svc().runNow(orgId, ownerId, created.id, { trial: false }),
+      svc().runNow(orgId, ownerId, created.id, { caller: { kind: "web" }, trial: false }),
     );
     expect(run).toMatchObject({ status: "pending", trial: false });
     expect((await settled(run.id)).status).toBe("completed");
     expect((await taskOf(created.id)).nextRunAt?.getTime()).toBe(created.nextRunAt?.getTime());
 
     const trial = await withOrgScope(orgId, () =>
-      svc().runNow(orgId, ownerId, created.id, { trial: true }),
+      svc().runNow(orgId, ownerId, created.id, { caller: { kind: "web" }, trial: true }),
     );
     expect(trial.trial).toBe(true);
     expect((await settled(trial.id)).status).toBe("completed");

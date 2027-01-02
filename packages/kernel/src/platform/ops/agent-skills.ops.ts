@@ -269,7 +269,11 @@ export class AgentSkillsOperations implements OnModuleInit {
           },
         ],
         run: async (input, ctx) => {
-          if (input.deviceId || input.projectBinding || input.conversationId) {
+          if (
+            input.deviceId ||
+            input.projectBinding ||
+            (input.conversationId && input.conversationId !== ctx.conversationId)
+          ) {
             const root = await deviceRoot(this.db.db, ctx.orgId, ctx.conversationId);
             if (!root || root.device_policy === "none") throw computerRequired();
           }

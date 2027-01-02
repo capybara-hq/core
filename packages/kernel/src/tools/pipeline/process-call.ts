@@ -1,4 +1,8 @@
-import { allowsDispatch, isAutomationDispatch } from "../../automations/computer-policy.js";
+import {
+  allowsDispatch,
+  isAutomationDispatch,
+  onlyRevokes,
+} from "../../automations/computer-policy.js";
 import { unattendedRunOf } from "../../automations/unattended.js";
 import type { AppendEvent } from "../../conversations/event-log.js";
 import type { ConversationEvent } from "../../conversations/events.js";
@@ -12,6 +16,7 @@ import type { LoopbackGrantRow } from "../../sandbox/loopback-grants.js";
 import { skillLoadOfferedIn } from "../../skills/catalog.js";
 import type { ApprovalRecord } from "../approvals.service.js";
 import { SANDBOX_TOOL_NAMES } from "../builtin-names.js";
+import { hereTarget } from "../builtins/automations/targets.js";
 import { loopbackGrantedNote } from "../loopback-asks.js";
 import { settledNetworkNotes, withNetworkNotes } from "../network-asks.js";
 import type { QuestionRecord } from "../questions.service.js";
@@ -249,7 +254,8 @@ async function deniedDeviceCall(runtime: ProcessCallRuntime, ctx: ToolStepContex
     call.name === "Platform" && input?.action === "call" && typeof input.operation === "string"
       ? input.operation
       : "";
-  const dispatch = isAutomationDispatch(operation);
+  const builtin = call.name === "AutomationCreate" || call.name === "AutomationUpdate";
+  const dispatch = builtin || isAutomationDispatch(operation);
   if (
     !dispatch &&
     !requiresComputer(operation) &&
@@ -259,6 +265,30 @@ async function deniedDeviceCall(runtime: ProcessCallRuntime, ctx: ToolStepContex
   const root = await deviceRoot(runtime.deps.db, ctx.orgId, ctx.conversationId);
   if (!root) return true;
   if (root.device_policy !== "none") return false;
+  if (builtin) {
+    const body = call.input as Record<string, unknown> | undefined;
+    if (!body) return true;
+    const create = call.name === "AutomationCreate";
+    const target =
+      body.mode === "here"
+        ? await hereTarget(runtime.deps.db, ctx.orgId, ctx.accountId, ctx.conversationId)
+        : {};
+    const params = {
+      ...body,
+      ...target,
+      automationId: body.id,
+      ...(create && { agentId: ctx.agentId }),
+    };
+    if (!create && (await onlyRevokes(runtime.deps.db, ctx.orgId, ctx.accountId, body)))
+      return false;
+    return !(await allowsDispatch(
+      runtime.deps.db,
+      ctx.orgId,
+      ctx.accountId,
+      create ? "automations.create" : "automations.update",
+      params,
+    ));
+  }
   return (
     !dispatch ||
     !(await allowsDispatch(runtime.deps.db, ctx.orgId, ctx.accountId, operation, input?.params))

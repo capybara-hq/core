@@ -803,6 +803,7 @@ describe("the command review in the pipeline", () => {
     await expect(
       withOrgScope(orgId, () =>
         automations.addGrants(orgId, ownerId, task.id, [{ toolKey: "review:command" }], {
+          caller: { kind: "web" },
           approvedBy: "session",
         }),
       ),
