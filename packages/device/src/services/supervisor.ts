@@ -155,12 +155,16 @@ export class ServiceSupervisor {
       o.warn ?? console.warn,
     );
     this.placements = new Placements(o.deviceDir);
+    // Under the runtime lock, before any service can start. The gateway replays
+    // owed stop controls on connection. Cache only the original daemon's receipts.
+    this.recoverExitReceipts();
     this.aliasRoot = o.socketAliasRoot ?? defaultSocketAliasRoot();
     this.now = o.now ?? (() => new Date());
     this.hostEvents = new HostServiceEvents(join(o.deviceDir, "svc-host-events"), o.warn, {
       ...(o.eventResendMs !== undefined && { resendMs: o.eventResendMs }),
     });
     this.ctx = {
+      admissionClosed: this.admission.signal,
       assertAdmitting: () => {
         if (this.exiting) throw new ServiceSpecError("Device services are shutting down");
       },
@@ -193,6 +197,25 @@ export class ServiceSupervisor {
       unwatchHostConsent: () => this.unwatchHostConsent(),
       recoverStops: (name) => recoverPlacementStops(this.placements, name),
     };
+  }
+
+  private recoverExitReceipts() {
+    let names: string[];
+    try {
+      names = this.placements.names();
+    } catch {
+      // A broken directory must not prevent the authenticated cleanup connection.
+      return;
+    }
+    for (const name of names) {
+      try {
+        const b = this.placements.read(name);
+        if (b?.launch === "exited" && b.stopping.length) this.placements.drain(name, "receipts");
+      } catch {
+        // Never acknowledge a failed write. A replay rechecks the placement and durability.
+        this.o.warn?.("Host tree cleanup pending: could not recover exit receipts");
+      }
+    }
   }
 
   private publishGeneration(dir: string, signal: AbortSignal): string {
@@ -396,12 +419,29 @@ export class ServiceSupervisor {
     this.consentWatch = undefined;
   }
 
+  private readonly admission = new AbortController();
   private exiting = false;
   private terminalStop?: Promise<void>;
 
   /** Close admission synchronously, before any cancellation callbacks can enqueue work. */
   beginExit(): void {
+    if (this.exiting) return;
     this.exiting = true;
+    const exit = { started: performance.now(), failed: new Set<string>() };
+    this.ctx.exit = exit;
+    this.restartRead?.ctl.abort();
+    this.ctx.discardDispatchForHostStop();
+    this.admission.abort();
+    for (const { ctl } of this.startCtl.values()) ctl.abort();
+    // No await between closing admission and publishing the complete fence.
+    for (const [name, r] of this.running) {
+      if (!r.spec.host || r.stopping) continue;
+      try {
+        this.placements.drain(name, "fence");
+      } catch {
+        exit.failed.add(name);
+      }
+    }
   }
 
   assertStopped(): void {
@@ -412,7 +452,10 @@ export class ServiceSupervisor {
   /** Only for program exit. Disposal must observe the same result, including any failure. */
   stopForExit(signal: AbortSignal): Promise<void> {
     this.beginExit();
-    this.terminalStop ??= this.stopAll({ includeHost: true, signal });
+    this.terminalStop ??= this.stopAll({ includeHost: true, signal }).then(() => {
+      if (this.ctx.exit?.failed.size)
+        throw Error("Host tree cleanup pending: placement write failed");
+    });
     return this.terminalStop;
   }
 

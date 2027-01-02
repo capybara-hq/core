@@ -254,6 +254,8 @@ export class ServiceSpecError extends Error {
 }
 
 export interface Running {
+  /** A serialized stop already handed to this host when program exit cut its reply wait. */
+  activeTreeStop?: string;
   hostLaunch?: SupervisedHost;
   hostBinding?: string | undefined;
   proc: ServiceProcess;
@@ -345,6 +347,8 @@ export type DispatchCut = { readonly generation: string; readonly dirs: Readonly
 /** Shared internal context passed from ServiceSupervisor to its focused submodules. */
 export interface SupervisorContext {
   assertAdmitting(): void;
+  readonly admissionClosed: AbortSignal;
+  exit?: { started: number; failed: Set<string> };
   readonly o: ServiceSupervisorOptions;
   readonly running: Map<string, Running>;
   readonly starting: Map<string, Promise<unknown>>;

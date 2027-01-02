@@ -1514,6 +1514,7 @@
   "node:packages/device/test/connections.test.ts": 0.2,
   "node:packages/device/test/control-socket.test.ts": 0.1,
   "node:packages/device/test/deadlines.test.ts": 0.1,
+  "node:packages/device/test/exit-receipts.test.ts": 1.1,
   "node:packages/device/test/host-events-window.test.ts": 1.6,
   "node:packages/device/test/host-services.test.ts": 2.9,
   "node:packages/device/test/install-cache.test.ts": 1.9,

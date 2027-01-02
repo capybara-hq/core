@@ -100,7 +100,7 @@ export class Placements {
     }
     return dir;
   }
-  recover(tree: TreeStop) {
+  private hasReceipt(tree: TreeStop) {
     const { service, placementId, treeId } = tree;
     const dir = this.receipts(service, placementId);
     if (!dir) return false;
@@ -117,13 +117,64 @@ export class Placements {
         readFileSync(file, "utf8") !== expected
       )
         return false;
-      this.settled(tree);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw error;
     }
   }
+  recover(tree: TreeStop) {
+    if (!this.hasReceipt(tree)) return false;
+    this.settled(tree);
+    return true;
+  }
+
+  private verifiedReceipt(tree: TreeStop) {
+    try {
+      return this.hasReceipt(tree);
+    } catch {
+      // An unreadable receipt proves nothing about this ID or its neighbours.
+      return false;
+    }
+  }
+
+  // Synchronous under the device lock. Never retain a bucket across an exchange:
+  // launcher exit and other stop controls can advance its mutation while we wait.
+  drain(
+    name: string,
+    mode: "fence" | "receipts" | { placementId: string; ids: ReadonlySet<string> },
+  ) {
+    const acks = typeof mode === "object" ? mode : undefined;
+    const b = this.read(name);
+    if (!b || (acks && b.placementId !== acks.placementId)) throw Error("Wrong service placement");
+    const { placementId } = b;
+    const unsent = new Set(b.unsent);
+    const fenced = new Set(b.stopping);
+    const done = new Set<string>();
+    for (const treeId of b.pending) {
+      if (mode !== "fence" && !fenced.has(treeId)) continue;
+      if (
+        unsent.has(treeId) ||
+        acks?.ids.has(treeId) ||
+        (!acks && this.verifiedReceipt({ service: name, placementId, treeId }))
+      )
+        done.add(treeId);
+    }
+    if (done.size || (mode === "fence" && b.pending.some((id) => !fenced.has(id)))) {
+      b.pending = b.pending.filter((id) => !done.has(id));
+      b.stopping = mode === "fence" ? [...b.pending] : b.stopping.filter((id) => !done.has(id));
+      if (b.unsent) b.unsent = b.unsent.filter((id) => !done.has(id));
+      b.stopped.push(...done);
+      writePrivate(this.file(name), encodeMutation(b, b.mutation), undefined, () => {
+        const current = this.read(name);
+        if (current?.placementId !== placementId || current.mutation !== b.mutation)
+          throw Error("Stale placement during tree cleanup");
+      });
+      for (const treeId of done) this.forget({ service: name, placementId, treeId });
+    }
+    return b;
+  }
+
   read(name: string): Bucket | undefined {
     let text: string;
     try {
@@ -135,6 +186,8 @@ export class Placements {
     const b = JSON.parse(text) as Bucket;
     placementMutation(b.mutation);
     parseServicePlacement({ generation: b.generation, placementId: b.placementId }, { host: true });
+    const pending = new Set(Array.isArray(b.pending) ? b.pending : []);
+    const stopping = new Set(Array.isArray(b.stopping) ? b.stopping : []);
     if (
       (b.retiredByRestart !== undefined && (b.retiredByRestart !== true || !b.retired)) ||
       (b.restartDecision !== undefined &&
@@ -146,8 +199,8 @@ export class Placements {
       [b.pending, b.stopping, b.stopped, b.unsent ?? []].some(
         (ids) => !Array.isArray(ids) || ids.some((id) => typeof id !== "string"),
       ) ||
-      b.unsent?.some((id) => !b.pending.includes(id) || b.stopping.includes(id)) ||
-      b.stopping.some((id) => !b.pending.includes(id)) ||
+      b.unsent?.some((id) => !pending.has(id) || stopping.has(id)) ||
+      b.stopping.some((id) => !pending.has(id)) ||
       new Set([...b.pending, ...b.stopped]).size !== b.pending.length + b.stopped.length ||
       b.pending.length + b.stopped.length > LOCAL_AGENT_PLACEMENT_TREE_LIMIT ||
       (b.retiredCurrent !== undefined &&
@@ -333,11 +386,12 @@ export class Placements {
     const b = this.read(tree.service);
     if (b?.restartDecision) throw Error("Restart placement is closed");
     if (!b || b.placementId !== tree.placementId) throw Error("Wrong service placement");
-    if (
-      b.stopped.includes(tree.treeId) ||
-      (b.unsent?.includes(tree.treeId) && this.abandonUnsent(tree))
-    )
+    if (b.stopped.includes(tree.treeId)) {
+      // A failed directory sync can leave a visible rename. Require durability before replay.
+      syncDir(dirname(this.file(tree.service)));
       return true;
+    }
+    if (b.unsent?.includes(tree.treeId) && this.abandonUnsent(tree)) return true;
     if (b.stopping.includes(tree.treeId)) return false;
     if (!b.pending.includes(tree.treeId)) {
       if (b.pending.length + b.stopped.length >= LOCAL_AGENT_PLACEMENT_TREE_LIMIT) return true;
