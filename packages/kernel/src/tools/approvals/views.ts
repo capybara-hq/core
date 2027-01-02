@@ -1,11 +1,13 @@
 import { connectorToolKey, parseToolKey } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { agentIdOf } from "../../conversations/conversation-agent.js";
+import { ApiError } from "../../errors.js";
 import { loadPeople } from "../../identity/account-avatar.js";
 import { ORG_ROLES, roleAtLeast } from "../../orgs/roles.js";
 import { rootConversationOf } from "../../runtime/subagents/child.js";
 import { pluginDisplayNames } from "../display-names.js";
-import { roleOf } from "./helpers.js";
+import { ownerEvidence, roleOf } from "./helpers.js";
+import { isPrivateCommand, privateCommandReview } from "./private-command.js";
 import { type ApprovalsDeps, canHandle, notFound, publicRecord, toRecord } from "./records.js";
 import {
   APPROVALS_LIST_MAX,
@@ -194,12 +196,14 @@ export async function getApproval(
   orgId: string,
   id: string,
   accountId: string,
+  session = false,
 ): Promise<ApprovalView> {
   const row = await deps.db
     .selectFrom("approvals")
     .innerJoin("runs", "runs.id", "approvals.run_id")
     .selectAll("approvals")
     .select("runs.trigger_account_id")
+    .select(sql<boolean>`approvals.expires_at > now()`.as("live"))
     .where("approvals.id", "=", id)
     .where("approvals.org_id", "=", orgId)
     .executeTakeFirst();
@@ -209,6 +213,32 @@ export async function getApproval(
   if (!canHandle(rec, row.trigger_account_id, accountId, role)) throw notFound();
   const [view] = await buildApprovalViews(deps, [rec]);
   if (!view) throw notFound();
+  const d = rec.detail;
+  if (
+    session &&
+    row.live &&
+    rec.status === "pending" &&
+    rec.requestedFor === accountId &&
+    isPrivateCommand(d) &&
+    isPrivateCommand(view.detail)
+  ) {
+    const review = privateCommandReview(d);
+    if (!review.complete) return { ...view, detail: { ...view.detail, ...review } };
+    try {
+      // A request may have outlived a device transfer or a change of enrollment.
+      const current = await ownerEvidence(deps, orgId, d.deviceId, accountId, rec.runId);
+      if (
+        current.machineId !== d.machineId ||
+        current.epoch !== d.epoch ||
+        current.ceilingRevision !== d.ceilingRevision
+      )
+        return view;
+    } catch (error) {
+      if (error instanceof ApiError) return view;
+      throw error;
+    }
+    return { ...view, scopes: rec.scopes, detail: { ...view.detail, ...review } };
+  }
   return view;
 }
 

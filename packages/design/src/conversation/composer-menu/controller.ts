@@ -1,4 +1,6 @@
-import { type KeyboardEvent, useId, useState } from "react";
+import { type KeyboardEvent, useId } from "react";
+import { isCompositionKey } from "../../controls/activation";
+import { useActiveOption } from "../../controls/active-option";
 import { commandScore } from "../../overlays/palette";
 import type {
   ComposerMenuCaret,
@@ -64,11 +66,6 @@ export function rankComposerMenu(
 const noModifier = (e: ComposerMenuKeyEvent) =>
   !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
 
-function isComposingKey(e: ComposerMenuKeyEvent): boolean {
-  const composing = "nativeEvent" in e ? e.nativeEvent.isComposing : e.isComposing;
-  return composing || e.keyCode === 229;
-}
-
 function handleBackOrDrillKey(
   e: ComposerMenuKeyEvent,
   p: ComposerMenuProps,
@@ -125,6 +122,7 @@ type KeyContext = {
   flatLength: number;
   move(dir: 1 | -1): void;
   pick(item: ComposerMenuItem): void;
+  accept(): boolean;
 };
 
 function handleMenuKey(
@@ -135,7 +133,7 @@ function handleMenuKey(
 ): boolean {
   const { p, active, flatLength, move, pick } = ctx;
   // an IME composition owns its keys (Enter confirms the text, it never picks)
-  if (isComposingKey(e)) return false;
+  if (isCompositionKey("nativeEvent" in e ? e.nativeEvent : e)) return false;
   if ((e.key === "ArrowDown" || e.key === "ArrowUp") && noModifier(e)) {
     e.preventDefault();
     move(e.key === "ArrowDown" ? 1 : -1);
@@ -144,7 +142,7 @@ function handleMenuKey(
   if (e.key === "Enter" && noModifier(e)) {
     e.preventDefault();
     if (active) {
-      pick(active.item);
+      if (ctx.accept()) pick(active.item);
     } else if (!p.loading) {
       // results on their way: the ↵ waits for them; nothing to choose: it closes the menu (the
       // next ↵ sends). It never sends the draft while the menu is open.
@@ -173,7 +171,6 @@ function handleMenuKey(
  */
 export function useComposerMenu(p: ComposerMenuProps | null): ComposerMenuController {
   const listboxId = useId();
-  const [chosen, setChosen] = useState<{ key: string; kind: string; query: string } | null>(null);
   // a level starts its own active row, as a new menu kind does
   const levelKey = (q: ComposerMenuProps) =>
     `${q.kind}|${q.level?.title ?? q.panel?.activeId ?? ""}`;
@@ -181,14 +178,14 @@ export function useComposerMenu(p: ComposerMenuProps | null): ComposerMenuContro
   const ranked = p ? rankComposerMenu(p.groups, p.query, p.filter !== false) : [];
   const flat = ranked.flatMap((g) => g.items.map((item) => ({ item, key: `${g.id}/${item.id}` })));
   const enabled = flat.filter((r) => r.item.disabled !== true);
-  const activeKey =
-    p &&
-    chosen &&
-    chosen.kind === levelKey(p) &&
-    chosen.query === p.query &&
-    enabled.some((r) => r.key === chosen.key)
-      ? chosen.key
-      : enabled[0]?.key;
+  const {
+    active: activeKey,
+    choose,
+    accept,
+  } = useActiveOption(
+    p ? JSON.stringify([levelKey(p), p.query]) : null,
+    enabled.map((row) => row.key),
+  );
   const domId = (i: number) => `${listboxId}-${i}`;
   const activeIndex = flat.findIndex((r) => r.key === activeKey);
   const active = activeIndex >= 0 ? flat[activeIndex] : undefined;
@@ -201,9 +198,6 @@ export function useComposerMenu(p: ComposerMenuProps | null): ComposerMenuContro
     }),
   }));
 
-  const choose = (key: string) => {
-    if (p) setChosen({ key, kind: levelKey(p), query: p.query });
-  };
   const move = (dir: 1 | -1) => {
     if (enabled.length === 0) return;
     const at = enabled.findIndex((r) => r.key === activeKey);
@@ -224,7 +218,12 @@ export function useComposerMenu(p: ComposerMenuProps | null): ComposerMenuContro
     given?: ComposerMenuCaret,
   ): boolean => {
     if (!p) return false;
-    return handleMenuKey({ p, active, flatLength: flat.length, move, pick }, e, from, given);
+    return handleMenuKey(
+      { p, active, flatLength: flat.length, move, pick, accept },
+      e,
+      from,
+      given,
+    );
   };
 
   const combobox: ComposerMenuCombobox = {

@@ -233,6 +233,8 @@ describe("ProjectFilePicker", () => {
     expect(active()).toBe(idOf("文件夹 docs"));
     fireEvent.keyDown(list, { key: "ArrowDown" });
     expect(active()).toBe(idOf("package.json"));
+    fireEvent.keyDown(list, { key: " ", repeat: true });
+    expect(onSelectedChange).not.toHaveBeenCalled();
     fireEvent.keyDown(list, { key: " " });
     expect(onSelectedChange).toHaveBeenLastCalledWith([]);
     fireEvent.keyDown(list, { key: "Home" });

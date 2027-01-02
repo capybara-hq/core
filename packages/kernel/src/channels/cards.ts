@@ -257,7 +257,7 @@ export interface NetworkCardText {
 
 /** What a network ask's card reads: a command's or a device service's view, its `appliesAt` optional. */
 type NetworkCardDetail =
-  | (Pick<CommandNetworkAskDetail, "kind" | "hosts" | "command"> &
+  | (Pick<CommandNetworkAskDetail, "kind" | "hosts" | "command" | "class"> &
       Partial<Pick<CommandNetworkAskDetail, "appliesAt">>)
   | (Pick<ServiceNetworkAskDetail, "kind" | "hosts" | "url"> &
       Partial<Pick<ServiceNetworkAskDetail, "appliesAt">>)
@@ -300,11 +300,12 @@ export function networkCardText(
           hosts[0] as string,
         )
       : phrase("networkTitleMany", locale).replace("{n}", String(hosts.length));
-  // a service ask shows the page it was loading (when known) where a command ask shows the command
-  const command = cut(
-    redact((detail.kind === "service" ? (detail.url ?? "") : detail.command).trim()),
-    CARD_SUMMARY_MAX,
-  );
+  // Private command text belongs only in the signed-in review, even for an unfiltered input.
+  const preview = detail.kind === "service" ? detail.url : detail.command;
+  const command =
+    detail.kind !== "service" && detail.class === "private"
+      ? ""
+      : cut(redact((preview ?? "").trim()), CARD_SUMMARY_MAX);
   const applies =
     scopes.includes("always") && detail.appliesAt !== undefined
       ? phrase("networkAppliesLine", locale)

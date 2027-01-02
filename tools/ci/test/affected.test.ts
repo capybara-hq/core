@@ -458,6 +458,16 @@ describe("planFromFiles: by diff", () => {
     });
   });
 
+  it.each(["pages/page-chat-new.html", "pages/pages.css", "pages/app.js", "sidebar.html"])(
+    "reference source %s runs the visual job",
+    (file) => {
+      const input = `docs/design/reference/src/${file}`;
+      expect(plan(input)).toMatchObject({ visual: true, web: false, e2e: false });
+      expect(plan(input, "packages/kernel/src/index.ts").visual).toBe(true);
+      expect(plan("docs/design/reference/sidebar-dark.png").visual).toBe(false);
+    },
+  );
+
   it("docs/design/spec.md runs design, web and the visual job (size tables, state lists)", () => {
     expect(plan("docs/design/spec.md")).toMatchObject({
       testDirs: ["apps/web", "packages/design", "tools/checks"],

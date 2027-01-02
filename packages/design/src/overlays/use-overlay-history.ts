@@ -23,6 +23,20 @@ let afterPop: (() => void) | null = null;
 /** Bound each traversal separately so the next pop gets its full wait. */
 export const POP_SETTLE_LIMIT_MS = 500;
 let listening = false;
+
+// Back to the same page must not scroll to the place where the overlay was opened.
+// Scroll restoration belongs to the destination entry, so change it before pushState.
+let manualPage: string | undefined;
+function restorePagePolicy() {
+  if (manualPage === undefined || entries.length || releasing.length || settleTimer !== null)
+    return;
+  // WebKit restores the scroll after dispatching popstate.
+  requestAnimationFrame(() => {
+    if (entries.length || releasing.length || settleTimer !== null) return;
+    if (manualPage === hrefNow()) window.history.scrollRestoration = "auto";
+    manualPage = undefined;
+  });
+}
 /**
  * Pushes waiting for this module's own traversal to land. A browser runs `history.back()` later, as
  * a traversal of its own: a push made meanwhile (a confirmation opened from an action sheet's pick
@@ -50,6 +64,7 @@ function onPopState() {
   const top = entries.pop();
   if (top?.closeBlocked()) top.restore();
   else top?.close();
+  restorePagePolicy();
 }
 
 /** Finish a pick and deferred pushes once all pops land or the bound runs out. */
@@ -60,6 +75,7 @@ function settle() {
   const list = waiting;
   waiting = [];
   for (const push of list) push();
+  restorePagePolicy();
 }
 
 function listen() {
@@ -137,10 +153,18 @@ export function useOverlayHistory(
       restore: () => push(),
     };
     const push = () => {
-      window.history.pushState(
-        { ...(window.history.state as object | null), [OVERLAY_HISTORY_MARKER]: id },
-        "",
-      );
+      const auto = window.history.scrollRestoration === "auto";
+      if (auto) window.history.scrollRestoration = "manual";
+      try {
+        window.history.pushState(
+          { ...(window.history.state as object | null), [OVERLAY_HISTORY_MARKER]: id },
+          "",
+        );
+        if (auto) manualPage = hrefNow();
+      } finally {
+        // A navigation from the new entry should still inherit the router's policy.
+        if (auto) window.history.scrollRestoration = "auto";
+      }
       entry.href = hrefNow();
       entries.push(entry);
     };
@@ -156,7 +180,10 @@ export function useOverlayHistory(
       const at = entries.indexOf(entry);
       if (at < 0) return; // a back already took it
       entries.splice(at, 1);
-      if (leave.current) return;
+      if (leave.current) {
+        restorePagePolicy();
+        return;
+      }
       releasing.push(entry);
       // Batched, so a sheet and the drawer closed together pop two entries in one step.
       if (releasing.length === 1) queueMicrotask(flushReleased);

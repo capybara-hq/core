@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import * as RD from "@radix-ui/react-dialog";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { type ReactElement, StrictMode, useState } from "react";
@@ -17,6 +18,7 @@ import {
   type SidebarProps,
   untitledLabel,
 } from "../src/index";
+import { SheetLayer } from "../src/shell/sidebar/layers";
 import { Conversations } from "../src/shell/sidebar-conversations";
 import { css, parseCss } from "./css-rules";
 import { matchMediaFor } from "./width";
@@ -2369,4 +2371,37 @@ describe("Sidebar org settings gear (item #54)", () => {
       "/settings/organization",
     );
   });
+});
+
+it("keeps the conversations sheet on reserved Escape", () => {
+  const close = vi.fn();
+  zh(
+    <RD.Root open onOpenChange={close}>
+      <SheetLayer p={props()} onClose={close} />
+    </RD.Root>,
+  );
+  const sheet = screen.getByRole("dialog");
+  for (const init of [{ keyCode: 229 }, { repeat: true }]) {
+    fireEvent.keyDown(sheet, { key: "Escape", ...init });
+    expect(close).not.toHaveBeenCalled();
+  }
+  fireEvent.keyDown(sheet, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("reserves 229, composition completion and repeats during rename", async () => {
+  const user = userEvent.setup();
+  const p = props();
+  zh(<Sidebar {...p} />);
+  await user.click(screen.getByRole("button", { name: "会话操作：研究助手 会话 1" }));
+  await user.click(await screen.findByRole("menuitem", { name: "重命名" }));
+  const input = await screen.findByRole("textbox", { name: "会话标题" });
+  for (const key of ["Enter", "Escape"]) {
+    fireEvent.keyDown(input, { key, keyCode: 229 });
+    fireEvent.keyDown(input, { key, repeat: true });
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key, keyCode: 229 });
+    expect(p.conversations.onRename).not.toHaveBeenCalled();
+    expect(input.isConnected).toBe(true);
+  }
 });

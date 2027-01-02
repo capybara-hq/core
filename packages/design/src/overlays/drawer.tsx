@@ -1,5 +1,6 @@
 import * as RD from "@radix-ui/react-dialog";
 import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { overlayKeys } from "../controls/activation";
 import { Icon } from "../icons/icon";
 import { useDragDismiss } from "./drag";
 import { useFocusReturn } from "./focus-return";
@@ -99,7 +100,8 @@ export function Drawer({
             // a ring only when opened from the keyboard (spec §2.5)
             focusOnOpen(panel.current?.querySelector<HTMLElement>(FIRST_ROW));
           }}
-          {...(onEscapeKeyDown ? { onEscapeKeyDown } : {})}
+          {...overlayKeys}
+          onEscapeKeyDown={(e) => overlayKeys.onEscapeKeyDown(e, onEscapeKeyDown)}
           onCloseAutoFocus={focusReturn.restore}
           onClickCapture={(e: MouseEvent<HTMLElement>) => {
             // Before the link's own handler: a pick pops the overlays' entries, then navigates.

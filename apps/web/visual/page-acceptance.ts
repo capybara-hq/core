@@ -1,0 +1,32 @@
+// Move an id only after maintainer acceptance of the real page in both themes.
+export const ACCEPTED_PAGES: readonly string[] = [];
+
+export const UNIMPLEMENTED_PAGES: readonly string[] = [
+  "page-chat-running",
+  "page-chat-approval",
+  "page-chat-new",
+  "page-chat-handoff",
+  "page-chat-first",
+  "page-chat-offline",
+  "page-bot-new",
+  "page-chat-panel",
+  "page-overview-default",
+  "page-artifacts-list",
+  "page-artifacts-detail",
+  "page-automations-list",
+  "page-automations-detail",
+  "page-plugins-list",
+  "page-plugins-detail",
+  "page-settings-appearance",
+  "page-settings-members",
+  "page-chat-search",
+  "page-chat-connect",
+  "page-chat-narrow",
+  "page-chat-narrow-drawer",
+  "page-chat-narrow-approval",
+  "page-chat-narrow-new",
+  "page-overview-narrow",
+  "page-artifacts-narrow",
+  "page-plugins-narrow",
+  "page-settings-narrow",
+];
