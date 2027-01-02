@@ -92,15 +92,16 @@ function networkBodyText(
 
 function networkScopeLabel(
   scope: ApprovalScope,
-  priv: boolean,
+  variant: NetworkAsk["variant"],
   scopeLabels: Partial<Record<ApprovalScope, string>> | undefined,
   t: ReturnType<typeof useDesignT>,
 ): string {
   const custom = scopeLabels?.[scope];
   if (custom !== undefined) return custom;
-  if (scope === "once") return t("hitl.network.once");
+  if (scope === "once")
+    return t(variant === "private-command" ? "hitl.command.allowOnce" : "hitl.network.once");
   if (scope === "always") {
-    return t(priv ? "hitl.network.allowOnDevice" : "hitl.network.addToDevice");
+    return t(variant === "private" ? "hitl.network.allowOnDevice" : "hitl.network.addToDevice");
   }
   return t(SCOPE_LABEL[scope]);
 }
@@ -162,7 +163,7 @@ function NetworkDecidedLine({
 
 function NetworkHostsList({
   hosts,
-  priv,
+  variant,
   one,
   canSelect,
   checked,
@@ -170,15 +171,25 @@ function NetworkHostsList({
   onToggle,
 }: {
   hosts: string[];
-  priv: boolean;
+  variant: NetworkAsk["variant"];
   one: boolean;
   canSelect: boolean;
   checked: string[];
   busy: boolean;
   onToggle(host: string, on: boolean): void;
-}): JSX.Element {
+}): JSX.Element | null {
   const t = useDesignT();
-  if (priv) {
+  if (variant === "private-command" && one) {
+    const host = hosts[0] ?? "";
+    const name = registrableDomain(host);
+    if (name === host.toLowerCase()) return null;
+    return (
+      <strong className="cb-hcard-strong" data-part="registrable">
+        {name}
+      </strong>
+    );
+  }
+  if (variant === "private") {
     // an address as the command requested it: an IP or an internal name has no registrable
     // domain worth setting apart
     return (
@@ -224,7 +235,7 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
   const actionOrder = useActionOrder();
   const t = useDesignT();
   const hosts = p.network.hosts;
-  const review = useApprovalText(p.network.command);
+  const review = useApprovalText(p.network.command, p.network.reviewId);
   const [checked, setChecked] = useState<string[]>(hosts);
   const [denying, setDenying] = useState(p.defaultDeny !== undefined);
   const [reason, setReason] = useState(p.defaultDeny?.reason ?? "");
@@ -271,10 +282,10 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
           review,
           scopes.map((scope, i) => (
             <ScopeChoice
-              key={scope}
+              key={`${scope}:${p.network.reviewId ?? ""}`}
               primary={i === 0}
               disabled={busy || none}
-              label={networkScopeLabel(scope, priv, p.scopeLabels, t)}
+              label={networkScopeLabel(scope, p.network.variant, p.scopeLabels, t)}
               hint={networkScopeHint(scope, appliesAt, p.scopeHints, t)}
               onClick={() => p.onApprove?.(scope, picked)}
             />
@@ -297,7 +308,7 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
       data-part="approval-block"
       data-pending="true"
       data-network="true"
-      {...(priv ? { "data-variant": "private" } : {})}
+      data-variant={p.network.variant}
       role="group"
       aria-label={p.network.title ?? plainCopy(titleTpl, vars)}
     >
@@ -317,7 +328,7 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
       )}
       <NetworkHostsList
         hosts={hosts}
-        priv={priv}
+        variant={p.network.variant}
         one={one}
         canSelect={scopes.length > 0}
         checked={checked}
@@ -328,7 +339,12 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
           )
         }
       />
-      <ApprovalFooter subject={hosts.join(", ")}>{actions}</ApprovalFooter>
+      <ApprovalFooter
+        subject={hosts.join(", ")}
+        hideSingleContext={p.network.variant === "private-command"}
+      >
+        {actions}
+      </ApprovalFooter>
     </div>
   );
 }

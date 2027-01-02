@@ -110,8 +110,12 @@ export interface CommandNetworkAskDetail extends NetworkAskDetailBase {
    */
   class?: "private";
   hosts: { host: string; port: number }[];
-  command: string;
-  description: string | null;
+  /** Private command text is omitted from summaries and failed captures. */
+  command?: string;
+  description?: string | null;
+  complete?: boolean;
+  reason?: "too_large" | "capture_failed" | null;
+  digest?: string;
 }
 
 /** Historical public service decisions retain their result and never trigger another attempt.
@@ -459,6 +463,8 @@ export interface SecureInputDetail {
 }
 
 export interface DecisionInput {
+  /** SHA-256 of the private network command reviewed in this session. */
+  digest?: string | undefined;
   decision: "approve" | "deny";
   /** Meaningful only on approval; defaults to `once`. Role-escalated approvals only allow `once`. */
   scope?: ApprovalScope | undefined;

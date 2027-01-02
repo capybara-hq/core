@@ -23,6 +23,7 @@ import {
   privateAuthorityRevision,
   roleOf,
 } from "./helpers.js";
+import { captureNetworkDetail } from "./private-command.js";
 import {
   type ApprovalsDeps,
   GIT_ASK_SPEC_HASH,
@@ -339,7 +340,7 @@ export async function requestNetworkInCore(
       call_id: input.callId,
       attempt: Number(last?.attempt ?? 0) + 1,
       kind: "network",
-      detail: JSON.stringify({ ...detail, ...evidence }),
+      detail: JSON.stringify(captureNetworkDetail({ ...detail, ...evidence })),
       tool_key: input.toolKey,
       spec_hash: NETWORK_ASK_SPEC_HASH,
       connector_id: null,

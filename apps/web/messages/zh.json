@@ -3071,6 +3071,12 @@
       "loopbackAllow": "允许本会话访问",
       "loopbackOtherApprover": "只有设备所有者可以开放该设备上的端口 {port}。",
       "privateAsk": "允许访问 {host}？",
+      "privateCommand": "命令已经运行过，批准只放行网络访问，不会再次运行命令。",
+      "privateOnceHint": "仅允许本次运行访问此目标。",
+      "privateRememberHint": "允许 {device} 今后访问此目标，直至撤销或解除关联。",
+      "tooLarge": "命令过长，无法完整展示。请拒绝这次请求，让智能体拆成更短的命令。",
+      "unverified": "无法核实命令是否完整。请拒绝这次请求，让智能体重新申请。",
+      "reviewInChat": "请打开会话，查看尝试访问 {host} 的完整命令，再决定是否放行。",
       "privateHint": "仅允许本次运行，或在 {device} 上记住此目标，直至撤销或解除关联。",
       "thisDevice": "这台设备",
       "remember": "在这台设备上记住"

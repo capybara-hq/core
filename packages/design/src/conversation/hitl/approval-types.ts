@@ -28,6 +28,8 @@ export type NetworkAsk = {
   command: string;
   /** The detail explicitly supplied an empty shell command, not a service URL. */
   emptyCommand?: true;
+  /** Reset expansion when a refreshed review replaces the previous evidence. */
+  reviewId?: string | undefined;
   incomplete?: boolean;
   /** The command's description (model-controlled), when it had one. */
   description?: string;
@@ -46,8 +48,10 @@ export type NetworkAsk = {
    * "Allow on this device" (`always`, remembered on the device) and "Deny", lists the addresses as
    * they were requested (no registrable domain, no checkboxes: the decision covers them all) and
    * reads "Allowed on this device" once allowed there.
+   * `private-command`: the title names the exact destination and the caller supplies the
+   * permitted scopes and their hints. A single host needs no second copy below the command.
    */
-  variant?: "private";
+  variant?: "private" | "private-command";
 };
 
 /**

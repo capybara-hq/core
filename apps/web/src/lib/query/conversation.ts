@@ -45,9 +45,15 @@ export * from "./conversation-org";
 // Stamps belong to the actual GET. A cache write, hydration or remount cannot
 // restart a send's lifetime. Use the longer elapsed time across sleep or a clock adjustment.
 const sendReads = new WeakMap<object, { wall: number; monotonic: number }>();
-export function sendTimeLeft(wait: { remainingMs: number }) {
+export function sendTimeLeft(wait: { remainingMs: number | null }) {
   const start = sendReads.get(wait);
-  if (!start || !Number.isInteger(wait.remainingMs) || wait.remainingMs > 600000) return 0;
+  if (
+    !start ||
+    wait.remainingMs === null ||
+    !Number.isInteger(wait.remainingMs) ||
+    wait.remainingMs > 600000
+  )
+    return 0;
   const elapsed = Math.max(Date.now() - start.wall, performance.now() - start.monotonic);
   return elapsed >= 0 ? Math.max(0, wait.remainingMs - elapsed) : 0;
 }

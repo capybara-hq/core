@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { DeviceAccessError, validatePrivateHost } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { unattendedRunOf } from "../../automations/unattended.js";
@@ -15,6 +16,7 @@ import {
   deviceOwnerOf,
   displayNameOf,
 } from "./helpers.js";
+import { isPrivateCommand, privateCommandReview } from "./private-command.js";
 import {
   type ApprovalsDeps,
   type DecideOutcome,
@@ -335,21 +337,50 @@ function buildHostNetworkDecision(
       { path: "hosts", message: "Choose at least one host" },
     ]);
   }
-  return { wanted: granted, granted, outcome: scope, via };
+  return { wanted: granted, granted, outcome: scope, via, privateDetail: detail };
+}
+
+/** Device authority is locked first. Defer all writes until the approval itself is
+ * locked, still pending and authorized for this scope in the same transaction. */
+export async function applyPrivateDecision(
+  deps: ApprovalsDeps,
+  before: ApprovalRecord,
+  accountId: string,
+  network: NetworkDecision,
+  digest: string | undefined,
+) {
+  const detail = before.detail;
+  if (!detail || !isDeepStrictEqual(detail, network.privateDetail)) throw staleDecision();
+  if (isPrivateCommand(detail)) {
+    const review = privateCommandReview(detail);
+    if (!review.complete || review.digest !== digest) {
+      throw new ApiError(
+        "conflict",
+        "The private command could not be verified. Review the request again or deny it.",
+      );
+    }
+  }
+  if (network.outcome !== "always") return;
+  const [host] = network.granted;
+  if (!host || !deps.privateHosts) throw staleDecision();
+  const live = await deps.privateHosts.rememberLocked({
+    orgId: before.orgId,
+    deviceId: detail.deviceId,
+    host,
+    approvalId: before.id,
+    grantedBy: accountId,
+  });
+  network.rememberedHostId = live.id;
 }
 
 async function runPrivateNetworkDecision(
   deps: ApprovalsDeps,
   orgId: string,
-  id: string,
   accountId: string,
   detail: CommandNetworkAskDetail | ServiceNetworkAskDetail,
   network: NetworkDecision,
   decide: () => Promise<{ record: ApprovalRecord; toSeq: number }>,
 ): Promise<{ record: ApprovalRecord; toSeq: number }> {
-  // the person's "Allow on this device" of a private address (device model simplification
-  // design §5.3): remembered on the device, under its write lock taken before any
-  // conversation row; a refusal of the decision below rolls the remembered hosts back
   const granted = network.granted;
   const privateHosts = deps.privateHosts;
   const locks = deps.permissionLocks;
@@ -392,16 +423,6 @@ async function runPrivateNetworkDecision(
       host,
       detail.privateAuthorityRevision,
     );
-    if (network.outcome === "always") {
-      const live = await privateHosts.rememberLocked({
-        orgId,
-        deviceId: detail.deviceId,
-        host,
-        approvalId: id,
-        grantedBy: accountId,
-      });
-      network.rememberedHostId = live.id;
-    }
   }, decide);
 }
 
@@ -431,9 +452,9 @@ export async function decideNetworkFlow(
   const ask = toRecord(row);
   const detail = ask.detail;
   if (detail === null) throw new Error(`network ask ${id} has no detail`);
-  // the device's owner now (an ownership change since the ask is honored), never anyone else
+  // Only a grant needs current ownership. The original recipient can still release the wait.
   const owner = await deviceOwnerOf(deps, orgId, detail.deviceId);
-  if (ask.requestedFor !== accountId || owner !== accountId) {
+  if (ask.requestedFor !== accountId || (body.decision === "approve" && owner !== accountId)) {
     // named only to the people the ask is shown to (the run's starter, the asked owner); any
     // other member learns nothing about it, as `get` (approval.not_found)
     const trigger = await deps.db
@@ -498,7 +519,7 @@ export async function decideNetworkFlow(
     runners.decideIn(orgId, id, accountId, body, actorTokenId, network, sessionAccountId);
   const decided =
     network.outcome !== null && detail.class === "private"
-      ? await runPrivateNetworkDecision(deps, orgId, id, accountId, detail, network, decide)
+      ? await runPrivateNetworkDecision(deps, orgId, accountId, detail, network, decide)
       : await decide();
   await announceDecided(deps, decided.record, decided.toSeq);
   return decided.record;
