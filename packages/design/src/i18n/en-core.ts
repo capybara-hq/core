@@ -287,6 +287,7 @@ export const enCore = {
   "tool.doneCount": " · {n} done",
   "tool.failed": "Failed",
   "tool.errorMark": "The call returned an error",
+  "tool.unconfirmed": "Unconfirmed",
   "tool.cancelled": "Cancelled",
   "tool.guard.not_read": "Blocked: read the file first",
   "tool.guard.modified": "Blocked: read the file again first",

@@ -636,6 +636,39 @@ describe("the org settings in the setup frame (#1226)", () => {
 });
 
 describe("the gates", () => {
+  const restrictedSettings = [
+    ["appearance", en.appearance.title, "member"],
+    ["sandbox", en.sandboxSettings.title, "member"],
+    ["members", en.members.title, "member"],
+    ["navigation", en.navSettings.title, "admin"],
+    ["tokens", en.tokens.title, "admin"],
+    ["shares", en.shares.list.title, "admin"],
+    ["security", en.orgSecurity.title, "admin"],
+    ["automations", en.automationSettings.title, "admin"],
+  ] as const;
+
+  it.each(restrictedSettings)(
+    "names the restricted %s page without loading it",
+    async (page, title, min) => {
+      const path = `/settings/${page}`;
+      resetNavigation(path);
+      const browser = stubApi(ROUTES);
+      const { calls } = await renderRouteWithCache(path, ROUTES, {
+        locale: "en",
+        me: as(min === "admin" ? "member" : "guest"),
+      });
+      expect(noAccess()).toBe(true);
+      expect(screen.getByRole("heading", { level: 1, name: title })).toBeTruthy();
+      const reason = en.roles.noAccess.description
+        .replace("{page}", title)
+        .replace("{role}", en.roles.need[min]);
+      expect(screen.getByText(reason)).toBeTruthy();
+      expect(new Set([...calls, ...browser].map((c) => c.url))).toEqual(
+        new Set(["/api/v1/me", `${O}/readiness`]),
+      );
+    },
+  );
+
   it.each(ROUTE_GATES)(
     "%s: below its role no access and nothing read; no org renders nothing; setup",
     async (path, min, step) => {

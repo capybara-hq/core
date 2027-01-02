@@ -114,7 +114,7 @@ afterEach(() => {
 
 describe("/skills: own and platform skills with their org state", () => {
   it.each(["zh", "en"] as const)(
-    "rows carry 本组织 / 平台 and the state; `all` reads 已启用 · 平台统一 with no switch (%s)",
+    "rows show ownership and state with platform requirements before the description (%s)",
     async (locale) => {
       const m = { zh, en }[locale].orgComponents;
       // the on states are the plugins' words (#1226: one vocabulary)
@@ -128,7 +128,10 @@ describe("/skills: own and platform skills with their org state", () => {
       expect(within(pdf).getByText(m.origin.platform)).toBeTruthy();
       expect(within(pdf).getByText(on.on)).toBeTruthy();
       const web = await rowOfL("web");
-      expect(within(web).getByText(on.platform)).toBeTruthy();
+      expect(within(web).getByText(on.on)).toBeTruthy();
+      const required = locale === "zh" ? "平台统一启用。" : "Required by the platform.";
+      expect(within(web).getByText(`${required} Use for web.`)).toBeTruthy();
+      expect(within(pdf).getByText("Use for pdf.")).toBeTruthy();
       expect(within(web).queryByRole("button")).toBeNull();
       const notes = await rowOfL("notes");
       expect(within(notes).getByText(m.state.off)).toBeTruthy();
@@ -214,7 +217,7 @@ describe("/skills: own and platform skills with their org state", () => {
     expect(within(await rowOf("notes")).getByText(en.plugins.state.on)).toBeTruthy();
   });
 
-  it("a platform-default skill reads 平台默认启用 with a working switch; a builtin one stays 平台统一", async () => {
+  it("platform defaults retain a switch and required skills explain the restriction", async () => {
     const routes = skillRoutes({
       [`GET ${ORG}/skills`]: () =>
         json(200, {
@@ -236,8 +239,11 @@ describe("/skills: own and platform skills with their org state", () => {
     const calls = stubApi(routes);
     await renderRouteWithCache("/skills", routes);
     const ride = await rowOf("ride");
-    expect(within(ride).getByText(en.plugins.state.platformDefault)).toBeTruthy();
-    expect(within(await rowOf("web")).getByText(en.plugins.state.platform)).toBeTruthy();
+    expect(within(ride).getByText(en.plugins.state.on)).toBeTruthy();
+    expect(within(ride).getByText("On by default for all orgs. Use for ride.")).toBeTruthy();
+    expect(
+      within(await rowOf("web")).getByText("Required by the platform. Use for web."),
+    ).toBeTruthy();
     // the org may turn it off: 停用 is in the row's menu and sends the switch
     const user = userEvent.setup();
     await user.click(within(ride).getByRole("button", { name: /More actions|更多操作/ }));

@@ -180,15 +180,23 @@ describe("/settings/audit (org admins)", () => {
     expect(await screen.findByText(en.orgAudit.empty)).toBeTruthy();
   });
 
-  it("a member gets no access and reads no audit page", async () => {
-    const calls = stubApi({});
-    await renderRouteWithCache("/settings/audit", lastStubRoutes(), {
-      locale: "zh",
-      me: as("member"),
-    });
-    expect(template("StatusPage")?.getAttribute("data-kind")).toBe("no-access");
-    expect(calls.map((c) => c.url).some((u) => u.includes("/audit"))).toBe(false);
-  });
+  it.each(["guest", "member"])(
+    "names the audit log for a denied %s without reading it",
+    async (role) => {
+      const browser = stubApi({});
+      const { calls } = await renderRouteWithCache("/settings/audit", lastStubRoutes(), {
+        locale: "zh",
+        me: as(role),
+      });
+      expect(template("StatusPage")?.getAttribute("data-kind")).toBe("no-access");
+      expect(screen.getByRole("heading", { level: 1, name: zh.orgAudit.title })).toBeTruthy();
+      const reason = zh.roles.noAccess.description
+        .replace("{page}", zh.orgAudit.title)
+        .replace("{role}", zh.roles.need.admin);
+      expect(screen.getByText(reason)).toBeTruthy();
+      expect([...calls, ...browser].some((call) => call.url.includes("/audit"))).toBe(false);
+    },
+  );
 
   it("an unknown action is shown as written", async () => {
     stubApi({

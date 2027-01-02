@@ -607,7 +607,8 @@ describe("技能详情（DetailPage）", () => {
     cleanup();
     stubApi({ [`GET ${BASE}/s1`]: () => json(200, detail({ agentsOff: 0 })) });
     await renderSkill();
-    expect(await screen.findByText("On for every agent by default")).toBeTruthy();
+    const scope = await screen.findByText("On for every agent by default");
+    expect(scope.closest("dl")?.getAttribute("data-wrap")).toBe("true");
   });
 
   it("正文读不到：显示说明", async () => {

@@ -378,7 +378,8 @@ describe("the share page /s/[code]", () => {
         down ? json(500, { error: { code: "internal", message: "x" } }) : json(200, meta()),
     });
     const { container } = renderPage(<ShareView code={CODE} />);
-    expect(await screen.findByText("Shared file failed to load")).toBeTruthy();
+    const failure = await screen.findByText("Shared file failed to load");
+    expect(failure.closest('[data-part="load-failed"]')?.getAttribute("data-inset")).toBe("pane");
     down = false;
     await userEvent.setup().click(screen.getByRole("button", { name: /Retry/ }));
     await vi.waitFor(() =>

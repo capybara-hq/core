@@ -83,12 +83,16 @@ export default function MembersView({
   initialTab = "members",
   ...props
 }: MembersInitial & { initialTab?: ReturnType<typeof parseMembersTab> }) {
+  const directory = useTranslations("orgCapability.directory");
   const [tab, setTab] = useUrlTab(initialTab, parseMembersTab, "members");
-  const ws = useWorkspace({ min: "member", setup: "step" });
+  const t = useTranslations("members");
+  const ws = useWorkspace({ min: tab === "directory" ? "admin" : "member", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
-  if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
+  if (ws.kind === "noAccess") {
+    if (tab === "directory") return <NoAccess need={ws.need} resource={directory("title")} />;
+    return <NoAccess need={ws.need} resource={t("title")} />;
+  }
   if (tab === "directory") {
-    if (!roleAtLeast(ws.role, "admin")) return <NoAccess need="admin" />;
     return <DirectoryView orgId={ws.orgId} onMembers={() => setTab("members")} />;
   }
   return <Members orgId={ws.orgId} {...props} onDirectory={() => setTab("directory")} />;

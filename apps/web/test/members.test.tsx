@@ -94,7 +94,10 @@ const rowOf = (name: string) => screen.getByText(name).closest("tr") as HTMLElem
 // route does not pay Vite's cold transform under parallel load (issue #1582).
 beforeAll(() => preloadRoute("/settings/members"));
 
-beforeEach(() => resetNavigation("/settings/members"));
+beforeEach(() => {
+  resetNavigation("/settings/members");
+  window.history.replaceState(null, "", "/settings/members");
+});
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

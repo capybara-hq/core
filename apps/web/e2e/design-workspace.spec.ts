@@ -949,3 +949,94 @@ for (const hasTouch of [false, true]) {
     });
   });
 }
+
+test.describe("narrow trace labels", () => {
+  test.use({ locale: "en" });
+
+  test("nested spans leave room for a recognizable name beside status and time", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto("/dev/ui/templates/trace");
+    const tree = page.locator(".cb-waterfall");
+    await expect(tree).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      const model = tree.locator('[data-span="m1"]');
+      await expect(model).toHaveAccessibleName(/model-fake.*9,214/);
+      await expect(model.locator(".cb-waterfall-meta")).toHaveAttribute("title", "↑9,214 ↓312");
+      const name = model.locator(".cb-waterfall-label");
+      // Keep the model family readable even when the version needs an ellipsis.
+      expect(await name.evaluate((el) => el.clientWidth)).toBeGreaterThanOrEqual(64);
+      const waits = tree.locator('[data-kind="wait"] .cb-waterfall-label');
+      await expect(waits).toHaveCount(2);
+      expect(
+        await waits.evaluateAll((labels) => labels.every((el) => el.scrollWidth <= el.clientWidth)),
+      ).toBe(true);
+      const rows = tree.getByRole("treeitem");
+      await expect(rows.first()).toBeVisible();
+      expect(
+        await rows.evaluateAll((items) =>
+          items.every(
+            (row) =>
+              row instanceof HTMLElement &&
+              row.offsetHeight === 44 &&
+              row.scrollWidth <= row.clientWidth,
+          ),
+        ),
+      ).toBe(true);
+    }
+  });
+});
+
+for (const [catalog, selector] of [
+  ["provider-list", '[data-ref-block="provider-list-compact-providers"] .cb-item-list-title'],
+  [
+    "item-list",
+    '[data-ref-block="item-list-rows"] .cb-item-list-row:has(.cb-item-list-status) .cb-item-list-title',
+  ],
+  [
+    "card-grid",
+    '[data-ref-block="card-grid-narrow-attention"] .cb-object-card-link .cb-object-card-name',
+  ],
+] as const) {
+  test(`long service names stay readable beside state in ${catalog}`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(`/dev/ui/reference/${catalog}`);
+    const title = page.locator(selector).first();
+    await expect(title).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const result = await title.evaluate((el) => {
+      const block = el.closest<HTMLElement>("[data-ref-block]");
+      const row = el.closest<HTMLElement>(".cb-item-list-row, .cb-object-card-head");
+      if (!block || !row) throw new Error("Missing reference row");
+      block.style.width = "320px";
+      const state = row.querySelector(".cb-object-card-state");
+      if (state) {
+        // Model a service card using the linked reference card without project chips.
+        row.querySelector(".cb-object-card-chips")?.remove();
+        state.textContent = "Deployment configuration missing";
+      }
+      el.textContent = "ModelStudioInternationalServiceName · 模型服务";
+      const slots = [...block.querySelectorAll(".cb-provider-switch")];
+      const edges = slots.map((slot) => slot.getBoundingClientRect().right);
+      return {
+        reserved: !state || el.clientWidth >= row.clientWidth * 0.35 - 1,
+        aligned:
+          !row.matches(".cb-provider-row") ||
+          (edges.length > 1 && Math.max(...edges) - Math.min(...edges) <= 1),
+        clipped: el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1,
+        overflow: row.scrollWidth > row.clientWidth + 1,
+      };
+    });
+    expect(result).toEqual({ clipped: false, overflow: false, reserved: true, aligned: true });
+    if (catalog === "provider-list") {
+      const first = page
+        .locator('[data-ref-block="provider-list-compact-providers"] .cb-provider-row')
+        .first();
+      await first.locator('[data-part="provider-menu"]').click({ trial: true });
+      await first.getByRole("switch").click({ trial: true });
+    }
+  });
+}

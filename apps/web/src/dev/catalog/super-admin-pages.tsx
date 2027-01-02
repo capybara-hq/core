@@ -69,6 +69,7 @@ import {
   pendingPluginsQuery,
   permissionInventoryQuery,
   platformAuditActorsQuery,
+  platformAuditFirstPage,
   platformAuditQuery,
 } from "../../lib/query/admin";
 import { adminAgentQuery } from "../../lib/query/admin-items";
@@ -769,7 +770,8 @@ function seededSuper(page: SuperAdminPage): QueryClient {
   qc.setQueryData(adminOrgsQuery().queryKey, { orgs: ORGS });
   qc.setQueryData(adminAgentQuery(AGENT_ID).queryKey, AGENT);
   qc.setQueryData(deploymentSettingsQuery().queryKey, SETTINGS);
-  // the platform audit log under one filter (the actor), so the filter row shows its Clear filters button too
+  // The catalog link has no filter. The visual fixtures also exercise Clear filters.
+  qc.setQueryData(platformAuditQuery(platformAuditFirstPage()).queryKey, AUDIT);
   qc.setQueryData(platformAuditQuery(pagedArgsOf(AUDIT_FILTERED)).queryKey, AUDIT);
   qc.setQueryData(adminOrgsPageQuery(pagedArgsOf(ORGS_PAGE)).queryKey, {
     ...firstPage(ORGS),

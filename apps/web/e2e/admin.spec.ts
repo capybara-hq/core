@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { RECORD_ROW_MENU } from "./support/chat";
+import { hydrated } from "./support/nav";
 import { signIn } from "./support/sign-in";
 
 /** 界面文案取自 zh 文案文件，避免与实现重复硬编码。 */
@@ -54,4 +55,86 @@ test("a super admin can dismiss organization limits, reopen from the row and sav
       .filter({ hasText: "Acme" })
       .getByRole("cell", { name: "17", exact: true }),
   ).toBeVisible();
+});
+
+test.describe("compact template lists", () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 640 } });
+
+  test("English owner filters keep every label and count visible", async ({ page, baseURL }) => {
+    await signIn(page, { org: false });
+    if (!baseURL) throw new Error("The Web test requires a base URL");
+    await page.context().addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL }]);
+    for (const path of ["/admin/agents/templates", "/admin/connectors/templates"]) {
+      await page.goto(path);
+      await expect(page.locator("html")).toHaveAttribute("lang", "en");
+      await hydrated(page);
+      const filters = page.locator('[data-part="segmented"]').getByRole("radio");
+      await expect(filters).toHaveCount(3);
+
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      for (const filter of await filters.all()) {
+        await filter.tap();
+        await expect(filter).toBeChecked();
+        await expect(filters).toHaveText([/^All \d+$/, /^Platform \d+$/, /^Org-owned \d+$/]);
+        for (const option of await filters.all()) {
+          const label = option.locator("span");
+          await expect(label).toBeVisible();
+          expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(
+            0,
+          );
+        }
+      }
+      // Use a separate page even when the fixture has no org-owned detail to open.
+      await expect(page).toHaveURL(/[?&]owner=org(?:&|$)/);
+      await page.goto("/admin");
+      await page.goBack();
+      await hydrated(page);
+      await expect(filters.last()).toBeChecked();
+      await page.reload();
+      await hydrated(page);
+      await expect(filters.last()).toBeChecked();
+      await filters.first().tap();
+      await expect(filters.first()).toBeChecked();
+      await expect(page).toHaveURL((url) => !url.searchParams.has("owner"));
+    }
+  });
+});
+
+test.describe("compact deployment settings", () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 740 } });
+
+  test("the sticky action row leaves the focused currency and its error readable", async ({
+    page,
+  }) => {
+    await signIn(page, { org: false });
+    await page.goto("/admin/settings");
+    await hydrated(page);
+    const currency = page.getByRole("textbox", { name: A.settings.currency.label, exact: true });
+    const error = page.getByText(A.settings.currency.invalid, { exact: true });
+    await expect(currency).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    // Place the input at the lower edge before editing. Scrolling after validation would
+    // hide the regression, and a viewport intersection alone cannot detect a sticky bar.
+    await currency.evaluate((el) => el.scrollIntoView({ block: "end", behavior: "instant" }));
+    await currency.fill("q1");
+    await expect(currency).toHaveAttribute("aria-invalid", "true");
+    await expect(error).toBeVisible();
+    await expect
+      .poll(() =>
+        currency.or(error).evaluateAll(
+          (parts) =>
+            parts.length === 2 &&
+            parts.every((el) => {
+              const rect = el.getBoundingClientRect();
+              const x = rect.left + rect.width / 2;
+              return [rect.top + 1, rect.bottom - 1].every((y) =>
+                el.contains(document.elementFromPoint(x, y)),
+              );
+            }),
+        ),
+      )
+      .toBe(true);
+    await expect(currency).toBeFocused();
+    await expect(page.getByRole("button", { name: A.settings.save, exact: true })).toBeDisabled();
+  });
 });

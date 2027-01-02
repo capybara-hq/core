@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Button, Checkbox } from "../controls/index";
 import { useDesignT } from "../provider";
 
@@ -5,6 +6,8 @@ export type ButtonSpec = {
   label: string;
   onSelect(): void;
   shortcut?: string;
+  approvalGrant?: boolean;
+  approvalExpand?: boolean;
   loading?: boolean;
   disabled?: boolean;
 };
@@ -31,10 +34,13 @@ export type ActionRowProps = {
   consent?: ConsentSpec[];
   /** A muted sentence in the info slot when there is no consent and no unsaved / errors text. */
   note?: string;
+  context?: ReactNode;
 };
 
 function optional(b: ButtonSpec) {
   return {
+    ...(b.approvalExpand ? { "data-approval-expand": "", "aria-expanded": false } : {}),
+    ...(b.approvalGrant ? { "data-approval-grant": "" } : {}),
     ...(b.shortcut !== undefined ? { shortcut: b.shortcut } : {}),
     ...(b.loading !== undefined ? { loading: b.loading } : {}),
     ...(b.disabled !== undefined ? { disabled: b.disabled } : {}),
@@ -61,6 +67,7 @@ export function ActionRow({
   primary,
   consent,
   note,
+  context,
 }: ActionRowProps) {
   const t = useDesignT();
   const consents = consent && consent.length > 0 ? consent : null;
@@ -72,6 +79,7 @@ export function ActionRow({
       aria-label={t("shell.pending")}
     >
       <div className="cb-actionrow-frame" data-part="action-row-frame">
+        {context}
         <ActionRowInfo consents={consents} unsaved={unsaved} errors={errors} note={note} />
         <ActionRowButtons cancel={cancel} secondary={secondary} primary={primary} />
       </div>
@@ -91,8 +99,10 @@ function ActionRowInfo({
   note: string | undefined;
 }) {
   const t = useDesignT();
-  const fill = (key: "shell.unsaved" | "shell.errors", n: number) =>
-    t(key).replace("{n}", () => String(n));
+  const fill = (key: "shell.unsaved" | "shell.errors", n: number) => {
+    if (n === 1) return t(key === "shell.unsaved" ? "shell.unsavedOne" : "shell.errorOne");
+    return t(key).replace("{n}", () => String(n));
+  };
   const dirty = !consents && (unsaved ?? 0) > 0;
   const failed = !consents && errors > 0;
   const clean = !consents && unsaved === 0 && errors === 0;

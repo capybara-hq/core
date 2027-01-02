@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesignProvider, ToolPolicyList, type ToolPolicyRow } from "../src/index";
+import { parseCss } from "./css-rules";
 
 afterEach(cleanup);
 const css = readFileSync(resolve(import.meta.dirname, "../src/styles/controls.css"), "utf8");
@@ -140,6 +141,20 @@ describe("ToolPolicyList (spec §6.36)", () => {
     render(<Harness disabled />);
     for (const c of screen.getAllByRole("checkbox")) expect(c).toHaveProperty("disabled", true);
     for (const s of screen.getAllByRole("combobox")) expect(s).toHaveProperty("disabled", true);
+  });
+
+  it("keeps the full name above the policy controls in narrow lists", () => {
+    expect(css).toMatch(/\.cb-tool-policy-rows \{[^}]*container: cb-tool-policies \/ inline-size;/);
+    const rules = parseCss(css).filter((r) => r.at === "cb-tool-policies (max-width: 420px)");
+    const narrow = (selector: string) => rules.find((r) => r.selector === selector)?.decls;
+    const row = ".cb-tool-policy-row:has(> .cb-tool-policy-select)";
+    expect(narrow(".cb-tool-policy-row")).toBeUndefined();
+    expect(narrow(row)).toMatchObject({ "flex-wrap": "wrap" });
+    expect(narrow(`${row} > .cb-tool-policy-text`)).toMatchObject({ "flex-basis": "100%" });
+    expect(narrow(".cb-tool-policy-title")).toMatchObject({
+      "white-space": "normal",
+      "overflow-wrap": "anywhere",
+    });
   });
 
   it("rows are split by line-soft and the select takes the layout.policy-select width", () => {

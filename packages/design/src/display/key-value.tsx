@@ -5,7 +5,7 @@ export type KeyValueProps = {
   rows: { k: ReactNode; v: ReactNode; mono?: boolean }[];
   /** In a single column, show long labels and values in full. */
   wrap?: boolean;
-  /** Key width for a single column. Two-column grids size keys intrinsically. */
+  /** Key width for a single column. Wrapped facts and two-column grids size keys intrinsically by default. */
   keyWidth?: `${number}ch`;
   /**
    * `2`: the pairs flow into two columns (an overview card's figures, an extension's facts): each
@@ -20,12 +20,14 @@ export type KeyValueProps = {
 };
 
 /** A compact list of facts. Keep inspector values on one line by default. */
-export function KeyValue({ rows, keyWidth = "8ch", columns = 1, variant, wrap }: KeyValueProps) {
+export function KeyValue({ rows, keyWidth, columns = 1, variant, wrap }: KeyValueProps) {
   const grid = columns === 2;
+  const fitKeys = !grid && wrap && variant === "facts" && keyWidth === undefined;
   return (
     <dl
       className="cb-kv"
       data-part="key-value"
+      data-fit-keys={fitKeys ? "true" : undefined}
       data-columns={grid ? "2" : undefined}
       data-variant={variant}
       data-wrap={!grid && wrap ? "true" : undefined}
@@ -36,7 +38,7 @@ export function KeyValue({ rows, keyWidth = "8ch", columns = 1, variant, wrap }:
           <dt
             className="cb-kv-key"
             data-part={variant === "facts" ? "fact-key" : undefined}
-            style={grid ? undefined : { width: keyWidth }}
+            style={grid || fitKeys ? undefined : { width: keyWidth ?? "8ch" }}
           >
             {r.k}
           </dt>
