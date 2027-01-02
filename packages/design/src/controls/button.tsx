@@ -1,6 +1,7 @@
 import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { Icon } from "../icons/icon";
 import { useDesignLink } from "../provider";
+import { guardActivation } from "./activation";
 import { type Density, useDensity } from "./density";
 
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
@@ -31,6 +32,10 @@ export function Button({
       // before the caller's props: a part naming the control too ("button composer.send") wins
       data-cap-part={variant === "primary" ? "button button.primary" : "button"}
       {...rest}
+      onKeyDownCapture={(event) => {
+        guardActivation(event);
+        if (!event.isPropagationStopped()) rest.onKeyDownCapture?.(event);
+      }}
       type={type}
       className={rest.className ? `cb-btn ${rest.className}` : "cb-btn"}
       data-part={part}
@@ -127,6 +132,10 @@ export function IconButton({
       // before the caller's props: a part naming the control too ("button composer.send") wins
       data-cap-part={variant === "primary" ? "button button.primary" : "button"}
       {...rest}
+      onKeyDownCapture={(event) => {
+        guardActivation(event);
+        if (!event.isPropagationStopped()) rest.onKeyDownCapture?.(event);
+      }}
       type={type}
       className={rest.className ? `cb-btn cb-icon-btn ${rest.className}` : "cb-btn cb-icon-btn"}
       data-part={part}

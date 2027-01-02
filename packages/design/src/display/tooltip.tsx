@@ -1,5 +1,6 @@
 import * as RT from "@radix-ui/react-tooltip";
 import type { ReactElement, ReactNode } from "react";
+import { activationKeys, overlayKeys } from "../controls/activation";
 
 export function Tooltip({
   content,
@@ -28,9 +29,21 @@ export function Tooltip({
   return (
     <RT.Provider delayDuration={400}>
       <RT.Root {...state}>
-        <RT.Trigger asChild>{children}</RT.Trigger>
+        <RT.Trigger asChild {...activationKeys}>
+          {children}
+        </RT.Trigger>
         <RT.Portal>
-          <RT.Content className="cb-tooltip" sideOffset={sideOffset} {...(side ? { side } : {})}>
+          <RT.Content
+            {...overlayKeys}
+            onEscapeKeyDown={(event) => {
+              // An always-visible preview has no dismissal action.
+              if (open && !onOpenChange) event.preventDefault();
+              else overlayKeys.onEscapeKeyDown(event);
+            }}
+            className="cb-tooltip"
+            sideOffset={sideOffset}
+            {...(side ? { side } : {})}
+          >
             {content}
           </RT.Content>
         </RT.Portal>

@@ -4463,6 +4463,32 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await renderChat(locale);
     expect(await screen.findByText(label)).toBeTruthy();
   });
+  it.each([
+    [
+      "en",
+      "The tool requested approval, but the details were incomplete and there was no option to reject or cancel. You can’t approve this action. Stop this turn or ask the agent to split the action into smaller steps and try again.",
+    ],
+    [
+      "zh",
+      "工具请求了审批，但审批内容没有收全，也没有可用的拒绝或取消选项，无法批准。你可以停止本轮，或让智能体把操作拆小后再试。",
+    ],
+  ] as const)(
+    "explains unavailable approval and keeps the waiting turn stoppable (%s)",
+    async (locale, label) => {
+      apiExternal("waiting", [
+        log[0] as never,
+        x(2, "external_notice", { noticeId: "unavailable", code: "approval_unavailable" }),
+      ]);
+      await renderChat(locale);
+      expect(await screen.findByText(label)).toBeTruthy();
+      const messages = locale === "en" ? en : zh;
+      expect(screen.getByRole("button", { name: messages.chat.stop })).toHaveProperty(
+        "disabled",
+        false,
+      );
+      expect(screen.queryByRole("button", { name: locale === "en" ? "Allow" : "允许" })).toBeNull();
+    },
+  );
   it.each(["en", "zh"] as const)(
     "localizes new notices and failures and keeps diagnostics collapsed (%s)",
     async (locale) => {

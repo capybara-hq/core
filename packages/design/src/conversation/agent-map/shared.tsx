@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { overlayKeys } from "../../controls/activation";
 import { Button, IconButton } from "../../controls/button";
 import { formatDuration } from "../../display/duration";
 import { Icon } from "../../icons/icon";
@@ -188,6 +189,7 @@ export function AgentMapDialog({
       <RD.Portal>
         <RD.Overlay className="cb-scrim" />
         <RD.Content
+          {...overlayKeys}
           ref={content}
           className="cb-dialog cb-amap-dialog"
           data-part="agent-map-dialog"
@@ -197,7 +199,8 @@ export function AgentMapDialog({
           onOpenAutoFocus={() => focusReturn.capture()}
           onCloseAutoFocus={focusReturn.restore}
           onEscapeKeyDown={(e) => {
-            if (!onBack) return;
+            overlayKeys.onEscapeKeyDown(e);
+            if (e.defaultPrevented || !onBack) return;
             e.preventDefault();
             onBack();
           }}

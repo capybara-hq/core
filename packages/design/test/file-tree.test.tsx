@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -88,6 +88,8 @@ describe("FileTree", () => {
     expect(names()).toContain("assets/logo.png");
     await userEvent.keyboard("{ArrowRight}");
     expect(document.activeElement?.getAttribute("data-path")).toBe("assets/logo.png");
+    fireEvent.keyDown(document.activeElement as Element, { key: "Enter", repeat: true });
+    expect(onSelect).not.toHaveBeenCalled();
     await userEvent.keyboard("{Enter}");
     expect(onSelect).toHaveBeenLastCalledWith("assets/logo.png");
     await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowUp}");

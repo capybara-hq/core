@@ -1423,6 +1423,25 @@ The interaction rules are part of the spec and are covered by Playwright interac
 - **Hover**: grounds transition `background-color` over `motion.hover` (120ms); borders and text color transition with them. Pressed states are instant.
 - **Expand / collapse**: groups (sidebar conversation groups, tool groups, expandable rows) animate their height over `motion.expand` (160ms); the toggle is a `button` with `aria-expanded`, and its chevron (`chevron-down` expanded / `chevron-right` collapsed) changes with it.
 - **Menus and popovers** fade in place with a thin `line` edge. Long menus scroll within the available height on their opening side. Constrain each level to the available width and ellipsize long labels while retaining the full name. Dialogs use the same edge. **Other overlay motion** uses a 4px offset over `motion.overlay`; Esc closes the topmost overlay; focus is trapped while open and returned to the trigger after closing.
+- **One key per layer**. Escape dismisses one level, including a submenu, and returns to its opener.
+  Outside a nonmodal sheet, preserve an active text caret on Escape. Return from other controls
+  to the opener. A pinned menu or hint leaves Escape to the focused editor. Respect a new focus
+  destination chosen after dismissal. An asynchronous dialog trigger declares `aria-haspopup="dialog"`
+  so an unrelated earlier click cannot become the return target. If the opener disappears, prefer
+  the next usable control nearby, then the previous one. On touch, skip text entry fields and
+  focus the enclosing region if needed. Returning focus and popping an overlay history entry
+  preserve the current page scroll. A dangerous
+  Dialog defaults to Cancel even when the caller omits the focus preference.
+- **Composition and activation**. Reserve a key for the IME when `isComposing` is true or
+  `keyCode` is 229, including Enter and Escape delivered after composition ends. Accept an
+  unmarked fresh key immediately, regardless of how the candidate was chosen. Holding Enter cannot repeat a
+  button action, pick a result or send the draft. Ordinary multiline fields still repeat newlines.
+  Holding Escape cannot dismiss the next layer or clear a table selection. A new press works
+  immediately after release.
+- **Menu input**. Keep focus or the active descendant on the item that Enter will run. A stationary
+  pointer must not undo keyboard navigation. Tapping a row chooses that row. For search results,
+  keep the active identity across background updates to the same query. If it disappears, show the
+  replacement but ignore one plain Enter until the person navigates or edits the query.
 - **Skip link**: the AppShell's first tab stop is a "Skip to main content" link (visually hidden until focused, then a `panel` chip at the top left) that moves focus to `main`.
 - **Sidebar keyboard**: Tab enters the nav list at the current item and the conversation list at the active conversation (one roving tab stop per list); ↑ / ↓ move between nav items and between conversation rows; Home / End go to the first / last; ↵ follows the link; Enter / Space on a group label toggles the group (`aria-expanded`); Esc closes the rail's conversation sheet and returns focus to its button.
 - **Composer keys** (§6.16.2): ↵ sends; while a run is going (or waits for a person) the message is an **interjection**, logged at once and taken in by the run at its next step (run input spec `docs/superpowers/specs/2026-11-07-run-input-and-live-drafts-design.md` D1); ⌘↵ (Ctrl+↵ off macOS) sends exactly like ↵ (D2); Shift+↵ is a newline; Esc closes the open picker menu, then the right-panel Sheet, and never stops a run (Stop stays on its button). Tab in an empty composer that shows a prompt suggestion (state `suggestion`) fills it; Esc dismisses it; elsewhere Tab moves focus and Shift+Tab is never taken. **Tokens** (composer inline tokens spec `docs/superpowers/specs/2026-11-28-composer-inline-tokens-design.md` §2): ← / → step over an inline token in one press, Shift+← / → extend the selection over it, Backspace right after one and Delete right before one remove it whole, a word delete removes the previous word or token, ⌘Z / Ctrl+Z and ⇧⌘Z / Ctrl+Y undo and redo token inserts, picks and pastes one step each; a paste is plain text (never a token, never a menu); during an IME composition no trigger opens a menu and ↵ neither picks nor sends.

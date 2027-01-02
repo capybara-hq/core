@@ -1,4 +1,5 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useRef } from "react";
+import { guardActivation } from "../controls/activation";
 import { IconButton } from "../controls/index";
 import { KeyValue } from "../display/key-value";
 import { ListEnd, ListMoreButton, type ListMoreProps } from "../display/list-end";
@@ -276,6 +277,7 @@ export function ListDetailList({
         <li key={it.id}>
           <button
             type="button"
+            onKeyDownCapture={guardActivation}
             className="cb-ld-row"
             data-part="list-row"
             aria-current={it.id === current ? "true" : undefined}

@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { guardRowActivation } from "../../controls/activation";
 import { useDesignT } from "../../provider";
 import { CardContent, Lane } from "./parts";
 import {
@@ -107,6 +108,7 @@ function SortableCard({
         tabIndex={tabStop ? 0 : -1}
         aria-describedby={describedBy}
         {...listeners}
+        onKeyDownCapture={guardRowActivation}
         onKeyDown={onKeyDown}
         onFocus={onFocus}
         onClick={onClick}

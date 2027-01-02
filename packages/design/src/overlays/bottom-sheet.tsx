@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { overlayKeys } from "../controls/activation";
 import { IconButton } from "../controls/button";
 import { Badge } from "../display/basic";
 import { Icon } from "../icons/icon";
@@ -265,7 +266,10 @@ export function BottomSheetContent({
           // no return at all, not even Radix's own to the element focused before
           e.preventDefault();
         }}
+        {...overlayKeys}
         onEscapeKeyDown={(e) => {
+          overlayKeys.onEscapeKeyDown(e);
+          if (e.defaultPrevented) return;
           // a drilled-in page: Esc goes back a page, the next one closes the sheet
           if (!back) return;
           e.preventDefault();

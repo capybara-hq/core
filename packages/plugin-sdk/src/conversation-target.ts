@@ -29,6 +29,16 @@ export {
   parseExternalEvents,
 } from "./conversation-target/external-events.js";
 export {
+  EXTERNAL_REVIEW_FAILURES,
+  EXTERNAL_REVIEW_KNOWN_MISSING,
+  type ExternalReview,
+  type ExternalReviewFailure,
+  type ExternalReviewScope,
+  externalReviewDigest,
+  externalReviewTextBytes,
+  parseExternalReview,
+} from "./conversation-target/external-review.js";
+export {
   assertLocalAgentSpecs,
   canonicalLocalAgentMode,
   type LocalAgentKind,

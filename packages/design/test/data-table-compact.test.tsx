@@ -638,3 +638,19 @@ it("wraps linked identities and package names inside compact rows", () => {
     });
   }
 });
+
+it("ignores held and composing keys when opening a row", () => {
+  const open = vi.fn();
+  const { container } = renderAtClass(
+    390,
+    <DataTable {...base} columns={[col("name", "Name", "title")]} onOpen={open} />,
+  );
+  const row = container.querySelector('[data-row-key="a"]') as HTMLElement;
+  fireEvent.keyDown(row, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(row, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(row, { key: "Enter", repeat: true });
+  fireEvent.keyDown(row, { key: " ", repeat: true });
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.keyDown(row, { key: "Enter" });
+  expect(open).toHaveBeenCalledOnce();
+});

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -301,4 +301,63 @@ describe("SpanWaterfall", () => {
     expect(formatSpanDuration(138_000)).toBe("00:02:18");
     expect(formatSpanDuration(3_600_000 + 61_000)).toBe("01:01:01");
   });
+});
+
+it("ignores held and composing keys when opening a row", () => {
+  const open = vi.fn();
+  renderAtClass(
+    390,
+    <SpanWaterfall
+      spans={SPANS}
+      selectedId="r"
+      onNavigate={vi.fn()}
+      onSelect={open}
+      labels={{ empty: "" }}
+    />,
+  );
+  const row = screen.getByRole("tree");
+  fireEvent.keyDown(row, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(row, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(row, { key: "Enter", repeat: true });
+  fireEvent.keyDown(row, { key: " ", repeat: true });
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.keyDown(row, { key: "Enter" });
+  expect(open).toHaveBeenCalledOnce();
+});
+
+it("keeps compact details open for composing or held Escape", async () => {
+  renderAtClass(390, <Trace />);
+  const tree = screen.getByRole("tree");
+  tree.focus();
+  await userEvent.keyboard("{Enter}");
+  const detail = screen.getByRole("region", { name: "Details" });
+  const panel = detail.closest(".cb-trace-detail") as HTMLElement;
+  expect(document.activeElement).toBe(panel);
+  for (const init of [{ keyCode: 229 }, { isComposing: true }, { repeat: true }]) {
+    fireEvent.keyDown(panel, { key: "Escape", ...init });
+    expect(document.activeElement).toBe(panel);
+  }
+  await userEvent.keyboard("{Escape}");
+  expect(document.activeElement).toBe(tree);
+});
+
+it("guards the focused waterfall item after clicking it", async () => {
+  const open = vi.fn();
+  renderAtClass(
+    390,
+    <SpanWaterfall
+      spans={SPANS}
+      selectedId="r"
+      onNavigate={vi.fn()}
+      onSelect={open}
+      labels={{ empty: "" }}
+    />,
+  );
+  const row = screen.getAllByRole("treeitem")[0] as HTMLElement;
+  await userEvent.click(row);
+  expect(document.activeElement).toBe(row);
+  for (const key of ["Enter", " "]) fireEvent.keyDown(row, { key, repeat: true });
+  expect(open).toHaveBeenCalledOnce();
+  fireEvent.keyDown(row, { key: "Enter" });
+  expect(open).toHaveBeenCalledTimes(2);
 });
