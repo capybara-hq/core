@@ -18,11 +18,11 @@ async function box(node: Locator) {
   return rect;
 }
 
-async function difference(ref: Page, page: Page, clip: Box, offset = 0) {
+async function difference(ref: Page, page: Page, clip: Box) {
   const options = { animations: "disabled", caret: "hide", scale: "css" } as const;
   const [before, after] = await Promise.all([
     ref.screenshot({ ...options, clip }),
-    page.screenshot({ ...options, clip: { ...clip, y: clip.y + offset } }),
+    page.screenshot({ ...options, clip }),
   ]);
   return pixelDifference(page, before, after);
 }
@@ -60,84 +60,6 @@ async function clockTime(ref: Page, page: Page, part: string) {
   const width = Math.ceil(left.x + left.width) - x + 1;
   expect(width).toBeLessThan(46);
   return difference(ref, page, { x, y: Math.floor(left.y), width, height: Math.ceil(left.height) });
-}
-
-// The design has no failed call. A real device refusal carries a tool result
-// and must retain its expandable, localized error. Account for exactly that
-// 28px row + 12px gap, then compare the displaced answer at its actual origin.
-async function refusal(ref: Page, page: Page) {
-  const step = page.locator("[data-part=tool-row]");
-  const head = await box(step);
-  expect(head).toMatchObject({ x: 488, y: 149, height: 28 });
-  expect(head.width).toBeLessThan(225);
-  await expect(step).toHaveAttribute("aria-expanded", "false");
-  await expect(step).toHaveText("1 个工具· 3 秒1需要电脑");
-  await expect(step.locator("[data-part=error-dot]")).toBeVisible();
-  await expect(step.locator("[data-part=tool-errors]")).toHaveText("1需要电脑");
-  const shifted = 40;
-  for (const [left, right] of [
-    ["prose", "prose"],
-    ["button", "handoff"],
-  ]) {
-    const expected = await box(ref.locator(`[data-part=${left}]`));
-    expect(await box(page.locator(`[data-part=${right}]`))).toEqual({
-      ...expected,
-      y: expected.y + shifted,
-    });
-  }
-  const copy = (p: Page) => p.getByRole("button", { name: "复制", exact: true });
-  const expected = await box(copy(ref));
-  expect(await box(copy(page))).toEqual({ ...expected, y: expected.y + shifted });
-  // An SVG stroke rounds differently across Chromium raster tiles (the
-  // copy glyph moves from y=232 to 272). Check its exact paths, paint and
-  // bounds independently, with no tolerance on any surrounding pixel.
-  const glyph = (p: Page) => copy(p).locator("svg");
-  const vector = (p: Page) =>
-    glyph(p).evaluate((el) => {
-      const css = getComputedStyle(el);
-      return [
-        el.getAttribute("viewBox"),
-        ...Array.from(el.children, (c) => c.outerHTML),
-        css.color,
-        css.stroke,
-        css.strokeWidth,
-        css.fill,
-        css.strokeLinecap,
-        css.strokeLinejoin,
-        css.opacity,
-      ];
-    });
-  const icon = await box(glyph(ref));
-  expect(icon).toEqual({ x: 487, y: 232, width: 16, height: 16 });
-  expect(await box(glyph(page))).toEqual({ ...icon, y: icon.y + shifted });
-  expect(await vector(page)).toEqual(await vector(ref));
-  const reply = { x: 481, y: 149, width: 735, height: 105 };
-  const moved = await difference(ref, page, reply, shifted);
-  const raster = await difference(ref, page, icon, shifted);
-  expect(moved - raster, "answer, handoff and footer at the same offset").toBe(0);
-  // Charge only the actual ink columns, not the message width. The rest of
-  // the viewport, including both sides of the tool row, stays pixel-exact.
-  const prose = ref.locator("[data-part=prose]");
-  const end = await prose.evaluate((el) => {
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    return Math.ceil(range.getBoundingClientRect().right);
-  });
-  const edge = Math.ceil(head.x + head.width);
-  expect(edge).toBeLessThan(end);
-  // The space beside the extra tool and the gap below it must be empty.
-  for (const region of [
-    { x: edge, width: end - edge, y: head.y, height: head.height },
-    { x: icon.x, width: end - icon.x, y: head.y + head.height, height: shifted - head.height },
-  ]) {
-    expect(await difference(ref, page, { ...region, y: 320 }, region.y - 320)).toBe(0);
-  }
-  return difference(ref, page, {
-    x: icon.x,
-    y: reply.y,
-    width: end - icon.x,
-    height: reply.height + shifted,
-  });
 }
 
 async function selectHome(page: Page) {
@@ -220,10 +142,9 @@ for (const name of ["chat", "needs-computer", "first", "new"]) {
       const bot = await noBotTime(ref, page);
       const clock = await clockTime(ref, page, "conversation-row");
       const recent = name === "new" ? await clockTime(ref, page, "item-row") : 0;
-      const tool = name === "needs-computer" ? await refusal(ref, page) : 0;
-      console.log(id, theme, { raw, bot, clock, recent, tool });
-      expect(raw - bot - clock - recent - tool, "unexplained changed pixels").toBe(0);
-      if (name === "chat") {
+      console.log(id, theme, { raw, bot, clock, recent });
+      expect(raw - bot - clock - recent, "unexplained changed pixels").toBe(0);
+      if (name === "chat" || name === "needs-computer") {
         for (const tab of [ref, page]) {
           await tab.getByRole("button", { name: "收起侧栏" }).click();
           await tab.mouse.move(-1, -1);
@@ -231,7 +152,11 @@ for (const name of ["chat", "needs-computer", "first", "new"]) {
         const [a, b] = await Promise.all([capture(ref, id), capture(page, id)]);
         expect(await pixelDifference(page, a.pixels, b.pixels), "collapsed full viewport").toBe(0);
       }
-      if (name === "chat" || name === "needs-computer") {
+      if (name === "needs-computer") {
+        await expect(page.locator("[data-part=handoff]")).toBeVisible();
+        await expect(page.locator("[data-entry=process]")).toHaveCount(0);
+      }
+      if (name === "chat") {
         const step = page.locator("[data-part=tool-row]");
         await step.click();
         await expect(step).toHaveAttribute("aria-expanded", "true");

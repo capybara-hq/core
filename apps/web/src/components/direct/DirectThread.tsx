@@ -34,7 +34,9 @@ function refusalMessages(events: ConversationState["events"]) {
       absorbed.set(`${event.runId}/${event.payload.step}`, event.payload.request.absorbedUpToSeq);
     if (
       event.type !== "tool_result" ||
-      event.payload.deviceRefusal?.action !== "start_new_chat_with_device"
+      !event.payload.isError ||
+      event.payload.deviceRefusal?.reason !== "device_policy_none" ||
+      event.payload.deviceRefusal.action !== "start_new_chat_with_device"
     )
       continue;
     const upto = absorbed.get(`${event.runId}/${event.payload.step}`);
@@ -54,8 +56,15 @@ function useHandoff(orgId: string, conv: ConversationState, entries: readonly Th
   const router = useRouter();
   const { refused, replies } = refusalMessages(conv.events);
   const users = new Map<number, Extract<TimelineEntry, { kind: "user" }>>();
+  // A process can close on prose before the run itself succeeds.
+  const finished = new Set(
+    conv.events.filter((e) => e.type === "run_finished").map((e) => e.runId),
+  );
   const placed = new Set<number>();
-  for (const e of entries) {
+  const handoffAnswers = new Map<string, number>();
+  const eligible = (e: Extract<TimelineEntry, { kind: "user" }>) =>
+    conv.conversation?.devicePolicy === "none" && e.authorAccountId === account;
+  for (const [index, e] of entries.entries()) {
     if (e.kind === "user") users.set(e.seq, e);
     if (
       e.kind !== "prose" ||
@@ -67,7 +76,10 @@ function useHandoff(orgId: string, conv: ConversationState, entries: readonly Th
     )
       continue;
     const original = replies.get(e.responseSeq);
-    if (original !== undefined) placed.add(original);
+    const user = original === undefined ? undefined : users.get(original);
+    if (!user || !eligible(user)) continue;
+    placed.add(user.seq);
+    if (e.step && finished.has(e.step.runId)) handoffAnswers.set(e.step.runId, index);
   }
   function handoff(e: Extract<TimelineEntry, { kind: "user" }>) {
     const next = newClientMessageId();
@@ -89,11 +101,12 @@ function useHandoff(orgId: string, conv: ConversationState, entries: readonly Th
   }
 
   function button(e: Extract<TimelineEntry, { kind: "user" }>) {
-    return conv.conversation?.devicePolicy === "none" && e.authorAccountId === account ? (
+    return eligible(e) ? (
       <WorkspaceHandoff needsComputer={refused.has(e.seq)} onComputer={() => handoff(e)} />
     ) : null;
   }
   return {
+    handoffAnswers,
     afterUser: (e: Extract<TimelineEntry, { kind: "user" }>) =>
       placed.has(e.seq) ? null : button(e),
     afterReply: (seq: number) => {

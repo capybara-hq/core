@@ -16,6 +16,7 @@ import { type Agent, avatarValue } from "../../../lib/agents";
 import { targetAvatar } from "../../../lib/conversation-targets";
 import type { ExternalConversationView, ExternalDisplayState } from "../../../lib/conversations";
 import type { Device } from "../../../lib/devices";
+import type { ProcessEntry } from "../../../lib/process";
 import { agentsQuery } from "../../../lib/query/agents";
 import { retryOnMountOf } from "../../../lib/query/client";
 import { conversationDeviceQuery, modelsQuery } from "../../../lib/query/conversation";
@@ -150,14 +151,32 @@ function waitingForLocalStart(conv: ReturnType<typeof useConversation>) {
   );
 }
 
+// Only the workspace projection elides a redundant refusal. The underlying
+// process remains in the timeline used by read tracking and run details.
+function coveredRefusal(block: ProcessEntry, index: number, answers: ReadonlyMap<string, number>) {
+  if (!block.runId || block.state !== "finished" || (answers.get(block.runId) ?? -1) <= index)
+    return false;
+  if (block.pinned.length || block.backgroundRunning || !block.steps.length) return false;
+  return block.steps.every(
+    (step) =>
+      step.kind === "tools" &&
+      step.rows.length > 0 &&
+      step.rows.every((tool) => tool.needsComputer && tool.row.status === "failed"),
+  );
+}
+
 // Keep the optimistic row inside the same keyed list as its receipt. The
 // event log stays authoritative for read positions, prompts and process grouping.
-function workspaceRows(tl: ReturnType<typeof useConversationTimeline>) {
+function workspaceRows(
+  tl: ReturnType<typeof useConversationTimeline>,
+  answers: ReadonlyMap<string, number>,
+) {
   // The title's conversation details retain the full run ledger. Keep
   // limits, compaction outcomes, errors and stops in the conversation.
-  const visible = tl.threadEntries.filter(
-    (e) => e.kind !== "run" || e.status !== "ok" || e.compact || e.limit !== undefined,
-  );
+  const visible = tl.threadEntries.filter((e, index) => {
+    if (e.kind === "process") return !coveredRefusal(e, index, answers);
+    return e.kind !== "run" || e.status !== "ok" || e.compact || e.limit !== undefined;
+  });
   if (!tl.pending.shown.length) return visible;
   return [
     ...visible,
@@ -239,7 +258,7 @@ function ConversationThread({
       <Thread
         orgId={orgId}
         conversationId={conversationId}
-        entries={workspace ? workspaceRows(tl) : tl.threadEntries}
+        entries={workspace ? workspaceRows(tl, workspace.handoffAnswers) : tl.threadEntries}
         read={tl.read}
         {...(tl.latestPrompt ? { latestPrompt: tl.latestPrompt } : {})}
         info={tl.info}

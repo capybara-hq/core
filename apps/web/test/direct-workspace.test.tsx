@@ -313,44 +313,87 @@ it("only offers attachments with storage and sends a picked library file by ID",
   expect(bodyOf(posts(calls)[0])).toMatchObject({ message: { text: "discuss", files: ["f1"] } });
 });
 
-it("places a confirmed computer handoff between the final answer and its actions", async () => {
-  const { container } = thread(
-    history(
-      userMsg(1, "my request"),
-      runStarted(2),
-      ev(3, "model_call", {
+function refusalHistory(scenario: string) {
+  const refusal = { reason: "device_policy_none", action: "start_new_chat_with_device" };
+  const calls = ["Bash"];
+  if (["two refusals", "other tool", "other error"].includes(scenario)) calls.push("Read");
+  const events = [
+    userMsg(1, "my request", scenario === "other author" ? { authorAccountId: "a2" } : {}),
+    runStarted(2),
+    ev(3, "model_call", { step: 1, ...model, request: { absorbedUpToSeq: 1, tools: [] } }),
+    ev(4, "assistant_message", {
+      step: 1,
+      stopReason: "tool_use",
+      content: [
+        ...(scenario === "thinking" ? [{ type: "thinking", text: "check access" }] : []),
+        ...calls.map((name, i) => ({ type: "tool_call", id: String(i), name, input: {} })),
+      ],
+    }),
+    ...calls.map((toolKey, i) =>
+      ev(5 + i, "tool_result", {
         step: 1,
-        provider: "model-fake",
-        model: "fake-1",
-        request: { absorbedUpToSeq: 1, tools: [] },
+        callId: String(i),
+        toolKey,
+        content: "This conversation does not use a computer.",
+        isError: !(i && scenario === "other tool"),
+        ...(scenario !== "plain text" &&
+          (i === 0 || scenario === "two refusals") && { deviceRefusal: refusal }),
       }),
-      ev(4, "assistant_message", {
-        step: 1,
-        stopReason: "tool_use",
-        content: [{ type: "tool_call", id: "call", name: "Bash", input: { command: "pwd" } }],
-      }),
-      ev(5, "tool_result", {
-        step: 1,
-        callId: "call",
-        toolKey: "Bash",
-        content: "Internal instruction",
-        isError: true,
-        deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
-      }),
-      ev(6, "assistant_message", {
+    ),
+  ];
+  if (scenario !== "no answer")
+    events.push(
+      ev(events.length + 1, "assistant_message", {
         step: 2,
-        stopReason: "end_turn",
+        stopReason: scenario === "truncated" ? "max_tokens" : "end_turn",
         content: [{ type: "text", text: "Need the repository" }],
       }),
-      ev(7, "run_finished", { reason: "end_turn", consumedUpToSeq: 1 }),
-    ),
-  );
-  await screen.findByText("Need the repository");
-  const actions = container.querySelectorAll("[data-part=handoff]");
-  expect(actions).toHaveLength(1);
-  expect(actions[0]?.previousElementSibling?.textContent).toBe("Need the repository");
-  expect(actions[0]?.nextElementSibling?.getAttribute("data-part")).toBe("reply-actions");
-  expect(container.querySelector("[data-part=tool-errors]")?.textContent).toMatch(/computer/i);
+    );
+  const next = events.length + 1;
+  if (scenario === "stopped")
+    events.push(ev(next, "run_aborted", { byAccountId: "a1", reason: "user" }));
+  else if (scenario === "failed")
+    events.push(ev(next, "run_failed", { error: { code: "model.timeout", message: "Timeout" } }));
+  else if (scenario !== "running")
+    events.push(ev(next, "run_finished", { reason: "completed", consumedUpToSeq: 1 }));
+  return history(...events);
+}
+
+it.each(["single refusal", "two refusals"])(
+  "replaces only a completed refusal block with the answer handoff: %s",
+  async (scenario) => {
+    const { container } = thread(refusalHistory(scenario));
+    await screen.findByText("Need the repository");
+    const actions = container.querySelectorAll("[data-part=handoff]");
+    expect(actions).toHaveLength(1);
+    expect(actions[0]?.previousElementSibling?.textContent).toBe("Need the repository");
+    expect(actions[0]?.nextElementSibling?.getAttribute("data-part")).toBe("reply-actions");
+    expect(container.querySelector("[data-entry=process]")).toBeNull();
+  },
+);
+
+it.each([
+  "other tool",
+  "thinking",
+  "other error",
+  "no answer",
+  "truncated",
+  "stopped",
+  "failed",
+  "running",
+  "other author",
+  "plain text",
+  "details",
+])("keeps the process visible for %s", async (scenario) => {
+  if (scenario === "details") window.history.replaceState(null, "", "/chat/c1?classic=1");
+  const { container } = thread(refusalHistory(scenario));
+  await screen.findByText(scenario === "no answer" ? "my request" : "Need the repository");
+  expect(container.querySelector("[data-part=process-head]")).toBeTruthy();
+  if (scenario === "details") {
+    expect(container.querySelector("[data-part=handoff]")).toBeNull();
+    fireEvent.click(container.querySelector("[data-part=process-head] button") as HTMLElement);
+    expect(container.querySelector("[data-part=process-rail]")?.textContent).toContain("Bash");
+  }
 });
 
 it("hands off the message consumed by the tool step, never a later interjection", async () => {

@@ -6,6 +6,8 @@ export const WorkspaceActions = createContext<{
   conversationId: string;
   blocked: boolean;
   pending: readonly PendingSend[];
+  /** Index of the committed answer displaying the handoff, by run. */
+  handoffAnswers: ReadonlyMap<string, number>;
   afterReply(seq: number): ReactNode;
   afterUser(e: Extract<TimelineEntry, { kind: "user" }>): ReactNode;
   retry(run: FailedRun): void;
