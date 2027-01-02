@@ -113,7 +113,13 @@ function useMenus(
       ),
     );
   }
-  const organizationMenu = convert(orgMenu, visit);
+  // buildShellMenus ends a current org's switcher with its leave action.
+  const organizations = convert(
+    orgMenu.slice(0, -1).filter((entry) => entry !== "separator"),
+    visit,
+  );
+  const leave = convert(orgMenu.slice(-1), visit, "leave");
+  const management: WorkspaceMenuEntry[] = [];
   const navItems: WorkspaceNavItem[] = [
     {
       id: "new",
@@ -134,7 +140,7 @@ function useMenus(
   ];
   if (org.role !== "guest") {
     if (!handoff)
-      organizationMenu.push(item("members", t("ws.org.members"), () => visit("/settings/members")));
+      management.push(item("members", t("ws.org.members"), () => visit("/settings/members")));
     navItems.push(
       {
         id: "auto",
@@ -152,21 +158,19 @@ function useMenus(
       },
     );
   }
-  organizationMenu.push(
+  const places: WorkspaceMenuEntry[] = [
     item("all", labels("direct.all"), () => visit("/conversations")),
-    item("other", labels("direct.other"), () => visit("/?classic=1")),
-  );
+  ];
   if (work) {
-    organizationMenu.push({ kind: "heading", id: "more", label: t("sidebar.moreGroup") });
     const destinations = [
       ...work.primary.filter((n) => n.id !== "automations"),
+      ...work.more,
       ...(work.primaryExtensions ?? []),
       ...(work.moreExtensions ?? []),
-      ...work.more,
     ];
     for (const n of destinations) {
       if (n.desktopOnly && handoff) continue;
-      organizationMenu.push({
+      places.push({
         kind: "item",
         id: n.id,
         label: n.label,
@@ -175,15 +179,17 @@ function useMenus(
       });
     }
     if (!handoff && work.org?.settingsHref)
-      organizationMenu.push(
+      management.push(
         item("settings", labels("nav.settings"), () => visit("/settings/organization")),
       );
     const admin = work.adminHref;
-    if (admin && !handoff)
-      organizationMenu.push(item("admin", labels("nav.admin"), () => visit(admin)));
+    if (admin && !handoff) management.push(item("admin", labels("nav.admin"), () => visit(admin)));
   }
   return {
-    organizationMenu,
+    organizations,
+    places,
+    management,
+    leave,
     accountMenu,
     navItems,
     computerMenu: useComputerMenu(org.orgId, visit),
@@ -210,7 +216,7 @@ function DirectSidebar({
   onChecklist(): void;
 }) {
   const { org, lists, shell } = props;
-  const { sidebar, controls } = useDirectLists(org.orgId, lists, actions, rows);
+  const sidebar = useDirectLists(org.orgId, lists, actions, rows);
   // Groups include fresh callbacks on each render. Key the context only by
   // membership, independently of sidebar ordering and other row changes.
   const runningKey = JSON.stringify(
@@ -221,16 +227,27 @@ function DirectSidebar({
       .sort(),
   );
   useLayoutEffect(() => onRunning(runningKey), [onRunning, runningKey]);
-  const menus = useMenus(props, actions.visit, actions.newChat, shell.pathname ?? "/");
+  const { organizations, places, management, leave, ...menus } = useMenus(
+    props,
+    actions.visit,
+    actions.newChat,
+    shell.pathname ?? "/",
+  );
   const data = shell.onboardingChecklist;
-  menus.organizationMenu.push(...controls);
-  if (data)
-    menus.organizationMenu.push(
-      item("onboarding", `${data.title} ${data.progress}`, () => actions.leave(onChecklist)),
-    );
+  const checklist = data
+    ? [item("onboarding", `${data.title} ${data.progress}`, () => actions.leave(onChecklist))]
+    : [];
+  const organizationMenu: WorkspaceMenuEntry[] = [];
+  for (const group of [organizations, places, management, checklist, leave]) {
+    if (!group.length) continue;
+    if (organizationMenu.length)
+      organizationMenu.push({ kind: "separator", id: `sep-${organizationMenu.length}` });
+    organizationMenu.push(...group);
+  }
   return render({
     ...sidebar,
     ...menus,
+    organizationMenu,
     memberName: shell.sidebar.account.name,
     organizationName: org.name,
   });

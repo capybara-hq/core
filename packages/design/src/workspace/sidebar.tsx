@@ -1,9 +1,10 @@
-import { Fragment, type KeyboardEvent, type Ref, useState } from "react";
-import { guardActivation, guardRowActivation } from "../controls/activation";
+import { Fragment, type KeyboardEvent, type Ref, useRef, useState } from "react";
+import { guardActivation, guardRowActivation, isCompositionKey } from "../controls/activation";
 import { initialOf } from "../display/initial";
 import type { DragDismiss } from "../overlays/drag";
 import { useLongPress } from "../overlays/long-press";
 import { useDesignT } from "../provider";
+import { ConversationsFilterBar } from "../shell/sidebar-conversations-helpers";
 import { useCollapsed, useRoving } from "../shell/sidebar-navigation";
 import { useSizeClass } from "../shell/size-class";
 import { formatWorkspaceCopy } from "./copy";
@@ -39,7 +40,7 @@ function SidebarIconButton({
   className,
   onClick,
 }: {
-  icon: "search" | "panel-left" | "plus" | "archive" | "monitor-smartphone" | "settings";
+  icon: "x" | "search" | "panel-left" | "plus" | "archive" | "monitor-smartphone" | "settings";
   label: string;
   className?: string | undefined;
   onClick?: ((e: React.MouseEvent<HTMLButtonElement>) => void) | undefined;
@@ -358,6 +359,113 @@ function BotRow({ bot }: { bot: WorkspaceBotItem }) {
   );
 }
 
+function SessionHeading({
+  tools,
+  empty,
+  count,
+  onNew,
+  compact,
+}: {
+  tools: WorkspaceSidebarProps["sessionTools"];
+  empty: boolean | undefined;
+  count: number | undefined;
+  onNew: WorkspaceSidebarProps["onNewSession"];
+  compact: boolean;
+}) {
+  const t = useDesignT();
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const bar = useRef<HTMLFieldSetElement>(null);
+  const focusFilter = useRef(false);
+  const active = !!tools && (!!tools.filter.q || tools.filter.state !== "all");
+  const close = () => {
+    tools?.filter.onChange({ q: "", state: "all" });
+    setOpen(false);
+    trigger.current?.focus();
+  };
+  const title = t("ws.section.sessions");
+  const menu = tools && (
+    <WorkspaceMenu
+      label={t("ws.sessions.menu")}
+      onCloseAutoFocus={(event) => {
+        if (!focusFilter.current) return;
+        focusFilter.current = false;
+        event.preventDefault();
+        bar.current?.querySelector("input")?.focus();
+      }}
+      trigger={
+        <button
+          type="button"
+          ref={trigger}
+          className={compact ? "cb-ws-session-title" : "cb-ws-ib"}
+          aria-label={t("ws.sessions.menu")}
+          title={t("ws.sessions.menu")}
+          onKeyDownCapture={guardActivation}
+        >
+          {compact ? title : <WorkspaceIcon name="more-horizontal" size={16} />}
+          <HitArea />
+        </button>
+      }
+      items={[
+        {
+          kind: "item",
+          id: "filter",
+          label: t("sidebar.filter"),
+          onSelect: () => {
+            focusFilter.current = true;
+            setOpen(true);
+          },
+        },
+        { kind: "item", id: "refresh", label: t("sidebar.refresh"), onSelect: tools.onRefresh },
+        { kind: "separator", id: "separator" },
+        { kind: "item", id: "other", label: tools.otherLabel, onSelect: tools.onOther },
+      ]}
+    />
+  );
+  return (
+    <>
+      <div data-part="convlist-section-label" className="cb-ws-sec">
+        {compact && tools ? menu : title} {count === undefined ? null : <i>{count}</i>}
+        <span className="cb-ws-sp" />
+        <span className="cb-ws-acts">
+          {!compact && menu}
+          <SidebarIconButton icon="plus" label={t("ws.row.newSession")} onClick={onNew} />
+        </span>
+      </div>
+      {tools && (open || active) && (
+        <fieldset
+          className="cb-ws-filter"
+          ref={bar}
+          data-filtered={active || undefined}
+          aria-label={t("sidebar.filter")}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || isCompositionKey(event.nativeEvent)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+          }}
+        >
+          <ConversationsFilterBar
+            filter={tools.filter}
+            suffix={<SidebarIconButton icon="x" label={t("sidebar.clearFilter")} onClick={close} />}
+          />
+          <p>{t("ws.sessions.filterScope")}</p>
+          {tools.noResults && (
+            <p role="status" className="cb-ws-empty">
+              {t("ws.sessions.noResults")}
+            </p>
+          )}
+        </fieldset>
+      )}
+      {empty && !open && (
+        <p data-part="empty" className="cb-ws-empty">
+          {t("ws.sessions.empty")}
+        </p>
+      )}
+    </>
+  );
+}
+
 function NavRow({ item }: { item: WorkspaceNavItem }) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: nav item matches approved V2 div[role=button] reference
@@ -406,7 +514,7 @@ export function WorkspaceSidebar({
   pinnedBots,
   bots,
   botTotal = bots.length,
-  beforeBots,
+  sessionTools,
   scope,
   afterBots,
   afterGroups,
@@ -487,7 +595,6 @@ export function WorkspaceSidebar({
         <NavRow key={item.id} item={item} />
       ))}
 
-      {beforeBots}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: delegate arrow keys from conversation rows */}
       <div data-part="sidebar-scroll" className="cb-ws-scroll" onKeyDown={roving.onKeyDown}>
         {pinnedTotal > 0 ? (
@@ -544,20 +651,15 @@ export function WorkspaceSidebar({
         )}
         {afterBots}
 
-        <div data-part="convlist-section-label" className="cb-ws-sec">
-          {t("ws.section.sessions")}{" "}
-          {sessionsEmpty || sessionCount === undefined ? null : <i>{sessionCount}</i>}
-          <span className="cb-ws-sp" />
-          <span className="cb-ws-acts">
-            <SidebarIconButton icon="plus" label={t("ws.row.newSession")} onClick={onNewSession} />
-          </span>
-        </div>
+        <SessionHeading
+          tools={sessionTools}
+          empty={sessionsEmpty}
+          compact={compact}
+          count={sessionsEmpty ? undefined : sessionCount}
+          onNew={onNewSession}
+        />
 
-        {sessionsEmpty ? (
-          <p data-part="empty" className="cb-ws-empty">
-            {t("ws.sessions.empty")}
-          </p>
-        ) : (
+        {!sessionsEmpty && (
           <>
             {groups.map((group) => (
               <Fragment key={group.id}>

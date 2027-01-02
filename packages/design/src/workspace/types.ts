@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { AvatarValue } from "../display/avatar";
 import type { PresetId } from "../display/avatar-presets";
 import type { IconName } from "../icons/paths";
+import type { SidebarConversations } from "../shell/sidebar-conversations";
 
 export type WorkspaceIconName = IconName | "folder-dashed";
 
@@ -97,7 +98,15 @@ export interface WorkspaceSidebarProps {
   pinnedBots?: WorkspaceBotItem[] | undefined;
   bots: WorkspaceBotItem[];
   botTotal?: number | null | undefined;
-  beforeBots?: ReactNode;
+  sessionTools?:
+    | {
+        filter: SidebarConversations["filter"];
+        noResults: boolean;
+        onRefresh(): void;
+        otherLabel: string;
+        onOther(): void;
+      }
+    | undefined;
   afterBots?: ReactNode;
   scope?: string | undefined;
   afterGroups?: ReactNode;

@@ -146,6 +146,71 @@ for (const width of [1440, 390]) {
       reducedMotion: "reduce",
     });
     for (const theme of THEMES)
+      test(`session actions and filtering in ${theme}`, async ({ page, context, baseURL }) => {
+        if (!baseURL) throw new Error("Missing catalog URL");
+        await context.addCookies([{ name: "cb-theme", value: theme, url: baseURL }]);
+        await page.clock.install({ time: NOW });
+        const errors: string[] = [];
+        const searched = new Set<string | null>();
+        await directApi(page, "page-direct-chat", errors);
+        await page.route("**/conversations/groups?*", (route) => {
+          const params = new URL(route.request().url()).searchParams;
+          if (params.get("q") !== "无此标题") return route.fallback();
+          searched.add(params.get("entry"));
+          return route.fulfill({
+            json: { groups: [], next: null, archivedCount: 0, recentAgentIds: [] },
+          });
+        });
+        await page.goto("/dev/ui/whole/page-direct-chat/live");
+        await expect(page.locator("textarea[data-part=composer-input]")).toBeVisible();
+        const side = await openSidebar(page);
+        const trigger = side.getByRole("button", { name: "会话菜单" });
+        if (width === 390) {
+          await expect(trigger).toHaveText("会话");
+          await trigger.tap();
+        } else {
+          const actions = side
+            .locator(".cb-ws-acts")
+            .filter({ has: page.getByRole("button", { name: "会话菜单" }) });
+          await expect(actions).toHaveCSS("opacity", "0");
+          await trigger.hover();
+          await expect(actions).toHaveCSS("opacity", "1");
+          await page.mouse.move(-1, -1);
+          await trigger.focus();
+          await expect(actions).toHaveCSS("opacity", "1");
+          await trigger.press("Enter");
+        }
+        const menu = page.getByRole("menu");
+        await expect(menu.getByRole("menuitem")).toHaveText([
+          "筛选会话",
+          "刷新会话",
+          "其他会话方式",
+        ]);
+        await menu.getByText("筛选会话").click();
+        const field = side.getByRole("textbox", { name: "按标题搜索" });
+        await expect(field).toBeFocused();
+        await expect(field).toHaveCSS("outline-style", "none");
+        await expect(side.locator(".cb-input")).toHaveCSS("height", "30px");
+        await expect(side.getByText("同时筛选 Bot 下的会话")).toBeVisible();
+        await field.fill("无此标题");
+        await expect(side.getByText("没有找到")).toBeVisible();
+        for (const entry of ["direct", "target", "bot"]) expect(searched.has(entry)).toBe(true);
+        await expect(side.getByText("聊过的会出现在这里")).toHaveCount(0);
+        await field.press("Escape");
+        await expect(field).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+        await trigger.click();
+        await menu.getByText("筛选会话").click();
+        await expect(field).toHaveValue("");
+        await side.getByText("运行中", { exact: true }).click();
+        await expect(side.locator("[data-filtered]")).toBeVisible();
+        await side.getByRole("button", { name: "清除筛选" }).click();
+        await expect(field).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+        expect(errors).toEqual([]);
+      });
+
+    for (const theme of THEMES)
       test(`persistent navigation in ${theme}`, async ({ page, context, baseURL }) => {
         const ref = await context.newPage();
         await openScreen(ref, "page-direct-chat", theme, "design");

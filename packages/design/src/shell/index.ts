@@ -90,7 +90,6 @@ export {
   untitledLabel,
 } from "./sidebar";
 export { DeleteConfirm as SidebarDeleteConfirm } from "./sidebar-conversations";
-export { ConversationsFilterBar } from "./sidebar-conversations-helpers";
 export {
   INLINE_RIGHT_AREA_BELOW,
   INLINE_RIGHT_AREA_QUERY,

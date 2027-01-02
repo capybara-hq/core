@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ConversationsFilterBar,
   type SidebarConversation,
   type SidebarConversations,
   SidebarDeleteConfirm,
@@ -283,7 +282,6 @@ export function useDirectLists(
   const path = usePathname();
   const toast = useToast();
   const message = useErrorMessage();
-  const [showFilter, setShowFilter] = useState(false);
   const register = all.onListMount;
   useLayoutEffect(() => register?.(), [register]);
   const options = {
@@ -326,42 +324,33 @@ export function useDirectLists(
   );
   const count = archived ? all.archived.count : total;
   const filtering = !!all.filter.q || all.filter.state !== "all";
-  const clear = () => {
-    setShowFilter(false);
-    all.filter.onChange({ q: "", state: "all" });
-  };
-  const controls: WorkspaceMenuEntry[] = [
-    {
-      kind: "item",
-      id: "filter",
-      label: t(showFilter || filtering ? "sidebar.clearFilter" : "sidebar.filter"),
-      onSelect: showFilter || filtering ? clear : () => setShowFilter(true),
-    },
-    {
-      kind: "item",
-      id: "refresh",
-      label: t("sidebar.refresh"),
-      onSelect: () => {
+  const visibleLists = archived ? [all, botList] : [direct, targets, botList];
+  return {
+    scope: all.scope,
+    sessionTools: {
+      filter: all.filter,
+      noResults:
+        filtering &&
+        visibleLists.every(
+          (list) =>
+            list.state === "ready" &&
+            !list.refreshing &&
+            !list.groups.some((g) => g.conversations.length > 0),
+        ),
+      onRefresh: () => {
         for (const list of [direct, targets, botList, all]) void list.onRefresh?.();
         retry();
       },
+      otherLabel: labels("direct.other"),
+      onOther: () => actions.visit("/?classic=1"),
     },
-  ];
-  return {
-    controls,
-    sidebar: {
-      scope: all.scope,
-      beforeBots: (showFilter || filtering) && (
-        <ConversationsFilterBar filter={all.filter} onClose={clear} />
-      ),
-      ...bots,
-      groups,
-      afterGroups,
-      sessionCount: filtering ? undefined : count,
-      sessionsEmpty: !archived && ready && total === 0 && all.archived.count === 0,
-      archivedCount: !archived && all.state === "ready" ? all.archived.count : undefined,
-      onOpenArchived: () => all.archived.onOpenChange(true),
-      onNewSession: actions.newChat,
-    },
+    ...bots,
+    groups,
+    afterGroups,
+    sessionCount: filtering ? undefined : count,
+    sessionsEmpty: !filtering && !archived && ready && total === 0 && all.archived.count === 0,
+    archivedCount: !archived && all.state === "ready" ? all.archived.count : undefined,
+    onOpenArchived: () => all.archived.onOpenChange(true),
+    onNewSession: actions.newChat,
   };
 }
