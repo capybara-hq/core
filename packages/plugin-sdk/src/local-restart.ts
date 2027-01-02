@@ -1,8 +1,8 @@
-import { countObjectMembers, memberCount } from "./device-control-fields.js";
+import { controlId, countObjectMembers, memberCount } from "./device-control-fields.js";
 import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "./device-protocol.js";
 import type { DialInMachineFrame } from "./dial-in.js";
 import { DialInProtocolError } from "./dial-in-error.js";
-import { requireValid } from "./local-command-fields.js";
+import { record, requireValid } from "./local-command-fields.js";
 import {
   digest,
   kernel,
@@ -50,7 +50,8 @@ export function offersLocalRestartV1(provider: string, frame: DialInMachineFrame
     if (
       !Array.isArray(list) ||
       list.length > 4096 ||
-      !list.includes("localRestartV1") ||
+      !list.includes("localRestartV1Placement") ||
+      list.includes("localRestartV1") ||
       new Set(list).size !== list.length
     )
       return false;
@@ -106,6 +107,25 @@ function decode(wire: Uint8Array, maxBytes: number): unknown {
   const parsed: unknown = JSON.parse(text);
   requireValid(memberCount(text) === countObjectMembers(parsed));
   return parsed;
+}
+
+/** Routing only, never a proof or a source of authority. */
+export interface LocalRestartHint {
+  placementId: string;
+  bootId: string;
+}
+
+export function decodeLocalRestartHint(wire: Uint8Array, maxBytes: number): LocalRestartHint {
+  return checked(() => {
+    fits(wire.byteLength, maxBytes);
+    const r = record(decode(wire, 512), ["type", "placementId", "bootId"]);
+    requireValid(
+      r.type === "restart.hint" &&
+        typeof r.bootId === "string" &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(r.bootId),
+    );
+    return { placementId: controlId(r.placementId, "placementId"), bootId: r.bootId };
+  });
 }
 
 /** The future largest challenge and receipt must fit before allowing a preparation.

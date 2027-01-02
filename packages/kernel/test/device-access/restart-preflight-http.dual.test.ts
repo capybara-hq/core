@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import * as intent from "../../src/device-access/restart/intent.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { ACCESS_COOKIE } from "../../src/identity/cookies.js";
@@ -34,6 +35,7 @@ it("requires an interactive owner to prepare or abandon and never trusts a clien
   const peer = await secondReplica();
   const { app, http } = peer.replica;
   const target = vi.spyOn(app.get(DeviceTargets), "restart").mockResolvedValue(null);
+  const enabled = vi.spyOn(intent, "ownerRestartEnabled");
   try {
     const url = `/api/v1/orgs/${owner.orgId}/devices/${owner.deviceId}/local-restart`;
     async function browser(accountId: string) {
@@ -47,6 +49,12 @@ it("requires an interactive owner to prepare or abandon and never trusts a clien
       .createPersonal(owner.accountId, { name: "fixture" });
     const prepare = { method: "POST", url: `${url}/prepare`, payload: {} } as const;
     const status = () => req({ method: "GET", url });
+    target.mockResolvedValue(route);
+    expect((await status()).json()).toEqual({ state: "none" });
+    expect((await req(prepare)).statusCode).toBe(409);
+    expect(target).not.toHaveBeenCalled();
+    target.mockResolvedValue(null);
+    enabled.mockReturnValue(true);
     const source = randomUUID();
     await run(() =>
       host.db.db
@@ -127,6 +135,7 @@ it("requires an interactive owner to prepare or abandon and never trusts a clien
     expect((await req(abandon)).statusCode).toBe(409);
     expect(await obligations()).toEqual(before);
   } finally {
+    enabled.mockRestore();
     target.mockRestore();
     await peer.close();
   }

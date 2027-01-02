@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_PROTOCOL_VERSION } from "@capybara-hq/plugin-sdk/device-protocol";
 import { afterEach } from "vitest";
+import { Placements } from "../src/services/placements.js";
 import { writeCredential, writePrivate } from "../src/state.js";
 
 export const oldBoot = "bafbdedc-3743-4eee-8000-4237be6f70ec";
@@ -70,6 +71,8 @@ export function fixture() {
     );
   }
   launch(token);
+  new Placements(cred.dir).confirmExit(service, token);
+  rmSync(host);
   const scope = {
     sequence: 1,
     snapshotId: "first",
@@ -81,7 +84,7 @@ export function fixture() {
     expiresAt: 2000,
   };
   const common = { stateDir, cred, platform: "darwin" as const, now: () => 1000 };
-  const prep = { ...common, scope, expected, currentBootId: oldBoot };
+  const prep = { ...common, scope, expected, currentBootId: nextBoot };
   const capture = { ...common, currentBootId: nextBoot, originalBootId: oldBoot, service };
   const path = join(stateDir, "restart-journal.json");
   const text = () => readFileSync(path, "utf8");
@@ -118,7 +121,7 @@ export function probeFixture() {
     stateDir: f.prep.stateDir,
     cred: f.prep.cred,
     platform: f.prep.platform,
-    currentBootId: oldBoot,
+    currentBootId: nextBoot,
     now: () => 1000,
     current: () => true,
     idle: () => true,

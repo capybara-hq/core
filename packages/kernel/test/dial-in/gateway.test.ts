@@ -395,7 +395,7 @@ describe("protocol 10 admission", () => {
     const resume = vi.spyOn(f.gw, "resumeRestart");
     try {
       const c = await f.dial(
-        { ...body, features: ["hostServices", "localRestartV1"] },
+        { ...body, features: ["hostServices", "localRestartV1Placement"] },
         true,
         prior,
         undefined,
@@ -413,7 +413,10 @@ describe("protocol 10 admission", () => {
   it("negotiates only a returning Mac with an available matching original pin", async () => {
     const f = await fixture("device-local");
     const resume = vi.spyOn(f.gw, "resumeRestart");
-    const offered = { ...body, features: ["hostServices", "localObservationV1", "localRestartV1"] };
+    const offered = {
+      ...body,
+      features: ["hostServices", "localObservationV1", "localRestartV1Placement"],
+    };
     const pin = settlementKeys().debtCommitment;
     const lookup = vi.spyOn(f.gw, "hasRestartPin");
     async function dial(hello: unknown, debtCommitment = pin, boot = prior) {
@@ -423,7 +426,11 @@ describe("protocol 10 admission", () => {
       return { ...c, ready };
     }
     try {
-      for (const hello of [body, { ...body, features: ["hostServices", "localObservationV1"] }]) {
+      for (const hello of [
+        body,
+        { ...body, features: ["hostServices", "localRestartV1"] },
+        { ...body, features: ["hostServices", "localObservationV1"] },
+      ]) {
         const legacy = await dial(hello);
         expect(legacy.ready).not.toHaveProperty("localRestartV1");
         legacy.ws.close();

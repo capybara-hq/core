@@ -1573,6 +1573,9 @@ export function decodeLocalObservationKernelFrame(message: Uint8Array, maxBytes:
 export function decodeLocalObservationMachineFrame(message: Uint8Array, maxBytes: number): LocalObservationMachineFrame;
 
 // @public
+export function decodeLocalRestartHint(wire: Uint8Array, maxBytes: number): LocalRestartHint;
+
+// @public
 export function decodeLocalRestartKernelFrame(wire: Uint8Array, maxBytes: number): LocalRestartKernelFrame;
 
 // @public
@@ -4554,6 +4557,12 @@ export type LocalRestartEvidence = LocalRestartIdentity & ({
     phase: "finish";
     status: "finished";
 })));
+
+// @public
+export interface LocalRestartHint {
+    bootId: string;
+    placementId: string;
+}
 
 // @public
 export interface LocalRestartIdentity {

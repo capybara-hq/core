@@ -8,6 +8,7 @@ import { history } from "./restart-history-fixture.js";
 import { asOwner, principal } from "./restart-review-fixture.js";
 import {
   gatewayHost,
+  hint,
   host,
   isolated,
   limit,
@@ -25,7 +26,7 @@ import {
 
 withVisibleCursor();
 
-it("only replaces an expired preparation through the owner on the original boot, once across replicas", async () => {
+it("only replaces an expired preparation through the owner on the same live boot, once across replicas", async () => {
   const { user } = await principal();
   const old = await run(() => history("expired"));
   const before = await obligations();
@@ -64,8 +65,7 @@ it("only replaces an expired preparation through the owner on the original boot,
     expect(await run(reserve)).toBeUndefined();
     const other = { ...peer.host, transactions: peer.transactions };
     expect(await asOwner(() => readRestartStatus(other, user, owner.deviceId))).toEqual({
-      state: "eligible",
-      count: 3,
+      state: "unresolved",
     });
     expect(await rows()).toEqual(initial);
     await expect(prepare(other, true)).rejects.toThrow("delivery refused");
@@ -90,14 +90,15 @@ it("only replaces an expired preparation through the owner on the original boot,
     await isolated(async () => {
       await reboot(randomUUID());
       expect(
-        await reserveRestartSnapshot(host, owner, route.maxFrameBytes, "owner-prepare"),
+        await reserveRestartSnapshot(host, owner, route.maxFrameBytes, hint, "owner-prepare"),
       ).toBeUndefined();
       await reboot(route.bootId);
-      expect(await reserveRestartSnapshot(host, owner, limit, "owner-prepare")).toBeUndefined();
+      expect(
+        await reserveRestartSnapshot(host, owner, limit, hint, "owner-prepare"),
+      ).toBeUndefined();
     });
     expect(await asOwner(() => readRestartStatus(other, user, owner.deviceId))).toEqual({
-      state: "eligible",
-      count: 3,
+      state: "unresolved",
     });
     const [a, b] = await Promise.all([prepare(other), prepare(gatewayHost())]);
     expect(a).toEqual({ state: "preparing", snapshotId: expect.any(String) });

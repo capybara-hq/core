@@ -3,10 +3,12 @@ import {
   isLocalRestartChallengeCurrent,
   type LocalRestartKernelFrame,
 } from "@capybara-hq/plugin-sdk";
-import { currentBootId } from "../../boot-id.js";
+import { currentBootId, readBootId } from "../../boot-id.js";
 import { consentFilePath } from "../../consent/consent-store.js";
 import { HOST_RECORD_DIR_NAME } from "../../logout-evidence.js";
+import { withStateLock } from "../../state.js";
 import { withoutHostSweep } from "../host-launcher/sweep.js";
+import { inspectRestartEvidence, type RestartCandidate } from "../restart-evidence.js";
 import { cancelRestartEvidence, recordRestartProbe } from "../restart-journal.js";
 import { inspectRestartOccupancy } from "../restart-occupancy.js";
 import type { SupervisorContext } from "./types.js";
@@ -19,9 +21,10 @@ export type RestartOperation =
 export type RestartInput = Omit<Parameters<typeof recordRestartProbe>[0], "idle"> & {
   signal: AbortSignal;
   revision: number;
+  hintedIdentity?: string;
 };
 
-function idle(ctx: SupervisorContext, input: RestartInput, probe: RestartOperation) {
+function idle(ctx: SupervisorContext, input: RestartInput, probe: HintIdentity) {
   const { o } = ctx;
   const { scope } = probe;
   const store = o.hostConsent?.store;
@@ -41,11 +44,41 @@ function idle(ctx: SupervisorContext, input: RestartInput, probe: RestartOperati
     consent.hostServices &&
     consent.epoch === scope.epoch &&
     consent.revision === input.revision &&
-    !ctx.running.has(RESTART_SERVICE) &&
-    !ctx.starting.has(RESTART_SERVICE) &&
-    !ctx.startCtl.has(RESTART_SERVICE) &&
+    !ctx.running.size &&
+    !ctx.starting.size &&
+    !ctx.startCtl.size &&
     !ctx.recoveringLaunches.size
   );
+}
+
+export type HintIdentity = {
+  machineId: string;
+  scope: { epoch: string; orgId: string; deviceId: string };
+};
+export async function supervisedRestartHint(
+  ctx: SupervisorContext,
+  input: RestartInput,
+  identity: HintIdentity,
+) {
+  let candidate: RestartCandidate | undefined;
+  await withoutHostSweep(join(input.stateDir, HOST_RECORD_DIR_NAME), async (signal) => {
+    return withStateLock(
+      input.stateDir,
+      () => {
+        if (
+          signal.aborted ||
+          !input.current() ||
+          !idle(ctx, input, identity) ||
+          readBootId() !== input.currentBootId
+        )
+          return false;
+        candidate = inspectRestartEvidence({ ...input, deviceDir: ctx.o.deviceDir });
+        return true;
+      },
+      { waitMs: 0 },
+    );
+  });
+  if (candidate?.machineId === identity.machineId) return candidate;
 }
 
 /** A competing service operation or host sweep always wins. The final check
@@ -74,21 +107,21 @@ export async function recordSupervisedRestart(
         });
       }
       if (!isLocalRestartChallengeCurrent(probe, (input.now ?? Date.now)())) return false;
+      if (readBootId() !== input.currentBootId) return false;
       const unchanged =
-        probe.phase === "prepare"
-          ? await inspectRestartOccupancy(
+        probe.phase === "finish"
+          ? () => true
+          : await inspectRestartOccupancy(
               {
-                platform: input.platform,
-                phase: "prepare",
-                stateDir: input.stateDir,
+                ...input,
                 deviceDir: ctx.o.deviceDir,
-                currentBootId: input.currentBootId,
-                expected: { ...probe.work, machineId: probe.machineId, bootId: probe.bootId },
+                ...(probe.phase === "prepare" && {
+                  expected: { ...probe.work, machineId: probe.machineId, bootId: probe.bootId },
+                }),
               },
               signal,
-            )
-          : () => true;
-      if (!unchanged || !current()) return false;
+            );
+      if (!unchanged || !current() || readBootId() !== input.currentBootId) return false;
       return recordRestartProbe({ ...input, current, idle: unchanged }, probe);
     });
   } catch {

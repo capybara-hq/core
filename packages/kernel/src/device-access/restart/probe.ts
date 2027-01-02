@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { LocalRestartHint } from "@capybara-hq/plugin-sdk";
 import {
   encodeLocalRestartKernelFrame,
   isLocalRestartChallengeCurrent,
@@ -19,6 +20,7 @@ export type RestartLink = Readonly<
   DeviceOwner & {
     machineId: string;
     bootId: string;
+    hint?: LocalRestartHint | undefined;
     connectionId: string;
     maxBytes: number;
     negotiated: boolean;
@@ -69,6 +71,12 @@ function material(
   row: Pick<Row, "attempt" | "nonce" | "issued_at" | "deadline" | "phase">,
 ): Probe | undefined {
   const { scope, machineId, bootId, currentBootId } = s;
+  if (
+    link.hint?.bootId !== bootId ||
+    link.hint.placementId !== s.work.placementId ||
+    currentBootId === bootId
+  )
+    return;
   const issuedAt = row.issued_at.getTime();
   const base = {
     type: "restart.challenge",
@@ -82,13 +90,9 @@ function material(
     deadline: row.deadline.getTime(),
   } as const;
   let probe: Probe;
-  if (row.phase === "prepare" && s.phase === "preparing" && currentBootId === bootId)
+  if (row.phase === "prepare" && s.phase === "preparing")
     probe = { ...base, phase: "prepare", work: s.work };
-  else if (
-    row.phase === "observe" &&
-    (s.phase === "prepared" || s.phase === "observed") &&
-    currentBootId !== bootId
-  )
+  else if (row.phase === "observe" && (s.phase === "prepared" || s.phase === "observed"))
     probe = { ...base, phase: "observe", observedBootId: currentBootId };
   else return;
   try {

@@ -53,7 +53,13 @@ export async function requestRestartRecheck(
     if (!snapshot || snapshot.machineId !== machineId || snapshot.currentBootId !== route.bootId)
       return false;
     if (phase === "prepare") {
-      if (snapshot.phase !== "preparing" || snapshot.bootId !== route.bootId) return false;
+      if (
+        snapshot.phase !== "preparing" ||
+        snapshot.bootId === route.bootId ||
+        route.hint?.bootId !== snapshot.bootId ||
+        route.hint.placementId !== snapshot.work.placementId
+      )
+        return false;
     } else {
       if (
         phase !== "observe" ||

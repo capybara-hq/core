@@ -8,18 +8,12 @@ import {
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
-import { currentBootId } from "../src/boot-id.js";
+import { currentBootId, readBootId } from "../src/boot-id.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { DebtKeys } from "../src/debt-keys.js";
 import { createRestartResponder, type RestartLink } from "../src/restart-responder.js";
 import { HostConsent } from "../src/services/host-consent.js";
 import { hostSessions, readProcesses } from "../src/services/host-launcher/process-scan.js";
-import { Placements } from "../src/services/placements.js";
-import {
-  captureRestartEvidence,
-  checkpointRestartExit,
-  stageRestartExit,
-} from "../src/services/restart-journal.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { setFsForTest, writeCredential, writePrivate } from "../src/state.js";
 import { nextBoot, oldBoot, probeFixture, token } from "./restart-fixture.js";
@@ -27,6 +21,7 @@ import { nextBoot, oldBoot, probeFixture, token } from "./restart-fixture.js";
 vi.mock("../src/boot-id.js", async (original) => ({
   ...(await original<typeof import("../src/boot-id.js")>()),
   currentBootId: vi.fn(),
+  readBootId: vi.fn(),
 }));
 vi.mock("../src/services/host-launcher/process-scan.js", async (original) => ({
   ...(await original<typeof import("../src/services/host-launcher/process-scan.js")>()),
@@ -46,7 +41,8 @@ function fixture() {
   const store = new ConsentStore(stateDir, cred.credential);
   store.initialize(false, true, cred.credential);
   const { epoch, revision } = store.readFile();
-  const state = { at: 1000, tick: 10, connected: true, valid: true, boot: oldBoot.toUpperCase() };
+  const state = { at: 1000, tick: 10, connected: true, valid: true, boot: nextBoot.toUpperCase() };
+  vi.mocked(readBootId).mockImplementation(() => state.boot);
   vi.mocked(currentBootId).mockImplementation(() => state.boot);
   vi.mocked(readProcesses)
     .mockReset()
@@ -66,6 +62,7 @@ function fixture() {
   const abort = new AbortController();
   const link = {
     services,
+    sendHint: vi.fn(),
     connectionId: request.connectionId,
     negotiated: true as const,
     platform: "darwin" as const,
@@ -100,10 +97,10 @@ function responder() {
 }
 it("binds observation and fresh confirmation to the captured exit without settling work", async () => {
   const f = responder();
-  const { request, respond, publicKey, pin, capture, host, state, observe, link } = f;
+  const { request, respond, publicKey, pin, state, observe, link } = f;
   const result = await respond(wire(request));
   if (!result) throw Error("Missing proof");
-  expect(f.read().row.phase).toBe("prepared");
+  expect(f.read().row.phase).toBe("captured");
   const response = decodeLocalRestartMachineFrame(result, cap);
   if (response.type !== "restart.proof") throw Error("No proof");
   expect(
@@ -132,14 +129,6 @@ it("binds observation and fresh confirmation to the captured exit without settli
     attempt: randomUUID(),
     nonce: randomUUID(),
   });
-  expect(await next(wire(confirmation()))).toBeUndefined();
-  expect(await next(wire(check))).toBeUndefined();
-  expect(captureRestartEvidence(capture)).toBe(true);
-  new Placements(capture.cred.dir).confirmExit(capture.service, token, (st) =>
-    stageRestartExit(capture, st),
-  );
-  expect(checkpointRestartExit(capture)).toBe(true);
-  rmSync(host);
   const retry = { ...check, nonce: randomUUID(), attempt: randomUUID() };
   const raw = await next(wire(retry));
   if (!raw) throw Error("Missing observation");
@@ -228,7 +217,15 @@ it("rejects wrong identities, unnegotiated, oversized and non-probe frames befor
     expect(await respond(wire({ ...request, ...changed }))).toBeUndefined();
   }
   expect(
-    await respond(wire({ ...observe, phase: "confirm", reviewId: randomUUID() })),
+    await respond(
+      wire({
+        ...observe,
+        observedBootId: oldBoot,
+        bootId: nextBoot,
+        phase: "confirm",
+        reviewId: randomUUID(),
+      }),
+    ),
   ).toBeUndefined();
   expect(await respond(Buffer.from('{"type":"debt.settle"}'))).toBeUndefined();
   expect(await bind({ ...link, maxBytes: 100 })(wire(request))).toBeUndefined();
@@ -240,6 +237,7 @@ it("rejects wrong identities, unnegotiated, oversized and non-probe frames befor
 it("refuses a proof when time expires immediately after persistence", async () => {
   const f = responder();
   const { path, request, bind, link } = f;
+  await vi.waitFor(() => expect(link.sendHint).toHaveBeenCalledOnce());
   const check = bind({
     ...link,
     current: () => {
@@ -382,15 +380,9 @@ it("checks stale linked identities without changing the active binding", () => {
 
 it("reissues only the committed complete receipt on a fresh authenticated connection", async () => {
   const f = responder();
-  const { request, respond, publicKey, pin, capture, host, state, link, placement } = f;
+  const { request, respond, publicKey, pin, state, link, placement } = f;
   expect(await respond(wire(request))).toBeDefined();
   state.boot = nextBoot;
-  expect(captureRestartEvidence(capture)).toBe(true);
-  new Placements(capture.cred.dir).confirmExit(capture.service, token, (st) =>
-    stageRestartExit(capture, st),
-  );
-  expect(checkpointRestartExit(capture)).toBe(true);
-  rmSync(host);
   const before = readFileSync(placement);
   const decisionId = randomUUID();
   state.at = request.scope.expiresAt + 10;
@@ -570,7 +562,7 @@ it.each([false, true])(
     expect(proof !== undefined).toBe(lost);
     expect(pending).toBeDefined();
     expect(await pending).toBeUndefined();
-    expect(f.read().row.phase).toBe(lost ? "prepared" : "cancelled");
+    expect(f.read().row.phase).toBe(lost ? "captured" : "cancelled");
   },
 );
 
@@ -630,7 +622,7 @@ it.each(["current", "lost", "deadline", "enrollment"] as const)(
     const result = await preparation;
     if (status === "current") {
       expect(result).toBeDefined();
-      expect(f.read().row).toMatchObject({ phase: "prepared", scope: next.scope });
+      expect(f.read().row).toMatchObject({ phase: "captured", scope: next.scope });
     } else {
       expect(result).toBeUndefined();
       expect(f.read().row.scope).toEqual(scope);
@@ -686,4 +678,20 @@ it("suppresses a pending preparation proof when its cancellation follows a burst
   expect(await Promise.all(pending)).toEqual(Array(17).fill(undefined));
   expect(read().row).toMatchObject({ phase: "cancelled", scope: active.scope });
   expect(proof).toBeUndefined();
+});
+
+it("never signs a forged installation boot or a placement replaced since the hint", async () => {
+  const { request, respond, link, placement, path } = responder();
+  await vi.waitFor(() =>
+    expect(link.sendHint).toHaveBeenCalledWith({
+      placementId: request.work.placementId,
+      bootId: oldBoot,
+    }),
+  );
+  expect(await respond(wire({ ...request, bootId: randomUUID() }))).toBeUndefined();
+  writePrivate(placement, readFileSync(placement, "utf8"));
+  expect(
+    await respond(wire({ ...request, attempt: randomUUID(), nonce: randomUUID() })),
+  ).toBeUndefined();
+  expect(existsSync(path)).toBe(false);
 });

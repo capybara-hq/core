@@ -4,10 +4,10 @@ import type { ConnectionContext } from "./gateway/types.js";
 import { deviceLeaseKey, deviceRestartKey, deviceTransportKey } from "./keys.js";
 
 // Publish separately from the strict isolated relay format. No pin, consent,
-// work or evidence is stored here. An old writer cannot name a new lease.
+// work or proofs are stored here. An old writer cannot name a new lease.
 export async function publishRestartTransport(conn: ConnectionContext) {
   const channel = conn.restart;
-  if (!channel?.live() || !conn.programRunId) return;
+  if (!channel?.live() || !channel.link.hint || !conn.programRunId) return;
   const { deviceId, machineId, connectionId, bootId, maxBytes } = channel.link;
   await conn.gw.redis.set(
     deviceRestartKey(deviceId, conn.token),
@@ -15,6 +15,7 @@ export async function publishRestartTransport(conn: ConnectionContext) {
       machineId,
       connectionId,
       bootId,
+      hint: channel.link.hint,
       programRunId: conn.programRunId,
       maxFrameBytes: maxBytes,
     }),
@@ -37,7 +38,12 @@ const ordinary = z.object({
   programRunId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/),
   maxFrameBytes: z.int().min(1024),
 });
-const negotiated = z.strictObject({ ...ordinary.shape, bootId: z.uuidv4() });
+const boot = z.uuidv4().refine((id) => id === id.toLowerCase());
+const negotiated = z.strictObject({
+  ...ordinary.shape,
+  bootId: boot,
+  hint: z.strictObject({ placementId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/), bootId: boot }),
+});
 
 // A routing hint only. The gateway rechecks the authenticated enrollment,
 // live socket and lease. The new-work drain must not block stop recovery.

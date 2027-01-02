@@ -127,7 +127,8 @@ export function captureRestartOffer(conn: Socket, hello: HelloFrame) {
         probe.scope.ownerId !== accountId ||
         probe.scope.epoch !== epoch ||
         (probe.type === "restart.challenge" &&
-          (probe.phase === "prepare" ? probe.bootId : probe.observedBootId) !== bootId)
+          (probe.bootId === bootId ||
+            (probe.phase !== "prepare" && probe.observedBootId !== bootId)))
       )
         return false;
       const text = Buffer.from(encodeLocalRestartKernelFrame(probe, maxBytes)).toString("utf8");

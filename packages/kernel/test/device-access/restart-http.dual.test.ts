@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
+import * as intent from "../../src/device-access/restart/intent.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { ACCESS_COOKIE } from "../../src/identity/cookies.js";
@@ -8,6 +9,7 @@ import { asUser, cookieJar } from "../helpers/http.js";
 import { createOrg } from "../helpers/runs.js";
 import { observed, reviews } from "./restart-review-fixture.js";
 import {
+  hint,
   host,
   obligations,
   owner,
@@ -44,8 +46,9 @@ it("reads saved progress without a relay and binds review decisions to the brows
   const { app, http } = peer.replica;
   const route = vi
     .spyOn(app.get(DeviceTargets), "restart")
-    .mockResolvedValue({ ...link, machineId: first.machineId, bootId: boot_id });
+    .mockResolvedValue({ ...link, machineId: first.machineId, bootId: boot_id, hint });
   const target = vi.spyOn(app.get(DeviceTargets), "cleanup").mockResolvedValue(link);
+  const enabled = vi.spyOn(intent, "ownerRestartEnabled");
   try {
     const url = `/api/v1/orgs/${owner.orgId}/devices/${owner.deviceId}/local-restart`;
     async function browser(accountId = owner.accountId) {
@@ -55,6 +58,7 @@ it("reads saved progress without a relay and binds review decisions to the brows
     const req = await browser();
     const other = await browser();
     const admin = await browser(adminId);
+    enabled.mockReturnValue(true);
     const secondOrg = await createOrg(req, "Second");
     const before = await obligations();
     expect(before).toHaveLength(3);
@@ -142,6 +146,7 @@ it("reads saved progress without a relay and binds review decisions to the brows
     expect(requested.headers["cache-control"]).toContain("no-store");
     expect(await obligations()).toEqual(before);
   } finally {
+    enabled.mockRestore();
     route.mockRestore();
     target.mockRestore();
     await peer.close();

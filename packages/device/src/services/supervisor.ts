@@ -42,11 +42,13 @@ import {
 } from "./supervisor/lifecycle.js";
 import { syncServiceNetwork } from "./supervisor/network.js";
 import {
+  type HintIdentity,
   RESTART_SERVICE,
   type RestartInput,
   type RestartOperation,
   RestartRead,
   recordSupervisedRestart,
+  supervisedRestartHint,
 } from "./supervisor/restart.js";
 import {
   connectToService,
@@ -315,6 +317,11 @@ export class ServiceSupervisor {
   }
 
   private restartRead?: RestartRead;
+
+  async restartHint(input: RestartInput, identity: HintIdentity) {
+    await this.o.restartReady;
+    if (!this.restartRead) return supervisedRestartHint(this.ctx, input, identity);
+  }
 
   async recordRestart(input: RestartInput, probe: RestartOperation): Promise<boolean> {
     if (this.restartRead) return this.restartRead.queue(input, probe);

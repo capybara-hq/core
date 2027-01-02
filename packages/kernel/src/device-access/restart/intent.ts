@@ -57,14 +57,15 @@ export async function prepareRestartIntent(
       .executeTakeFirst();
     const route = await host.targets.restart(deviceId, machineId);
     if (
-      !route ||
+      !route?.hint ||
+      route.hint.bootId === route.bootId ||
       !machine ||
       route.machineId !== machineId ||
       route.programRunId !== machine.program_run_id ||
       route.bootId !== machine.boot_id
     )
       throw staleDecision();
-    return route;
+    return { ...route, hint: route.hint };
   }
 
   // Acquire the session lock last, after the owner and work locks. Read
@@ -112,12 +113,14 @@ export async function prepareRestartIntent(
         host,
         owner,
         route.maxFrameBytes,
+        route.hint,
         "owner-prepare",
       );
       if (!snapshot) return;
       if (
         snapshot.machineId !== route.machineId ||
-        snapshot.bootId !== route.bootId ||
+        snapshot.bootId !== route.hint.bootId ||
+        snapshot.work.placementId !== route.hint.placementId ||
         snapshot.currentBootId !== route.bootId
       )
         throw staleDecision();
@@ -138,4 +141,8 @@ export async function prepareRestartIntent(
     },
   );
   if (saved) return { state: "preparing" as const, snapshotId: saved.snapshotId };
+}
+
+export function ownerRestartEnabled(): boolean {
+  return false;
 }

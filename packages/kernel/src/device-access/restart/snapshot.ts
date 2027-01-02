@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import type { LocalRestartHint } from "@capybara-hq/plugin-sdk";
 import { type Selectable, sql } from "kysely";
 import type { KernelSchemaDb, RestartAttempt } from "../../db/kernel-schema.js";
 import type { DeviceOwner } from "../../devices/owner-consent.js";
@@ -146,11 +147,12 @@ async function insert(
   p: Projection,
   maxBytes: number,
   prior: Attempt | undefined,
+  bootId: string,
 ) {
   const createdAt = await clock(db);
   const snapshotId = randomUUID();
   const sequence = (BigInt(p.highWater) + 1n).toString();
-  const bootId = p.enrollment.bootId;
+
   const material = snapshotMaterial(p, { snapshotId, sequence, bootId, createdAt }, maxBytes);
   if (!material) return;
   if (prior) {
@@ -208,8 +210,7 @@ async function renewable(
   maxBytes: number,
 ) {
   if (prior.phase !== "preparing" && prior.phase !== "prepared") return false;
-  if (prior.boot_id !== p.enrollment.bootId || prior.observed_boot_id || prior.decision_id)
-    return false;
+  if (prior.observed_boot_id || prior.decision_id) return false;
   return !!(await exactMaterial(db, p, prior, maxBytes));
 }
 
@@ -219,18 +220,21 @@ export async function reserveRestartSnapshot(
   host: RestartProjectionHost,
   owner: DeviceOwner,
   maxBytes: number,
+  hint: LocalRestartHint,
   renewal?: "owner-prepare",
 ) {
   const p = await readLockedRestartProjection(host, owner, true);
-  if (!p) return;
+  if (!p || hint.placementId !== p.enrollment.placementId || hint.bootId === p.enrollment.bootId)
+    return;
   const db = host.db.db;
   const prior = await active(db, p);
+  if (prior && prior.boot_id !== hint.bootId) return;
   if (prior && (!renewal || (await clock(db)) < prior.expires_at.getTime())) {
     if (prior.phase !== "preparing") return;
     return revalidate(db, p, prior, maxBytes);
   }
   // A fresh owner preparation may supersede an elapsed reservation only
-  // on its original boot, with every immutable row still accounted for.
+  // on the same live boot, with every immutable row still accounted for.
   if (prior && !(await renewable(db, p, prior, maxBytes))) return;
   // Match 0301's conservative xid ordering. Reject a cursor inserted or
   // updated in this transaction (including a savepoint). Source writers
@@ -272,14 +276,14 @@ export async function reserveRestartSnapshot(
     .where((eb) =>
       eb.or([
         eb("sequence", "<=", visible.boot_changed_through),
-        eb("boot_id", "!=", p.enrollment.bootId),
+        eb("boot_id", "!=", hint.bootId),
         eb("observed_boot_id", "is not", null),
         eb("phase", "=", "finished"),
       ]),
     )
     .executeTakeFirst();
   if (stale) return;
-  const id = await insert(db, p, maxBytes, prior);
+  const id = await insert(db, p, maxBytes, prior, hint.bootId);
   if (!id) return;
   const saved = await readRestartSnapshot(host, p.owner, id, maxBytes);
   if (saved?.phase !== "preparing") throw new Error("Restart snapshot did not match");

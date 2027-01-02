@@ -5,7 +5,7 @@ import {
   snapshotMaterial,
   snapshotRows,
 } from "../../src/device-access/restart/snapshot-material.js";
-import { host, limit, owner } from "./restart-snapshot-fixture.js";
+import { hint, host, limit, owner } from "./restart-snapshot-fixture.js";
 // Insert structurally valid synthetic history through the ordinary guards.
 // Keep the correct scope digest even when the persisted work differs.
 export async function history(change: string) {
@@ -18,7 +18,7 @@ export async function history(change: string) {
     .executeTakeFirstOrThrow();
   const createdAt = row.stamp.getTime() - (change === "expired" ? 86400000 : 0);
   const snapshotId = randomUUID();
-  const fixed = { snapshotId, sequence: "1", bootId: e.bootId, createdAt };
+  const fixed = { snapshotId, sequence: "1", bootId: hint.bootId, createdAt };
   const material = snapshotMaterial(p, fixed, limit);
   if (!material) throw new Error("missing material");
   const rows = snapshotRows(p, snapshotId);
@@ -56,7 +56,7 @@ export async function history(change: string) {
       epoch: e.epoch,
       pin: e.pin,
       tree_count: rows.length,
-      boot_id: e.bootId,
+      boot_id: hint.bootId,
       scope_digest: change === "wrong scope" ? "0".repeat(64) : material.scope.scopeDigest,
       created_at: new Date(createdAt),
       expires_at: new Date(material.scope.expiresAt),

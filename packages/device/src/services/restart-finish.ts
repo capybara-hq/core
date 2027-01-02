@@ -24,7 +24,8 @@ export function finishRestart(
   const { cred, stateDir } = input;
   const row = read(journal, cred);
   check(probe.phase === "finish" && row?.phase === "captured" && row.delivery?.rows[0]);
-  const { candidate, observedBootId, delivery, exitIdentity, staged } = row;
+  const { candidate, observedBootId, delivery } = row;
+  const { exitIdentity, staged } = candidate;
   check(exitIdentity && staged && delivery.decisionId === probe.decisionId);
   check(probe.observedBootId === observedBootId && matchesDelivery(probe, candidate));
   check(JSON.stringify(scopeOf(probe.scope, cred)) === JSON.stringify(row.scope));

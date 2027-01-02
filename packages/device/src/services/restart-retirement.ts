@@ -20,7 +20,7 @@ export function retireRestartPlacement(
       const selected = selectPinned(stateDir);
       check("pin" in selected && isCurrentCredential(selected.cred) && selected.cred.dir === dir);
       const row = read(join(stateDir, "restart-journal.json"), selected.cred);
-      check(row?.phase === "captured" && row.finish?.identity && row.staged && row.exitIdentity);
+      check(row?.phase === "captured" && row.finish?.identity);
       check(
         row.enrollment === hash([format, selected.pin]) &&
           row.candidate.service === service &&
@@ -32,8 +32,8 @@ export function retireRestartPlacement(
         row.candidate,
         row.observedBootId,
         decisionId,
-        row.exitIdentity,
-        row.staged,
+        row.candidate.exitIdentity,
+        row.candidate.staged,
         row.finish.afterDigest,
       );
       check(projection.side === "after" && projection.identity === row.finish.identity);

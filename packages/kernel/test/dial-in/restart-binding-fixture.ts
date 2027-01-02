@@ -5,7 +5,7 @@ import type { HelloFrame } from "../../src/dial-in/gateway/types.js";
 export function restartSocket() {
   const identity = { orgId: "o", deviceId: "d", accountId: "a", machineId: randomUUID() as string };
   const consent = { epoch: "epoch-1", revision: 1, outsideSandbox: false, hostServices: true };
-  const features = ["hostServices", "localRestartV1"];
+  const features = ["hostServices", "localRestartV1Placement"];
   const cap = 524288;
   const lease = new AbortController();
   const handle: { lost: AbortSignal } = { lost: lease.signal };

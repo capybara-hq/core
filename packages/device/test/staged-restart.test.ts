@@ -12,7 +12,7 @@ import { DebtKeys } from "../src/debt-keys.js";
 import type { ServiceSupervisor } from "../src/services/supervisor.js";
 import { createStagedSessionState, serveStagedSession } from "../src/staged-session.js";
 import { stagedHello } from "./dial-in-wire.js";
-import { oldBoot, probeFixture } from "./restart-fixture.js";
+import { nextBoot, probeFixture } from "./restart-fixture.js";
 
 class Wire extends EventEmitter {
   OPEN = 1;
@@ -36,15 +36,20 @@ function setup(enrolled = true, observe = false) {
     source: { stateDir, cred },
     prepare,
   } = probeFixture();
-  const keys = new DebtKeys(stateDir, cred, () => oldBoot, vi.fn());
+  const keys = new DebtKeys(stateDir, cred, () => nextBoot, vi.fn());
   const { machineId, connectionId, scope } = prepare;
-  if (enrolled) keys.open(oldBoot)?.ready(machineId);
+  if (enrolled) keys.open(nextBoot)?.ready(machineId);
   const consent = { epoch: scope.epoch, revision: 1, outsideSandbox: false, hostServices: true };
   const recordRestart = vi.fn<ServiceSupervisor["recordRestart"]>(async (input) => {
     input.recorded?.();
     return true;
   });
   const services = {
+    restartHint: async () => ({
+      placementId: prepare.work.placementId,
+      bootId: prepare.bootId,
+      exitIdentity: "private",
+    }),
     recordRestart,
     networkAccess: { attach: vi.fn(), detach: vi.fn() },
     resetNetworks: vi.fn(),
@@ -64,7 +69,7 @@ function setup(enrolled = true, observe = false) {
       sessionIsolation: false,
       features: ["hostServices"],
     });
-    report.envelope.program.bootId = oldBoot;
+    report.envelope.program.bootId = nextBoot;
     return serveStagedSession(
       socket,
       report,
@@ -124,10 +129,16 @@ it("offers restart on a subsequent Mac connection and answers only after negotia
   const next = f.open();
   expect(next.offered).toBe(true);
   next.ready();
-  next.ask();
   await vi.waitFor(() => expect(next.wire.sent).toHaveLength(2));
+  expect(JSON.parse(next.wire.sent[1] ?? "")).toEqual({
+    type: "restart.hint",
+    placementId: f.prepare.work.placementId,
+    bootId: f.prepare.bootId,
+  });
+  next.ask();
+  await vi.waitFor(() => expect(next.wire.sent).toHaveLength(3));
   expect(f.recordRestart).toHaveBeenCalledOnce();
-  expect(decodeLocalRestartMachineFrame(Buffer.from(next.wire.sent[1] ?? ""), 8192)).toMatchObject({
+  expect(decodeLocalRestartMachineFrame(Buffer.from(next.wire.sent[2] ?? ""), 8192)).toMatchObject({
     type: "restart.proof",
     phase: "prepare",
   });
@@ -167,8 +178,9 @@ it.each(["stop", "revoke", "replace", "close", "drain"] as const)(
       });
       return true;
     });
+    await vi.waitFor(() => expect(s.wire.sent).toHaveLength(2));
     s.ask();
-    expect(f.recordRestart).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(f.recordRestart).toHaveBeenCalledOnce());
     if (reason === "replace") f.open().ready(false);
     if (reason === "close") s.wire.emit("close", 1000, "");
     if (reason === "stop") s.wire.receive({ type: "stop", reason: "stop" });
@@ -177,7 +189,7 @@ it.each(["stop", "revoke", "replace", "close", "drain"] as const)(
       s.served.event({ type: "consent", consent: { ...f.consent, revision: 2 } });
     finish();
     await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(s.wire.sent).toHaveLength(reason === "revoke" ? 2 : 1);
+    expect(s.wire.sent).toHaveLength(reason === "revoke" ? 3 : 2);
   },
 );
 
@@ -226,7 +238,7 @@ it("sends one private text proof over loopback and rejects replay", async () => 
       deadline: issuedAt + 15000,
       scope: { ...scope, expiresAt: issuedAt + 7200000 },
     });
-    const response = once(gateway, "message");
+    const hint = once(gateway, "message");
     gateway.send(
       JSON.stringify({
         type: "ready",
@@ -236,6 +248,8 @@ it("sends one private text proof over loopback and rejects replay", async () => 
         maxFrameBytes: 8192,
       }),
     );
+    await hint;
+    const response = once(gateway, "message");
     gateway.send(challenge);
     const [bytes, binary] = (await response) as [Buffer, boolean];
     expect(binary).toBe(false);
@@ -263,8 +277,9 @@ it("negotiates observation and restart together without displacing observation a
   expect(offersLocalObservationV1("device-local", s.hello)).toBe(true);
   s.ready();
   expect(f.broker).toHaveBeenCalledOnce();
-  s.ask();
   await vi.waitFor(() => expect(s.wire.sent).toHaveLength(2));
+  s.ask();
+  await vi.waitFor(() => expect(s.wire.sent).toHaveLength(3));
   const base = f.open("linux", 1024);
   const pad = "x".repeat(1024 - Buffer.byteLength(base.wire.sent[0] ?? ""));
   const tight = f.open("darwin", 1024, pad);

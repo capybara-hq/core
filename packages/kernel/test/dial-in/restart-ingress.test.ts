@@ -19,7 +19,15 @@ function fixture() {
     close,
     store,
     restart,
-    gw: { ...conn.gw, receiveRestart, redis: { eval: rate }, log: { warn } },
+    gw: {
+      ...conn.gw,
+      receiveRestart,
+      resumeRestart: vi.fn(),
+      leaseTtlMs: () => 10000,
+      pingIntervalMs: 1000,
+      redis: { eval: rate, set: vi.fn() },
+      log: { warn },
+    },
   }) as unknown as ConnectionContext;
   const proof = JSON.stringify({
     type: "restart.proof",
@@ -139,4 +147,34 @@ it("keeps a bounded FIFO while a previous reply commits and leaves ordinary resu
   expect(s.receiveRestart.mock.calls).toEqual(
     batch.slice(0, 4).map((text) => [s.restart, Buffer.from(text)]),
   );
+});
+
+it("accepts one bounded placement hint on the live lease without consuming a proof", async () => {
+  const s = fixture();
+  const hint = { placementId: randomUUID(), bootId: randomUUID() };
+  const wire = JSON.stringify({ type: "restart.hint", ...hint });
+  await s.send(wire);
+  await s.send(wire);
+  await s.send(wire.replace(hint.bootId, randomUUID()));
+  expect(s.restart.link.hint).toEqual(hint);
+  expect(s.socket.gw.redis.set).toHaveBeenCalledOnce();
+  expect(s.socket.gw.resumeRestart).toHaveBeenCalledOnce();
+  expect(s.receiveRestart).not.toHaveBeenCalled();
+  expect(s.store).not.toHaveBeenCalled();
+  const lost = fixture();
+  lost.socket.ownsLease = async () => false;
+  await lost.send(wire);
+  expect(lost.restart.link.hint).toBeUndefined();
+  for (const bad of [
+    wire.replace(hint.bootId, "bad"),
+    wire.replace(hint.placementId, "../x"),
+    wire.replace("{", '{"proof":"fake",'),
+    wire.replace("{", '{"bootId":"fake",'),
+    wire + " ".repeat(513),
+  ]) {
+    const rejected = fixture();
+    await rejected.send(bad);
+    expect(rejected.restart.link.hint).toBeUndefined();
+    expect(rejected.close).toHaveBeenCalled();
+  }
 });

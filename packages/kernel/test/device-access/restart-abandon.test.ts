@@ -14,6 +14,7 @@ import { restartSocket } from "../dial-in/restart-binding-fixture.js";
 import { asOwner, principal } from "./restart-review-fixture.js";
 import {
   gatewayHost,
+  hint,
   host,
   limit,
   mustReserve,
@@ -37,7 +38,8 @@ it("fences the original prepare challenge, rolls back at expiry and never abando
   const link = {
     ...owner,
     machineId: first.machineId,
-    bootId: first.bootId,
+    bootId: first.currentBootId,
+    hint,
     connectionId: randomUUID(),
     negotiated: true,
     maxBytes: limit,
@@ -83,10 +85,11 @@ it("fences the original prepare challenge, rolls back at expiry and never abando
     const { conn, hello, start } = restartSocket();
     conn.identity.machineId = first.machineId;
     conn.programRunId = hello.programRunId = machine.program_run_id ?? "";
-    hello.program.bootId = first.bootId;
+    hello.program.bootId = first.currentBootId;
     conn.socket.send = (text) => wire.push(JSON.parse(text));
     const restart = captureRestartOffer(conn, hello)?.({ ...start(), machineId: first.machineId });
     if (!restart) throw Error("Missing channel");
+    restart.offer(hint);
     const cancellation = {
       type: "restart.cancel",
       scope: first.scope,

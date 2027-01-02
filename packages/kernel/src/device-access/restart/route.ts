@@ -1,3 +1,5 @@
+import type { LocalRestartHint } from "@capybara-hq/plugin-sdk";
+
 // Negotiation and lease validation belong to the gateway transport. A
 // matching route alone cannot authorize a restart or discharge any work.
 type Route = Readonly<{
@@ -5,6 +7,7 @@ type Route = Readonly<{
   connectionId: string;
   programRunId: string;
   bootId: string;
+  hint?: LocalRestartHint | undefined;
   maxFrameBytes: number;
 }>;
 

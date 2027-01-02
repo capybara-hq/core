@@ -175,12 +175,22 @@ it("requires a matching expiring restart channel on the current lease, even duri
   const transport = deviceTransportKey(id, token);
   const marker = deviceRestartKey(id, token);
   const { draining: _, ...connection } = ordinary;
-  const channel = { ...connection, bootId };
+  const channel = {
+    ...connection,
+    bootId,
+    hint: { placementId: randomUUID(), bootId: randomUUID() },
+  };
   const read = () => published.restart(id, machineId);
   await redis.set(lease, token, "PX", 60000);
   await redis.set(transport, JSON.stringify(ordinary), "PX", 60000);
   expect(await read()).toBeNull();
-  for (const raw of ["{", "null", JSON.stringify({ ...channel, bootId: "invalid" })]) {
+  for (const raw of [
+    "{",
+    "null",
+    JSON.stringify({ ...connection, bootId }),
+    JSON.stringify({ ...channel, hint: { ...channel.hint, proof: "fake" } }),
+    JSON.stringify({ ...channel, bootId: "invalid" }),
+  ]) {
     await redis.set(marker, raw, "PX", 60000);
     expect(await read()).toBeNull();
   }
