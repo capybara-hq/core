@@ -12,6 +12,7 @@ import { resetSession } from "../src/lib/query/workspace";
 import type { Me } from "../src/lib/session";
 import { broadcastSession } from "../src/lib/session-sync";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
+import { CONV } from "./support/conversation";
 import { pathname, resetNavigation, router } from "./support/navigation";
 import { currentPageClient, ME } from "./support/render";
 import {
@@ -78,14 +79,35 @@ it("retains drafts on same-account reauthentication but removes them on an SSO a
 describe("setup layout scope", () => {
   it.each(["enabled", "history"] as const)(
     "keeps owned direct history accessible without a Bot or model (%s)",
-    (directChat) => {
+    async (directChat) => {
+      // Readiness may still say enabled during rollback. The read-only row
+      // selects the classic work sidebar once the conversation is resolved.
+      stubApi({
+        "GET /api/v1/orgs/o1/conversations/c1": () =>
+          json(200, CONV("c1", { entry: "direct", agentId: null, directReadOnly: true })),
+      });
       resetNavigation("/chat/c1");
       renderFrame({ readiness: { ...NOT_READY, directChat } });
+      await screen.findByText("page body");
       expect(setupSidebar()).toBeNull();
       expect(workSidebar()).not.toBeNull();
       expect(screen.getByText("page body")).toBeTruthy();
     },
   );
+
+  it("opens owned direct history in the workspace after resolving an enabled deep link", async () => {
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/c1": () =>
+        json(200, CONV("c1", { entry: "direct", agentId: null, devicePolicy: "none" })),
+    });
+    resetNavigation("/chat/c1");
+    renderFrame({ readiness: { ...NOT_READY, directChat: "enabled" } });
+    expect(document.querySelector('[data-part="sidebar"]')).toBeNull();
+    expect(await screen.findByText("page body")).toBeTruthy();
+    expect(setupSidebar()).toBeNull();
+    expect(workSidebar()).toBeNull();
+    expect(document.querySelector('.cb-ws [data-part="sidebar"]')).not.toBeNull();
+  });
 
   it("not ready on /: the setup home in the setup sidebar's frame, with the org and the account", async () => {
     renderFrame();
