@@ -5288,6 +5288,34 @@ describe("pending local stops", () => {
     return { ...s, messageId, queue, check };
   }
 
+  it("notifies the open conversation on claim before the device replies", async () => {
+    const s = await monitoredStop();
+    const admissions = b.app.get(LocalAdmissions);
+    const prepare = admissions.prepare.bind(admissions);
+    const entered = gate(),
+      release = gate();
+    const changes = vi.spyOn(b.app.get(EventLog), "publishChanged");
+    const spy = vi.spyOn(admissions, "prepare").mockImplementationOnce(async (...args) => {
+      changes.mockClear();
+      const claim = await prepare(...args);
+      entered.open();
+      await release.promise;
+      return claim;
+    });
+    try {
+      await s.firstTurn.append([s.firstTurn.terminal]);
+      await entered.promise;
+      expect((await s.detail()).localSendWaits).toBeUndefined();
+      expect(s.received).toHaveLength(1);
+      expect(changes).toHaveBeenCalledWith(s.conversationId, "external_state");
+    } finally {
+      release.open();
+      spy.mockRestore();
+      changes.mockRestore();
+    }
+    await waitFor(() => s.delivered(2));
+  });
+
   it("rearms a check 150 ms early against the database deadline", async () => {
     const s = await monitoredStop();
     await s.check.remove();
