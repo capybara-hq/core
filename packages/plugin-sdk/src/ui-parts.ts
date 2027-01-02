@@ -318,7 +318,11 @@ export const UI_PARTS: readonly UiPartSpec[] = [
   {
     name: "menu",
     version: 1,
-    owner: ["packages/design/src/overlays/menus.tsx", "packages/design/src/conversation/menu.tsx"],
+    owner: [
+      "packages/design/src/overlays/menus.tsx",
+      "packages/design/src/conversation/menu.tsx",
+      "packages/design/src/workspace/overlays.tsx",
+    ],
     states: [],
     description: {
       en: "A menu, submenu, popover or the composer's menus.",

@@ -13,22 +13,32 @@ export function Icon({
   name,
   size = 16,
   label,
+  part = "icon",
+  strokeWidth,
+  strokeDasharray,
+  className,
 }: {
   name: IconName;
   size?: IconSize;
   label?: string;
+  /** Override or omit (`null`) the `data-part` attribute. */
+  part?: string | null;
+  strokeWidth?: number;
+  strokeDasharray?: string;
+  className?: string;
 }): JSX.Element {
   return (
     <svg
-      className="cb-icon"
-      data-part="icon"
+      className={className ? `cb-icon ${className}` : "cb-icon"}
+      {...(part === null ? {} : { "data-part": part })}
       data-icon={name}
       viewBox="0 0 24 24"
       width={size}
       height={size}
       fill="none"
       stroke="currentColor"
-      strokeWidth={size === 20 ? 1.2 : 1.5}
+      strokeWidth={strokeWidth ?? (size === 20 ? 1.2 : 1.5)}
+      strokeDasharray={strokeDasharray}
       strokeLinecap="round"
       strokeLinejoin="round"
       focusable="false"

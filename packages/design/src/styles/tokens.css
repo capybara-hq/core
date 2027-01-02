@@ -189,6 +189,11 @@
   --cb-avatar-whale: #5A92D6;
   --cb-avatar-whale-belly: #DCEAF5;
   --cb-avatar-whale-spout: #8EC3E8;
+  --cb-subtle: #8C8C86;
+  --cb-code-bg: #121211;
+  --cb-brand-codex: #8E9BFF;
+  --cb-brand-cc: #E0845F;
+  --cb-bubble-user: #252523;
   --cb-shadow-dialog-near: 0 0 0 rgba(0,0,0,0);
   --cb-shadow-dialog: 0 16px 48px rgba(0,0,0,.50);
   --cb-shadow-segment: 0 1px 3px rgba(0,0,0,.13);
@@ -268,6 +273,11 @@
   --cb-avatar-whale: #3A72B5;
   --cb-avatar-whale-belly: #FFFFFF;
   --cb-avatar-whale-spout: #8EC3E8;
+  --cb-subtle: #75756F;
+  --cb-code-bg: #F4F3EF;
+  --cb-brand-codex: #4C5BD4;
+  --cb-brand-cc: #C15A33;
+  --cb-bubble-user: #F0EFEB;
   --cb-shadow-dialog-near: 0 1px 3px rgba(0,0,0,.047);
   --cb-shadow-dialog: 0 5px 14px rgba(0,0,0,.051);
   --cb-shadow-segment: 0 1px 3px rgba(0,0,0,.13);
