@@ -899,10 +899,6 @@
   color: var(--cb-ink);
 }
 
-.cb-ws-chip[data-static="true"] {
-  color: var(--cb-subtle);
-}
-
 .cb-ws-send {
   width: 30px;
   height: 30px;

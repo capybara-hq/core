@@ -10,7 +10,12 @@ import { test } from "./test";
 // tiles in Chromium so both tabs compare the same full pixels at zero tolerance.
 test.use({ reducedMotion: "reduce", launchOptions: { args: ["--disable-partial-raster"] } });
 
-const DIRECT_PAGES = ["page-direct-new"] as const;
+const DIRECT_PAGES = [
+  "page-direct-first",
+  "page-direct-new",
+  "page-direct-no-model-admin",
+  "page-direct-no-model-member",
+] as const;
 
 // WholePageRoot renders <main data-ref-block> with --cb-sidebar background while every
 // reference HTML renders <section id="app" data-ref-block> with transparent background
