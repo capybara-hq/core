@@ -19,6 +19,10 @@ docs
 apps/web/visual
 apps/web/e2e
 apps/web/test
+# The full-screen catalog imports a test-only React probe. Keep both its route
+# and registry out of the image so /dev/ui's gated catch-all returns 404.
+apps/web/src/app/dev/ui/whole
+apps/web/src/dev/catalog/whole-pages.ts
 apps/web/compare
 apps/web/compare-out*
 apps/web/reference
