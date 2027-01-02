@@ -308,6 +308,16 @@ describe("a network ask card (network ask-to-allow spec §6.4, §6.5)", () => {
     }) as never;
   const redact = (s: string) => s.replaceAll("s3cr3t", "***");
 
+  it("never renders a private command in an outbound network preview", () => {
+    const detail = {
+      kind: "command" as const,
+      class: "private" as const,
+      hosts: [{ host: "db.test:8443", port: 8443 }],
+      command: "curl db.test:8443 --data PRIVATE_BODY",
+    };
+    expect(networkCardText(detail, "en").inputPreview).toBe("db.test:8443");
+  });
+
   it("titles one host by name and several by number, in zh and en", () => {
     const one = { hosts: [{ host: "files.slack.com", port: 443 }], command: "curl x" };
     expect(networkCardText(one, "zh").title).toBe("智能体想访问 files.slack.com，允许吗？");

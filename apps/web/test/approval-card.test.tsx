@@ -1282,6 +1282,9 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
     deviceId: "d1",
     hosts: [{ host: "db.internal:5432", port: 5432 }],
     command: "psql -h db.internal",
+    complete: true,
+    reason: null,
+    digest: "a".repeat(64),
     description: null,
     appliesAt: "next-command" as const,
   };
@@ -1301,34 +1304,80 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       ...over,
     });
 
-  it("allows a verified empty network command", () => {
-    const client = testQueryClient();
-    client.setQueryData(
-      keys.org("o1").approval("ap1"),
-      APPROVAL_PRIVATE({ detail: { ...PRIVATE, command: "" } }),
-    );
-    renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { client });
-    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.getByText("Empty command")).toBeTruthy();
-    expect(document.querySelector("button[data-approval-grant]")).toHaveProperty("disabled", false);
-  });
-
-  it.each([1999, 2000])(
-    "does not grant a network command at the ambiguous %i-unit boundary",
+  it.each([1999, 2000, 2001])(
+    "expands a complete %i-unit private command before allowing",
     async (length) => {
+      const command = `${"甲".repeat(length - 9)}; rm -rf `;
       stubApi({
         "GET /api/v1/orgs/o1/approvals/ap1": () =>
-          json(200, {
-            approval: APPROVAL_PRIVATE({ detail: { ...PRIVATE, command: "甲".repeat(length) } }),
-          }),
+          json(200, { approval: APPROVAL_PRIVATE({ detail: { ...PRIVATE, command } }) }),
       });
       renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { locale: "en" });
-      expect(await screen.findByText(/may be incomplete/i)).toBeTruthy();
-      expect(document.body.textContent).toContain("甲".repeat(length));
-      expect(screen.queryByRole("button", { name: /Retry|Allow|Remember|View full/ })).toBeNull();
-      expect(screen.getByRole("button", { name: /Deny/ })).toHaveProperty("disabled", false);
+      const expand = await screen.findByRole("button", { name: "View full text" });
+      expect(document.querySelector("button[data-approval-grant]")).toBeNull();
+      expect(document.body.textContent).not.toContain(command);
+      expect(document.body.textContent).toContain("; rm -rf");
+      await userEvent.click(expand);
+      expect(document.body.textContent).toContain(command);
+      expect(screen.getByRole("button", { name: /^Remember on this device/ })).toBeTruthy();
     },
   );
+
+  it.each([
+    { command: "" },
+    { command: "legacy", complete: undefined, digest: undefined },
+    { complete: false, reason: "too_large" },
+    { digest: "invalid" },
+  ])("keeps denial available without verifiable private evidence (%o)", async (overrides) => {
+    stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, {
+          approval: APPROVAL_PRIVATE({ detail: { ...PRIVATE, ...overrides } as typeof PRIVATE }),
+        }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { locale: "en" });
+    expect(await screen.findByText(/cannot verify|too large/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Retry|Allow|Remember|View full/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Deny/ })).toHaveProperty("disabled", false);
+  });
+
+  it("cannot finish a press on another private command under the same approval ID", async () => {
+    const client = testQueryClient();
+    const key = keys.org("o1").approval("ap1");
+    client.setQueryData(key, APPROVAL_PRIVATE());
+    const calls = stubApi({});
+    renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { client });
+    const button = () => screen.getByRole("button", { name: /^Remember on this device/ });
+    fireEvent.pointerDown(button());
+    client.setQueryData(
+      key,
+      APPROVAL_PRIVATE({
+        detail: { ...PRIVATE, command: "echo replacement", digest: "b".repeat(64) },
+      }),
+    );
+    await screen.findByText("echo replacement");
+    fireEvent.pointerUp(button());
+    fireEvent.click(button(), { detail: 1 });
+    await act(async () => {});
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  });
+
+  it("requires expansion again after the foreground read changes the private digest", async () => {
+    const command = "x".repeat(350);
+    let digest = PRIVATE.digest;
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, { approval: APPROVAL_PRIVATE({ detail: { ...PRIVATE, command, digest } }) }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={privateItem()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "View full text" }));
+    expect(screen.getByRole("button", { name: /^Remember on this device/ })).toBeTruthy();
+    digest = "b".repeat(64);
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: "View full text" })).toBeTruthy();
+    expect(document.querySelector("button[data-approval-grant]")).toBeNull();
+  });
 
   it("allows a private browser destination once without remembering", async () => {
     const deviceId = "550e8400-e29b-41d4-a716-446655440000";
@@ -1468,6 +1517,74 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
     },
   );
 
+  it.each([
+    [
+      "zh",
+      "允许一次",
+      "在这台设备上记住",
+      "仅允许本次运行访问此目标。",
+      "命令已经运行过，批准只放行网络访问，不会再次运行命令。",
+    ],
+    [
+      "en",
+      "Allow once",
+      "Remember on this device",
+      "Allow access to this destination for this run only.",
+      "The command already ran. Approval only grants network access and will not run it again.",
+    ],
+  ] as const)(
+    "shows one private destination and places each scope under its button (%s)",
+    async (locale, once, remember, runHint, body) => {
+      stubWindowWidth(390);
+      const client = testQueryClient();
+      client.setQueryData(
+        keys.org("o1").approval("ap1"),
+        APPROVAL_PRIVATE({
+          scopes: ["once", "always"],
+          device: { id: "d1", name: "Work MacBook" },
+        }),
+      );
+      const { container } = renderPage(
+        <div role="log">
+          <ApprovalCard orgId="o1" item={privateItem()} />
+        </div>,
+        { client, locale },
+      );
+      await act(async () => {});
+      expect(container.querySelector('[data-part="network-body"]')?.textContent).toBe(body);
+      expect(container.textContent?.split("db.internal:5432")).toHaveLength(2);
+      expect(container.querySelector('[data-part="approval-context"]')).toBeNull();
+      const hint = (name: string) =>
+        screen
+          .getByRole("button", { name })
+          .closest('[data-part="scope-choice"]')
+          ?.querySelector('[data-part="scope-hint"]')?.textContent;
+      expect(hint(once)).toBe(runHint);
+      expect(hint(remember)).toContain("Work MacBook");
+      expect(hint(remember)).toMatch(/撤销或解除关联|revoked or unlinked/);
+    },
+  );
+
+  it("keeps the compact position when another pending request shares the log", async () => {
+    stubWindowWidth(390);
+    const client = testQueryClient();
+    client.setQueryData(keys.org("o1").approval("ap1"), APPROVAL_PRIVATE());
+    client.setQueryData(keys.org("o1").approval("ap2"), APPROVAL_COMMAND({ id: "ap2" }));
+    const { container } = renderPage(
+      <div role="log">
+        <ApprovalCard orgId="o1" item={privateItem()} />
+        <ApprovalCard orgId="o1" item={item({ approvalId: "ap2" })} />
+      </div>,
+      { client },
+    );
+    await act(async () => {});
+    const first = container.querySelector(
+      '[data-approval-id="ap1"] [data-part="approval-context"]',
+    );
+    expect(first?.textContent).toContain("1 of 2");
+    expect(first?.textContent).toContain("db.internal:5432");
+  });
+
   it("private access defaults to this run and remembers only by explicit choice", async () => {
     const calls = stubApi({
       "GET /api/v1/orgs/o1/approvals/ap1": () =>
@@ -1488,11 +1605,13 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       name: "Allow access to db.internal:5432?",
     });
     const allow = await screen.findByRole("button", { name: /^Remember on this device/ });
-    expect(card.querySelector("button")?.textContent).toMatch(/^Allow this time/);
+    expect(card.querySelector("button")?.textContent).toBe("Allow once");
+    expect(card.textContent).toMatch(/already ran.*will not run it again/i);
     await userEvent.setup().click(allow);
     expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
       decision: "approve",
       scope: "always",
+      digest: PRIVATE.digest,
       hosts: ["db.internal:5432"],
     });
     expect(await screen.findByText(/Allowed on this device/)).toBeTruthy();

@@ -2017,27 +2017,16 @@ describe("inbox approval review regressions", () => {
       (await screen.findByRole("button", { name: "View full text" })).getAttribute("aria-expanded"),
     ).toBe("false");
   });
-  it.each(["network", "command"])("shows empty text for %s without retry", async (kind) => {
-    const row = approval(
-      "a",
-      kind === "command"
-        ? { kind, command: { kind: "command", command: "", reason: "test", deviceName: "test" } }
-        : {
-            kind,
-            detail: {
-              kind: "command",
-              class: "private",
-              command: "",
-              hosts: [{ host: "db.test" }],
-            },
-          },
-    );
+  it("shows empty text for an ordinary command without retry", async () => {
+    const row = approval("a", {
+      kind: "command",
+      command: { kind: "command", command: "", reason: "test", deviceName: "test" },
+    });
     await renderInbox({ [LIST]: () => json(200, inbox([row])) });
     await screen.findByRole("button", { name: "Deny" });
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByText("Empty command")).toBeTruthy();
-    if (kind === "command")
-      expect(screen.getByRole("button", { name: "Approve" })).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: "Approve" })).toHaveProperty("disabled", false);
   });
   it("moves focus to the command in the inbox", async () => {
     await renderInbox({ [LIST]: () => json(200, inbox([long])) });
@@ -2075,15 +2064,16 @@ describe("inbox approval review regressions", () => {
       window.history.replaceState(null, "", "/");
     }
   });
-  it("shows a clipped private request with no retry or approval", async () => {
-    const command = "界".repeat(1999);
+  it("links private summaries to the conversation for review, with denial available", async () => {
     const row = approval("a", {
       kind: "network",
-      detail: { kind: "command", class: "private", hosts: [{ host: "db.test" }], command },
+      scopes: [],
+      detail: { kind: "command", class: "private", hosts: [{ host: "db.test:8443" }] },
     });
     await renderInbox({ [LIST]: () => json(200, inbox([row])) });
-    expect(await screen.findByText(/may be incomplete/i)).toBeTruthy();
-    expect(document.body.textContent).toContain(command);
+    expect(await screen.findByText(/db.test:8443/)).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("button", { name: en.inbox.openConversation }));
+    expect(router.push).toHaveBeenCalledWith("/chat/c-a");
     expect(screen.queryByRole("button", { name: /Retry|Approve/ })).toBeNull();
     expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
   });
