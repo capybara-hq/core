@@ -432,7 +432,7 @@ it("retries the failed run from its inline error without visiting the classic pa
   await waitFor(() =>
     expect(container.querySelector('[data-run-status="failed"]')?.textContent).toMatch(/time/i),
   );
-  fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+  fireEvent.click(await screen.findByRole("button", { name: /retry/i }));
   await waitFor(() => expect(calls.some((c) => c.url.endsWith("/messages"))).toBe(true));
   expect(bodyOf(calls.find((c) => c.url.endsWith("/messages")) as Call)).toMatchObject({
     retryOf: 1,
@@ -782,4 +782,25 @@ it("uses the viewer's calendar for the clock and previous-day boundary", () => {
     "Asia/Singapore",
   );
   expect(midnight(new Date("2027-01-02T15:59:55Z"))).toBe("1月2日");
+});
+
+it("keeps failed history readable without offering a run retry when no model is available", async () => {
+  thread({
+    ...history(
+      userMsg(1, "question"),
+      runStarted(2),
+      ev(3, "run_failed", { error: { code: "model.timeout", message: "Timeout" } }),
+    ),
+    [`GET ${base}/direct-chat`]: () =>
+      json(200, {
+        ...ready,
+        available: false,
+        model: null,
+        reason: "no_model",
+        repair: "contact_org_admin",
+      }),
+  });
+  await screen.findByText(/Contact an organization admin/);
+  await screen.findByText("question");
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
