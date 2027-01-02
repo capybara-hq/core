@@ -182,6 +182,7 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
           placeholder: t("ws.composer.placeholder"),
           contextPercent: contextPct ?? undefined,
           running: conv.running || conv.waiting,
+          stopping: conv.stopping,
           onStop: conv.stop,
         }}
       />

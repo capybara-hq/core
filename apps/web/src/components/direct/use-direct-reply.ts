@@ -28,6 +28,7 @@ export function useDirectReply(
   const draft = useDirectDraft(orgId, conversationId);
   const key = `${draft.key}:reply`;
   const [pending, setPending] = useState<Attempt>();
+  const received = useRef<(() => void) | undefined>(undefined);
   const busy = useRef(false);
   const [sending, setSending] = useState(false);
   const explain = useErrorMessage();
@@ -51,7 +52,7 @@ export function useDirectReply(
   }
   function retry(attempt: Attempt) {
     if (options.blocked) return;
-    if (!attempt.refusal) return void post(attempt);
+    if (!attempt.refusal) return void post(attempt, true);
     const { text, files: ids } = attempt.message;
     const message = {
       text,
@@ -97,16 +98,19 @@ export function useDirectReply(
     id && conv.events.some((e) => e.type === "user_message" && e.payload.clientMessageId === id);
   useLayoutEffect(() => {
     if (!confirmed || !id) return;
+    received.current?.();
+    received.current = undefined;
     clear(id);
     files.sent();
   }, [confirmed, id, clear, files.sent]);
 
-  async function post(attempt: Attempt) {
+  async function post(attempt: Attempt, replaying = false) {
     if (busy.current) return;
     if (!storeAttempt(key, attempt)) {
       setHint(t("direct.storage"));
       return;
     }
+    if (!replaying) received.current = options.sent;
     busy.current = true;
     setPending(attempt);
     setSending(true);

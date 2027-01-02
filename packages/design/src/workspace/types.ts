@@ -140,6 +140,7 @@ export interface WorkspaceComposerProps {
   onSend(): void;
   onStop?: (() => void) | undefined;
   running?: boolean | undefined;
+  stopping?: boolean | undefined;
   sendDisabled?: boolean | undefined;
   addMenu?: WorkspaceMenuEntry[] | undefined;
   modeLabel: string;

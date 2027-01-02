@@ -30,11 +30,12 @@ import { useDirectOptions } from "./use-direct-options";
 function useGreeting() {
   const now = useNow();
   const zone = useTimeZone();
-  const hour = Number(
-    new Intl.DateTimeFormat("en", { hour: "numeric", hourCycle: "h23", timeZone: zone }).format(
-      now,
-    ),
-  );
+  const hour =
+    Number(
+      new Intl.DateTimeFormat("en", { hour: "numeric", hourCycle: "h23", timeZone: zone }).format(
+        now,
+      ),
+    ) % 24;
   const t = useDesignT();
   const { me } = useSession();
   const key = "ws.greeting.evening";

@@ -8,7 +8,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import type { Effort } from "../../lib/agents";
 import type { Conversation, MessageInput, ModelRef } from "../../lib/conversations";
@@ -46,6 +46,11 @@ function useDirectMode(orgId: string, row?: Conversation) {
   const source = row ? current : preview;
   const allowed = source.data?.allowedProfiles ?? [];
   const profile = row ? current.data?.profile : (choice ?? "request-approval");
+  const { error, variables, reset } = write;
+  useEffect(() => {
+    if (error?.status === 409 && variables === profile && !current.isFetching && current.isSuccess)
+      reset();
+  }, [error, variables, profile, current.isFetching, current.isSuccess, reset]);
   const copy = useDesignT();
   let modeLabel = profile ? t(PROFILE_KEY[profile]) : t("requestApproval");
   if (profile === "approve-for-me") modeLabel = copy("ws.composer.mode.auto");
@@ -97,7 +102,9 @@ function useDirectModel(orgId: string, defaultModel: ModelRef | null, row?: Conv
       item(
         JSON.stringify(ref),
         info.displayName || info.id,
-        () => setChoice({ model: ref }),
+        () => {
+          if (!same(ref, selected)) setChoice({ model: ref });
+        },
         same(ref, selected),
       ),
     ),
@@ -113,7 +120,11 @@ function useDirectModel(orgId: string, defaultModel: ModelRef | null, row?: Conv
   const pick: Pick<MessageInput, "model" | "effort"> = {};
   if (found && (!row || !same(found.ref, row.selection?.model))) pick.model = found.ref;
   if (effort && (!row || effort !== row.selection?.effort || pick.model)) pick.effort = effort;
-  return { models, model, found, pick };
+  // A receipt only consumes the selection that accompanied that message.
+  function sent() {
+    setChoice((current) => (current === choice ? undefined : current));
+  }
+  return { models, model, found, pick, sent };
 }
 
 type Placement = {
@@ -170,7 +181,7 @@ export function useDirectOptions(orgId: string, row?: Conversation, placement: P
   });
   const state = direct.data;
   const mode = useDirectMode(orgId, row);
-  const { model, models, found, pick } = useDirectModel(orgId, state?.model ?? null, row);
+  const { model, models, found, pick, sent } = useDirectModel(orgId, state?.model ?? null, row);
   const queries = [direct, models, mode.source];
   const loading = queries.some((q) => q.isPending);
   const failed = queries.some((q) => q.isError) || state?.reason === "list_failed";
@@ -182,7 +193,7 @@ export function useDirectOptions(orgId: string, row?: Conversation, placement: P
   let notice: WorkspaceModelNotice | undefined;
   if (failed) notice = { message: labels("direct.loadFailed"), ...retry };
   else if (loading) notice = { message: labels("common.loading") };
-  else if (!state?.enabled) notice = { message: labels("direct.changed"), ...retry };
+  else if (!state?.enabled) notice = { message: labels("direct.disabled"), ...retry };
   else if (!state.available) {
     const href = state.repair;
     if (href === "/admin/capabilities/models" || href === "/capabilities/models")
@@ -208,6 +219,7 @@ export function useDirectOptions(orgId: string, row?: Conversation, placement: P
     deviceId: placement.deviceId,
     permission: placement.deviceId ? placement.selection : { profile: mode.profile },
     pick,
+    sent,
     blocked: !!placement.blocked || !!notice || !mode.profile || mode.write.isPending,
     controls: {
       modeLabel: mode.modeLabel,

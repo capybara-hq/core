@@ -1409,3 +1409,126 @@ it("marks the refused attachment in the reply editor on restore", async () => {
   expect(send().disabled).toBe(true);
   expect(screen.getByText("summary.txt")).toBeTruthy();
 });
+
+it("preserves the effective effort when reselecting the same model", async () => {
+  const selection = { model: { ...model, model: "fake-2" }, effort: "high" };
+  thread({
+    [`GET ${base}/conversations/c1`]: () =>
+      json(200, CONV("c1", { entry: "direct", agentId: null, devicePolicy: "none", selection })),
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Fake 2"));
+  await user.click(screen.getAllByText("Fake 2").at(-1) as HTMLElement);
+  await user.keyboard("{Escape}");
+  expect(screen.getByText("High")).toBeTruthy();
+});
+it.each([false, true])(
+  "follows remote selection after send and keeps a newer pick (%s)",
+  async (newer) => {
+    const request = delayedResponse();
+    const path = `${base}/conversations/c1`;
+    const { client, calls } = thread({ [`POST ${path}/messages`]: () => request.promise });
+    await type("switch");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Fake 1"));
+    await user.click(await screen.findByText("Fake 2"));
+    fireEvent.click(send());
+    const sent = () => calls.filter((c) => c.url.endsWith("/messages"));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    const { clientMessageId } = bodyOf(sent()[0] as Call) as { clientMessageId: string };
+    if (newer) {
+      await user.click(screen.getByText("Fake 2"));
+      await user.click(await screen.findByText("High"));
+    }
+    request.finish(json(201, { event: userMsg(5, "switch", { clientMessageId }) }));
+    await waitFor(() => expect(screen.queryByText(/Sending/)).toBeNull());
+    act(() => {
+      client.setQueryData(
+        keys.org("o1").conversation("c1").row(),
+        CONV("c1", { entry: "direct", agentId: null, devicePolicy: "none", selection: { model } })
+          .conversation,
+      );
+    });
+    if (newer) {
+      await screen.findByText("High");
+      expect(screen.getByText("Fake 2")).toBeTruthy();
+    } else await screen.findByText("Fake 1");
+    fireEvent.change(input(), { target: { value: "second" } });
+    fireEvent.click(send());
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    const next = bodyOf(sent()[1] as Call);
+    if (newer) expect(next).toMatchObject({ model: { ...model, model: "fake-2" }, effort: "high" });
+    else expect(next).not.toHaveProperty("model");
+  },
+);
+
+it("blocks sending while switching mode, then unlocks a matching refreshed revision", async () => {
+  const request = delayedResponse();
+  let changed = false;
+  const path = `${base}/conversations/c1/permissions`;
+  const { calls } = thread({
+    [`GET ${path}`]: () =>
+      json(
+        200,
+        permissionsView({
+          profile: changed ? "approve-for-me" : "request-approval",
+          revision: changed ? 2 : 1,
+          allowedProfiles: ["request-approval", "approve-for-me"],
+        }),
+      ),
+    [`PATCH ${path}`]: () => request.promise,
+  });
+  await type("next");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Ask me"));
+  await user.click(await screen.findByText("Approve for me"));
+  await waitFor(() => expect(send().disabled).toBe(true));
+  fireEvent.keyDown(input(), { key: "Enter" });
+  expect(calls.some((c) => c.url.endsWith("/messages"))).toBe(false);
+  changed = true;
+  request.finish(
+    json(409, { error: { code: "conversation.permission_conflict", message: "conflict" } }),
+  );
+  await screen.findByText("Auto");
+  await waitFor(() => expect(send().disabled).toBe(false));
+});
+
+it("disables a pending stop and sends it once", async () => {
+  const request = delayedResponse();
+  const { calls } = thread({
+    ...history(userMsg(1, "start"), runStarted(2)),
+    [`POST ${base}/conversations/c1/abort`]: () => request.promise,
+  });
+  const stop = await screen.findByRole("button", { name: "Stop" });
+  fireEvent.click(stop);
+  fireEvent.click(stop);
+  await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/abort"))).toHaveLength(1));
+  expect((screen.getByRole("button", { name: /Stopping/ }) as HTMLButtonElement).disabled).toBe(
+    true,
+  );
+  request.finish(json(200, { runId: "r1" }));
+});
+
+it("describes a disabled direct endpoint during a flag transition", async () => {
+  api(accepted, {
+    [`GET ${base}/direct-chat`]: () => json(200, { ...ready, enabled: false, available: false }),
+  });
+  home();
+  expect(await screen.findByText(/Direct chat is off/)).toBeTruthy();
+});
+it("uses the morning greeting for a locale reporting midnight as 24", async () => {
+  const get = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format")?.get;
+  const format = vi
+    .spyOn(Intl.DateTimeFormat.prototype, "format", "get")
+    .mockImplementation(function (this: Intl.DateTimeFormat) {
+      if (this.resolvedOptions().hourCycle === "h23") return () => "24";
+      return get?.call(this);
+    });
+  try {
+    api();
+    home();
+    expect(await screen.findByText(/Good morning/)).toBeTruthy();
+  } finally {
+    format.mockRestore();
+  }
+});
