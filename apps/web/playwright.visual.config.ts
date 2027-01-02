@@ -38,13 +38,20 @@ export default defineConfig({
     // assume a dark system (Playwright emulates light by default); a spec emulates light itself
     colorScheme: "dark",
   },
-  webServer: {
-    command: `node scripts/gen-client-host.mjs && next build && next start -p ${PORT}`,
-    url: `http://localhost:${PORT}/dev/ui`,
-    env: { CAPYBARA_DEV_UI: "1", NODE_OPTIONS: nodeOptions },
-    reuseExistingServer: !process.env.CI,
-    timeout: 300_000,
-  },
+  webServer: [
+    {
+      command: "node reference/serve.mjs",
+      url: `http://127.0.0.1:${process.env.REFERENCE_PORT ?? "3200"}/pages/assets.js`,
+      reuseExistingServer: false,
+    },
+    {
+      command: `node scripts/gen-client-host.mjs && next build && next start -p ${PORT}`,
+      url: `http://localhost:${PORT}/dev/ui`,
+      env: { CAPYBARA_DEV_UI: "1", NODE_OPTIONS: nodeOptions },
+      reuseExistingServer: !process.env.CI,
+      timeout: 300_000,
+    },
+  ],
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
     // The composer editor's caret and IME behaviour in Safari's engine (composer inline tokens

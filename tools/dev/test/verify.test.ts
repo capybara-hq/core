@@ -136,6 +136,7 @@ describe("verifySteps", () => {
       ["commitlint", ["pnpm", "exec", "commitlint", "--from", "mb456", "--to", "HEAD"]],
       // migration numbers compare with the ref itself: a number main took meanwhile counts
       ["applied-migrations", ["pnpm", "check:applied-migrations", "--base", "main123"]],
+      ["page-standards", ["pnpm", "check:page-standards", "--base", "mb456"]],
       [
         "unit",
         [
@@ -160,12 +161,13 @@ describe("verifySteps", () => {
     // The fast list depends on nothing but the flag and the local base: no plan, no CI base.
     expect(fast).toEqual(fastSteps(fastBase));
 
-    // Without a local base the three base steps are skipped with a note, never run.
+    // Without a local base the base steps are skipped with a note, never run.
     const bare = verifySteps(everything, "abc", { fast: true });
     expect(bare.filter((s) => s.cmd === null).map((s) => s.id)).toEqual([
       "english-comments",
       "commitlint",
       "applied-migrations",
+      "page-standards",
     ]);
     expect(bare.find((s) => s.id === "commitlint")?.note).toMatch(/never fetches/);
     expect(bare).toEqual(fastSteps());
@@ -207,7 +209,9 @@ describe("verifySteps", () => {
       const r = fastBaseCheck(remote, sha, mb);
       expect(r.base).toBeNull();
       expect(r.check).toMatchObject({ id: "base", status: "warn", detail });
-      expect(r.check?.detail).toContain("skipped english-comments, commitlint, applied-migrations");
+      expect(r.check?.detail).toContain(
+        "skipped english-comments, commitlint, applied-migrations, page-standards",
+      );
     }
     expect(fastBaseCheck("origin", "abc", "def")).toEqual({
       check: null,
@@ -446,6 +450,7 @@ exec "${realGit}" "$@"
       ["english-comments", "skip"],
       ["commitlint", "skip"],
       ["applied-migrations", "skip"],
+      ["page-standards", "skip"],
       ["unit", "planned"],
     ]);
     expect(report.checks.at(-1)?.detail).toContain("--project kernel-unit --project tools");

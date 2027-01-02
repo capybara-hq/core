@@ -1,7 +1,8 @@
 import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
-import { blockIds, openReference, THEMES } from "../visual/reference-page";
+import { PAGE_IDS, pageViewport } from "../reference/pages";
+import { blockIds, openReference, openWholePage, THEMES } from "../visual/reference-page";
 
 /**
  * Writes apps/web/compare-out/ (or COMPARE_OUT): `<id>-<theme>.impl.png` (the `/dev/ui` block),
@@ -30,8 +31,27 @@ test("side by side", async ({ page }) => {
   mkdirSync(outDir, { recursive: true });
   const rows: { id: string; theme: string }[] = [];
   const missing: string[] = [];
+  async function capture(id: string, theme: string) {
+    const ref = resolve(refDir, `${id}-${theme}.png`);
+    if (!existsSync(ref)) {
+      missing.push(`${id}-${theme}.png`);
+      return;
+    }
+    copyFileSync(ref, resolve(outDir, `${id}-${theme}.ref.png`));
+    await page.locator(`[data-ref-block="${id}"]`).screenshot({
+      path: resolve(outDir, `${id}-${theme}.impl.png`),
+      animations: "disabled",
+    });
+    rows.push({ id, theme });
+  }
   for (const component of components) {
     for (const theme of THEMES) {
+      if (PAGE_IDS.includes(component)) {
+        await page.setViewportSize(pageViewport(component));
+        await openWholePage(page, component, theme, ORIGIN);
+        await capture(component, theme);
+        continue;
+      }
       // Phone-window states (`narrow`, `narrow-*`, `compact*`) are drawn by media queries below
       // 600, so they are shot in a phone window, as fidelity.spec.ts measures them; the rest at
       // the desktop size.
@@ -42,17 +62,7 @@ test("side by side", async ({ page }) => {
         if (!phone) expect(all, `${component} has no blocks in /dev/ui/reference`).not.toEqual([]);
         const ids = all.filter((id) => isPhoneState(id.slice(component.length + 1)) === phone);
         for (const id of ids) {
-          const ref = resolve(refDir, `${id}-${theme}.png`);
-          if (!existsSync(ref)) {
-            missing.push(`${id}-${theme}.png`);
-            continue;
-          }
-          copyFileSync(ref, resolve(outDir, `${id}-${theme}.ref.png`));
-          await page.locator(`[data-ref-block="${id}"]`).screenshot({
-            path: resolve(outDir, `${id}-${theme}.impl.png`),
-            animations: "disabled",
-          });
-          rows.push({ id, theme });
+          await capture(id, theme);
         }
       }
     }
