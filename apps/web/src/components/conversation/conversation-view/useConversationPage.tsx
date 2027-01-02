@@ -1,9 +1,12 @@
 "use client";
 
 import {
+  Button,
   type ConversationPageProps,
   RenameDialog,
+  Stack,
   Text,
+  UserBubble,
   untitledLabel,
   useNow,
   useTimeZone,
@@ -157,6 +160,7 @@ function ConversationThread({
   tl,
   reasoningOf,
   onRetry,
+  copyOnly,
   slotThread,
 }: {
   orgId: string;
@@ -177,8 +181,10 @@ function ConversationThread({
   tl: ReturnType<typeof useConversationTimeline>;
   reasoningOf: ReturnType<typeof useSelection>["reasoningOf"];
   onRetry: ReturnType<typeof useConversationActions>["retry"];
+  copyOnly: ReturnType<typeof useConversationActions>["copyOnly"];
   slotThread: RightAreaSlot["thread"] | undefined;
 }) {
+  const t = useTranslations("chat");
   return (
     <>
       <StartedBy orgId={orgId} taskId={conv.conversation?.automationId ?? null} />
@@ -220,6 +226,19 @@ function ConversationThread({
         {...(slotThread ?? {})}
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
+      {copyOnly && (
+        <Stack gap={8}>
+          <UserBubble text={copyOnly.text} queued />
+          <div role="status">
+            <Text variant="small" tone="warn">
+              {t("deliveryMissingId")}
+            </Text>
+          </div>
+          <Button variant="ghost" density="dense" onClick={copyOnly.dismiss}>
+            {t("dismissRecoveredText")}
+          </Button>
+        </Stack>
+      )}
       <PendingBubbles
         items={tl.pending.shown}
         composer={composer}
@@ -518,6 +537,7 @@ export function useConversationPage(
         tl={tl}
         reasoningOf={selection.reasoningOf}
         onRetry={actions.retry}
+        copyOnly={actions.copyOnly}
         slotThread={slot?.thread}
       />
     ),

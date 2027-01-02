@@ -1942,6 +1942,8 @@
     "localSendClosed": "Your message was declined. Check the local session and its permissions, then send again.",
     "deliveryRejected": "Message not sent. Check the reason before retrying.",
     "dismissRejected": "Dismiss failed message",
+    "deliveryMissingId": "The message ID is missing. Check the conversation to see if this text arrived.",
+    "dismissRecoveredText": "Dismiss recovered text",
     "deliveryUnknown": "Delivery unconfirmed. Retry uses the same message ID.",
     "process": {
       "thinking": "Thinking",

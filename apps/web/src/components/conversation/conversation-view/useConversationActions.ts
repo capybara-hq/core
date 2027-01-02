@@ -289,6 +289,7 @@ export function useConversationActions(opts: {
 
   return {
     send,
+    copyOnly: recovery.copyOnly,
     retry,
     renaming,
     setRenaming,

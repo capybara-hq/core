@@ -2,7 +2,7 @@
 
 import { type ComposerSegment, useToast } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EFFORTS } from "../../../lib/agents";
 import type { ConversationEvent, MessageToken } from "../../../lib/conversations";
 import type { ComposerMessage } from "../ComposerBar";
@@ -13,7 +13,7 @@ type Submission = { message: ComposerMessage; pick: PendingSwitch };
 const MAX_AGE_MS = 15 * 60 * 1000;
 
 /** Only the current tab's ordinary messages. Never store files, launch consent or draft objects. */
-function save(key: string, submissions: Iterable<Submission>) {
+function save(key: string, submissions: Iterable<Submission>, copy: string) {
   try {
     const items = [];
     for (const { message, pick } of submissions) {
@@ -21,6 +21,7 @@ function save(key: string, submissions: Iterable<Submission>) {
       const { draft: _, ...body } = message;
       items.push({ message: body, pick });
     }
+    if (copy) items.push({ message: { text: copy } });
     if (items.length) sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), items }));
     else sessionStorage.removeItem(key);
   } catch {
@@ -95,17 +96,20 @@ function readPick(value: unknown): PendingSwitch {
   return pick;
 }
 
-function readSubmission(item: unknown): Submission[] {
+function readSubmission(item: unknown, copies: string[]): Submission[] {
   if (!record(item) || !record(item.message)) return [];
   const { text, clientMessageId, expectedLocalModeRevision, display, tokens, files, skill } =
     item.message;
+  if (expectedLocalModeRevision !== undefined || typeof text !== "string") return [];
+  // Without a usable id the original receipt cannot be matched. Never mint a retry id.
   if (
-    typeof text !== "string" ||
     typeof clientMessageId !== "string" ||
-    !clientMessageId ||
-    expectedLocalModeRevision !== undefined
-  )
+    !clientMessageId.trim() ||
+    /\p{Surrogate}/u.test(clientMessageId)
+  ) {
+    if (text) copies.push(text);
     return [];
+  }
   const message: ComposerMessage = { text, clientMessageId };
   if (record(display)) message.display = readDisplay(display);
   if (Array.isArray(tokens) && tokens.every(messageToken)) message.tokens = tokens;
@@ -114,14 +118,14 @@ function readSubmission(item: unknown): Submission[] {
   return [{ message, pick: readPick(item.pick) }];
 }
 
-function take(key: string): Submission[] {
+function take(key: string, copies: string[]): Submission[] {
   try {
     const raw = sessionStorage.getItem(key);
     if (!raw) return [];
     sessionStorage.removeItem(key);
     const { at, items } = JSON.parse(raw);
     if (!Number.isFinite(at) || Date.now() - at > MAX_AGE_MS || !Array.isArray(items)) return [];
-    return items.flatMap(readSubmission);
+    return items.flatMap((item) => readSubmission(item, copies));
   } catch {
     return [];
   }
@@ -148,11 +152,13 @@ export function useMessageRecovery(
     },
     [toast, t, pending, uncertain],
   );
+  const [recovered, setRecovered] = useState<{ key: string; text: string }>();
+  const copy = recovered?.key === key ? recovered.text : "";
   const loaded = useRef<string | null>(null);
   useEffect(() => {
     // A second reload can happen before the first log read. Leave its saved messages alone.
     const persist = () => {
-      if (loaded.current === key) save(key, pending.values());
+      if (loaded.current === key) save(key, pending.values(), copy);
     };
     const hide = (e: PageTransitionEvent) => {
       if (!e.persisted) persist();
@@ -162,12 +168,15 @@ export function useMessageRecovery(
       window.removeEventListener("pagehide", hide);
       persist();
     };
-  }, [key, pending]);
+  }, [key, pending, copy]);
   useEffect(() => {
     if (!ready || loaded.current === key) return;
     loaded.current = key;
     const ids = loggedIds(events);
-    for (const s of take(key)) {
+    const copies: string[] = [];
+    const submissions = take(key, copies);
+    if (copies.length) setRecovered({ key, text: copies.join("\n\n") });
+    for (const s of submissions) {
       const id = s.message.clientMessageId;
       if (ids.has(id)) {
         toast.success(t("deliveryReceived"));
@@ -183,5 +192,10 @@ export function useMessageRecovery(
     if (!pending.size) return;
     for (const id of loggedIds(events)) finish(id, true);
   }, [events, finish, pending]);
-  return { pending, uncertain, finish };
+  return {
+    pending,
+    uncertain,
+    finish,
+    copyOnly: copy ? { text: copy, dismiss: () => setRecovered(undefined) } : undefined,
+  };
 }

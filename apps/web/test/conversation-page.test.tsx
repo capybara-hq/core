@@ -1531,6 +1531,28 @@ describe("the conversation page (ConversationPage)", () => {
     ]);
   });
 
+  it("keeps readable text without a usable message id for copying only", async () => {
+    const calls = api({ [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }) });
+    const key = `capybara:pending:${JSON.stringify(["a1", "o1", "c1"])}`;
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({
+        at: Date.now(),
+        items: [{ message: { clientMessageId: null, text: "only this remains" } }],
+      }),
+    );
+    await renderChat();
+    await screen.findByText("only this remains");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sessionStorage.getItem(key)).toContain("only this remains");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Dismiss recovered text" }));
+    expect(screen.queryByText("only this remains")).toBeNull();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
   it("keeps the text and id of a damaged display without resending on restore", async () => {
     const calls = api({
       [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
