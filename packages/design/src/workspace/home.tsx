@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from "react";
 import { guardActivation, guardRowActivation } from "../controls/activation";
 import { WorkspaceComposer } from "./composer";
-import { ToolGlyph, WorkspaceIcon } from "./glyphs";
+import { HitArea, ToolGlyph, WorkspaceIcon } from "./glyphs";
 import type { WorkspaceHomeProps } from "./types";
 
 function activateItem(event: KeyboardEvent<HTMLElement>, onSelect: () => void) {
@@ -42,6 +42,7 @@ export function WorkspaceHome({
                   onClick={modelNotice.onAction}
                 >
                   {modelNotice.actionLabel}
+                  <HitArea />
                 </button>
               ) : null}
             </div>

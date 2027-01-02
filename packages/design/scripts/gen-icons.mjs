@@ -143,7 +143,6 @@ const ICONS = {
   pencil: "pencil",
   "at-sign": "at-sign",
   users: "users",
-  "git-branch": "git-branch",
 };
 
 const entries = Object.entries(ICONS).map(([name, file]) => {

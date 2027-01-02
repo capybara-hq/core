@@ -19,15 +19,17 @@ function InlineProse({ text }: { text: string }) {
   }
   return (
     <p data-part="prose" className="cb-ws-p">
-      {parts.map((part) =>
-        part.code ? (
-          <code key={part.offset} className="cb-ws-mono">
-            {part.text}
-          </code>
-        ) : (
-          <Fragment key={part.offset}>{part.text}</Fragment>
-        ),
-      )}
+      <span className="cb-ws-msg-text">
+        {parts.map((part) =>
+          part.code ? (
+            <code key={part.offset} className="cb-ws-mono">
+              {part.text}
+            </code>
+          ) : (
+            <Fragment key={part.offset}>{part.text}</Fragment>
+          ),
+        )}
+      </span>
     </p>
   );
 }
@@ -36,7 +38,7 @@ function ThreadEntryItem({ entry }: { entry: WorkspaceThreadEntry }) {
   if (entry.kind === "user") {
     return (
       <div data-part="bubble" className="cb-ws-u">
-        {entry.text ?? ""}
+        <span className="cb-ws-msg-text">{entry.text ?? ""}</span>
       </div>
     );
   }
@@ -88,6 +90,7 @@ function ThreadEntryItem({ entry }: { entry: WorkspaceThreadEntry }) {
         >
           {action.icon ? <WorkspaceIcon name={action.icon} size={14} /> : null}
           {action.label}
+          <HitArea />
         </button>
       </div>
     );

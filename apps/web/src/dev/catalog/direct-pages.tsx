@@ -395,14 +395,19 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
   const [device, setDevice] = useState(initialTool ? PAGE_FIXTURE.computer : noComputerLabel);
   const [project, setProject] = useState<string>(PAGE_FIXTURE.sessions.codex.p);
   const [modeKey, setModeKey] = useState<(typeof MODES)[number]>("ws.composer.mode.auto");
-  const [modelName, setModelName] = useState<string>(MODELS[0]);
+  const [modelName, setModelName] = useState<string>(
+    initialTool === "codex" ? "6.3 Astra" : MODELS[0],
+  );
   const [effortKey, setEffortKey] = useState<(typeof EFFORTS)[number]>("ws.composer.effort.medium");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [botIds] = useState<readonly ("xiaoli" | "recon" | "duty")[]>(() =>
+    preset.empty ? [] : ["xiaoli", "recon", "duty"],
+  );
   const [sessions, setSessions] = useState<Record<string, SessionRecord>>(() =>
-    initialSessions(Boolean(preset.needsComputer)),
+    preset.empty ? {} : initialSessions(Boolean(preset.needsComputer)),
   );
   const [directOrder, setDirectOrder] = useState<string[]>(() =>
-    preset.needsComputer ? ["n2"] : [],
+    !preset.empty && preset.needsComputer ? ["n2"] : [],
   );
   const [archivedIds, setArchivedIds] = useState<Record<string, boolean>>({});
   const [pinnedIds, setPinnedIds] = useState<string[]>([]);
@@ -544,15 +549,10 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
   );
 
   const bots: WorkspaceBotItem[] = useMemo(() => {
-    const entries: { id: "xiaoli" | "recon" | "duty"; hasSession?: boolean }[] = [
-      { id: "xiaoli", hasSession: true },
-      { id: "recon" },
-      { id: "duty" },
-    ];
-    return entries.map(({ id, hasSession }) => {
+    return botIds.map((id) => {
       const bot = PAGE_FIXTURE.bots[id];
       const summary = id === "xiaoli" ? PAGE_FIXTURE.direct.assistant.l : bot.role;
-      const child = hasSession ? toConversationItem("limits") : null;
+      const child = id === "xiaoli" ? toConversationItem("limits") : null;
       return {
         id,
         name: bot.n,
@@ -601,7 +601,7 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
         ],
       };
     });
-  }, [expandedBots, pinnedIds, showToast, t, toConversationItem, togglePin, view]);
+  }, [botIds, expandedBots, pinnedIds, showToast, t, toConversationItem, togglePin, view]);
 
   const groups: WorkspaceConversationGroup[] = useMemo(() => {
     const make = (
@@ -651,8 +651,11 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
     () => groups.reduce((acc, group) => acc + group.items.length, 0),
     [groups],
   );
-  const archivedCount =
-    PAGE_FIXTURE.direct.archived.length + Object.values(archivedIds).filter(Boolean).length;
+  const archivedBaseline = preset.empty ? 0 : PAGE_FIXTURE.direct.archived.length;
+  const archivedCount = archivedBaseline + Object.values(archivedIds).filter(Boolean).length;
+  const botsEmpty = bots.length === 0;
+  const sessionsEmpty = visibleSessionCount === 0 && archivedCount === 0;
+  const homeEmpty = botsEmpty && sessionsEmpty;
 
   const navItems: WorkspaceNavItem[] = useMemo(
     () => [
@@ -751,6 +754,7 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
             onSelectWho: (name, withComputer) => {
               setWho(name);
               if (withComputer) setDevice(PAGE_FIXTURE.computer);
+              if (localToolOf(name) === "codex") setModelName("6.3 Astra");
             },
             onSelectDevice: (name) => {
               setDevice(name);
@@ -812,7 +816,7 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
     model: noModel
       ? undefined
       : {
-          label: activeTool === "codex" ? "6.3 Astra" : modelName,
+          label: modelName,
           effort: t(effortKey),
           tool: activeTool,
           locked: Boolean(activeSession?.tool),
@@ -837,7 +841,7 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
     contextPercent: view === "new" ? undefined : 38,
   };
 
-  const recentItems: WorkspaceRecentItem[] | undefined = preset.empty
+  const recentItems: WorkspaceRecentItem[] | undefined = homeEmpty
     ? undefined
     : (["codex", "icon", "build"] as const).flatMap((id) => {
         const s = sessions[id];
@@ -854,7 +858,7 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
         ];
       });
 
-  const onboardingCards: WorkspaceOnboardingCard[] | undefined = preset.empty
+  const onboardingCards: WorkspaceOnboardingCard[] | undefined = homeEmpty
     ? [
         {
           id: "chat",
@@ -981,6 +985,7 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
       <WorkspaceShell
         collapsed={collapsed}
         drawerOpen={drawerOpen}
+        onDrawerOpenChange={setDrawerOpen}
         onToggleSidebar={() => setCollapsed((prev) => !prev)}
         onCloseDrawer={() => setDrawerOpen(false)}
         onOpenSearch={() => setSearchOpen(true)}
@@ -1012,13 +1017,13 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
           pinnedBots,
           pinnedItems: pinnedSessions,
           bots,
-          botsEmpty: preset.empty,
+          botsEmpty,
           onCreateBot: () => showToast({ message: t("ws.bot.new") }),
-          sessionCount: preset.empty ? undefined : visibleSessionCount,
+          sessionCount: sessionsEmpty ? undefined : visibleSessionCount,
           groups,
-          sessionsEmpty: preset.empty,
+          sessionsEmpty,
           onNewSession: () => startNewIn(),
-          archivedCount: preset.empty ? undefined : archivedCount,
+          archivedCount: sessionsEmpty ? undefined : archivedCount,
           onOpenArchived: () => showToast({ message: t("ws.sessions.archived") }),
           memberName: PAGE_FIXTURE.direct.member,
           accountMenu: [
@@ -1048,7 +1053,7 @@ function DirectWorkspaceFixture({ preset }: { preset: DirectPreset }) {
             })}
             composer={composer}
             modelNotice={modelNotice}
-            recentTitle={preset.empty ? undefined : t("ws.section.recent")}
+            recentTitle={homeEmpty ? undefined : t("ws.section.recent")}
             recentItems={recentItems}
             onboardingCards={onboardingCards}
           />

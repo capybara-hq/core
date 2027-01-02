@@ -1,5 +1,6 @@
-import { Fragment, type KeyboardEvent, useState } from "react";
+import { Fragment, type KeyboardEvent, type Ref, useState } from "react";
 import { guardActivation, guardRowActivation } from "../controls/activation";
+import { initialOf } from "../display/initial";
 import { useDesignT } from "../provider";
 import { formatWorkspaceCopy } from "./copy";
 import {
@@ -235,7 +236,7 @@ function BotRow({ bot }: { bot: WorkspaceBotItem }) {
         onKeyDown={(e) => activateRow(e, bot.onSelect)}
         onClick={bot.onSelect}
       >
-        <WorkspaceAvatar preset={bot.avatar} size={38} />
+        <WorkspaceAvatar avatar={bot.avatar} name={bot.name} size={38} />
         <div className="cb-ws-bot-body">
           <div data-part="agent-name" className="cb-ws-bot-nm cb-ws-cut">
             {bot.name}
@@ -383,13 +384,24 @@ export function WorkspaceSidebar({
   accountMenu,
   computerMenu,
   onOpenSettings,
-}: WorkspaceSidebarProps) {
+  inert,
+  asideRef,
+}: WorkspaceSidebarProps & {
+  inert?: boolean | undefined;
+  asideRef?: Ref<HTMLElement> | undefined;
+}) {
   const t = useDesignT();
   const pinnedTotal = (pinnedBots?.length ?? 0) + (pinnedItems?.length ?? 0);
-  const memberInitial = memberName.slice(0, 1);
+  const memberInitial = initialOf(memberName);
 
   return (
-    <aside data-part="sidebar" className="cb-ws-side">
+    <aside
+      ref={asideRef}
+      data-part="sidebar"
+      className="cb-ws-side"
+      inert={inert || undefined}
+      aria-hidden={inert || undefined}
+    >
       <div data-part="brand-row" className="cb-ws-top">
         <WorkspaceMenu
           items={organizationMenu}
@@ -402,7 +414,7 @@ export function WorkspaceSidebar({
               onKeyDownCapture={guardActivation}
             >
               <WorkspaceBrandMark />
-              {organizationName}
+              <span className="cb-ws-cut">{organizationName}</span>
               <WorkspaceIcon name="chevron-down" size={14} />
               <HitArea />
             </button>
@@ -554,7 +566,7 @@ export function WorkspaceSidebar({
               onKeyDownCapture={guardActivation}
             >
               <span className="cb-ws-me">{memberInitial}</span>
-              {memberName}
+              <span className="cb-ws-cut">{memberName}</span>
               <HitArea />
             </button>
           }

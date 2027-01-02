@@ -1,8 +1,16 @@
+import { useState } from "react";
+import { type AvatarValue, useDarkImage } from "../display/avatar";
 import { AVATAR_PRESETS, type PresetId } from "../display/avatar-presets";
+import { initialOf } from "../display/initial";
 import { bitmapCells, CAPYBARA_BITMAP } from "../display/logo";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
-import type { WorkspaceActivityStatus, WorkspaceIconName, WorkspaceToolKind } from "./types";
+import type {
+  WorkspaceActivityStatus,
+  WorkspaceAvatarSource,
+  WorkspaceIconName,
+  WorkspaceToolKind,
+} from "./types";
 
 const LOGO_PATH = bitmapCells(CAPYBARA_BITMAP, 1);
 
@@ -65,26 +73,83 @@ export function WorkspaceBrandMark() {
   );
 }
 
-/** Preset avatar SVG matching V2 crispEdges geometry (viewBox -1 -1 14 14). */
-export function WorkspaceAvatar({ preset, size }: { preset: PresetId; size: number }) {
-  const art = AVATAR_PRESETS[preset];
-  const entries = Object.entries(art.palette);
+function normalizeAvatar(
+  source: WorkspaceAvatarSource | undefined,
+  preset: PresetId | undefined,
+): AvatarValue {
+  if (typeof source === "string") return { kind: "preset", id: source };
+  if (source !== undefined) return source;
+  return preset ? { kind: "preset", id: preset } : null;
+}
+
+/** Preset, uploaded image, or initial-fallback avatar matching V2 geometry. */
+export function WorkspaceAvatar({
+  avatar,
+  preset,
+  name = "",
+  size,
+}: {
+  avatar?: WorkspaceAvatarSource | undefined;
+  preset?: PresetId | undefined;
+  name?: string | undefined;
+  size: number;
+}) {
+  const value = normalizeAvatar(avatar, preset);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const darkSrc = value?.kind === "image" ? value.darkSrc : undefined;
+  const dark = useDarkImage(darkSrc);
+
+  if (value?.kind === "preset") {
+    const art = AVATAR_PRESETS[value.id];
+    const entries = Object.entries(art.palette);
+    return (
+      <svg
+        data-part="avatar"
+        className="cb-ws-av"
+        width={size}
+        height={size}
+        viewBox="-1 -1 14 14"
+        shapeRendering="crispEdges"
+        style={{ background: `var(--cb-${art.ground})` }}
+        aria-hidden="true"
+        focusable="false"
+      >
+        {entries.map(([cell, color]) => (
+          <path key={cell} fill={`var(--cb-${color})`} d={bitmapCells(art.bitmap, 1, 0, cell)} />
+        ))}
+      </svg>
+    );
+  }
+
+  let imageSrc: string | undefined;
+  if (value?.kind === "image") {
+    imageSrc = dark && darkSrc ? darkSrc : value.src;
+  }
+  if (imageSrc && failedSrc !== imageSrc) {
+    return (
+      <img
+        data-part="avatar"
+        className="cb-ws-av cb-ws-av-img"
+        width={size}
+        height={size}
+        src={imageSrc}
+        alt=""
+        referrerPolicy="no-referrer"
+        aria-hidden="true"
+        onError={() => setFailedSrc(imageSrc)}
+      />
+    );
+  }
+
   return (
-    <svg
+    <span
       data-part="avatar"
-      className="cb-ws-av"
-      width={size}
-      height={size}
-      viewBox="-1 -1 14 14"
-      shapeRendering="crispEdges"
-      style={{ background: `var(--cb-${art.ground})` }}
+      className="cb-ws-av cb-ws-av-initial"
+      style={{ width: size, height: size }}
       aria-hidden="true"
-      focusable="false"
     >
-      {entries.map(([cell, color]) => (
-        <path key={cell} fill={`var(--cb-${color})`} d={bitmapCells(art.bitmap, 1, 0, cell)} />
-      ))}
-    </svg>
+      {initialOf(name)}
+    </span>
   );
 }
 

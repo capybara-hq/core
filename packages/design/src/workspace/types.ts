@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
+import type { AvatarValue } from "../display/avatar";
 import type { PresetId } from "../display/avatar-presets";
 import type { IconName } from "../icons/paths";
 
 export type WorkspaceIconName = IconName | "folder-dashed";
+
+export type WorkspaceAvatarSource = PresetId | AvatarValue;
 
 export type WorkspaceToolKind = "codex" | "cc";
 
@@ -15,7 +18,7 @@ export type WorkspaceMenuEntry =
       label: string;
       icon?: WorkspaceIconName;
       tool?: WorkspaceToolKind;
-      avatar?: PresetId;
+      avatar?: WorkspaceAvatarSource;
       checked?: boolean;
       danger?: boolean;
       onSelect(): void;
@@ -59,7 +62,7 @@ export interface WorkspaceConversationGroup {
 export interface WorkspaceBotItem {
   id: string;
   name: string;
-  avatar: PresetId;
+  avatar: WorkspaceAvatarSource;
   summary: string;
   time?: string | undefined;
   status?: Exclude<WorkspaceActivityStatus, "offline"> | undefined;
@@ -114,7 +117,7 @@ export interface WorkspaceComposerChip {
   label: string;
   icon?: WorkspaceIconName | undefined;
   tool?: WorkspaceToolKind | undefined;
-  avatar?: PresetId | undefined;
+  avatar?: WorkspaceAvatarSource | undefined;
   hideOnCompact?: boolean | undefined;
   menuItems?: WorkspaceMenuEntry[] | undefined;
   onClick?: (() => void) | undefined;
@@ -226,7 +229,7 @@ export interface WorkspaceSearchItem {
   keywords?: string | undefined;
   icon?: WorkspaceIconName | undefined;
   tool?: WorkspaceToolKind | undefined;
-  avatar?: PresetId | undefined;
+  avatar?: WorkspaceAvatarSource | undefined;
   onSelect(): void;
 }
 
@@ -248,6 +251,7 @@ export interface WorkspaceShellProps {
   titleBar?: WorkspaceTitleBarProps | undefined;
   collapsed?: boolean | undefined;
   drawerOpen?: boolean | undefined;
+  onDrawerOpenChange?: ((open: boolean) => void) | undefined;
   onToggleSidebar(): void;
   onCloseDrawer?: (() => void) | undefined;
   onOpenSearch?: (() => void) | undefined;

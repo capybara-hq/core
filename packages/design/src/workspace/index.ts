@@ -26,6 +26,7 @@ export { WorkspaceSidebar } from "./sidebar";
 export { WorkspaceThread } from "./thread";
 export type {
   WorkspaceActivityStatus,
+  WorkspaceAvatarSource,
   WorkspaceBotItem,
   WorkspaceComposerChip,
   WorkspaceComposerProps,

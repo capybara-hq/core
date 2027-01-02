@@ -106,7 +106,6 @@ export const ICON_NAMES = [
   "pencil",
   "at-sign",
   "users",
-  "git-branch",
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -750,10 +749,5 @@ export const ICON_NODES: Record<IconName, readonly IconNode[]> = {
     ["path", { d: "M16 3.128a4 4 0 0 1 0 7.744" }],
     ["path", { d: "M22 21v-2a4 4 0 0 0-3-3.87" }],
     ["circle", { cx: "9", cy: "7", r: "4" }],
-  ],
-  "git-branch": [
-    ["path", { d: "M15 6a9 9 0 0 0-9 9V3" }],
-    ["circle", { cx: "18", cy: "6", r: "3" }],
-    ["circle", { cx: "6", cy: "18", r: "3" }],
   ],
 };

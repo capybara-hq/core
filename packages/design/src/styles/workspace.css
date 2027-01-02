@@ -134,6 +134,7 @@
 .cb-ws-org {
   display: flex;
   align-items: center;
+  min-width: 0;
   height: 30px;
   padding: 0 6px;
   border-radius: 8px;
@@ -334,6 +335,19 @@
   border-radius: 24%;
   display: block;
   flex: none;
+}
+
+.cb-ws-av-img {
+  object-fit: cover;
+}
+
+.cb-ws-av-initial {
+  display: grid;
+  place-items: center;
+  background: var(--cb-selected);
+  color: var(--cb-ink);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .cb-ws-slot {
@@ -714,6 +728,8 @@
 .cb-ws-u {
   align-self: flex-end;
   max-width: 78%;
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: var(--cb-bubble-user);
   border-radius: 14px;
   padding: 9px 14px;
@@ -727,8 +743,15 @@
 }
 
 .cb-ws-p {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 14px;
   line-height: 24px;
+}
+
+.cb-ws-msg-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .cb-ws-tool {
@@ -1131,18 +1154,26 @@
   margin: 2px 4px 4px;
 }
 
-.cb-ws-seg button {
+.cb-ws-seg [role="menuitemradio"] {
   flex: 1;
   height: 28px;
+  display: grid;
+  place-items: center;
   border-radius: 8px;
   color: var(--cb-subtle);
-  border: 0;
-  background: none;
-  font: inherit;
   cursor: default;
+  outline: 0;
+  user-select: none;
 }
 
-.cb-ws-seg button[data-active="true"] {
+.cb-ws-seg [role="menuitemradio"][data-highlighted] {
+  background: var(--cb-hover);
+  color: var(--cb-ink);
+  outline: 2px solid var(--cb-accent);
+  outline-offset: -2px;
+}
+
+.cb-ws-seg [role="menuitemradio"][data-active="true"] {
   background: var(--cb-segment-active);
   color: var(--cb-ink);
 }
@@ -1250,7 +1281,19 @@
   gap: 4px;
 }
 
+.cb-ws-pal-cmd {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cb-ws-pal-list {
+  max-height: 280px;
+  overflow: auto;
+}
+
 .cb-ws-pin {
+  width: 100%;
   height: 42px;
   padding: 0 10px;
   font-size: 14px;
@@ -1262,7 +1305,7 @@
   height: 34px;
 }
 
-.cb-ws-pal .cb-ws-mi[data-first="true"] {
+.cb-ws-pal .cb-ws-mi[data-selected="true"] {
   background: var(--cb-hover);
 }
 
@@ -1315,7 +1358,7 @@
   display: none;
 }
 
-.cb-ws [data-hit] {
+:where(.cb-ws [data-hit], .cb-ws-dlg [data-hit]) {
   display: none;
 }
 
@@ -1420,23 +1463,43 @@
     opacity: 1;
   }
 
-  .cb-ws
-    :is(.cb-ws-bar, .cb-ws-top, .cb-ws-foot, .cb-ws-ctl, .cb-ws-strip, .cb-ws-side .cb-ws-acts)
-    button,
-  .cb-ws-cnt,
-  .cb-ws-ask,
-  .cb-ws-tool {
+  :where(
+    .cb-ws-bar button,
+    .cb-ws-top button,
+    .cb-ws-foot button,
+    .cb-ws-ctl button,
+    .cb-ws-strip button,
+    .cb-ws-ma button,
+    .cb-ws-tip button,
+    .cb-ws-thread .cb-ws-btn,
+    .cb-ws-dlg .cb-ws-cmd button,
+    .cb-ws-dlg .cb-ws-fa button,
+    .cb-ws-side .cb-ws-acts button,
+    .cb-ws-cnt,
+    .cb-ws-ask,
+    .cb-ws-tool
+  ) {
     position: relative;
     pointer-events: none;
   }
 
-  .cb-ws
-    :is(.cb-ws-bar, .cb-ws-top, .cb-ws-foot, .cb-ws-ctl, .cb-ws-strip, .cb-ws-side .cb-ws-acts)
-    button
-    > [data-hit],
-  .cb-ws-cnt > [data-hit],
-  .cb-ws-ask > [data-hit],
-  .cb-ws-tool > [data-hit] {
+  :where(
+      .cb-ws-bar button,
+      .cb-ws-top button,
+      .cb-ws-foot button,
+      .cb-ws-ctl button,
+      .cb-ws-strip button,
+      .cb-ws-ma button,
+      .cb-ws-tip button,
+      .cb-ws-thread .cb-ws-btn,
+      .cb-ws-dlg .cb-ws-cmd button,
+      .cb-ws-dlg .cb-ws-fa button,
+      .cb-ws-side .cb-ws-acts button,
+      .cb-ws-cnt,
+      .cb-ws-ask,
+      .cb-ws-tool
+    )
+    > [data-hit] {
     display: block;
     position: absolute;
     pointer-events: auto;
@@ -1455,6 +1518,16 @@
     left: 2px;
   }
 
+  :is(.cb-ws-top, .cb-ws-foot) .cb-ws-ib > [data-hit] {
+    left: auto;
+    width: 44px;
+    right: 7px;
+  }
+
+  :is(.cb-ws-top, .cb-ws-foot) .cb-ws-ib:last-child > [data-hit] {
+    right: -7px;
+  }
+
   .cb-ws-ctl .cb-ws-ib > [data-hit] {
     left: -13px;
     right: -1px;
@@ -1471,6 +1544,20 @@
   }
 
   .cb-ws-ctl .cb-ws-send > [data-hit] {
+    left: -7px;
+    right: -7px;
+  }
+
+  .cb-ws-ma .cb-ws-ib > [data-hit] {
+    left: -8px;
+    right: -8px;
+  }
+
+  .cb-ws-thread .cb-ws-btn > [data-hit] {
+    top: -10px;
+  }
+
+  .cb-ws-dlg .cb-ws-cmd .cb-ws-ib > [data-hit] {
     left: -7px;
     right: -7px;
   }
@@ -1551,6 +1638,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .cb-ws,
+  .cb-ws-side {
+    transition: none;
+  }
+
   .cb-ws-wave i {
     animation: none;
   }

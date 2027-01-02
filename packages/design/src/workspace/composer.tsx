@@ -1,5 +1,6 @@
 import { activationKeys, guardActivation } from "../controls/activation";
 import { useDesignT } from "../provider";
+import { isTouchPointer } from "../shell/pointer";
 import {
   ContextRing,
   HitArea,
@@ -21,7 +22,9 @@ function ExtrasChip({ chip }: { chip: WorkspaceComposerChip }) {
       onClick={chip.menuItems ? undefined : chip.onClick}
     >
       <HitArea />
-      {chip.avatar ? <WorkspaceAvatar preset={chip.avatar} size={14} /> : null}
+      {chip.avatar !== undefined ? (
+        <WorkspaceAvatar avatar={chip.avatar} name={chip.label} size={14} />
+      ) : null}
       {chip.tool ? <ToolGlyph tool={chip.tool} colored /> : null}
       {chip.icon ? <WorkspaceIcon name={chip.icon} size={14} /> : null}
       {chip.label}
@@ -120,7 +123,7 @@ export function WorkspaceComposer({
               onChange={(e) => onChange(e.target.value)}
               {...activationKeys}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && !isTouchPointer()) {
                   e.preventDefault();
                   if (canSend) onSend();
                 }

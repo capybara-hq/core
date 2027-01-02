@@ -4,6 +4,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DesignProvider,
+  WorkspaceAvatar,
   WorkspaceComposer,
   WorkspaceConnectDialog,
   WorkspaceHome,
@@ -226,7 +227,7 @@ describe("WorkspaceShell and overlays", () => {
     render(<DialogHarness />);
     const searchBtn = screen.getByRole("button", { name: "搜索 ⌘K" });
     await user.click(searchBtn);
-    const searchInput = screen.getByRole("textbox", { name: "搜索" });
+    const searchInput = screen.getByRole("combobox", { name: "搜索" });
     expect(searchInput).toBeTruthy();
 
     // IME keyCode 229 Escape must not dismiss the dialog.
@@ -245,5 +246,47 @@ describe("WorkspaceShell and overlays", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "连接一台电脑" })).toBeNull();
     expect(document.activeElement).toBe(connectBtn);
+  });
+
+  it("supports uploaded image avatars, load-error initial fallback, and grapheme initialOf", () => {
+    const { container } = render(
+      <DesignProvider locale="zh">
+        <WorkspaceAvatar
+          avatar={{ kind: "image", src: "https://example.invalid/bot.png" }}
+          name="alpha bot"
+          size={38}
+        />
+      </DesignProvider>,
+    );
+    const img = container.querySelector('img[data-part="avatar"]');
+    expect(img).toBeTruthy();
+    if (!img) throw new Error("expected avatar img");
+    fireEvent.error(img);
+    expect(container.querySelector('img[data-part="avatar"]')).toBeNull();
+    const fallback = container.querySelector('span[data-part="avatar"]');
+    expect(fallback?.textContent).toBe("A");
+  });
+
+  it("navigates search dialog with ArrowDown and selects on Enter", async () => {
+    const user = userEvent.setup();
+    const first = vi.fn();
+    const second = vi.fn();
+    render(
+      <DesignProvider locale="zh">
+        <WorkspaceSearchDialog
+          open
+          onOpenChange={() => {}}
+          items={[
+            { id: "a", label: "第一项", category: "会话", onSelect: first },
+            { id: "b", label: "第二项", category: "会话", onSelect: second },
+          ]}
+        />
+      </DesignProvider>,
+    );
+    const input = screen.getByRole("combobox", { name: "搜索" });
+    await user.click(input);
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
   });
 });

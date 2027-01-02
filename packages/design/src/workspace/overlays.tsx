@@ -1,11 +1,21 @@
 import * as RD from "@radix-ui/react-dialog";
 import * as RM from "@radix-ui/react-dropdown-menu";
-import { cloneElement, type ReactElement, type ReactNode, useRef, useState } from "react";
+import { Command, useCommandState } from "cmdk";
+import {
+  cloneElement,
+  type ReactElement,
+  type ReactNode,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { activationKeys, overlayKeys } from "../controls/activation";
+import { movedOverList } from "../controls/active-option";
 import { useFocusReturn, useTriggerFallback } from "../overlays/focus-return";
+import { commandScore } from "../overlays/palette";
 import { useDesignT } from "../provider";
 import { formatWorkspaceCopy } from "./copy";
-import { ToolGlyph, WorkingMark, WorkspaceAvatar, WorkspaceIcon } from "./glyphs";
+import { HitArea, ToolGlyph, WorkingMark, WorkspaceAvatar, WorkspaceIcon } from "./glyphs";
 import type {
   WorkspaceEffortChoice,
   WorkspaceMenuEntry,
@@ -14,6 +24,36 @@ import type {
 } from "./types";
 
 const COLLISION_PADDING = 8;
+
+const ROW_SELECTOR =
+  '[data-part="conversation-row"], [data-part="group-label"], [data-part="agent-row"]';
+
+/** Trace from a menu item inside `[data-cap-part="menu"]` to its trigger element. */
+function menuTriggerOrigin(): HTMLElement | null {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement) || active === document.body) return null;
+  let menu = active.closest('[data-cap-part="menu"]');
+  const seen = new Set<Element>();
+  while (menu && !seen.has(menu)) {
+    seen.add(menu);
+    const id = menu.getAttribute("aria-labelledby");
+    const trigger = id ? document.getElementById(id) : null;
+    if (!trigger) break;
+    menu = trigger.closest('[data-cap-part="menu"]');
+    if (
+      trigger.dataset.cbTrigger === "menu" ||
+      (!menu && trigger.matches('button[aria-haspopup="menu"]'))
+    ) {
+      return trigger;
+    }
+  }
+  return active;
+}
+
+const searchFilter = (_value: string, query: string, keywords?: string[]): number => {
+  const [label = "", search = ""] = keywords ?? [];
+  return commandScore({ label, search }, query);
+};
 
 /** Dropdown menu built on Radix with IME/Escape protection and trigger focus restoration. */
 export function WorkspaceMenu({
@@ -43,6 +83,8 @@ export function WorkspaceMenu({
     onOpenChange?.(next);
   };
 
+  const activeEffort = effortChoices?.find((c) => c.active)?.id ?? "";
+
   return (
     <RM.Root open={isOpen} onOpenChange={setOpen}>
       <RM.Trigger ref={triggerRef} asChild onKeyDownCapture={overlayKeys.onKeyDownCapture}>
@@ -51,11 +93,17 @@ export function WorkspaceMenu({
       <RM.Portal>
         <RM.Content
           {...overlayKeys}
+          data-cap-part="menu"
           className="cb-ws-menu"
           sideOffset={6}
           align="start"
           collisionPadding={COLLISION_PADDING}
           aria-label={label}
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => {
+            overlayKeys.onKeyDown(e);
+            if (e.key === " ") e.stopPropagation();
+          }}
           onCloseAutoFocus={fallback.restore}
         >
           {items.map((entry) => {
@@ -77,7 +125,9 @@ export function WorkspaceMenu({
                 data-danger={entry.danger ? "true" : undefined}
                 onSelect={() => entry.onSelect()}
               >
-                {entry.avatar ? <WorkspaceAvatar preset={entry.avatar} size={18} /> : null}
+                {entry.avatar !== undefined ? (
+                  <WorkspaceAvatar avatar={entry.avatar} name={entry.label} size={18} />
+                ) : null}
                 {entry.tool ? <ToolGlyph tool={entry.tool} colored /> : null}
                 {entry.icon ? <WorkspaceIcon name={entry.icon} size={16} /> : null}
                 <span className="cb-ws-sp cb-ws-cut">{entry.label}</span>
@@ -89,22 +139,36 @@ export function WorkspaceMenu({
             <>
               <RM.Separator className="cb-ws-menu-sep" />
               {effortHeading ? <RM.Label className="cb-ws-mh">{effortHeading}</RM.Label> : null}
-              <div data-part="segmented" className="cb-ws-seg">
+              <RM.RadioGroup
+                value={activeEffort}
+                data-part="segmented"
+                className="cb-ws-seg"
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+                  const radios = [
+                    ...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+                  ];
+                  const idx = radios.indexOf(e.target as HTMLElement);
+                  if (idx < 0) return;
+                  const next = radios[idx + (e.key === "ArrowRight" ? 1 : -1)];
+                  if (!next) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  next.focus({ preventScroll: true });
+                }}
+              >
                 {effortChoices.map((choice) => (
-                  <button
+                  <RM.RadioItem
                     key={choice.id}
-                    type="button"
+                    value={choice.id}
                     data-part="segment"
                     data-active={choice.active ? "true" : undefined}
-                    onClick={() => {
-                      choice.onSelect();
-                      setOpen(false);
-                    }}
+                    onSelect={() => choice.onSelect()}
                   >
                     {choice.label}
-                  </button>
+                  </RM.RadioItem>
                 ))}
-              </div>
+              </RM.RadioGroup>
             </>
           ) : null}
         </RM.Content>
@@ -113,7 +177,7 @@ export function WorkspaceMenu({
   );
 }
 
-/** Modal dialog built on Radix with Escape/IME guard and focus restoration. */
+/** Modal dialog built on Radix with Escape/IME guard and row-aware focus restoration. */
 export function WorkspaceDialog({
   open,
   onOpenChange,
@@ -127,7 +191,27 @@ export function WorkspaceDialog({
   className?: string;
   children: ReactNode;
 }) {
-  const focusReturn = useFocusReturn();
+  const focusReturn = useFocusReturn(false);
+  const fallbackRow = useRef<HTMLElement | null>(null);
+  const captured = useRef(false);
+
+  const captureOrigin = () => {
+    if (captured.current) return;
+    captured.current = true;
+    const origin = menuTriggerOrigin();
+    fallbackRow.current = origin?.closest<HTMLElement>(ROW_SELECTOR) ?? null;
+    focusReturn.capture();
+  };
+
+  useLayoutEffect(() => {
+    if (open) {
+      captured.current = false;
+      captureOrigin();
+    } else {
+      captured.current = false;
+    }
+  });
+
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
       <RD.Portal>
@@ -139,10 +223,20 @@ export function WorkspaceDialog({
           aria-describedby={undefined}
           {...overlayKeys}
           onOpenAutoFocus={() => {
-            focusReturn.capture();
+            captureOrigin();
           }}
-          onCloseAutoFocus={focusReturn.restore}
+          onCloseAutoFocus={(event) => {
+            const row = fallbackRow.current;
+            fallbackRow.current = null;
+            captured.current = false;
+            focusReturn.restore(event);
+            if (document.activeElement === document.body && row?.isConnected) {
+              event.preventDefault();
+              row.focus({ preventScroll: true });
+            }
+          }}
         >
+          <RD.Title className="cb-sr-only">{label}</RD.Title>
           {children}
         </RD.Content>
       </RD.Portal>
@@ -150,7 +244,53 @@ export function WorkspaceDialog({
   );
 }
 
-/** Quick-find search palette opened via the search icon or Cmd/Ctrl+K. */
+function SearchPaletteInput({
+  query,
+  setQuery,
+  items,
+}: {
+  query: string;
+  setQuery(value: string): void;
+  items: WorkspaceSearchItem[];
+}) {
+  const t = useDesignT();
+  const selected = useCommandState((state) => state.value);
+  const previous = useRef({ selected, query });
+  const replaced = useRef(false);
+
+  useLayoutEffect(() => {
+    const old = previous.current;
+    if (old.query !== query) replaced.current = false;
+    else if (old.selected && !items.some((item) => item.id === old.selected)) {
+      replaced.current = true;
+    } else if (old.selected !== selected && old.selected) {
+      replaced.current = false;
+    }
+    previous.current = { selected, query };
+  }, [items, selected, query]);
+
+  return (
+    <Command.Input
+      {...activationKeys}
+      data-part="search"
+      className="cb-ws-pin"
+      aria-label={t("ws.search")}
+      placeholder={t("ws.searchPlaceholder")}
+      value={query}
+      onValueChange={setQuery}
+      onKeyDown={(e) => {
+        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) replaced.current = false;
+        if (e.key === "Enter" && replaced.current) {
+          replaced.current = false;
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    />
+  );
+}
+
+/** Quick-find search palette reusing Palette's cmdk keyboard navigation and selection safety. */
 export function WorkspaceSearchDialog({
   open,
   onOpenChange,
@@ -162,12 +302,6 @@ export function WorkspaceSearchDialog({
 }) {
   const t = useDesignT();
   const [query, setQuery] = useState("");
-  const trimmed = query.trim().toLowerCase();
-  const matches = items
-    .filter(
-      (item) => !trimmed || `${item.label} ${item.keywords ?? ""}`.toLowerCase().includes(trimmed),
-    )
-    .slice(0, 8);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) setQuery("");
@@ -181,47 +315,38 @@ export function WorkspaceSearchDialog({
       label={t("ws.search")}
       className="cb-ws-pal"
     >
-      <input
-        data-part="search"
-        className="cb-ws-pin"
-        aria-label={t("ws.search")}
-        placeholder={t("ws.searchPlaceholder")}
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        {...activationKeys}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && matches[0]) {
-            e.preventDefault();
-            matches[0].onSelect();
-            handleOpenChange(false);
-          }
-        }}
-      />
-      <div>
-        {matches.length > 0 ? (
-          matches.map((item, idx) => (
-            <button
+      <Command className="cb-ws-pal-cmd" label={t("ws.search")} loop filter={searchFilter}>
+        <SearchPaletteInput query={query} setQuery={setQuery} items={items} />
+        <Command.List className="cb-ws-pal-list">
+          <Command.Empty className="cb-ws-none">
+            {formatWorkspaceCopy(t("ws.searchEmpty"), { query })}
+          </Command.Empty>
+          {items.map((item) => (
+            <Command.Item
               key={item.id}
-              type="button"
+              value={item.id}
+              keywords={[item.label, item.keywords ?? ""]}
               data-part="menu-item"
               className="cb-ws-mi"
-              data-first={idx === 0 ? "true" : undefined}
-              onClick={() => {
+              onPointerMoveCapture={(event) => {
+                if (!movedOverList(event)) event.stopPropagation();
+              }}
+              onSelect={() => {
                 item.onSelect();
                 handleOpenChange(false);
               }}
             >
-              {item.avatar ? <WorkspaceAvatar preset={item.avatar} size={18} /> : null}
+              {item.avatar !== undefined ? (
+                <WorkspaceAvatar avatar={item.avatar} name={item.label} size={18} />
+              ) : null}
               {item.tool ? <ToolGlyph tool={item.tool} colored /> : null}
               {item.icon ? <WorkspaceIcon name={item.icon} size={16} /> : null}
               <span className="cb-ws-sp cb-ws-cut">{item.label}</span>
               <span className="cb-ws-t3">{item.category}</span>
-            </button>
-          ))
-        ) : (
-          <p className="cb-ws-none">{formatWorkspaceCopy(t("ws.searchEmpty"), { query })}</p>
-        )}
-      </div>
+            </Command.Item>
+          ))}
+        </Command.List>
+      </Command>
     </WorkspaceDialog>
   );
 }
@@ -258,6 +383,7 @@ export function WorkspaceConnectDialog({
           onClick={onCopyCommand}
         >
           <WorkspaceIcon name="copy" size={16} />
+          <HitArea />
         </button>
       </div>
       <div data-part="status" className="cb-ws-status">
@@ -275,6 +401,7 @@ export function WorkspaceConnectDialog({
           onClick={() => onOpenChange(false)}
         >
           {t("ws.dialog.later")}
+          <HitArea />
         </button>
       </div>
     </WorkspaceDialog>
@@ -328,6 +455,7 @@ export function WorkspaceRenameDialog({
           onClick={() => onOpenChange(false)}
         >
           {t("ws.dialog.cancel")}
+          <HitArea />
         </button>
         <button
           type="button"
@@ -337,6 +465,7 @@ export function WorkspaceRenameDialog({
           onClick={submit}
         >
           {t("ws.dialog.save")}
+          <HitArea />
         </button>
       </div>
     </WorkspaceDialog>
