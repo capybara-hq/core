@@ -211,6 +211,7 @@ function ConversationThread({
         localProjectPath={
           deviceLabel &&
           deviceDataId === conv.conversation?.deviceId &&
+          !(conv.conversation?.projectState && "unavailable" in conv.conversation.projectState) &&
           conv.conversation?.project?.name
             ? conv.conversation.project.path
             : undefined

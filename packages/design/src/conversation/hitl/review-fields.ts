@@ -1,5 +1,6 @@
 import type { DesignKey } from "../../i18n";
 import { fillCopy } from "../tool-copy";
+import type { ApprovalBlockProps } from "./approval-types";
 
 type Translate = (key: DesignKey) => string;
 type Field = {
@@ -201,13 +202,28 @@ function child(f: Field | undefined, name: string) {
   return f?.children?.find((c) => c.name === name);
 }
 
+function unique(field: Field | undefined, name: string) {
+  const matches = field?.children?.filter((f) => f.name === name);
+  return matches?.length === 1 ? matches[0] : undefined;
+}
+
+function object(field: Field | undefined) {
+  return field?.children && !field.array ? field : undefined;
+}
+
+function networkOf(doc: Field | undefined) {
+  return (
+    object(unique(doc, "networkApproval")) ??
+    object(unique(unique(doc, "input"), "networkApprovalContext"))
+  );
+}
+
 function titleKind(doc: Field | undefined, title: string) {
   const input = child(doc, "input");
-  if (child(doc, "networkApproval") || child(input, "networkApprovalContext")?.children)
-    return "network";
-  const tool = child(doc, "tool")?.value ?? child(input, "kind")?.value;
+  if (networkOf(doc)) return "network";
   if (child(input, "command") || child(input, "argv") || child(doc, "command")) return "run";
   if (child(input, "fileChanges") || child(doc, "fileChanges")) return "edit";
+  const tool = unique(doc, "tool")?.value ?? child(input, "kind")?.value;
   return (
     operation(tool ?? "") ??
     operation(title) ??
@@ -216,6 +232,14 @@ function titleKind(doc: Field | undefined, title: string) {
   );
 }
 
+const envelopes = new Set([
+  "item/commandExecution/requestApproval",
+  "item/fileChange/requestApproval",
+  "item/permissions/requestApproval",
+  "execCommandApproval",
+  "applyPatchApproval",
+  "acp_tool",
+]);
 const tracking = new Set([
   "itemId",
   "threadId",
@@ -225,28 +249,92 @@ const tracking = new Set([
   "toolCallId",
   "conversationId",
 ]);
-// These template effects are represented by the actual buttons, the permission
-// details and the network notice. Keep any additional effect as supplied.
-const effects = [
-  /^(?:Approve (?:this action once|similar actions for this session)|Decline and (?:continue|stop) the turn) \(decision: \w+\)$/u,
-  /^Allow network access to .* for this (?:turn|entire session) \(decision: \w+; pending requests to the same target may be approved together\)$/u,
-  /^Allow .* (?:once with the exact captured input|and apply appliedSessionPermissions for this session)$/u,
-  /^(?:Allow this action once|Allow similar actions for this session|Deny this action|Cancel this action) \(ACP optionId: .*\)$/u,
-  /^Grant grantedPermissions for this entire (?:turn|session) \(scope: (?:turn|session)\)$/u,
-  /^(?:Deny this tool request|Deny extra permissions \(grant empty permissions\))$/u,
-];
-const decisions = new Set([
-  "accept",
-  "approved",
-  "acceptForSession",
-  "approved_for_session",
-  "decline",
-  "denied",
-  "abort",
-  "cancel",
-]);
 const networkNote =
   "Port is not provided by the network approval context; pending requests to the same target may be approved together.";
+
+type Action = NonNullable<ApprovalBlockProps["actions"]>[number];
+
+// A session label cannot describe a persistent or ambiguous destination. Inspect
+// the ordered fields, including repeated keys, before choosing any buttons.
+function sessionOnly(doc: Field | undefined) {
+  return (
+    doc?.children?.every((field) => {
+      if (field.name !== "appliedSessionPermissions") return true;
+      return (
+        field.array &&
+        field.children?.every((change) => unique(change, "destination")?.value === "session")
+      );
+    }) ?? true
+  );
+}
+
+function matchesNetworkEffect(doc: Field, scope: string, effect: string) {
+  const network = object(unique(doc, "networkApproval"));
+  const host = unique(network, "host");
+  const protocol = unique(network, "protocol");
+  const port = unique(network, "port");
+  if (
+    !host?.quoted ||
+    !protocol?.quoted ||
+    port?.quoted ||
+    port?.value !== "null" ||
+    unique(network, "note")?.value !== networkNote
+  )
+    return false;
+  const target = `host ${host.value} (protocol: ${protocol.value}, port not provided)`;
+  if (scope !== "turn" && scope !== "session") return false;
+  const duration = scope === "turn" ? "turn" : "entire session";
+  const decision = scope === "turn" ? "accept" : "acceptForSession";
+  return (
+    effect ===
+    `Allow network access to ${target} for this ${duration} (decision: ${decision}; pending requests to the same target may be approved together)`
+  );
+}
+
+function matchesEffect(doc: Field, action: Action, effect: string) {
+  const tool = unique(doc, "tool");
+  if (action.kind === "reject") return action.deny && effect === "Deny this tool request";
+  if (networkOf(doc)) return matchesNetworkEffect(doc, action.kind, effect);
+  if (action.kind === "once") {
+    return (
+      effect === "Approve this action once (decision: accept)" ||
+      effect === "Approve this action once (decision: approved)" ||
+      (tool?.quoted && effect === `Allow ${tool.value} once with the exact captured input`)
+    );
+  }
+  if (action.kind === "session") {
+    return (
+      effect === "Approve similar actions for this session (decision: acceptForSession)" ||
+      effect === "Approve similar actions for this session (decision: approved_for_session)" ||
+      (tool?.quoted &&
+        unique(doc, "appliedSessionPermissions")?.array &&
+        effect === `Allow ${tool.value} and apply appliedSessionPermissions for this session`)
+    );
+  }
+  return false;
+}
+
+// The adapter's normalized options carry the same ID as the offered button.
+// Raw ACP options do not guarantee that mapping. Keep them and all ambiguous entries.
+function representedOption(doc: Field, option: Field, actions: readonly Action[]) {
+  const id = unique(option, "id");
+  const matches = actions.filter((a) => a.id === id?.value);
+  const action = matches[0];
+  if (!id?.quoted || matches.length !== 1 || !action || action.kind === "other") return false;
+  const values = new Map<string, string>([["id", action.id]]);
+  if (action.kind === "reject") {
+    values.set("decision", action.deny ? "deny" : "cancel");
+  } else {
+    values.set("decision", action.kind === "session" ? "allow-session" : "allow");
+    values.set("scope", action.kind);
+  }
+  return option.children?.every((f) => {
+    if (!f.quoted || unique(option, f.name) !== f) return false;
+    return f.name === "effect"
+      ? matchesEffect(doc, action, f.value)
+      : values.get(f.name) === f.value;
+  });
+}
 
 const permissions = {
   addRules: "addRules",
@@ -274,58 +362,45 @@ function permissionMetadata(field: Field, t: Translate, translated: Map<Field, s
   }
 }
 
-function optionMetadata(field: Field, hidden: Set<Field>) {
-  for (const option of field.children ?? []) {
-    for (const detail of option.children ?? []) {
-      const identity = ["id", "decision", "scope", "optionId", "kind"].includes(detail.name);
-      if (identity && !detail.children) hidden.add(detail);
-      if (detail.name === "effect" && effects.some((pattern) => pattern.test(detail.value)))
-        hidden.add(detail);
-    }
-  }
+function sameMissing(field: Field, missing: readonly string[] | undefined) {
+  return (
+    field.array &&
+    field.children?.length === missing?.length &&
+    field.children?.every((f, i) => f.quoted && f.value === missing?.[i])
+  );
 }
 
-function inputMetadata(input: Field | undefined, network: Field | undefined, hidden: Set<Field>) {
-  for (const f of input?.children ?? []) {
-    if (tracking.has(f.name) && !f.children) hidden.add(f);
-    if (f.name === "availableDecisions" && f.array) {
-      for (const d of f.children ?? []) if (decisions.has(d.value)) hidden.add(d);
-      if (f.children?.every((d) => hidden.has(d))) hidden.add(f);
-    }
-    if (
-      network &&
-      f.name === "networkApprovalContext" &&
-      f.children?.every(
-        (c) =>
-          (c.name === "host" || c.name === "protocol") &&
-          c.value === child(network, c.name)?.value &&
-          !c.children,
-      )
-    )
-      hidden.add(f);
-  }
-}
-
-// The adapter repeats these facts in the localized title, omission notice and buttons.
-// Only remove recognized protocol fields at their original locations.
-function metadata(doc: Field, t: Translate) {
+function metadata(
+  doc: Field,
+  t: Translate,
+  kind: string,
+  actions: readonly Action[],
+  missing?: readonly string[],
+) {
   const hidden = new Set<Field>();
   const translated = new Map<Field, string>();
-  const input = child(doc, "input");
-  const network = child(doc, "networkApproval");
+  const tool = unique(doc, "tool");
+  if (tool && operation(tool.value) === kind) hidden.add(tool);
+  if (tool && envelopes.has(tool.value)) {
+    const input = unique(doc, "input");
+    for (const f of input?.children ?? []) {
+      if (tracking.has(f.name) && f.quoted && unique(input, f.name) === f) hidden.add(f);
+    }
+  }
   for (const field of doc.children ?? []) {
-    const { name, value } = field;
-    if (name === "tool" && (operation(value) || value === "acp_tool")) hidden.add(field);
-    if (name === "missing" && field.array && field.children?.every((c) => c.quoted))
+    const { name } = field;
+    if (name === "missing" && field === unique(doc, name) && sameMissing(field, missing))
       hidden.add(field);
     if (name === "permissionSuggestions" || name === "appliedSessionPermissions")
       permissionMetadata(field, t, translated);
-    if (name === "options" || name === "rawOptions") optionMetadata(field, hidden);
+    if (name === "options" && field.array && field === unique(doc, name)) {
+      for (const option of field.children ?? [])
+        if (representedOption(doc, option, actions)) hidden.add(option);
+    }
   }
-  inputMetadata(input, network, hidden);
-  const note = child(network, "note");
+  const note = unique(object(unique(doc, "networkApproval")), "note");
   if (note?.value === networkNote) translated.set(note, t("local.batch"));
-  const launch = child(child(doc, "launchCwd"), "note");
+  const launch = unique(unique(doc, "launchCwd"), "note");
   if (launch?.value === "Launch working directory (not the execution working directory)")
     hidden.add(launch);
   return { hidden, translated };
@@ -337,8 +412,10 @@ const bodyFields = new Set(["command", "path", "diff", "content"]);
 
 function literalValue(field: Field) {
   const { name, value } = field;
-  if (!field.quoted || (value && bodyFields.has(lookup(labels, name) ?? ""))) return value;
-  if (!value.trim() || /^(?:true|false|null|-?\d+(?:\.\d+)?)$/u.test(value)) return `"${value}"`;
+  if (!field.quoted) return value;
+  if (!value.trim()) return `"${value}"`;
+  if (bodyFields.has(lookup(labels, name) ?? "")) return value;
+  if (/^(?:true|false|null|-?\d+(?:\.\d+)?)$/u.test(value)) return `"${value}"`;
   return value;
 }
 
@@ -373,21 +450,29 @@ function mainField(doc: Field, hidden: Set<Field>, projectPath?: string) {
   const input = child(doc, "input");
   const request = child(doc, "request");
   const subjects: Field[] = [];
+  const directories: Field[] = [];
   for (const source of [doc, input, child(input, "rawInput"), request]) {
     for (const field of source?.children ?? []) {
       if (!field.quoted) continue;
       const name = lookup(labels, field.name);
-      if (name === "cwd" && projectPath && field.value === projectPath) hidden.add(field);
+      if (name === "cwd") directories.push(field);
       if (name && bodyFields.has(name)) subjects.push(field);
     }
   }
+  const [directory] = directories;
+  if (directories.length === 1 && directory && projectPath && directory.value === projectPath)
+    hidden.add(directory);
   if (request?.children?.length && request.children.every((f) => hidden.has(f)))
     hidden.add(request);
   return subjects.length === 1 ? subjects[0] : undefined;
 }
 
-function rowsOf(doc: Field, t: Translate, projectPath?: string) {
-  const { hidden, translated } = metadata(doc, t);
+function rowsOf(
+  doc: Field,
+  t: Translate,
+  { hidden, translated }: ReturnType<typeof metadata>,
+  projectPath?: string,
+) {
   const main = mainField(doc, hidden, projectPath);
   const rows: ReviewRow[] = [];
   const stack = [{ field: doc, parent: doc, depth: 0 }];
@@ -414,35 +499,41 @@ function rowsOf(doc: Field, t: Translate, projectPath?: string) {
 }
 
 function isWrapper(doc: Field, field: Field, parent: Field) {
-  if (!field.children) return false;
-  if (parent === doc && (field.name === "options" || field.name === "rawOptions")) return true;
+  if (!field.children?.length) return false;
+  if (parent === doc && (field.name === "options" || field.name === "rawOptions"))
+    return !!field.array;
   if (parent.array && (parent === child(doc, "options") || parent === child(doc, "rawOptions")))
     return true;
   return (
-    !!field.children.length &&
-    ((parent === doc && field.name === "input") ||
-      (parent === child(doc, "input") && field.name === "rawInput"))
+    (parent === doc && field.name === "input") ||
+    (parent === child(doc, "input") && field.name === "rawInput")
   );
 }
 
 export function reviewFields(
   text: string,
-  title: string,
   agent: string,
   t: Translate,
-  projectPath?: string,
+  offered: readonly Action[],
+  local?: ApprovalBlockProps["local"],
 ) {
   const doc = parse(text);
-  const kind = titleKind(doc, title);
-  const rows = doc ? rowsOf(doc, t, projectPath) : undefined;
-  if (doc && !doc.children?.length)
-    rows?.push({ offset: 0, label: "", value: fieldValue(doc, t), depth: 0 });
-  const network =
-    child(doc, "networkApproval") ?? child(child(doc, "input"), "networkApprovalContext");
-  if (network?.children && !child(network, "port"))
-    rows?.push({ offset: -1, label: t("local.field.port"), value: t("local.noPort"), depth: 1 });
-  return {
-    title: fillCopy(t(`local.title.${kind}`), { agent }),
-    rows,
-  };
+  const kind = titleKind(doc, local?.title ?? "");
+  const actions = sessionOnly(doc)
+    ? offered
+    : offered.filter((a) => a.kind === "once" || a.kind === "reject");
+  const title = fillCopy(t(`local.title.${kind}`), { agent });
+  if (!doc) return { title, actions, rows: undefined };
+  const facts = metadata(doc, t, kind, actions, local?.missing);
+  let rows = rowsOf(doc, t, facts, local?.place ? local.projectPath : undefined);
+  if (!rows.length) {
+    // A title or a location alone cannot stand in for the entire request.
+    facts.hidden.clear();
+    rows = rowsOf(doc, t, facts);
+    if (!rows.length) rows.push({ offset: 0, label: "", value: fieldValue(doc, t), depth: 0 });
+  }
+  const network = networkOf(doc);
+  if (network && !child(network, "port"))
+    rows.push({ offset: -1, label: t("local.field.port"), value: t("local.noPort"), depth: 1 });
+  return { title, rows, actions };
 }

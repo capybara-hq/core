@@ -122,6 +122,7 @@ export type ApprovalBlockProps = {
     avatar?: AvatarValue | undefined;
     place?: string | undefined;
     projectPath?: string | undefined;
+    missing?: readonly string[] | undefined;
     expanded: boolean;
     onExpand(): void;
   };

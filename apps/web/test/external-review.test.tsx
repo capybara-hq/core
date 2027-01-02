@@ -706,3 +706,47 @@ it("hides omissions only when the visible warning matches", async () => {
   await waitButton("Allow once");
   expect(document.querySelector('[data-part="command-text"]')?.textContent).toContain("target");
 });
+
+it.each([
+  ["api.test", "turn", false],
+  ["other.test", "turn", true],
+  ["api.test", "session", true],
+] as const)(
+  "checks a network effect for %s and %s against the rendered target and grant",
+  async (host, duration, visible) => {
+    const effect = `Allow network access to host ${host} (protocol: https, port not provided) for this ${duration === "turn" ? "turn" : "entire session"} (decision: accept; pending requests to the same target may be approved together)`;
+    const { item, event } = fixture(
+      JSON.stringify({
+        networkApproval: {
+          host: "api.test",
+          protocol: "https",
+          port: null,
+          note: "Port is not provided by the network approval context; pending requests to the same target may be approved together.",
+        },
+        options: [{ id: "t", decision: "allow", scope: "turn", effect }],
+      }),
+    );
+    stubApi({ [read]: () => json(200, { events: [event] }) });
+    renderPage(card(item));
+    await waitFor(() => expect(document.querySelector('[data-part="command-text"]')).toBeTruthy());
+    const expand = button("View full text");
+    if (expand) fireEvent.click(expand);
+    expect(button("Allow for this turn")).toBeTruthy();
+    expect(
+      document.querySelector('[data-part="command-text"]')?.textContent?.includes(effect),
+    ).toBe(visible);
+  },
+);
+
+it("distinguishes suggested destinations from applied session permissions", async () => {
+  const { item, event } = fixture(
+    JSON.stringify({
+      permissionSuggestions: [{ destination: "projectSettings" }],
+      appliedSessionPermissions: [{ destination: "session" }],
+    }),
+  );
+  stubApi({ [read]: () => json(200, { events: [event] }) });
+  renderPage(card(item));
+  await waitButton("Allow for session");
+  expect(screen.getByText("Project settings")).toBeTruthy();
+});

@@ -255,6 +255,7 @@ function ExternalRequestCardContent({
           avatar,
           place,
           projectPath,
+          missing: !status ? item.review?.missing : undefined,
           title: item.title,
           status: status && <ApprovalReadStatus {...status} />,
           ...expansion,

@@ -66,7 +66,7 @@ function useShortcuts() {
 
 export function LocalApproval({
   approval,
-  actions,
+  actions: offered,
   busy,
 }: {
   approval: ApprovalBlockProps;
@@ -79,7 +79,7 @@ export function LocalApproval({
   const haptics = useHaptics();
   const { local, externalReview, tool, summary } = approval;
   const text = externalReview?.text ?? "";
-  const { title, rows } = reviewFields(text, local?.title ?? "", tool, t, local?.projectPath);
+  const { title, rows, actions } = reviewFields(text, tool, t, offered, local);
   const review = useApprovalText(text, externalReview?.id, local, rows);
   const reject = actions.filter((a) => a.kind === "reject");
   const deny = reject.find((a) => a.deny) ?? reject[0];
