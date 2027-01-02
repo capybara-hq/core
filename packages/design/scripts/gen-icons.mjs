@@ -132,6 +132,18 @@ const ICONS = {
   folder: "folder",
   // The conversation sidebar marks a confirmed local process stop.
   power: "power",
+  // V2 workspace shell, navigation, local devices and direct chat controls.
+  "clock-3": "clock-3",
+  blocks: "blocks",
+  "folder-git-2": "folder-git-2",
+  "monitor-smartphone": "monitor-smartphone",
+  "circle-dashed": "circle-dashed",
+  laptop: "laptop",
+  "triangle-alert": "triangle-alert",
+  pin: "pin",
+  pencil: "pencil",
+  "at-sign": "at-sign",
+  users: "users",
 };
 
 const entries = Object.entries(ICONS).map(([name, file]) => {

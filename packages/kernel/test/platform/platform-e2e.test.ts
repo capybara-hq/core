@@ -135,8 +135,8 @@ const settingsOf = async (req: Req): Promise<Record<string, unknown>> => {
 const UPDATE = "org-settings.update";
 
 /** A conversation as `who`; each `turn` posts a message and waits for the next terminal event. */
-async function conversation(who: Req = owner) {
-  const id = await createConv(who, orgId, agentId);
+async function conversation(who: Req = owner, policy?: "none") {
+  const id = await createConv(who, orgId, agentId, policy);
   let terminals = 0;
   return {
     id,
@@ -186,6 +186,57 @@ const setSetting = async (platformTool: "on" | "read-only" | "off") => {
 };
 
 describe("Platform tool end to end", () => {
+  it("carries the root restriction through reminder approval and manual dispatch", async () => {
+    const conv = await conversation(owner, "none");
+    const approve = async (operation: string, params: Record<string, unknown>) => {
+      const asked = await conv.ask(call(operation, params));
+      expect(asked.payload.toolKey).toBe(`Platform:${operation}`);
+      const accepted = await decide(owner, asked.payload.approvalId, {
+        decision: "approve",
+        scope: "once",
+      });
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      const result = lastResult(await conv.finish());
+      expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
+    };
+    await approve("automations.create", {
+      agentId,
+      name: "Wake-up reminder",
+      prompt: "Good morning.",
+      mode: "new",
+      trigger: { kind: "cron", expr: "0 9 * * *" },
+      timeZone: "Asia/Shanghai",
+    });
+    const task = await db
+      .selectFrom("automations")
+      .select(["id", "no_computer"])
+      .where("org_id", "=", orgId)
+      .where("name", "=", "Wake-up reminder")
+      .executeTakeFirstOrThrow();
+    expect(task.no_computer).toBe(true);
+    await approve("automations.run", { automationId: task.id });
+    await waitFor(
+      async () =>
+        await db
+          .selectFrom("automation_runs")
+          .select("id")
+          .where("automation_id", "=", task.id)
+          .where("status", "=", "completed")
+          .executeTakeFirst(),
+    );
+    expect(
+      await db
+        .selectFrom("conversations")
+        .select(["device_policy", "device_id"])
+        .where("automation_id", "=", task.id)
+        .execute(),
+    ).toEqual([{ device_policy: "none", device_id: null }]);
+    const listed = lastResult(
+      await conv.turn(call("conversations.background-tasks", { conversationId: conv.id })),
+    );
+    expect(listed.isError).not.toBe(true);
+    expect(JSON.stringify(listed.content)).toContain("items");
+  });
   it("(a) a member browses, searches and calls a read operation without an approval", async () => {
     const conv = await conversation(member);
     await conv.turn(platform({ action: "browse" }));

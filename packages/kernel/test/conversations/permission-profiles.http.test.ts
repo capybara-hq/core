@@ -9,7 +9,9 @@ import { KernelConfigSchema } from "../../src/config/schema.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { DeviceAccess } from "../../src/devices/access.js";
 import { Delegations } from "../../src/devices/delegations.service.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -1112,7 +1114,7 @@ describe("Conversation permission profiles", () => {
       const nextDevice =
         change === "project-switch" ? firstDevice : await localDevice(orgId, "Next laptop");
       // Fixture setup intentionally writes the otherwise immutable project binding.
-      await sql`UPDATE capybara.conversations SET device_id = ${firstDevice},
+      await sql`UPDATE capybara.conversations SET device_policy='auto', device_id = ${firstDevice},
         project_name = ${change === "project-switch" ? "before" : null},
         project_path = ${change === "project-switch" ? "/work/before" : null}
         WHERE id = ${conv.id}`.execute(raw);
@@ -1161,7 +1163,7 @@ describe("Conversation permission profiles", () => {
       const selected = await reached.promise;
       try {
         // A separate connection commits the binding writer before the PATCH takes root-write.
-        await sql`UPDATE capybara.conversations SET device_id = ${nextDevice},
+        await sql`UPDATE capybara.conversations SET device_policy='auto', device_id = ${nextDevice},
           project_name = CASE WHEN ${change === "project-switch"} THEN 'after' ELSE project_name END,
           project_path = CASE WHEN ${change === "project-switch"} THEN '/work/after' ELSE project_path END
           WHERE id = ${conv.id}`.execute(raw);
@@ -1197,7 +1199,7 @@ describe("Conversation permission profiles", () => {
     const conv = await createConv(req, orgId, agentId);
     await kernelDb(raw)
       .updateTable("conversations")
-      .set({ device_id: deviceId })
+      .set({ device_policy: "selected", device_id: deviceId })
       .where("id", "=", conv.id)
       .execute();
     const url = `/api/v1/orgs/${orgId}/conversations/${conv.id}/permissions`;
@@ -1242,7 +1244,7 @@ describe("Conversation permission profiles", () => {
     // a device bound later (ConversationDevices.bind only writes device_id; written directly
     // here): Auto has no consent for that device, so it reads Approve for me until confirmed
     const deviceId = await localDevice(orgId);
-    await sql`UPDATE capybara.conversations SET device_id = ${deviceId} WHERE id = ${id}`.execute(
+    await sql`UPDATE capybara.conversations SET device_policy='auto', device_id = ${deviceId} WHERE id = ${id}`.execute(
       raw,
     );
     const bound = (await req({ method: "GET", url })).json();
@@ -1422,7 +1424,7 @@ describe("Conversation permission profiles", () => {
         },
       },
     });
-    await sql`UPDATE capybara.conversations SET device_id = ${deviceId} WHERE id = ${conv.id}`.execute(
+    await sql`UPDATE capybara.conversations SET device_policy='auto', device_id = ${deviceId} WHERE id = ${conv.id}`.execute(
       raw,
     );
     const lock = vi.spyOn(k.app.get(Delegations), "lockProfileDevice");
@@ -2210,3 +2212,70 @@ function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => voi
   });
   return { promise, resolve };
 }
+
+it("previews only org profiles and rejects forged placement before any device lookup", async () => {
+  const req = await session("owner");
+  const orgId = await createOrg(req);
+  const agentId = await createAgent(req, orgId);
+  const base = `/api/v1/orgs/${orgId}`;
+  const defaults = vi.spyOn(k.app.get(DevicesService), "ensureDefault");
+  const lookup = vi.spyOn(k.app.get(DeviceAccess), "usable");
+  try {
+    const preview = await req({
+      method: "GET",
+      url: `${base}/conversation-permission-preview?devicePolicy=none`,
+    });
+    expect(preview.json()).toEqual({
+      devicePolicy: "none",
+      allowedProfiles: expect.arrayContaining(["request-approval"]),
+    });
+    const payload = {
+      agentId,
+      devicePolicy: "none",
+      permission: { profile: "request-approval" },
+      message: { text: "hello", clientMessageId: randomUUID() },
+    };
+    for (const pick of [
+      { devicePolicy: "none", deviceId: "forged" },
+      { devicePolicy: "none", project: "p" },
+      {
+        devicePolicy: "none",
+        locationRef: { locationKey: "f".repeat(64), conversationId: "forged" },
+      },
+      {
+        devicePolicy: "none",
+        permission: { profile: "request-approval", consentScopeRevision: "stale" },
+      },
+      { devicePolicy: "selected" },
+    ]) {
+      const bad = await req({
+        method: "POST",
+        url: `${base}/conversations/first-message`,
+        payload: { ...payload, ...pick },
+      });
+      expect(bad.statusCode).toBe(400);
+    }
+    const first = await req({
+      method: "POST",
+      url: `${base}/conversations/first-message`,
+      payload,
+    });
+    expect(first.json()).toMatchObject({ conversation: { devicePolicy: "none", deviceId: null } });
+    const id = first.json().conversation.id;
+    expect(
+      (await req({ method: "GET", url: `${base}/conversations/${id}/permissions` })).json(),
+    ).toMatchObject({ devicePolicy: "none" });
+    const stale = await req({
+      method: "PATCH",
+      url: `${base}/conversations/${id}/permissions`,
+      payload: { profile: "request-approval", expectedRevision: 0, consentScopeRevision: "stale" },
+    });
+    expect(stale.statusCode).toBe(400);
+    expect(stale.body).toContain("device_policy_none");
+    expect(defaults).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+  } finally {
+    defaults.mockRestore();
+    lookup.mockRestore();
+  }
+});

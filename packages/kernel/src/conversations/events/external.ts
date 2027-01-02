@@ -62,7 +62,14 @@ export const externalMessageEvent = ev(
 /** Viewer-only external notice. No model input or DriftReason. */
 export const externalNoticeEvent = ev(
   "external_notice",
-  z.object({ noticeId: externalId, code: z.enum(EXTERNAL_NOTICE_CODES) }).strict(),
+  z.union([
+    z.object({ noticeId: externalId, code: z.enum(EXTERNAL_NOTICE_CODES) }).strict(),
+    z.strictObject({
+      noticeId: externalId,
+      requestId: externalId,
+      code: z.enum(["allow_declined", "allow_expired", "answer_uncertain"]),
+    }),
+  ]),
 );
 
 /**
@@ -87,6 +94,8 @@ export const externalRequestEvent = ev(
       treeId: externalId,
       turnId: externalId,
       requestId: externalId,
+      // Derived only by the event log projection.
+      localApproval: z.boolean().optional(),
       review: z.custom<ExternalReview>().optional(),
       purpose: z.enum(["question", "approval"]).optional(),
       title: externalTitle,

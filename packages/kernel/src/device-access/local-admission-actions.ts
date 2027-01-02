@@ -8,6 +8,7 @@ import { type Selectable, sql } from "kysely";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import type { TreeKey } from "../devices/grant-lifecycle.js";
 import {
+  answerOwner,
   answerProof,
   answerWindow,
   closed,
@@ -190,14 +191,13 @@ export async function prepareAnswerAction(
   if (!expected || req.digest !== expected.digest || req.expiresAt !== expected.expiresAt)
     throw closed();
   const evidence = r.decision as {
-    actor: string;
     optionId: string;
     decision: string;
     route: "web" | "im";
   };
   const decision = offeredDecision(r.scope as TargetOption[], req.optionId, evidence.route);
   if (
-    evidence.actor !== accountId ||
+    answerOwner(evidence) !== accountId ||
     evidence.optionId !== req.optionId ||
     decision !== evidence.decision
   )

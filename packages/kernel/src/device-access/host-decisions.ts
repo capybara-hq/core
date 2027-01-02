@@ -105,6 +105,7 @@ export async function currentTurn(
   who: LocalOwner,
   treeId: string,
   turnId: string,
+  mode: "read" | "lock" = "lock",
 ) {
   const row = await db
     .selectFrom("device_work_bindings as b")
@@ -134,7 +135,7 @@ export async function currentTurn(
     .where("m.turn_id", "=", turnId)
     .where("m.dispatched_at", "is not", null)
     .where("m.closed_at", "is", null)
-    .forShare()
+    .$if(mode === "lock", (q) => q.forShare())
     .executeTakeFirst();
   const enrollment = await readEnrollment(db, who);
   if (
@@ -217,23 +218,34 @@ export async function decideAnswer(
     .executeTakeFirst();
   if (!row?.tree_id || !row.turn_id) throw closed();
   const decision = offeredDecision(row.scope as TargetOption[], optionId, route);
-  if (
-    saved &&
-    (saved.treeId !== row.tree_id ||
-      saved.turnId !== row.turn_id ||
-      saved.requestId !== requestId ||
-      offeredDecision(saved.options as TargetOption[], optionId, route) !== decision)
-  )
-    throw closed();
   const negative = decision === "deny" || decision === "cancel";
-  if (!negative && row.placement_id !== (await currentTurn(db, who, row.tree_id, row.turn_id)))
-    throw closed();
   const grant = decision === "allow" || decision === "allow-session";
-  if (grant) {
-    if (!saved) throw closed();
-    const { review, options } = permittedApprovalOptions(saved.review, saved.options);
-    if (!review?.complete || review.digest !== digest || !options.some((o) => o.id === optionId))
+  const unavailable = () =>
+    new ApiError(
+      "conversation.allow_unavailable",
+      "Approval expired or changed. Review the request again or decline it.",
+    );
+  try {
+    if (
+      saved &&
+      (saved.treeId !== row.tree_id ||
+        saved.turnId !== row.turn_id ||
+        saved.requestId !== requestId ||
+        offeredDecision(saved.options as TargetOption[], optionId, route) !== decision)
+    )
       throw closed();
+    if (!negative && row.placement_id !== (await currentTurn(db, who, row.tree_id, row.turn_id)))
+      throw closed();
+    if (grant) {
+      if (!saved) throw closed();
+      const { review, options } = permittedApprovalOptions(saved.review, saved.options);
+      if (!review?.complete || review.digest !== digest || !options.some((o) => o.id === optionId))
+        throw unavailable();
+    }
+  } catch (error) {
+    if (grant && error instanceof ApiError && error.code === "conversation.request_closed")
+      throw unavailable();
+    throw error;
   }
   const evidence = {
     ...(grant && { digest, expiresAt: row.expires_at?.getTime() }),
@@ -257,7 +269,7 @@ export async function decideAnswer(
   )
     .returning("id")
     .executeTakeFirst();
-  if (!written) throw closed();
+  if (!written) throw grant ? unavailable() : closed();
   await audit(db, {
     orgId: who.orgId,
     actorAccountId: who.accountId,
@@ -375,8 +387,28 @@ export async function recoverMessage(db: KernelSchemaDb, row: RefusedMessage) {
   return { ...prior, relaunch, placementId: current.placement_id };
 }
 
-/** A denial consumes no grant, even if the review window elapsed in transit. */
-export const answerWindow = sql<boolean>`(decision->>'decision' IN ('deny','cancel') OR expires_at > clock_timestamp())`;
+// A stop supersedes an automatic fallback for its turn, including a reconnect
+// after the stop acknowledgement. A user's own denial needs no grant window.
+export const answerWindow = sql<boolean>`CASE
+  WHEN decision->>'appliedBy' = 'kernel' THEN NOT EXISTS (
+    SELECT 1 FROM capybara.local_stop_intents s
+    JOIN capybara.conversation_events input ON input.org_id=s.org_id
+      AND input.conversation_id=s.conversation_id AND input.seq=s.message_seq
+    WHERE s.org_id=device_host_decisions.org_id
+      AND s.conversation_id=device_host_decisions.conversation_id
+      AND s.click_seq IS NOT NULL AND input.payload->>'messageId'=device_host_decisions.turn_id
+  )
+  ELSE decision->>'decision' IN ('deny','cancel') OR expires_at > clock_timestamp()
+END`;
+
+export function answerOwner(value: unknown) {
+  const evidence = value as {
+    actor?: string;
+    appliedBy?: string;
+    original?: { actor?: string };
+  } | null;
+  return evidence?.appliedBy === "kernel" ? evidence.original?.actor : evidence?.actor;
+}
 
 export type AnswerProof = { digest?: string; expiresAt?: number };
 export function answerProof(decision: unknown, expiry: Date | null): AnswerProof | undefined {

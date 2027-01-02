@@ -45,6 +45,7 @@ export interface ExternalCallJobData {
   optionId?: string;
   decisionId?: string;
   answerAttempt?: number;
+  answerWake?: true;
   resume?: true;
   /** Fixed at stop settlement, including across worker restarts. */
   afterStopAt?: number;
@@ -76,6 +77,8 @@ export function externalCallJob(
     | "tail"
     | `stall${number}`
     | `consent-${string}`
+    | "expired"
+    | `expired-held-${number}`
     | `held-${number}`
     | `rotation-${number}`,
 ): OutboxJob<ExternalCallJobData> {

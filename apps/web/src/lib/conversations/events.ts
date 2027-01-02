@@ -620,7 +620,7 @@ type EventBody =
     }
   | {
       type: "external_notice";
-      payload: { noticeId: string; code: ExternalNoticeCode };
+      payload: { noticeId: string; code: ExternalNoticeCode; requestId?: string };
     }
   | { type: "external_send_result"; payload: { messageId: string; outcome: LocalSendResult } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }

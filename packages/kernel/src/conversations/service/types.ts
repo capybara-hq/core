@@ -10,6 +10,7 @@ import type { AgentAvatarView } from "../../agents/profile.js";
 import type { AutomationEventMarker, ScheduleMarker } from "../../automations/types.js";
 import type { ConversationKind, ConversationSubject, TitleSource } from "../../db/kernel-schema.js";
 import type { ConversationDevices } from "../../devices/conversation-devices.js";
+import type { ConversationDevicePolicy } from "../../devices/conversation-policy.js";
 import type { DeviceProjectFilesService } from "../../devices/device-project-files.service.js";
 import type { DeviceProjectsService } from "../../devices/device-projects.service.js";
 import { ApiError } from "../../errors.js";
@@ -22,6 +23,7 @@ import type { KernelDb } from "../../infra/database/kernel-db.js";
 import type { TransactionHost } from "../../infra/database/transaction-host.js";
 import type { KernelEvents } from "../../infra/events/kernel-events.js";
 import type { OutboxService } from "../../infra/outbox/outbox.service.js";
+import type { OrgLock } from "../../orgs/org-lock.js";
 import type { ProviderRegistry } from "../../runtime/providers.js";
 import type { RunDeletion } from "../../runtime/run-deletion.js";
 import type { PermissionCeilingWrites } from "../../sandbox/permission-ceiling-writes.js";
@@ -52,7 +54,8 @@ export interface ConversationView {
   orgId: string;
   /** What kind of conversation it is: `external` is held with a conversation target (no agent). */
   kind: ConversationKind;
-  /** Its agent; null exactly for an external conversation. */
+  entry: "bot" | "direct" | "target";
+  /** Public Bot ID. Null for direct chats and external targets. */
   agentId: string | null;
   /**
    * The conversation target an external conversation is held with (local agents spec Part 2) and
@@ -71,6 +74,8 @@ export interface ConversationView {
   localTurn?: { state: "idle" | "failed" | "stopped" | "unknown" | "waiting" };
   /** The personal device has signed out or been deleted. History remains readable. */
   localReadOnly?: true;
+  /** Direct history stays accessible when the deployment turns off direct chat. */
+  directReadOnly?: true;
   accountId: string;
   title: string | null;
   /** Who wrote `title`: the title job, a rename, or nobody yet (UI refresh B). */
@@ -93,6 +98,8 @@ export interface ConversationView {
    * sub-agent's is null: it works in its root conversation's.
    */
   deviceId: string | null;
+  /** Effective placement inherited from the root. */
+  devicePolicy: ConversationDevicePolicy;
   /** The automation that created it (a `new`-mode task's run); null otherwise (spec §4). */
   automationId: string | null;
   /**
@@ -327,6 +334,8 @@ export interface MessageAgentContext {
   source: ConversationSource;
   /** The conversation the step's sandbox tools follow; absent for a conversation being created. */
   sandboxConversationId?: string | undefined;
+  /** Restrict discovery before a new root is persisted. */
+  noComputer?: boolean;
 }
 
 /** One referenced conversation as `payload.conversationRefs` names it. */
@@ -364,6 +373,7 @@ export const COLUMNS = [
   "parent_conversation_id",
   "subagent_type",
   "archived_at",
+  "device_policy",
   "device_id",
   "automation_id",
   "subject",
@@ -476,6 +486,8 @@ export interface DeletionExpiry {
 }
 
 export interface CreateInConv {
+  directModel?: ModelRef;
+  devicePolicy: ConversationDevicePolicy;
   id: string;
   orgId: string;
   accountId: string;
@@ -488,6 +500,7 @@ export interface CreateInConv {
 }
 
 export interface ListMineOptions extends SidebarOptions {
+  entry?: ConversationView["entry"];
   locationKey?: string;
   facets?: boolean;
   after?: string;
@@ -506,16 +519,18 @@ export interface ListMineOptions extends SidebarOptions {
  * boundaries and `vi.spyOn` / prototype test seams without circular imports.
  */
 export interface ConversationsHost {
+  readonly directChatEnabled: boolean;
   readonly permissions: Pick<
     PermissionProfilesService,
     "preflightInitial" | "initialize" | "lockInitial" | "defaultProfile"
   >;
   readonly db: KernelDb;
   readonly eventLog: EventLog;
-  readonly agents: Pick<AgentLookup, "get">;
+  readonly orgLock: Pick<OrgLock, "lockAndAuthorize" | "precheck">;
+  readonly agents: Pick<AgentLookup, "get" | "forConversation">;
   readonly access: Pick<ConversationAccess, "isAccessible">;
   readonly runs: RunControl;
-  readonly providers: Pick<ProviderRegistry, "resolve">;
+  readonly providers: Pick<ProviderRegistry, "resolve" | "list">;
   readonly content: Pick<ConnectorContent, "readResources">;
   readonly libraryFiles: Pick<
     LibraryFilesService,
@@ -600,6 +615,7 @@ export interface ConversationsHost {
     agent: AgentDefinition,
     current: Selection,
     input: Pick<UserMessageInput, "model" | "effort">,
+    direct?: boolean,
   ): Promise<Selection | null>;
   skipWaitsIn(
     conversationId: string,

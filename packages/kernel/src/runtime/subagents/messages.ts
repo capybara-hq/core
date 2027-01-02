@@ -26,6 +26,7 @@ import {
 } from "../../tools/builtins/send-message.js";
 import type { ToolStepContext } from "../../tools/pipeline.js";
 import { ACTIVE_RUN_STATUSES, RunJobs } from "../run-jobs.js";
+import { lockDirectTreeIn } from "../run-queue/queries.js";
 import { deliveryRowOfChildRun, dispatchOfCall } from "./child.js";
 import { narrowFollowUp } from "./definition.js";
 import { SubagentDeliveries } from "./deliveries.js";
@@ -279,6 +280,7 @@ export class SubagentMessages {
             narrowFollowUp(frozen, current),
           );
         const seq = await (opts.admit === undefined ? write() : opts.admit(write));
+        if (seq === "stopped") return refused(SEND_MESSAGE_REFUSALS.notAvailableHere);
         if (seq !== null) {
           await this.eventLog.notify(plan.childConversationId, seq);
           return { content: sentToRunningText(target), isError: false };
@@ -343,7 +345,9 @@ export class SubagentMessages {
     childId: string,
     text: string,
     narrowed: ReturnType<typeof narrowFollowUp>,
-  ): Promise<number | null> {
+  ): Promise<number | "stopped" | null> {
+    const rootId = ctx.parent?.rootConversationId ?? ctx.conversationId;
+    if ((await lockDirectTreeIn(this.db, rootId, this.config)) === "stopped") return "stopped";
     await this.db
       .selectFrom("conversations")
       .select("id")

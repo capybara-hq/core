@@ -34,8 +34,10 @@ export const PermissionPatchBody = PermissionSelectionSchema.extend({
 export const PermissionGetParams = z.object({ id: z.string().min(1).max(100) });
 export const PermissionPreviewQuery = z
   .object({
-    deviceId: z.string().min(1).max(100),
+    devicePolicy: z.enum(["none", "selected"]).optional(),
+    deviceId: z.string().min(1).max(100).optional(),
     project: z.string().refine(isDeviceProjectName).optional(),
   })
-  .strict();
+  .strict()
+  .refine((q) => (q.devicePolicy === "none" ? !q.deviceId && !q.project : !!q.deviceId));
 export type PermissionSelection = z.infer<typeof PermissionSelectionSchema>;

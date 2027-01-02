@@ -194,21 +194,26 @@ function toEvent(r: EventRow, withUsagePricing = false): ConversationEvent {
   } as ConversationEvent;
 }
 
-const EVENT_COLUMNS = [
-  "conversation_id",
-  "seq",
-  "type",
-  "run_id",
-  // All shared reads, append receipts and push inputs are summaries. Keep question detail.
-  sql<unknown>`CASE WHEN type='external_request' AND (
-    payload ? 'review' OR payload->>'purpose'='approval'
-    OR payload->'options' @> '[{"answer":{"decision":"allow"}}]'::jsonb
-    OR payload->'options' @> '[{"answer":{"decision":"allow-session"}}]'::jsonb
-    OR payload->'options' @> '[{"answer":{"decision":"deny"}}]'::jsonb
-    OR payload->'options' @> '[{"answer":{"decision":"cancel"}}]'::jsonb
-  ) THEN (payload - 'detail') #- '{review,text}' ELSE payload END`.as("payload"),
-  "created_at",
-] as const;
+// Bind the page's conversation ID so PostgreSQL can resolve the target once (an
+// uncorrelated InitPlan), including for INSERT RETURNING and idempotent replays.
+// org-filter: the caller resolved this unique conversation id within the current org.
+const eventColumns = (conversationId: string) =>
+  [
+    "conversation_id",
+    "seq",
+    "type",
+    "run_id",
+    sql<unknown>`CASE WHEN type <> 'external_request' THEN payload
+    WHEN (SELECT c.external->>'extension' FROM capybara.conversations c
+          WHERE c.id=${conversationId}) <> 'local-agents' THEN payload - 'review'
+    WHEN payload ? 'review' OR payload->>'purpose'='approval'
+      OR payload->'options' @> '[{"answer":{"decision":"allow"}}]'::jsonb
+      OR payload->'options' @> '[{"answer":{"decision":"allow-session"}}]'::jsonb
+      OR NOT payload->'options' @> '[{"answer":{"decision":"choice"}}]'::jsonb
+    THEN ((payload - 'detail') #- '{review,text}') || '{"localApproval":true}'::jsonb
+    ELSE payload END`.as("payload"),
+    "created_at",
+  ] as const;
 
 /**
  * 会话事件日志：只追加，是 agent 运行的唯一事实来源。
@@ -320,7 +325,7 @@ export class EventLog {
   ): Promise<ConversationEvent[]> {
     const rows = await this.db
       .selectFrom("conversation_events")
-      .select(EVENT_COLUMNS)
+      .select(eventColumns(conversationId))
       .where("conversation_id", "=", conversationId)
       .where("seq", ">", String(afterSeq))
       .orderBy("seq")
@@ -345,7 +350,7 @@ export class EventLog {
   ): Promise<{ events: ConversationEvent[]; turnsBefore: number }> {
     let q = this.db
       .selectFrom("conversation_events")
-      .select(EVENT_COLUMNS)
+      .select(eventColumns(conversationId))
       .where("conversation_id", "=", conversationId);
     if (beforeSeq !== null) q = q.where("seq", "<", String(beforeSeq));
     const rows = (await q.orderBy("seq", "desc").limit(limit).execute()).reverse();
@@ -370,7 +375,7 @@ export class EventLog {
       start < first
         ? await this.db
             .selectFrom("conversation_events")
-            .select(EVENT_COLUMNS)
+            .select(eventColumns(conversationId))
             .where("conversation_id", "=", conversationId)
             .where("seq", ">=", String(start))
             .where("seq", "<", String(first))
@@ -408,7 +413,7 @@ export class EventLog {
     if (runIds.length === 0) return [];
     const rows = await this.db
       .selectFrom("conversation_events")
-      .select(EVENT_COLUMNS)
+      .select(eventColumns(conversationId))
       .where("conversation_id", "=", conversationId)
       .where("run_id", "in", [...runIds])
       .where("seq", ">", String(afterSeq))
@@ -477,7 +482,7 @@ export class EventLog {
   ): Promise<ConversationEvent | undefined> {
     const r = await this.db
       .selectFrom("conversation_events")
-      .select(EVENT_COLUMNS)
+      .select(eventColumns(conversationId))
       .where("conversation_id", "=", conversationId)
       .where("idem_key", "=", idemKey)
       .executeTakeFirst();
@@ -496,7 +501,7 @@ export class EventLog {
   ): Promise<Extract<ConversationEvent, { type: T }> | undefined> {
     const r = await this.db
       .selectFrom("conversation_events")
-      .select(EVENT_COLUMNS)
+      .select(eventColumns(conversationId))
       .where("conversation_id", "=", conversationId)
       .where("type", "=", type)
       .orderBy("seq", "desc")
@@ -616,7 +621,7 @@ export class EventLog {
     if (keys.length > 0) {
       const rows = await t
         .selectFrom("conversation_events")
-        .select([...EVENT_COLUMNS, "idem_key"])
+        .select([...eventColumns(conversationId), "idem_key"])
         .where("conversation_id", "=", conversationId)
         .where("idem_key", "in", keys)
         .execute();
@@ -699,7 +704,7 @@ export class EventLog {
           };
         }),
       )
-      .returning(EVENT_COLUMNS)
+      .returning(eventColumns(conversationId))
       .execute();
     for (const row of inserted) {
       if (row.type === "run_started") afterCommit(() => recordRun("started"));

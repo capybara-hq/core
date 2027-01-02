@@ -185,7 +185,7 @@ export class AutomationsController {
       task: await this.tasks.create(
         org.orgId,
         p.account.id,
-        { approvedBy: p.via === "session" ? "session" : "none" },
+        { caller: { kind: "web" }, approvedBy: p.via === "session" ? "session" : "none" },
         input,
         browserTimeZone,
       ),
@@ -215,7 +215,9 @@ export class AutomationsController {
   ): Promise<{ task: Automation }> {
     const p = requireUser(principal);
     return {
-      task: await this.tasks.update(org.orgId, p.account.id, params.id, updateInputOf(body)),
+      task: await this.tasks.update(org.orgId, p.account.id, params.id, updateInputOf(body), {
+        kind: "web",
+      }),
     };
   }
 
@@ -255,7 +257,9 @@ export class AutomationsController {
   ): Promise<{ task: Automation }> {
     const p = requireUser(principal);
     return {
-      task: await this.tasks.resume(org.orgId, { accountId: p.account.id }, params.id),
+      task: await this.tasks.resume(org.orgId, { accountId: p.account.id }, params.id, {
+        kind: "web",
+      }),
     };
   }
 
@@ -271,6 +275,7 @@ export class AutomationsController {
     const p = requireUser(principal);
     return {
       run: await this.tasks.runNow(org.orgId, p.account.id, params.id, {
+        caller: { kind: "web" },
         trial: body.trial === true,
       }),
     };
@@ -315,6 +320,7 @@ export class AutomationsController {
     const p = requireUser(principal);
     return {
       items: await this.tasks.addGrants(org.orgId, p.account.id, params.id, grantsOf(body.grants), {
+        caller: { kind: "web" },
         approvedBy: p.via === "session" ? "session" : "none",
       }),
     };

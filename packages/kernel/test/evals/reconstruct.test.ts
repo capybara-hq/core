@@ -143,6 +143,7 @@ let s3: TestS3;
 let db: KernelSchemaDb;
 let destroyDb: () => Promise<void>;
 let k: TestKernel;
+
 let owner: Req;
 let ownerId: string;
 let orgId: string;
@@ -278,7 +279,7 @@ async function bindFreshCloudDevice(conv: string): Promise<string> {
     .execute();
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "=", conv)
     .execute();
   return deviceId;

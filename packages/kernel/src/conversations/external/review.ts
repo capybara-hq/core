@@ -17,13 +17,7 @@ export async function openExternalReview(
 ) {
   const { conversationId, seq, payload } = event;
   const { requestId, treeId, turnId } = payload;
-  if (
-    !payload.review &&
-    !payload.options.some(
-      (o) => o.answer?.decision === "allow" || o.answer?.decision === "allow-session",
-    )
-  )
-    return;
+  if (!payload.localApproval) return;
   const row = await db
     .selectFrom("conversation_events as e")
     .innerJoin("conversations as c", "c.id", "e.conversation_id")
@@ -54,7 +48,7 @@ export async function openExternalReview(
   const saved = row?.payload as RequestPayload | undefined;
   const result = permittedApprovalOptions(saved?.review, payload.options);
   payload.options = payload.options.filter(
-    (o) => o.answer?.decision === "deny" || o.answer?.decision === "cancel",
+    (o) => o.answer?.decision !== "allow" && o.answer?.decision !== "allow-session",
   );
   if (!row || !saved || !result.review || saved.requestId !== requestId) return;
   try {
@@ -64,6 +58,7 @@ export async function openExternalReview(
         { orgId, accountId, conversationId, deviceId: row.device_id },
         treeId,
         turnId,
+        "read",
       )) !== row.placement_id
     )
       return;

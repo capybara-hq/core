@@ -57,7 +57,7 @@ export interface DeliveryPlan {
   cursor: number;
   seq: number;
   message: ExternalUserMessagePayload | undefined;
-  stopGuard?: import("./stop-recovery.js").StopGuard;
+  stopGuard?: import("./stop-recovery.js").StopGuard | undefined;
   localStop: boolean;
   localMessage: string | undefined;
   startedApproved: boolean;
@@ -65,6 +65,7 @@ export interface DeliveryPlan {
 }
 
 export type PreparedDelivery =
+  | { kind: "expired" }
   | { kind: "delay"; delayUntil: number }
   | { kind: "held" }
   | { kind: "done" }
@@ -248,7 +249,9 @@ export async function prepareDelivery(
   }
   let proof: DeliveryPlan["proof"];
   if (ext.extension === "local-agents" && d.call === "answer") {
-    proof = await localAnswerProof(db, d, conv);
+    const checked = await localAnswerProof(db, d, conv);
+    if (checked === "expired") return { kind: "expired" };
+    proof = checked;
     if (!proof) return { kind: "done" };
   }
   return {
@@ -367,7 +370,7 @@ export async function dispatchTargetCall(
   await callTargetProvider(
     provider,
     who,
-    (a) => {
+    async (a) => {
       switch (d.call) {
         case "start": {
           const m = message as NonNullable<typeof message>;
@@ -396,8 +399,16 @@ export async function dispatchTargetCall(
         }
         case "answer":
           // Provider and authority resolution may outlive the prepared grant.
-          if (plan.proof?.expiresAt !== undefined && plan.proof.expiresAt <= Date.now())
-            return Promise.resolve();
+          if (plan.proof?.expiresAt !== undefined) {
+            const live = await localAnswerProof(db, d, conv);
+            if (
+              !live ||
+              live === "expired" ||
+              live.digest !== plan.proof.digest ||
+              live.expiresAt !== plan.proof.expiresAt
+            )
+              return;
+          }
           return provider.impl.answer({
             ...plan.proof,
             ...a,
@@ -433,8 +444,8 @@ export async function handleDeliveryError(
 ): Promise<void> {
   const { conv, ext, fields, seq, localStop, localMessage, startedApproved, skipped } = plan;
   if (ext.extension === "local-agents" && d.call === "answer") {
-    // Only a proven unsent answer may be queued again. An expired or claimed
-    // decision must never fail the turn or change the message cursor.
+    // Admission reports an actual lost reply in finish. An error here can
+    // also be a duplicate losing the claim. Only settle unclaimed answers.
     if (d.decisionId) await deps.holdUnsentAnswer(d);
     return;
   }

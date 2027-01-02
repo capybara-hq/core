@@ -1,7 +1,8 @@
-import { DeviceAccessError } from "@capybara-hq/plugin-sdk";
+import { DeviceAccessError, type TargetOption } from "@capybara-hq/plugin-sdk";
 import { type RawBuilder, sql } from "kysely";
 import {
   type AnswerProof,
+  answerOwner,
   answerProof,
   answerWindow,
   currentTurn,
@@ -14,6 +15,8 @@ import type { SkippedHostStart } from "../../../device-access/person-handles.js"
 import { readEnrollment, serverAllows } from "../../../devices/owner-consent.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
 import type { OutboxService } from "../../../infra/outbox/outbox.service.js";
+import type { EventLog } from "../../event-log.js";
+import { answerNotice } from "../answer-notice.js";
 import { type ExternalCallJobData, externalCallJob } from "../external-calls.js";
 import type { ExternalUserMessagePayload } from "./shared.js";
 
@@ -213,11 +216,18 @@ export async function localAnswerProof(
   db: KernelDb,
   d: ExternalCallJobData,
   conv: LocalDeliveryConversation,
-): Promise<AnswerProof | undefined> {
+): Promise<AnswerProof | "expired" | undefined> {
   if (!conv.device_id || !d.decisionId) return undefined;
   const decision = await db
     .selectFrom("device_host_decisions")
-    .select(["tree_id", "turn_id", "placement_id", "decision", "expires_at"])
+    .select([
+      "tree_id",
+      "turn_id",
+      "placement_id",
+      "decision",
+      "expires_at",
+      answerWindow.as("live"),
+    ])
     .where("id", "=", d.decisionId)
     .where("kind", "=", "request")
     .where("org_id", "=", d.orgId)
@@ -227,16 +237,19 @@ export async function localAnswerProof(
     .where("request_id", "=", d.requestId ?? "")
     .where("closed_at", "is", null)
     .where("dispatched_at", "is", null)
-    .where(answerWindow)
     .executeTakeFirst();
-  const evidence = decision?.decision as { actor?: string; optionId?: string } | null;
+  const evidence = decision?.decision as { decision?: string; optionId?: string } | null;
   if (
     !decision?.tree_id ||
     !decision.turn_id ||
-    evidence?.actor !== conv.account_id ||
-    evidence.optionId !== d.optionId
+    answerOwner(evidence) !== conv.account_id ||
+    evidence?.optionId !== d.optionId
   )
     return undefined;
+  if (!decision.live)
+    return evidence?.decision === "allow" || evidence?.decision === "allow-session"
+      ? "expired"
+      : undefined;
   if (
     (await currentTurn(
       db.db,
@@ -430,26 +443,128 @@ export async function holdUnsentAnswerTx(
   db: KernelDb,
   outbox: Pick<OutboxService, "add">,
   d: ExternalCallJobData,
+  events: Pick<EventLog, "appendInReport" | "notify">,
 ): Promise<boolean> {
+  if (!d.decisionId || !d.requestId || !d.optionId) return false;
+  // Match mirror, answer and stop lock order before appending to the log.
+  const conv = await db
+    .selectFrom("conversations")
+    .select(["id", "account_id", "device_id"])
+    .where("id", "=", d.conversationId)
+    .where("org_id", "=", d.orgId)
+    .where("deleted_at", "is", null)
+    .where("archived_at", "is", null)
+    .where(sql<string>`external->>'extension'`, "=", "local-agents")
+    .forUpdate()
+    .executeTakeFirst();
+  if (!conv?.device_id) return false;
   const pending = await db
     .selectFrom("device_host_decisions")
-    .select("id")
+    .select(["id", "scope", "decision", answerWindow.as("live")])
     .where("org_id", "=", d.orgId)
-    .where("id", "=", d.decisionId ?? "")
+    .where("id", "=", d.decisionId)
     .where("conversation_id", "=", d.conversationId)
+    .where("account_id", "=", conv.account_id)
+    .where("device_id", "=", conv.device_id)
     .where("kind", "=", "request")
-    .where("request_id", "=", d.requestId ?? "")
-    .where("decision", "is not", null)
+    .where("request_id", "=", d.requestId)
+    .where(sql<string>`decision->>'optionId'`, "=", d.optionId)
     .where("closed_at", "is", null)
     .where("dispatched_at", "is", null)
-    .where(answerWindow)
     .forUpdate()
     .executeTakeFirst();
   if (!pending) return false;
-  const answerAttempt = (d.answerAttempt ?? 0) + 1;
+  const original = pending.decision as { decision: string; reason?: string; retry?: number };
+  const grant = original.decision === "allow" || original.decision === "allow-session";
+  if (!pending.live)
+    return (
+      grant && declineExpired(db, outbox, events, d, pending.scope as TargetOption[], original)
+    );
+  // A socket wake can overlap a delayed job while holding a claim, then
+  // release it as proven unsent. Advance one retry chain under the row lock.
+  const { answerWake, ...job } = d;
+  const previous = original.retry ?? 0;
+  if (!answerWake && (job.answerAttempt ?? 0) < previous) return false;
+  const answerAttempt = previous + 1;
+  const delay = Math.min(1000 * 2 ** Math.min(answerAttempt - 1, 9), 300000);
+  const wake = await db
+    .updateTable("device_host_decisions")
+    .set({ decision: JSON.stringify({ ...original, retry: answerAttempt }) })
+    .returning(
+      sql<Date>`least(clock_timestamp() + ${delay} * interval '1 millisecond',
+      CASE WHEN ${grant} THEN expires_at END)`.as("due"),
+    )
+    .where("id", "=", pending.id)
+    .where("org_id", "=", d.orgId)
+    .executeTakeFirstOrThrow();
   await outbox.add({
-    ...externalCallJob({ ...d, answerAttempt }, `held-${answerAttempt}`),
-    runAt: new Date(Date.now() + Math.min(1000 * answerAttempt, 10000)),
+    ...externalCallJob(
+      { ...job, answerAttempt },
+      original.reason === "expired" ? `expired-held-${answerAttempt}` : `held-${answerAttempt}`,
+    ),
+    runAt: wake.due,
   });
+  return true;
+}
+
+async function declineExpired(
+  db: KernelDb,
+  outbox: Pick<OutboxService, "add">,
+  events: Pick<EventLog, "appendInReport" | "notify">,
+  d: ExternalCallJobData,
+  options: TargetOption[],
+  original: unknown,
+) {
+  if (!d.decisionId || !d.requestId) return false;
+  const fallback =
+    options.find((o) => o.answer?.decision === "deny") ??
+    options.find((o) => o.answer?.decision === "cancel");
+  // Only the original choice records the owner as actor. The route is for device admission.
+  const decision = {
+    original,
+    reason: "expired",
+    appliedBy: "kernel",
+    ...(fallback && {
+      route: "web",
+      optionId: fallback.id,
+      decision: fallback.answer?.decision,
+    }),
+  };
+  const changed = await db
+    .updateTable("device_host_decisions")
+    .set({
+      decision: JSON.stringify(decision),
+      ...(!fallback && { closed_at: sql<Date>`clock_timestamp()` }),
+    })
+    .where("org_id", "=", d.orgId)
+    .where("id", "=", d.decisionId)
+    .where("closed_at", "is", null)
+    .where("dispatched_at", "is", null)
+    .where(sql<string>`decision->>'decision'`, "in", ["allow", "allow-session"])
+    .where("expires_at", "<=", sql<Date>`clock_timestamp()`)
+    .returning("id")
+    .executeTakeFirst();
+  if (!changed) return false;
+  if (fallback)
+    await outbox.add(
+      externalCallJob(
+        {
+          orgId: d.orgId,
+          conversationId: d.conversationId,
+          call: "answer",
+          decisionId: d.decisionId,
+          requestId: d.requestId,
+          optionId: fallback.id,
+        },
+        "expired",
+      ),
+    );
+  await answerNotice(
+    events,
+    d.conversationId,
+    d.requestId,
+    d.decisionId,
+    fallback ? "allow_declined" : "allow_expired",
+  );
   return true;
 }

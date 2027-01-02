@@ -19,6 +19,7 @@ import { InvalidationHintsModule } from "../../invalidation/invalidation-hints.m
 import type { KernelLogger } from "../../log.js";
 import { OrgLock, OrgLockModule } from "../../orgs/org-lock.js";
 import type { EffectiveAutomationSettings } from "../effective-settings.js";
+import type { AutomationCaller } from "../service/types.js";
 import {
   acceptOffer,
   acceptOfferIn,
@@ -117,8 +118,8 @@ export class AcceptanceService {
       displayNames: this.displayNames,
       refuseIn: (ev, audience) => this.refuseIn(ev, audience),
       routeIn: (ev, mode, ctx) => this.routeIn(ev, mode, ctx),
-      writeRules: (orgId, accountId, rules, actorTokenId) =>
-        this.writeRules(orgId, accountId, rules, actorTokenId),
+      writeRules: (orgId, accountId, rules, caller, actorTokenId) =>
+        this.writeRules(orgId, accountId, rules, caller, actorTokenId),
       acceptIn: (orgId, accountId, offerId, ev, decl, types, settings) =>
         this.acceptIn(orgId, accountId, offerId, ev, decl, types, settings),
       declineIn: (orgId, accountId, offerId, ev) => this.declineIn(orgId, accountId, offerId, ev),
@@ -169,9 +170,10 @@ export class AcceptanceService {
     orgId: string,
     accountId: string,
     rules: readonly { source: string; mode: AcceptanceMode | null }[],
+    caller: AutomationCaller,
     actorTokenId?: string,
   ): Promise<AcceptanceRulesView> {
-    return setAcceptanceRules(this.host, orgId, accountId, rules, actorTokenId);
+    return setAcceptanceRules(this.host, orgId, accountId, rules, caller, actorTokenId);
   }
 
   @Transactional()
@@ -179,9 +181,10 @@ export class AcceptanceService {
     orgId: string,
     accountId: string,
     rules: readonly { source: string; mode: AcceptanceMode | null }[],
+    caller: AutomationCaller,
     actorTokenId?: string,
   ): Promise<void> {
-    return writeAcceptanceRulesIn(this.host, orgId, accountId, rules, actorTokenId);
+    return writeAcceptanceRulesIn(this.host, orgId, accountId, rules, caller, actorTokenId);
   }
 
   /**

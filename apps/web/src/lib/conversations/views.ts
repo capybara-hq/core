@@ -37,7 +37,9 @@ export interface Conversation {
   id: string;
   orgId: string;
   kind: ConversationKind;
-  /** Its agent; null for a local agent's (external) conversation. */
+  entry?: "bot" | "direct" | "target";
+  directReadOnly?: true;
+  /** The public Bot, absent on direct and local conversations. */
   agentId: string | null;
   /** The local agent a conversation is held with; null for every other kind. */
   external: ExternalConversationView | null;

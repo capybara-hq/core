@@ -4,6 +4,7 @@ x-labels: &labels
   dev.capybara.personal: ${PERSONAL_ID:?run personal.sh}
 
 x-env: &env
+  CAPYBARA_DIRECT_CHAT: "${CAPYBARA_DIRECT_CHAT:-false}"
   CAPYBARA_EXTENSION_HOST__PERSONAL_STORAGE: "true"
   CAPYBARA_DEPLOYMENT__ID: ${PERSONAL_ID}
   CAPYBARA_DB__URL_FILE: /run/secrets/runtime_url

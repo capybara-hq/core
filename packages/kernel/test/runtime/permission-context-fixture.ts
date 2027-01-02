@@ -222,6 +222,7 @@ export async function seedContext(k: TestKernel, raw: Kysely<unknown>, seed: Con
   await db
     .updateTable("conversations")
     .set({
+      device_policy: "auto",
       device_id: seed.device === false ? null : deviceId,
       permission_profile: seed.profile ?? "request-approval",
       automation_id: taskId,

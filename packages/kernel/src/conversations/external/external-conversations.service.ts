@@ -33,6 +33,7 @@ import { InvalidationHints } from "../../invalidation/invalidation-hints.js";
 import { InvalidationHintsModule } from "../../invalidation/invalidation-hints.module.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
+import { OrgLock, OrgLockModule } from "../../orgs/org-lock.js";
 import {
   accountAuthority,
   conversationTargetAuthority,
@@ -137,6 +138,7 @@ export {
 export class ExternalConversationsService {
   constructor(
     @Inject(TargetIcons) private readonly targetIcons: Pick<TargetIcons, "resolve">,
+    @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(EventLog)
@@ -196,7 +198,7 @@ export class ExternalConversationsService {
 
   // ---- the person's writes ----
 
-  /** Create the conversation, first message and owed start atomically, keyed by clientMessageId. */
+  /** Validate a target, then commit its first turn and delivery together. */
   async createWithMessage(
     orgId: string,
     accountId: string,
@@ -231,6 +233,7 @@ export class ExternalConversationsService {
     req: ExternalFirstMessage,
     option?: TargetOption,
   ): Promise<ConversationEvent | undefined> {
+    await this.orgLock.lockAndAuthorize(conv.orgId, conv.accountId, "agents.use");
     return createConversationTx(
       {
         db: this.db,
@@ -291,7 +294,6 @@ export class ExternalConversationsService {
     );
   }
 
-  @Transactional()
   async openReview(
     orgId: string,
     accountId: string,
@@ -532,12 +534,7 @@ export class ExternalConversationsService {
     await oweMessageTx(this.outbox, orgId, conversationId, seq, suffix);
   }
 
-  /**
-   * The stall sweep (`ExternalCallsSweepJob`): every live external conversation whose next
-   * undelivered message is older than {@link EXTERNAL_STALL_MS} (its job lost, or failed for good
-   * before the cursor moved) gets that delivery owed again, under one id per stall window. Returns
-   * how many were owed.
-   */
+  /** Re-owe stalled messages once per sweep window. */
   async resumeStalled(signal?: AbortSignal): Promise<number> {
     return resumeStalledDeliveries(
       this.db,
@@ -569,6 +566,10 @@ export class ExternalConversationsService {
     const prepared = await prepareDelivery(this.db, this.log, d, check);
     if (prepared.kind === "delay") return prepared;
     if (prepared.kind === "held") return "held";
+    if (prepared.kind === "expired") {
+      await this.holdUnsentAnswer(d);
+      return;
+    }
     if (prepared.kind === "done") return;
     if (prepared.kind === "mark_delivered") {
       await this.markDelivered(d, prepared.seq);
@@ -579,7 +580,7 @@ export class ExternalConversationsService {
       return;
     }
     const { plan } = prepared;
-    if (guard) plan.stopGuard = guard;
+    plan.stopGuard = guard;
     if (plan.startedApproved && plan.localMessage) {
       const result = await this.holdRotatingStart(d, plan.conv, plan.localMessage);
       if (result === "held") return "held";
@@ -634,7 +635,7 @@ export class ExternalConversationsService {
 
   @Transactional()
   private async holdUnsentAnswer(d: ExternalCallJobData): Promise<boolean> {
-    return holdUnsentAnswerTx(this.db, this.outbox, d);
+    return holdUnsentAnswerTx(this.db, this.outbox, d, this.eventLog);
   }
 
   @Transactional()
@@ -762,6 +763,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(
  */
 @Module({
   imports: [
+    OrgLockModule,
     InvalidationHintsModule,
     ConversationLocationsModule,
     ExtensionsModule,

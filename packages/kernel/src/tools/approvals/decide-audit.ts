@@ -20,6 +20,7 @@ import type {
 
 export interface DecisionRunContext {
   trigger_account_id: string;
+  is_direct?: boolean;
   agent_id: string | null;
   parent_conversation_id: string | null;
 }
@@ -188,7 +189,7 @@ export async function auditDecision(deps: ApprovalsDeps, p: DecisionAuditParams)
       toolKey: p.before.toolKey,
       conversationId: p.before.conversationId,
       runId: p.before.runId,
-      agentId: p.ctx.agent_id,
+      ...(!p.ctx.is_direct && { agentId: p.ctx.agent_id }),
       initiatorAccountId: p.ctx.trigger_account_id,
       decision: p.approved ? "approved" : "denied",
       scope: p.scope,

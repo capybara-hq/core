@@ -209,9 +209,10 @@ export class OrgSettingsOperations implements OnModuleInit {
               input,
               ctx.actorAccountId,
               undefined,
-              viaAgent("org-settings.update", ctx),
-              // a person widens the device sandbox settings, never an agent
-              { onlyNarrows: true },
+              {
+                conversationId: ctx.conversationId,
+                auditDetail: viaAgent("org-settings.update", ctx),
+              },
             );
             const note =
               input.platformTool === undefined

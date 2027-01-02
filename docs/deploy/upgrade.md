@@ -4,6 +4,56 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Drain older versions before enabling direct chat
+
+The [deployment setting](../config.md) `directChat` defaults to `false`. It applies to every
+organization and takes effect at startup. The web app reads availability from the API. There
+is no separate web flag.
+
+1. Leave the setting off. Apply the release's migrations and upgrade **all** API, worker,
+   gateway and web instances. Drain old replicas, including workers still processing jobs.
+   Refresh open browser tabs before enabling direct chat.
+2. Pause incoming traffic while changing the setting. Set `CAPYBARA_DIRECT_CHAT=true` in
+   the kernel environment (in Compose, use the new Compose file and set it in `.env`).
+   For Helm set `config.directChat` to `true`. Restart or recreate every kernel role with
+   the same value. Changing a file alone has no effect.
+3. Verify the session-only `GET /api/v1/orgs/:orgId/direct-chat` returns `enabled: true` on
+   every API instance. A missing model can still make `available` false. Resume traffic.
+   Open direct threads pick up the setting when their streams reconnect.
+
+For a personal deployment, run `./docker/personal.sh stop` before changing the setting.
+Start again with `CAPYBARA_DIRECT_CHAT=true ./docker/personal.sh` to enable it or
+`CAPYBARA_DIRECT_CHAT=false ./docker/personal.sh` to disable it. The launcher keeps the
+data volumes and private state. Supply the setting on each start. Omitting it selects
+the default, `false`.
+
+Once direct conversations exist, keep the upgraded binaries even when turning the feature
+off. Older APIs can expose the hidden identity as an ordinary Bot. Older workers can mix
+memory between people. Older inbox pages can fail to render when the agent is null.
+
+### Suspend and restore direct chat
+
+Pause admission and drain workers with the old setting before switching roles together.
+Set `CAPYBARA_DIRECT_CHAT=false`, restart or recreate all kernel roles and wait for workers
+to start with the queue hold in place. Verify `enabled: false`, `available: false` and
+`reason: "disabled"` before restoring traffic. A mixed deployment
+cannot enforce a consistent cutover.
+
+- New direct chats and writes to existing direct threads return HTTP 409
+  (`conversation.direct_disabled`). A retry can still retrieve an already committed first
+  message receipt without starting work again.
+- People can read, search, rename, archive and delete their threads. A turn already in progress may
+  finish its work, including sub-agent follow-ups and background results, or be stopped.
+  Pending questions and approvals can still be answered.
+- After you re-enable direct chat, a background command or sub-agent result that arrived
+  while it was off may wake the conversation for another turn. Queued user messages stay
+  on hold and never send automatically. Only the owner can resume them by choosing
+  **Continue sending**.
+- Existing direct threads keep unsent text and inline references in the same browser tab
+  across a refresh when session storage is available. The draft is scoped to the account,
+  organization and thread. Signing back in as the same person after session expiry
+  preserves it. Switching accounts or signing out clears it. Unsaved local files do not survive a reload.
+
 ## Name an object store that browsers reach directly
 
 Pages now connect only to the web origin (`connect-src 'self'` in the document policy). Check where

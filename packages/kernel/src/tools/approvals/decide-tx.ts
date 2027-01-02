@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
+import { directChatSql } from "../../agents/direct.js";
 import { agentIdOf } from "../../conversations/conversation-agent.js";
 import { assertOutsideEnableSafe } from "../../devices/outside-switch.js";
 import { requireEnrollment, staleDecision } from "../../devices/owner-consent.js";
@@ -436,6 +437,7 @@ async function lockAndValidatePending(
     .innerJoin("conversations", "conversations.id", "runs.conversation_id")
     .select([
       "runs.trigger_account_id",
+      directChatSql.as("is_direct"),
       "conversations.agent_id",
       "conversations.parent_conversation_id",
     ])

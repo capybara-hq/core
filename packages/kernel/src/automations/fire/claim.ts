@@ -1,6 +1,7 @@
 import { findThread, type ThreadKey } from "../../channels/threads.js";
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
 import { ApiError } from "../../errors.js";
+import { computerFreeTarget } from "../computer-policy.js";
 import { type EffectiveAutomationSettings, readAutomationSettings } from "../effective-settings.js";
 import {
   AUTOMATION_LATE_FIRE_SLACK_MS,
@@ -95,7 +96,7 @@ export async function claimRunIn(
   await lockTaskRow(db, owner.automation_id);
   const row = await db
     .selectFrom("automation_runs")
-    .select("id")
+    .select(["id", "no_computer"])
     .where("id", "=", taskRunId)
     .forUpdate()
     .executeTakeFirst();
@@ -116,6 +117,11 @@ export async function claimRunIn(
     return { skip: reason };
   };
 
+  if (
+    (row?.no_computer || task.noComputer) &&
+    !(await computerFreeTarget(db, orgId, task.accountId, task))
+  )
+    return skip("unsupported_target");
   // paused after the scan recorded the tick: only a person's "run now" still runs
   if (!resumed && !run.manual && task.status === "paused") return skip("task_paused");
   const settings = await readAutomationSettings(db, host.config, orgId);

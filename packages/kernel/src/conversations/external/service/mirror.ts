@@ -435,7 +435,7 @@ async function syncMirroredRequestsAndEvidence(
         accountId,
         conversationId,
         e.payload,
-        extension === "local-agents" || e.payload.review ? e.seq : undefined,
+        extension === "local-agents" ? e.seq : undefined,
       );
     else if (e.type === "external_request_closed")
       await deps.inbox.resolveKernelItem(

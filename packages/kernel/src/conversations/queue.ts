@@ -31,7 +31,11 @@ export const QUEUE_MAX_ITEMS = 20;
  * Why a queue paused (0062): a run failed or was stopped, the head item's author can no longer use
  * the conversation, or the head item's skill can no longer be invoked (phase D Task 9).
  */
-export type QueuePauseReason = "run_ended" | "author_cannot_send" | "skill_not_invocable";
+export type QueuePauseReason =
+  | "direct_disabled"
+  | "run_ended"
+  | "author_cannot_send"
+  | "skill_not_invocable";
 
 /**
  * A queued skill invocation (phase D Task 9), stored in `conversation_queue.skill`: the name the
@@ -299,8 +303,9 @@ export async function appendQueuedIn(
 }
 
 /** The model of the conversation agent's current version (inside `t`). */
-async function agentModel(t: KernelTrx, conversationId: string): Promise<ModelRef> {
-  return (await currentAgent(t, conversationId)).definition.model;
+async function agentModel(t: KernelTrx, conversationId: string): Promise<ModelRef | null> {
+  const agent = await currentAgent(t, conversationId);
+  return agent.direct ? null : agent.definition.model;
 }
 
 /** The conversation's org, agent and the agent's current definition (inside `t`). */
@@ -313,11 +318,12 @@ async function currentAgent(t: KernelTrx, conversationId: string) {
     .innerJoin("agent_versions as v", (j) =>
       j.onRef("v.agent_id", "=", "a.id").onRef("v.version", "=", "a.current_version"),
     )
-    .select(["c.org_id", "c.agent_id", "v.definition"])
+    .select(["c.org_id", "c.agent_id", "a.is_direct", "v.definition"])
     .where("c.id", "=", conversationId)
     .executeTakeFirstOrThrow();
   return {
     orgId: row.org_id,
+    direct: row.is_direct,
     agentId: agentIdOf(row),
     definition: normalizeStoredDefinition(row.definition),
   };
@@ -440,14 +446,17 @@ export async function dispatchQueuedIn(
 }
 
 /**
- * Pauses the queue of a conversation whose run just failed or was stopped, when it holds items
- * (inside the terminal transaction, see `finishRunIn`).
+ * Pause a nonempty queue under the conversation lock after a stop, failure or rollback.
  */
-// org-filter: inside a run's terminal transaction; the conversation id is the claimed run's
-export async function pauseQueueIn(t: KernelTrx, conversationId: string): Promise<void> {
-  await t
+// org-filter: the caller holds the org-scoped conversation lock during finish or ensure
+export async function pauseQueueIn(
+  t: KernelTrx,
+  conversationId: string,
+  reason: QueuePauseReason = "run_ended",
+): Promise<boolean> {
+  const result = await t
     .updateTable("conversations")
-    .set({ queue_paused: true, queue_pause_reason: "run_ended" satisfies QueuePauseReason })
+    .set({ queue_paused: true, queue_pause_reason: reason })
     .where("id", "=", conversationId)
     .where((eb) =>
       eb.exists(
@@ -457,5 +466,6 @@ export async function pauseQueueIn(t: KernelTrx, conversationId: string): Promis
           .where("conversation_queue.conversation_id", "=", conversationId),
       ),
     )
-    .execute();
+    .executeTakeFirst();
+  return result.numUpdatedRows > 0n;
 }

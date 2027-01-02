@@ -150,6 +150,7 @@ export class EvalSetsService {
     await this.orgLock.lockAndAuthorize(orgId, actor, "evals.manage");
     const agent = await this.db
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .select("id")
       .where("id", "=", input.agentId)
       .where("org_id", "=", orgId)

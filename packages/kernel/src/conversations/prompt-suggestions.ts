@@ -8,6 +8,7 @@ import { getQueueToken } from "@nestjs/bullmq";
 import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import type { Job, Queue, Worker } from "bullmq";
 import { sql } from "kysely";
+import { directChatSql } from "../agents/direct.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { loadSnapshotMedia } from "../evals/reconstruct.js";
@@ -385,9 +386,11 @@ export class PromptSuggestionGenerator {
     const conv = await this.db
       .selectFrom("conversations")
       .select(["org_id", "agent_id", "kind", "source"])
+      .select(directChatSql.as("is_direct"))
       .where("id", "=", conversationId)
       .executeTakeFirst();
     if (!conv) return "no_conversation";
+    if (conv.is_direct && !this.config.get().directChat) return "direct_disabled";
     const rows = await this.db
       .selectFrom("conversation_events")
       .select(["seq", "type", "payload"])
@@ -564,6 +567,7 @@ export class PromptSuggestionQueue {
 
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(getQueueToken(PROMPT_SUGGESTION_QUEUE))
     private readonly queue: Queue<PromptSuggestionJob>,
     @Inject(PromptSuggestionGenerator)
@@ -584,11 +588,12 @@ export class PromptSuggestionQueue {
     try {
       // org-filter: conversationId is the finished run's, passed by the kernel, not caller input
       const due = await this.kdb.db
-        .selectFrom("conversations as c")
-        .select("c.id")
-        .where("c.id", "=", conversationId)
-        .where("c.kind", "=", "chat")
-        .where("c.source", "=", "web")
+        .selectFrom("conversations")
+        .select("id")
+        .where("id", "=", conversationId)
+        .where("kind", "=", "chat")
+        .where("source", "=", "web")
+        .$if(!this.config.get().directChat, (q) => q.where((eb) => eb.not(directChatSql)))
         .executeTakeFirst();
       if (!due || (await suggestionUsageExists(this.kdb.db, conversationId, runId))) return;
       await this.queue.add(

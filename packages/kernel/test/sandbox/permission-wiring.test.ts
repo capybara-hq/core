@@ -267,7 +267,7 @@ describe("permission reader behavior", () => {
     const db = kernelDb(raw);
     await db
       .updateTable("conversations")
-      .set({ device_id: deviceId })
+      .set({ device_policy: "auto", device_id: deviceId })
       .where("id", "=", root.id)
       .execute();
     await db
@@ -470,6 +470,11 @@ async function workingFixture() {
   const child = await createConv(req, orgId, agentId);
   const deviceId = await localDevice(orgId);
   const db = kernelDb(raw);
+  await db
+    .updateTable("conversations")
+    .set({ device_policy: "selected", device_id: deviceId })
+    .where("id", "=", root.id)
+    .execute();
   const read = () =>
     withOrgScope(orgId, () =>
       k.app.get(ConversationDevices).workingFacts(orgId, root.id, child.id, deviceId),
@@ -541,7 +546,7 @@ async function operationFixture(
     callId = randomUUID();
   await f.db
     .updateTable("conversations")
-    .set({ device_id: f.deviceId })
+    .set({ device_policy: "auto", device_id: f.deviceId })
     .where("id", "=", f.root.id)
     .execute();
   await f.db

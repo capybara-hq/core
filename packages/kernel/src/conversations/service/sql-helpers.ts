@@ -1,5 +1,6 @@
 import type { ExternalConversationState } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
+import { directChatSql } from "../../agents/direct.js";
 import type {
   ConversationKind,
   ConversationSubject,
@@ -15,6 +16,7 @@ import { fileLine, foldLabel, numberLabels } from "../inline-tokens.js";
 import { NO_SELECTION, type Selection } from "../selection.js";
 import {
   COLUMNS,
+  type ConversationsHost,
   type ConversationView,
   type ProjectState,
   type ResolvedExtra,
@@ -43,7 +45,11 @@ export function projectStateSql(ref: string) {
 
 /** The columns of a single-conversation response: {@link COLUMNS} and its project state. */
 export const viewColumns = () =>
-  [...COLUMNS, projectStateSql("conversations").as("project_state")] as const;
+  [
+    ...COLUMNS,
+    directChatSql.as("is_direct"),
+    projectStateSql("conversations").as("project_state"),
+  ] as const;
 
 /**
  * The model-visible text of one referenced project file (composer menus §5): English, logged in
@@ -120,6 +126,8 @@ export const conversationRefUnavailable = (details: { id: string; reason?: "empt
 export const projectFileUnavailable = (message: string, details: unknown[]): ApiError =>
   new ApiError("conversation.project_file_unavailable", message, details);
 
+const nativeOrTarget = (kind: ConversationKind) => (kind === "external" ? "target" : "bot");
+
 /** A conversation row (its {@link COLUMNS}) as the {@link ConversationView} the routes answer. */
 export function toView(
   r: {
@@ -127,6 +135,7 @@ export function toView(
     org_id: string;
     kind: ConversationKind;
     agent_id: string | null;
+    is_direct?: boolean;
     external: ExternalRef | null;
     external_state: ExternalConversationState;
     account_id: string;
@@ -139,6 +148,7 @@ export function toView(
     parent_conversation_id: string | null;
     subagent_type: string | null;
     archived_at: Date | null;
+    device_policy: ConversationView["devicePolicy"];
     device_id: string | null;
     automation_id: string | null;
     subject: ConversationSubject | null;
@@ -153,7 +163,8 @@ export function toView(
     id: r.id,
     orgId: r.org_id,
     kind: r.kind,
-    agentId: r.agent_id,
+    entry: r.is_direct ? "direct" : nativeOrTarget(r.kind),
+    agentId: r.is_direct ? null : r.agent_id,
     external:
       r.external === null
         ? null
@@ -174,6 +185,7 @@ export function toView(
     parentConversationId: r.parent_conversation_id,
     subagentType: r.subagent_type,
     archivedAt: r.archived_at,
+    devicePolicy: r.device_policy,
     deviceId: r.device_id,
     automationId: r.automation_id,
     subject:
@@ -224,6 +236,16 @@ export const toUsage = (r: UsageRow): UsageTotals => ({
   cacheWriteTokens: Number(r.cache_write_tokens),
   ...(r.cache_write_by_ttl !== null && { cacheWriteByTtl: r.cache_write_by_ttl }),
 });
+
+/** Keep the read-only hint across detail reads, metadata writes and receipt recovery. */
+export async function conversationView(
+  host: Pick<ConversationsHost, "targetIcons" | "directChatEnabled">,
+  row: Parameters<typeof toView>[0],
+) {
+  const view = await toTargetView(host.targetIcons, row);
+  if (view.entry === "direct" && !host.directChatEnabled) view.directReadOnly = true;
+  return view;
+}
 
 export async function toTargetView(
   icons: Pick<TargetIcons, "resolve">,

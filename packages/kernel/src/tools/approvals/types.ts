@@ -367,7 +367,8 @@ export interface ApprovalView extends ApprovalPublicRecord {
   connector: { id: string; name: string; slug: string } | null;
   /** An extension tool's plugin (`plugin__<plugin>__<tool>`) and its display name (display only). */
   extension: { name: string; displayName: LocalizedName } | null;
-  agent: { id: string; name: string };
+  /** Direct chat has no public Bot. */
+  agent: { id: string; name: string } | null;
   /**
    * The live device of a private-host network ask (its id and display name); null for other
    * approvals or when the device is unavailable.

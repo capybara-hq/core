@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sql } from "kysely";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { AutomationStore } from "../../src/automations/store.js";
 import { BACKGROUND_POLL_JOB, BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { AnonymousGuests } from "../../src/channels/threads.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
@@ -14,10 +16,13 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
+import { DialInRelay } from "../../src/dial-in/relay.js";
 import { ApiError } from "../../src/errors.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { PlatformOperations } from "../../src/platform/registry.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { MentionableConnectorsService } from "../../src/tools/mentionable-connectors.js";
 import { createFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
@@ -122,11 +127,12 @@ async function member(): Promise<{ id: string; req: Req }> {
 async function newConversation(
   req: Req,
   deviceId?: string,
+  devicePolicy?: "none",
 ): Promise<{ id: string; deviceId: string | null }> {
   const res = await req({
     method: "POST",
     url: conversations(),
-    payload: { agentId, ...(deviceId !== undefined && { deviceId }) },
+    payload: { agentId, devicePolicy, ...(deviceId !== undefined && { deviceId }) },
   });
   expect(res.statusCode, res.body).toBe(201);
   return (res.json() as { conversation: { id: string; deviceId: string | null } }).conversation;
@@ -189,14 +195,132 @@ const text = (p: ToolResult["payload"]): string =>
 // Each test drives one to three agent runs end to end (queue, model, sandbox) and waits for them
 // with 30 s conditions; the 5 s default test timeout cut those waits short on a loaded machine.
 describe("conversations bound to devices", () => {
+  it("explicit none prevents provisioning and dispatch", async () => {
+    const m = await member();
+    const conv = await newConversation(m.req, undefined, "none");
+    expect(conv).toMatchObject({ deviceId: null, devicePolicy: "none" });
+    expect(await defaultOf(m.id)).toBeUndefined();
+    const denied = await call(m.req, conv.id, "Bash", { description: "Read", command: "pwd" }, 1);
+    expect(denied).toMatchObject({
+      isError: true,
+      deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
+    });
+    expect(await defaultOf(m.id)).toBeUndefined();
+    const platform = await call(
+      m.req,
+      conv.id,
+      "Platform",
+      { action: "call", operation: "devices.list", params: {} },
+      2,
+    );
+    expect(platform.deviceRefusal).toEqual({
+      reason: "device_policy_none",
+      action: "start_new_chat_with_device",
+    });
+    expect(await defaultOf(m.id)).toBeUndefined();
+    expect(await boundTo(conv.id)).toBeNull();
+  });
+
+  it("keeps none follow-ups out of offline send windows and device dispatch", async () => {
+    const m = await member();
+    const ordinary = await newConversation(m.req);
+    expect(ordinary.deviceId).toBeTruthy();
+    expect(await defaultOf(m.id)).toBe(ordinary.deviceId);
+    const relay = k.app.get(DialInRelay);
+    const online = vi.spyOn(relay, "online").mockResolvedValue(false);
+    const request = vi.spyOn(relay, "request");
+    const notify = vi.spyOn(relay, "notify");
+    try {
+      const conv = await newConversation(m.req, undefined, "none");
+      await postMessage(m.req, orgId, conv.id, "hello");
+      await waitForTerminal(db, conv.id, 1, 30_000);
+      const denied = await call(m.req, conv.id, "Bash", { description: "Read", command: "pwd" }, 2);
+      expect(denied.deviceRefusal?.reason).toBe("device_policy_none");
+      const detail = await m.req({ method: "GET", url: `${conversations()}/${conv.id}` });
+      expect(detail.statusCode, detail.body).toBe(200);
+      const view = detail.json().conversation;
+      expect(view).toMatchObject({ devicePolicy: "none", deviceId: null });
+      expect(view.localSendWaits).toBeUndefined();
+      expect(view.localSendResuming).toBeUndefined();
+      expect(
+        await db
+          .selectFrom("local_send_windows")
+          .select("message_id")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conv.id)
+          .execute(),
+      ).toEqual([]);
+      expect(online).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      online.mockRestore();
+      request.mockRestore();
+      notify.mockRestore();
+    }
+  });
+
+  it("returns structured refusals before automation dispatch, even before a confirmation card", async () => {
+    const m = await member();
+    const conv = await newConversation(m.req, undefined, "none");
+    const result = await call(
+      m.req,
+      conv.id,
+      "Platform",
+      { action: "call", operation: "automations.run", params: { automationId: randomUUID() } },
+      1,
+    );
+    expect(result.deviceRefusal).toEqual({
+      reason: "device_policy_none",
+      action: "start_new_chat_with_device",
+    });
+    expect(await defaultOf(m.id)).toBeUndefined();
+  });
+
+  it("rejects legacy device writes to none and preserves the original selected identity across clear", async () => {
+    const m = await member();
+    const original = await newDevice(m.req, "Chosen");
+    const other = await newDevice(m.req, "Other");
+    const none = await newConversation(m.req, undefined, "none");
+    const selected = await newConversation(m.req, original);
+    const bind = (id: string, device_id: string | null) =>
+      db.updateTable("conversations").set({ device_id }).where("id", "=", id).execute();
+    await expect(bind(none.id, other)).rejects.toMatchObject({ code: "23514" });
+    await bind(selected.id, null);
+    await expect(bind(selected.id, other)).rejects.toMatchObject({ code: "23514" });
+    await bind(selected.id, original);
+    await expect(bind(selected.id, other)).rejects.toMatchObject({ code: "23514" });
+    expect(await boundTo(selected.id)).toBe(original);
+    const legacy = await newConversation(m.req);
+    await bind(legacy.id, other);
+    expect(await boundTo(legacy.id)).toBe(other);
+  });
+
   it("a new conversation is bound to the owner's default device", async () => {
     const m = await member();
     const conv = await newConversation(m.req);
+    expect(conv).toMatchObject({ devicePolicy: "auto" });
     expect(conv.deviceId).not.toBeNull();
     expect(conv.deviceId).toBe(await defaultOf(m.id));
     // a chosen device of the person's own
     const mine = await newDevice(m.req, "Repo");
     expect((await newConversation(m.req, mine)).deviceId).toBe(mine);
+  });
+
+  it("an older writer can clear the selected binding without enabling fallback", async () => {
+    const m = await member();
+    const conv = await newConversation(m.req, await newDevice(m.req, "Repo"));
+    expect(conv).toMatchObject({ devicePolicy: "selected" });
+    await db
+      .updateTable("conversations")
+      .set({ device_id: null })
+      .where("id", "=", conv.id)
+      .execute();
+    await expect(
+      withOrgScope(orgId, () => k.app.get(ConversationDevices).forTool(orgId, conv.id)),
+    ).rejects.toMatchObject({ code: "device.not_found" });
+    expect(await boundTo(conv.id)).toBeNull();
+    expect(await defaultOf(m.id)).toBeUndefined();
   });
 
   it("unbound conversation binds the owner's default on first sandbox call", async () => {
@@ -602,19 +726,21 @@ describe("binding a conversation to a project", () => {
     const first = await createWith(m.req, { agentId, deviceId: device, project: "core", message });
     expect(first.statusCode, first.body).toBe(201);
     const id = (first.json() as { conversation: { id: string } }).conversation.id;
-    // the project is re-pointed and the retry names another one: neither moves the conversation
+    // An identical retry keeps the original path. Changing the requested project conflicts.
     await db
       .updateTable("device_projects")
       .set({ path: "/Users/o/elsewhere" })
       .where("device_id", "=", device)
       .where("name", "=", "core")
       .execute();
-    const retry = await createWith(m.req, {
+    const conflict = await createWith(m.req, {
       agentId,
       deviceId: device,
       project: "plugins",
       message,
     });
+    expect(conflict.statusCode, conflict.body).toBe(409);
+    const retry = await createWith(m.req, { agentId, deviceId: device, project: "core", message });
     expect(retry.statusCode, retry.body).toBe(200);
     expect((retry.json() as { conversation: { id: string } }).conversation.id).toBe(id);
     expect(await bindingOf(id)).toEqual({
@@ -973,4 +1099,214 @@ describe("project skills before a conversation's first run (design 2026-11-28)",
     expect(text).toContain(`last recorded for this project has the digest ${"b".repeat(64)}`);
     expect(text.endsWith("\n\n1063")).toBe(true);
   });
+});
+
+it("checks placement on first-send retries with and without stored hashes", async () => {
+  const m = await member();
+  const deviceId = await newDevice(m.req, "Choice");
+  for (const pick of [{}, { deviceId }, { devicePolicy: "none" }]) {
+    const payload = { agentId, message: firstMessage(), ...pick };
+    const created = await createWith(m.req, payload);
+    expect(created.statusCode, created.body).toBe(201);
+    const { id } = created.json().conversation;
+    for (const legacy of [false, true]) {
+      if (legacy)
+        await db
+          .updateTable("conversations")
+          .set({ create_request_hash: null })
+          .where("id", "=", id)
+          .execute();
+      expect((await createWith(m.req, payload)).statusCode).toBe(200);
+      for (const changed of [{ deviceId: randomUUID() }, { devicePolicy: "none" }, {}]) {
+        if (JSON.stringify(changed) === JSON.stringify(pick)) continue;
+        const r = await createWith(m.req, { agentId, message: payload.message, ...changed });
+        const omitted = Object.keys(changed).length === 0;
+        expect(r.statusCode, r.body).toBe(legacy && omitted ? 200 : 409);
+      }
+    }
+  }
+});
+
+it("rejects a queued project skill before reading it in none", async () => {
+  const m = await member();
+  const conv = await newConversation(m.req, undefined, "none");
+  await expect(
+    withOrgScope(orgId, () =>
+      k.app.get(ConversationsService).prepareQueuedSkill(orgId, conv as never, m.id, {
+        text: "fix",
+        skill: { name: "project:fix" },
+      }),
+    ),
+  ).rejects.toMatchObject({ details: [expect.objectContaining({ reason: "device_policy_none" })] });
+});
+
+it("blocks bound task edits, grants and automatic acceptance before approval", async () => {
+  const m = await member();
+  const conv = await newConversation(m.req, undefined, "none");
+  const deviceId = await newDevice(m.req, "Bound");
+  const t = await new AutomationStore().insertTask(db, {
+    id: randomUUID(),
+    orgId,
+    accountId: m.id,
+    agentId,
+    name: "Bound",
+    prompt: "Unchanged",
+    trigger: { kind: "cron", expr: "0 9 * * *", timeZone: "UTC" },
+    mode: "new",
+    conversationId: null,
+    chat: null,
+    model: null,
+    effort: null,
+    deviceId,
+    status: "active",
+    nextRunAt: new Date(Date.now() + 86400000),
+    jitterSeconds: 0,
+    expiresAt: null,
+  });
+  const calls = [
+    { key: "AutomationUpdate", input: { id: t.id, prompt: "Changed", approvedTools: ["Bash"] } },
+    {
+      key: "Platform",
+      input: {
+        action: "call",
+        operation: "automations.grants-add",
+        params: { automationId: t.id, grants: [{ toolKey: "Bash" }] },
+      },
+    },
+    {
+      key: "Platform",
+      input: {
+        action: "call",
+        operation: "automations.acceptance-set",
+        params: { rules: [{ source: "events", mode: "auto" }] },
+      },
+    },
+  ];
+  for (const [i, c] of calls.entries()) {
+    const result = await call(m.req, conv.id, c.key, c.input, i + 1);
+    expect(result.deviceRefusal).toEqual({
+      reason: "device_policy_none",
+      action: "start_new_chat_with_device",
+    });
+  }
+  expect((await eventsOf(db, conv.id)).filter((e) => e.type === "approval_requested")).toEqual([]);
+  expect(await new AutomationStore().listGrants(db, t.id)).toEqual([]);
+  expect((await new AutomationStore().getTask(db, orgId, t.id))?.prompt).toBe("Unchanged");
+});
+
+it("replays an implicit first send after migration selects the default computer", async () => {
+  const m = await member();
+  const payload = { agentId, message: firstMessage() };
+  const created = await createWith(m.req, payload);
+  expect(created.statusCode, created.body).toBe(201);
+  const { id, deviceId } = created.json().conversation;
+  expect(deviceId).toBeTruthy();
+  expect(deviceId).toBe(await defaultOf(m.id));
+  await waitForTerminal(db, id, 1, 30_000);
+  const migration = await readFile(
+    new URL("../../src/migrations/0329_conversation_device_policy.sql", import.meta.url),
+    "utf8",
+  );
+  await db.transaction().execute(async (t) => {
+    await sql`SET LOCAL search_path TO capybara, public`.execute(t);
+    await sql`ALTER TABLE conversations ALTER COLUMN device_policy DROP NOT NULL`.execute(t);
+    await sql`UPDATE conversations SET device_policy=NULL, create_request_hash=NULL WHERE id=${id}`.execute(
+      t,
+    );
+    await sql.raw(migration).execute(t);
+  });
+  expect(
+    await db
+      .selectFrom("conversations")
+      .select(["device_policy", "device_id"])
+      .where("id", "=", id)
+      .executeTakeFirst(),
+  ).toEqual({ device_policy: "selected", device_id: deviceId });
+  for (const changed of [
+    { devicePolicy: "none" },
+    { devicePolicy: "auto" },
+    { deviceId: randomUUID() },
+    { project: "other" },
+  ]) {
+    const r = await createWith(m.req, { ...payload, ...changed });
+    expect.soft(r.statusCode, r.body).toBe(409);
+  }
+  for (const same of [payload, { ...payload, deviceId }]) {
+    const r = await createWith(m.req, same);
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json().conversation.id).toBe(id);
+  }
+});
+
+it("carries none into connector discovery before first-send creation", async () => {
+  const m = await member();
+  const spy = vi.spyOn(k.app.get(MentionableConnectorsService), "resolveForMessage");
+  try {
+    await createWith(m.req, {
+      agentId,
+      devicePolicy: "none",
+      message: {
+        ...firstMessage(),
+        text: "\ufffc hello",
+        tokens: [{ type: "connector", connectorId: randomUUID() }],
+      },
+    });
+    expect(spy.mock.calls[0]?.[2]).toMatchObject({ noComputer: true });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("denies an automatic directed default before the admin approval card", async () => {
+  const conv = await newConversation(owner, undefined, "none");
+  const result = await call(
+    owner,
+    conv.id,
+    "Platform",
+    {
+      action: "call",
+      operation: "org-settings.update",
+      params: { automations: { directedDefault: "auto" }, locale: "zh" },
+    },
+    1,
+  );
+  expect(result.deviceRefusal).toEqual({
+    reason: "device_policy_none",
+    action: "start_new_chat_with_device",
+  });
+  expect((await eventsOf(db, conv.id)).filter((e) => e.type === "approval_requested")).toEqual([]);
+});
+
+it("checks the directed default under the org lock without partially applying a patch", async () => {
+  const conv = await newConversation(owner, undefined, "none");
+  const op = k.app.get(PlatformOperations).get("org-settings.update");
+  if (!op) throw new Error("Missing org-settings.update");
+  const update = (patch: unknown) =>
+    withOrgScope(orgId, () =>
+      op.run(op.input.parse(patch), {
+        orgId,
+        actorAccountId: ownerId,
+        agentId,
+        conversationId: conv.id,
+        runId: randomUUID(),
+        signal: new AbortController().signal,
+      }),
+    );
+  for (const directedDefault of ["off", "confirm"]) {
+    await expect(update({ automations: { directedDefault }, locale: "en" })).resolves.toMatchObject(
+      { settings: { automations: { directedDefault }, locale: "en" } },
+    );
+  }
+  await expect(
+    update({ automations: { directedDefault: "auto" }, locale: "zh" }),
+  ).rejects.toMatchObject({ details: [expect.objectContaining({ reason: "device_policy_none" })] });
+  await expect(update({ toolSearch: "off" })).resolves.toMatchObject({
+    settings: { locale: "en", automations: { directedDefault: "confirm" } },
+  });
+  const web = await owner({
+    method: "PATCH",
+    url: `/api/v1/orgs/${orgId}/settings`,
+    payload: { automations: { directedDefault: "auto" } },
+  });
+  expect(web.statusCode, web.body).toBe(200);
 });

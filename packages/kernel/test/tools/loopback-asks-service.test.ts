@@ -190,7 +190,7 @@ beforeEach(async () => {
   const conversationId = await createConv(req, orgId, agentId);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
   s = { accountId, req, deviceId, agentId, conversationId, enrollment };
@@ -496,7 +496,7 @@ describe("site action asks", () => {
     s.conversationId = await createConv(s.req, orgId, s.agentId);
     await db
       .updateTable("conversations")
-      .set({ device_id: s.deviceId })
+      .set({ device_policy: "auto", device_id: s.deviceId })
       .where("id", "=", s.conversationId)
       .execute();
     await profile("approve-for-me");

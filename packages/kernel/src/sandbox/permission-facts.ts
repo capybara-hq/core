@@ -553,6 +553,7 @@ export class PermissionFacts {
         allowedProfiles,
         revision: row.permission_revision,
         rootConversationId: row.id,
+        devicePolicy: row.device_policy,
         deviceId: row.device_id,
         consentScope:
           profile === "full-access" && consent

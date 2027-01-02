@@ -33,7 +33,7 @@ export function deviceAccessDispatch(
   return {
     ...transferMethods(budget),
     ...toolMethods(ctx, api, budget),
-    ...personMethods(api, budget),
+    ...personMethods(api, budget, ctx.log),
     ...routeMethods(ctx, budget),
   };
 }

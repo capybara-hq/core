@@ -11,6 +11,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { z } from "zod";
 import { EventLog } from "../conversations/event-log.js";
+import { answerNotice } from "../conversations/external/answer-notice.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
   confirmTree,
@@ -543,7 +544,17 @@ export class LocalAdmissions {
         throw closed();
       await currentTurn(this.db, a, a.treeId, a.action.turnId);
       // The database window was checked before waiting for the live turn locks.
-      if (expected.expiresAt !== undefined && expected.expiresAt <= Date.now()) throw closed();
+      if (
+        expected.expiresAt !== undefined &&
+        !(await this.db
+          .selectFrom("device_host_decisions")
+          .select("id")
+          .where("org_id", "=", w.orgId)
+          .where("id", "=", p.id)
+          .where(answerWindow)
+          .executeTakeFirst())
+      )
+        throw closed();
     }
   }
   @Transactional()
@@ -564,6 +575,18 @@ export class LocalAdmissions {
         .where("placement_id", "=", a.placementId)
         .where("request_id", "=", a.action.requestId)
         .execute();
+      return;
+    }
+    // Only the invocation which reached serviceRequest can lose its reply.
+    // A duplicate delivery rejected before admission never reaches finish.
+    if (a.action.kind === "answer" && raw === undefined) {
+      await answerNotice(
+        this.events,
+        a.conversationId,
+        a.action.requestId,
+        p.id,
+        "answer_uncertain",
+      );
       return;
     }
     // Mirror delivery holds the conversation while it locks the binding and

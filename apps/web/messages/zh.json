@@ -510,6 +510,7 @@
       "artifact_removed": "这个文件已不可用。",
       "queue_full": "排队的消息已满。请等排队消息发出，或删掉一些。",
       "queue_item_not_found": "这条排队消息已发出或已删除。",
+      "direct_disabled": "平台已关闭直接聊，已有的直接聊会话仅供查看。",
       "read_only": "这是子智能体的会话，不能在这里发消息。",
       "external_read_only": "这个会话由本地智能体进行，不在这里运行。",
       "project_file_unavailable": {
@@ -529,6 +530,7 @@
       "external_fields": "本地智能体的会话只接受文字。请移除附件、引用、技能和模型切换后再发送。",
       "request_not_found": "这个请求已不存在。请刷新会话。",
       "request_answered": "这个请求已经回答过了。",
+      "allow_unavailable": "审批已过期或内容有变，请重新查看。仍可拒绝或取消。",
       "request_closed": "本地智能体已不再需要这个请求的回答。",
       "connector_unavailable": {
         "default": "消息中的连接器不能使用，移除后再试。",
@@ -1934,6 +1936,8 @@
     }
   },
   "chat": {
+    "directChat": "直接聊",
+    "directReadOnly": "平台已关闭直接聊。你仍可查看记录、停止当前任务和回答待处理的请求。排队消息已保留，恢复后需手动继续发送。",
     "deliveryRejected": "消息未发送",
     "dismissRejected": "移除失败消息",
     "deliveryUnknown": "尚未确认送达",
@@ -2007,6 +2011,7 @@
     "interjectionIncluded": "已计入模型请求",
     "interjectionPending": "待处理",
     "queuePaused": {
+      "direct_disabled": "直接聊曾被关闭，排队消息没有发出。确认后可继续发送。",
       "author_cannot_send": "队列已暂停：第一条消息的发送人已不能使用这个会话。",
       "skill_not_invocable": "队列已暂停：第一条消息调用的技能已不能在这个智能体上使用。可以删除它或继续发送。"
     },
@@ -2101,6 +2106,9 @@
         "version_unknown": "本地智能体没有报告版本号，请在设备上检查安装情况。",
         "version_newer": "此智能体版本高于已验证范围，请仔细核对权限请求。",
         "no_usable_options": "没有可用的权限选项，请检查权限模式后重试。",
+        "allow_declined": "允许没有及时送到，已按拒绝处理。智能体可以重新申请。",
+        "allow_expired": "允许未送达，请停止本轮。",
+        "answer_uncertain": "无法确认智能体是否收到回答。若它仍在等待，请停止本轮。",
         "approval_unavailable": "工具请求了审批，但审批内容没有收全，也没有可用的拒绝或取消选项，无法批准。你可以停止本轮，或让智能体把操作拆小后再试。",
         "approval_in_full_access": "完全访问模式下，本地智能体仍要求批准，请核对请求后再答复。",
         "mode_changed": "本地智能体更改了权限模式，会话已停止。请确认权限模式后新建会话。",
@@ -3196,6 +3204,7 @@
     "other": "收件箱里有新消息"
   },
   "inbox": {
+    "directChat": "直接聊",
     "title": "收件箱",
     "listLabel": "待处理事项",
     "empty": "没有待处理的事项。",
@@ -5910,6 +5919,7 @@
         "deviceProjectRemoved": "从设备移除了项目",
         "deviceRenamed": "重命名了设备",
         "deviceOwnerCeilingChanged": "修改了设备的权限上限",
+        "conversationDirectProvisioned": "准备好了直接聊",
         "conversationPermissionProfileChanged": "修改了对话的权限",
         "permissionCrossingAutoGranted": "自动模式为智能体批准了一次沙箱越界",
         "toolAskAutoDecided": "自动决定了一次工具审批（自动模式或审查模型）",

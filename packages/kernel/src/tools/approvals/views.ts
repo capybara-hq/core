@@ -23,6 +23,7 @@ export async function agentNames(deps: ApprovalsDeps, ids: string[]): Promise<Ma
   if (ids.length === 0) return new Map();
   const rows = await deps.db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .innerJoin("agent_versions", (j) =>
       j
         .onRef("agent_versions.agent_id", "=", "agents.id")
@@ -127,6 +128,7 @@ export async function buildApprovalViews(
   return recs.flatMap((r) => {
     const c = ctx.get(r.runId);
     if (!c) return [];
+    const agentName = names.get(c.agent_id);
     const app = r.connectorId === null ? undefined : connectorById.get(r.connectorId);
     const prefix = app ? connectorToolKey(app.slug, "") : undefined;
     const p = pluginOf(r);
@@ -143,7 +145,7 @@ export async function buildApprovalViews(
         connector: app ? { id: app.id, name: app.name, slug: app.slug } : null,
         extension:
           p === null ? null : { name: p, displayName: displayNames.get(p) ?? { zh: p, en: p } },
-        agent: { id: c.agent_id, name: names.get(c.agent_id) ?? "" },
+        agent: agentName === undefined ? null : { id: c.agent_id, name: agentName },
         device: deviceRow ? { id: deviceRow.id, name: deviceRow.name } : null,
         ...(c.parent_conversation_id !== null
           ? {
