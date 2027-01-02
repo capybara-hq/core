@@ -4037,6 +4037,48 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     }
   });
 
+  it.each([
+    ["local-agents", "codex", true],
+    ["local-agents", "claude-code", false],
+    ["local-agents", "acp", false],
+    ["other", "codex", false],
+  ] as const)(
+    "uses only the registered source %s/%s for protocol IDs",
+    async (extension, targetKey, omit) => {
+      const text = JSON.stringify({
+        tool: "item/commandExecution/requestApproval",
+        input: { command: "pwd", threadId: "private-id" },
+      });
+      const review = {
+        complete: true,
+        reason: null,
+        missing: [],
+        scopes: { o1: "once" },
+        digest: createHash("sha256").update(text).digest("hex"),
+      };
+      const payload = {
+        review,
+        requestId: "q1",
+        title: "Run?",
+        options: [
+          { id: "o1", label: { zh: "允许一次", en: "Allow once" }, answer: { decision: "allow" } },
+        ],
+      };
+      apiExternal("waiting", [...log.slice(0, -1), x(6, "external_request", payload)], {
+        [`GET ${BASE}`]: () => json(200, external("waiting", targetKey, extension)),
+        [`GET ${BASE}/events?after=5&limit=1`]: () =>
+          json(200, {
+            events: [x(6, "external_request", { ...payload, review: { ...review, text } })],
+          }),
+      });
+      const { container } = await renderChat("en");
+      await screen.findByText("pwd");
+      expect(
+        container.querySelector('[data-part="command-text"]')?.textContent?.includes("private-id"),
+      ).toBe(!omit);
+    },
+  );
+
   it.each([true, false])(
     "binds the working directory only to an available project (available: %s)",
     async (available) => {

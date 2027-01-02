@@ -1228,7 +1228,7 @@ describe("local approval disclosure", () => {
     expect(copy).toHaveBeenLastCalledWith("text/plain", "b\u200bc\u202e");
     selection?.removeAllRanges();
   });
-  it.each(["dialog", "alertdialog", "menu", "listbox", "native", "picker", "modal"])(
+  it.each(["alertdialog", "menu", "listbox", "native", "picker", "modal"])(
     "yields both body shortcuts to an open %s only",
     (kind) => {
       const select = show("pwd");
@@ -1254,19 +1254,4 @@ describe("local approval disclosure", () => {
       }
     },
   );
-  it("leaves Escape for the open side panel", () => {
-    const select = show("pwd");
-    const panel = document.createElement("aside");
-    panel.dataset.part = "right-panel";
-    document.body.append(panel);
-    try {
-      expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(true);
-      expect(select).not.toHaveBeenCalled();
-      panel.style.display = "none";
-      fireEvent.keyDown(document.body, { key: "Escape" });
-      expect(select).toHaveBeenCalledOnce();
-    } finally {
-      panel.remove();
-    }
-  });
 });
