@@ -26,11 +26,15 @@ export const EXTERNAL_REVIEW_KNOWN_MISSING = Object.freeze([
  * The digest covers only text. Include omissions and actual option effects in that text.
  * Core must validate against the saved event only, never client-supplied scopes or labels.
  *
- * On capture failure, offer only real deny or cancel options with complete: false and empty scopes.
- * If none remain, omit the request and cancel via the protocol. If cancellation is unavailable,
- * remain waiting for the user to stop the conversation. In either case the plugin must also show
- * a conversation explanation naming the tool, the requested action and why approval was unavailable.
- * A code-only external_notice cannot convey these details.
+ * On capture failure, send a request with complete: false, empty scopes and only real deny or
+ * cancel options if available. Only when neither exists, omit the request, emit a parameter-free
+ * external_notice with code approval_unavailable and cancel via the protocol. If cancellation
+ * is unavailable, remain waiting for the user to stop the turn. The notice reports no outcome.
+ *
+ * Older hosts reject the entire batch on an unknown notice code. Plugins emitting this code
+ * must set extension.manifest.sdk and package.json peerDependencies["@capybara-hq/plugin-sdk"]
+ * to the same range with a minimum of the first SDK release containing approval_unavailable.
+ * Upgrade every serving host to that SDK or later before enabling the plugin.
  */
 export type ExternalReview = {
   /** Up to seven distinct source omissions, even when capture was complete. Each key matches ^[a-z][a-z0-9_]{0,31}$. */

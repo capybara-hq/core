@@ -3281,7 +3281,7 @@ export const EXTERNAL_EVENT_LIMITS: {
 };
 
 // @public
-export const EXTERNAL_NOTICE_CODES: readonly ["mode_change_required", "version_unverified", "version_unknown", "version_newer", "no_usable_options", "approval_in_full_access", "mode_changed", "settings_not_applied", "output_limit", "binary_changed"];
+export const EXTERNAL_NOTICE_CODES: readonly ["mode_change_required", "version_unverified", "version_unknown", "version_newer", "no_usable_options", "approval_unavailable", "approval_in_full_access", "mode_changed", "settings_not_applied", "output_limit", "binary_changed"];
 
 // @public
 export const EXTERNAL_OPTION_ID_RE: RegExp;

@@ -221,6 +221,20 @@ describe("parseExternalEvents", () => {
       expect(JSON.stringify(result)).not.toContain("\u202e");
     }
   });
+  it("accepts approval_unavailable without parameters and rejects an unknown notice in a batch", () => {
+    const payload = { noticeId: "unavailable", code: "approval_unavailable" };
+    const notice = { type: "external_notice", payload };
+    expect(parseExternalEvents([message, notice, turn])).toStrictEqual([message, notice, turn]);
+    for (const extra of [
+      { code: "future_notice" },
+      { tool: "bash" },
+      { params: {} },
+      { text: "private" },
+    ])
+      expect(() =>
+        parseExternalEvents([message, { ...notice, payload: { ...payload, ...extra } }, turn]),
+      ).toThrow(TypeError);
+  });
   it("rejects the unused agent_stopped notice", () => {
     expect(() =>
       parseExternalEvents([

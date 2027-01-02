@@ -18,6 +18,7 @@ export const EXTERNAL_NOTICE_CODES = Object.freeze([
   "version_unknown",
   "version_newer",
   "no_usable_options",
+  "approval_unavailable",
   "approval_in_full_access",
   "mode_changed",
   "settings_not_applied",
