@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -301,4 +301,26 @@ describe("SpanWaterfall", () => {
     expect(formatSpanDuration(138_000)).toBe("00:02:18");
     expect(formatSpanDuration(3_600_000 + 61_000)).toBe("01:01:01");
   });
+});
+
+it("ignores held and composing keys when opening a row", () => {
+  const open = vi.fn();
+  renderAtClass(
+    390,
+    <SpanWaterfall
+      spans={SPANS}
+      selectedId="r"
+      onNavigate={vi.fn()}
+      onSelect={open}
+      labels={{ empty: "" }}
+    />,
+  );
+  const row = screen.getByRole("tree");
+  fireEvent.keyDown(row, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(row, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(row, { key: "Enter", repeat: true });
+  fireEvent.keyDown(row, { key: " ", repeat: true });
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.keyDown(row, { key: "Enter" });
+  expect(open).toHaveBeenCalledOnce();
 });

@@ -50,6 +50,7 @@ export function Sheet({
   const t = useDesignT();
   const Link = useDesignLink();
   const focusReturn = useFocusReturn();
+  const escapeFrom = useRef<Element | null>(null);
   const [confirming, setConfirming] = useState(false);
   const requestClose = () => {
     if (dirty) setConfirming(true);
@@ -80,8 +81,15 @@ export function Sheet({
             data-cap-part="dialog"
             data-width={width}
             aria-describedby={undefined}
-            onOpenAutoFocus={focusReturn.capture}
-            onCloseAutoFocus={focusReturn.restore}
+            onOpenAutoFocus={() => {
+              escapeFrom.current = null;
+              focusReturn.capture();
+            }}
+            onEscapeKeyDown={(event) => {
+              overlayKeys.onEscapeKeyDown(event);
+              if (!event.defaultPrevented && !dirty) escapeFrom.current = document.activeElement;
+            }}
+            onCloseAutoFocus={(event) => focusReturn.restore(event, escapeFrom.current)}
             onInteractOutside={(e) => e.preventDefault()}
             {...(draggable ? drag.panelProps : {})}
           >

@@ -270,3 +270,25 @@ it("returns to a clicked opener when the browser never focused the button", asyn
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(document.activeElement).toBe(opener));
 });
+
+it("returns to the sheet opener on Escape from a field outside the nonmodal panel", async () => {
+  function Page() {
+    const [open, setOpen] = useState(false);
+    return (
+      <DesignProvider locale="en">
+        <Button onClick={() => setOpen(true)}>Filter</Button>
+        <input aria-label="Source" />
+        <Sheet open={open} onOpenChange={setOpen} title="Filters" />
+      </DesignProvider>
+    );
+  }
+  const user = userEvent.setup();
+  render(<Page />);
+  const opener = screen.getByRole("button", { name: "Filter" });
+  opener.focus();
+  await user.keyboard("{Enter}");
+  await screen.findByRole("dialog");
+  screen.getByRole("textbox").focus();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(opener));
+});

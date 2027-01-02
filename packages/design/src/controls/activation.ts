@@ -4,10 +4,13 @@ import { isTouchPointer } from "../shell/pointer";
 // WebKit can end composition before dispatching its final key, with both IME
 // flags cleared. Remember only the field involved and never cross a key release.
 const ended = new WeakMap<EventTarget, number>();
+// When keydown came first, the IME already consumed Enter. The next press is fresh.
+const confirmed = new WeakSet<EventTarget>();
 // A textarea can turn Enter into an action by preventing the first native newline.
 const firstEnter = new WeakMap<EventTarget, KeyboardEvent>();
 function clear(e: SyntheticEvent | Event) {
   if (!e.target) return;
+  confirmed.delete(e.target);
   ended.delete(e.target);
   firstEnter.delete(e.target);
 }
@@ -31,7 +34,9 @@ function composing(event: KeyboardEvent) {
 /** Capture before native activation, Lexical, cmdk or a menu can handle the key. */
 export function guardActivation(e: ReactKey) {
   const event = e.nativeEvent;
+  confirmed.delete(e.target);
   if (composing(event)) {
+    if (event.key === "Enter") confirmed.add(e.target);
     // Leave the browser default intact so it can commit the candidate.
     e.stopPropagation();
     return;
@@ -42,6 +47,16 @@ export function guardActivation(e: ReactKey) {
   const held =
     event.repeat && (event.key === "Escape" || (event.key === "Enter" && !newline(event)));
   if (finalKey(event) || held) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+
+/** Rows activate on keydown for Space too. Nested controls own their keys. */
+export function guardRowActivation(e: ReactKey) {
+  if (e.target !== e.currentTarget) return;
+  guardActivation(e);
+  if (e.key === " " && e.repeat && !e.isPropagationStopped()) {
     e.preventDefault();
     e.stopPropagation();
   }
@@ -60,8 +75,11 @@ function newline(event: KeyboardEvent) {
 
 /** Spread on a field before its onKeyDown handler for Enter or Escape actions. */
 export const activationKeys = {
+  onCompositionStartCapture: clear,
   onCompositionEndCapture(e: SyntheticEvent) {
-    if (e.nativeEvent.type === "compositionend") ended.set(e.target, e.timeStamp);
+    if (e.nativeEvent.type !== "compositionend") return;
+    if (confirmed.has(e.target)) ended.delete(e.target);
+    else ended.set(e.target, e.timeStamp);
   },
   onKeyUpCapture: clear,
   onBlurCapture: clear,

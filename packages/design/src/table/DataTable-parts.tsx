@@ -8,7 +8,7 @@ import {
   useEffect,
   useRef,
 } from "react";
-import { useEscapeKey } from "../controls/activation";
+import { guardActivation, guardRowActivation, useEscapeKey } from "../controls/activation";
 import { Button, IconButton } from "../controls/button";
 import { Select } from "../controls/select";
 import { Checkbox } from "../controls/toggles";
@@ -164,6 +164,7 @@ export function DataTableHead<T>({
                 <button
                   type="button"
                   className="cb-table-sort"
+                  onKeyDownCapture={guardActivation}
                   onClick={() => sort.onChange(c.key, current?.dir === "asc" ? "desc" : "asc")}
                 >
                   {c.header}
@@ -335,6 +336,7 @@ export function DataTableRow<T>({
           onFocusKey(keyValue);
           revealRowControl(event.currentTarget, event.target);
         }}
+        onKeyDownCapture={guardRowActivation}
         onKeyDown={(e) => onRowKey(e, row, idx)}
         onClick={(e) => onRowClick(e, row)}
       >

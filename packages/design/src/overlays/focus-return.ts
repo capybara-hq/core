@@ -87,12 +87,14 @@ export function useFocusReturn(findNeighbour = true) {
       position.selectNode(el);
       returnTo.current = { el, position, findNeighbour };
     },
-    restore(e: Event) {
+    restore(e: Event, dismissedFrom?: Element | null) {
       const origin = returnTo.current;
       returnTo.current = null;
       if (!origin) return;
       e.preventDefault();
-      if (document.activeElement !== document.body) return;
+      // A nonmodal sheet may receive Escape from outside. Respect any later focus move.
+      if (document.activeElement !== document.body && document.activeElement !== dismissedFrom)
+        return;
       if (origin.el.isConnected && tryFocus(origin.el)) return;
       if (origin.findNeighbour) focusNear(origin.position);
     },
