@@ -3234,6 +3234,7 @@ button.cb-property-row {
     width: 100%;
   }
   /* Only the four standard tool decisions share rows. Measure the card, including in split view. */
+  .cb-hcard:has(> .cb-approval-footer > .cb-hcard-actions[data-scope-grid="true"]),
   .cb-hcard:has(> .cb-hcard-actions[data-scope-grid="true"]) {
     container: tool-approval / inline-size;
   }

@@ -1,9 +1,9 @@
 import { type JSX, useId, useState } from "react";
 import { Button } from "../../controls/button";
-import { CodeBlock } from "../../display/chat";
 import { Icon } from "../../icons/icon";
 import { useDesignT } from "../../provider";
 import { fillCopy } from "../tool-copy";
+import { ApprovalFooter } from "./approval-footer";
 import {
   ApprovalDenyForm,
   ApprovalFacts,
@@ -13,6 +13,7 @@ import {
   ScopeHintLines,
   WorkingRoot,
 } from "./approval-parts";
+import { ApprovalCode, reviewActions, useApprovalText } from "./approval-text";
 import {
   type ApprovalBlockProps,
   type ApprovalScope,
@@ -20,7 +21,7 @@ import {
   type CommandAsk,
   SCOPE_LABEL,
 } from "./approval-types";
-import { clipCommand, joinDots, stackActions, useActionOrder, whoNode } from "./shared";
+import { joinDots, stackActions, useActionOrder, whoNode } from "./shared";
 
 /**
  * A command ask's decided line. `skipped` never happens for a command ask — a message never skips
@@ -120,6 +121,7 @@ export function CommandApproval(p: ApprovalBlockProps & { command: CommandAsk })
   const s = p.state;
   // a file ask (write or read) names its target path
   const file = p.command.kind !== "command";
+  const review = useApprovalText(file ? (p.command.path ?? p.command.command) : p.command.command);
   const title = commandTitle(p.command.kind, t);
 
   if (s.kind === "decided") {
@@ -134,8 +136,6 @@ export function CommandApproval(p: ApprovalBlockProps & { command: CommandAsk })
   }
 
   const busy = s.busy === true;
-  // a file ask names its target path; the command text there is the tool key, which says nothing
-  const shown = file ? (p.command.path ?? p.command.command) : p.command.command;
   const label = (scope: ApprovalScope) => commandScopeLabel(scope, p.scopeLabels, t);
 
   const actions = denying ? (
@@ -150,16 +150,19 @@ export function CommandApproval(p: ApprovalBlockProps & { command: CommandAsk })
   ) : (
     <div className="cb-hcard-actions" data-stack={stackActions(p.scopes.length + 1)}>
       {actionOrder(
-        p.scopes.map((scope, i) => (
-          <ScopeChoice
-            key={scope}
-            primary={i === 0}
-            disabled={busy}
-            label={label(scope)}
-            hint={undefined}
-            onClick={() => p.onApprove?.(scope)}
-          />
-        )),
+        reviewActions(
+          review,
+          p.scopes.map((scope, i) => (
+            <ScopeChoice
+              key={scope}
+              primary={i === 0}
+              disabled={busy}
+              label={label(scope)}
+              hint={undefined}
+              onClick={() => p.onApprove?.(scope)}
+            />
+          )),
+        ),
         <Button key="deny" disabled={busy} onClick={() => setDenying(true)}>
           {t("hitl.command.deny")}
         </Button>,
@@ -199,15 +202,15 @@ export function CommandApproval(p: ApprovalBlockProps & { command: CommandAsk })
       ) : null}
       {p.facts ? <ApprovalFacts facts={p.facts} /> : null}
       {p.workingRoot !== undefined ? <WorkingRoot path={p.workingRoot} /> : null}
-      <div className="cb-hcard-command" data-part="command-text">
-        <CodeBlock
-          text={clipCommand(shown)}
-          framed={false}
-          {...(file ? { title: t("hitl.command.path") } : {})}
+      <ApprovalCode review={review} title={file ? t("hitl.command.path") : undefined} />
+      <ApprovalFooter subject={review.text}>{actions}</ApprovalFooter>
+      {denying ? null : (
+        <ScopeHintLines
+          scopes={p.scopes.length ? p.scopes : ["once"]}
+          hints={p.scopeHints}
+          label={label}
         />
-      </div>
-      {actions}
-      {denying ? null : <ScopeHintLines scopes={p.scopes} hints={p.scopeHints} label={label} />}
+      )}
       {denying ? null : <ApprovalNotes notes={p.notes} />}
     </div>
   );

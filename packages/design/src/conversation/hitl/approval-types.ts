@@ -22,10 +22,13 @@ export type NetworkAsk = {
   /** The device-layer hosts asked for (model-controlled: drawn as code, never markup). */
   hosts: string[];
   /**
-   * The refused command (model-controlled), clipped to {@link NETWORK_COMMAND_MAX} characters;
+   * The refused command (model-controlled), previewed before approval;
    * empty: no command block (a device service's ask with no known page).
    */
   command: string;
+  /** The detail explicitly supplied an empty shell command, not a service URL. */
+  emptyCommand?: true;
+  incomplete?: boolean;
   /** The command's description (model-controlled), when it had one. */
   description?: string;
   /** When an "always" (add to the device's list) takes effect; its hint under the button. */
@@ -50,7 +53,7 @@ export type NetworkAsk = {
 /**
  * A command review ask (auto mode spec §5.4): the run waits for the device owner to allow a shell
  * command, or a file write outside the workspace, before it runs. The command is model-controlled:
- * drawn as code, never markup, and clipped to {@link NETWORK_COMMAND_MAX} characters.
+ * drawn as code, never markup, and previewed before approval.
  */
 export type CommandAsk = {
   /**
@@ -58,7 +61,7 @@ export type CommandAsk = {
    * outside it (`Read`).
    */
   kind: "command" | "write" | "read";
-  /** The command text (display-clipped), or the tool key of the write or read. */
+  /** The command text, or the tool key of the write or read. */
   command: string;
   /** A write's or read's target path. */
   path?: string;
@@ -111,6 +114,7 @@ export type ApprovalBlockProps = {
     id: string;
     label: string;
     kind: "once" | "session" | "other" | "reject";
+    disabled?: boolean;
     onSelect(): void;
   }[];
   /** Exact result label for decisions with caller-defined options. */

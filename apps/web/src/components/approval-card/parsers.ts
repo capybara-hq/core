@@ -3,6 +3,7 @@ import type { Approval } from "../../lib/approvals";
 import type { PermissionScope, SandboxEscalation } from "../../lib/conversations";
 import type { PersonRef } from "../../lib/people";
 import type { ApprovalDecision, ApprovalItem } from "../../lib/timeline";
+import { clippedNetworkCommand } from "./review";
 
 /**
  * A decided approval's outcome (from its `approval_decided` event or its detail). A superseded
@@ -45,8 +46,7 @@ function stringField(input: unknown, key: "description" | "command"): string | u
 
 /**
  * The command review ask of an approval (auto mode spec §5.4): from the approval's detail once
- * read (the full command), else from the log's display-only event field (a clipped copy clipped
- * again to the card's 300 characters); undefined for any other approval.
+ * read (the full command), else from the log's display-only event field (a clipped copy); undefined for any other approval.
  */
 export function commandAskOf(
   item: Pick<ApprovalItem, "command">,
@@ -54,11 +54,11 @@ export function commandAskOf(
 ): CommandAskBlock | undefined {
   // the card's own fields only: the conversation grant is the page's call (`directoryScope`
   // "conversation" from its lead), never the kernel's field passed through
-  const from = view?.kind === "command" ? view.command : item.command;
+  const from = view?.kind === "command" ? (view.command ?? item.command) : item.command;
   if (!from) return undefined;
   return {
     kind: from.kind,
-    command: from.command,
+    command: view?.command?.outsideExec?.command ?? from.command,
     ...(from.path !== undefined ? { path: from.path } : {}),
     reason: from.reason,
   };
@@ -156,6 +156,14 @@ export function commandLeadOf(
     : { key: "rule", values: { rule: from.rule }, detail: true };
 }
 
+function networkCommandFlags(
+  view: Approval | null | undefined,
+  command: string,
+): Pick<NetworkAsk, "emptyCommand" | "incomplete"> {
+  if (command === "") return { emptyCommand: true };
+  return clippedNetworkCommand(view) === undefined ? {} : { incomplete: true };
+}
+
 /**
  * The network ask of an approval: from its detail once read, else from the log (the hosts of
  * `approval_requested.network`, the command of the call's input); undefined for a tool approval.
@@ -183,6 +191,7 @@ export function networkAskOf(
     return {
       hosts: detail.hosts.map((h) => h.host),
       command: detail.command,
+      ...networkCommandFlags(view, detail.command),
       ...(detail.description ? { description: detail.description } : {}),
       ...(detail.appliesAt ? { appliesAt: detail.appliesAt } : {}),
       ...(detail.class === "private" ? { variant: "private" as const } : {}),

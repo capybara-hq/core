@@ -192,6 +192,7 @@ export function ScopeChoice({
   const haptics = useHaptics();
   const button = (
     <Button
+      data-approval-grant=""
       variant={primary ? "primary" : "default"}
       disabled={disabled}
       onClick={() => {
