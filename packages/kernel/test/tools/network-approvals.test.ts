@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,11 +7,12 @@ import type { DeviceProvider } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { assistantIdemKey } from "../../src/runtime/model-call.js";
 import { Waits } from "../../src/runtime/waits.js";
@@ -316,7 +317,7 @@ describe("requestNetwork", () => {
     expect((await toolForCall())?.status).toBe("pending");
   });
 
-  it("includes the live device display name only for private network asks", async () => {
+  async function createPrivateDevice() {
     const privateDeviceId = randomUUID();
     await db
       .insertInto("devices")
@@ -357,6 +358,91 @@ describe("requestNetwork", () => {
       })
       .execute();
 
+    return privateDeviceId;
+  }
+
+  it("measures escaped UTF-8 bytes and never keeps an incomplete command prefix", async () => {
+    const deviceId = await createPrivateDevice();
+    const limit = `😀${"\n".repeat(32766)}`;
+    const request = (command: string) =>
+      ask({
+        detail: {
+          class: "private",
+          deviceId,
+          hosts: [{ host: "db.internal:5432", port: 5432 }],
+          command,
+          description: null,
+          appliesAt: "next-command",
+          result: KEPT,
+        },
+      });
+    const exact = await request(limit);
+    expect(exact.detail).toMatchObject({
+      command: limit,
+      complete: true,
+      reason: null,
+      digest: createHash("sha256").update(limit).digest("hex"),
+    });
+    for (const [text, reason] of [
+      [`${limit}x`, "too_large"],
+      ["", "capture_failed"],
+      [" \t\n\u0001\u200B\uFE0F", "capture_failed"],
+      ["\ud800", "capture_failed"],
+      ["a\0b", "capture_failed"],
+    ] as const) {
+      const failed = await request(text);
+      expect(failed.detail).toMatchObject({ complete: false, reason });
+      expect(failed.detail).not.toHaveProperty("digest");
+      expect(failed.detail).not.toHaveProperty("command");
+      expect(failed.detail?.result).toEqual(KEPT);
+    }
+  });
+
+  it("verifies the stored private command before automatic approval even without an owner prompt", async () => {
+    const deviceId = await createPrivateDevice();
+    const a = await ask({
+      detail: {
+        kind: "command",
+        class: "private",
+        deviceId,
+        hosts: [{ host: "db.internal:5432", port: 5432 }],
+        command: "curl db.internal:5432",
+        description: null,
+        appliesAt: "next-command",
+        result: KEPT,
+      },
+    });
+    const auto = () =>
+      withOrgScope(orgId, () =>
+        approvals().decidePrivateAskAutomatically(orgId, a.id, {
+          source: "full-access",
+          approve: true,
+          reason: "test",
+        }),
+      );
+    const prompt = vi
+      .spyOn(k.app.get(DevicesService), "needsOwnerDecision")
+      .mockResolvedValue(false);
+    try {
+      for (const patch of [{ complete: false }, { command: "changed" }, { digest: null }]) {
+        await sql`UPDATE capybara.approvals SET detail = ${JSON.stringify({ ...a.detail, ...patch })}::jsonb WHERE id = ${a.id}`.execute(
+          raw,
+        );
+        await auto();
+        expect((await row(a.id)).status).toBe("pending");
+      }
+      await sql`UPDATE capybara.approvals SET detail = ${JSON.stringify(a.detail)}::jsonb WHERE id = ${a.id}`.execute(
+        raw,
+      );
+      await auto();
+      expect((await row(a.id)).status).toBe("approved");
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+
+  it("includes the live device display name only for private network asks", async () => {
+    const privateDeviceId = await createPrivateDevice();
     const privateAsk = await ask({
       toolKey: "browser_navigate",
       scopes: ["once", "always"],

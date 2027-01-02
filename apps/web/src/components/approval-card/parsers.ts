@@ -3,7 +3,7 @@ import type { Approval } from "../../lib/approvals";
 import type { PermissionScope, SandboxEscalation } from "../../lib/conversations";
 import type { PersonRef } from "../../lib/people";
 import type { ApprovalDecision, ApprovalItem } from "../../lib/timeline";
-import { clippedNetworkCommand } from "./review";
+import { privateReview } from "./review";
 
 /**
  * A decided approval's outcome (from its `approval_decided` event or its detail). A superseded
@@ -156,20 +156,8 @@ export function commandLeadOf(
     : { key: "rule", values: { rule: from.rule }, detail: true };
 }
 
-function networkCommandFlags(
-  view: Approval | null | undefined,
-  command: string,
-): Pick<NetworkAsk, "emptyCommand" | "incomplete"> {
-  if (command === "") return { emptyCommand: true };
-  return clippedNetworkCommand(view) === undefined ? {} : { incomplete: true };
-}
-
-/**
- * The network ask of an approval: from its detail once read, else from the log (the hosts of
- * `approval_requested.network`, the command of the call's input); undefined for a tool approval.
- * `service`: a device service such as the agent's browser asked (browser use spec §7.1), not a
- * command (before the detail is read: an ask recorded under another tool than `Bash`).
- */
+/** The event supplies the hosts while loading. Never substitute the logged
+ * input for the original command of a private network approval. */
 export function networkAskOf(
   item: Pick<ApprovalItem, "network" | "input" | "toolKey">,
   view: Approval | null | undefined,
@@ -188,17 +176,20 @@ export function networkAskOf(
     };
   }
   if (detail) {
+    const command = detail.class === "private" ? privateReview(view)?.command : detail.command;
     return {
       hosts: detail.hosts.map((h) => h.host),
-      command: detail.command,
-      ...networkCommandFlags(view, detail.command),
+      command: command ?? "",
+      ...(command === "" && { emptyCommand: true }),
       ...(detail.description ? { description: detail.description } : {}),
       ...(detail.appliesAt ? { appliesAt: detail.appliesAt } : {}),
       ...(detail.class === "private" ? { variant: "private" as const } : {}),
     };
   }
   if (item.network === undefined) return undefined;
-  if (item.toolKey !== "Bash" && item.network.class !== "private") {
+  if (item.network.class === "private")
+    return { hosts: item.network.hosts, command: "", variant: "private" };
+  if (item.toolKey !== "Bash") {
     return { hosts: item.network.hosts, command: "", service: true };
   }
   const description = stringField(item.input, "description");
@@ -206,7 +197,6 @@ export function networkAskOf(
     hosts: item.network.hosts,
     command: stringField(item.input, "command") ?? "",
     ...(description ? { description } : {}),
-    ...(item.network.class === "private" ? { variant: "private" as const } : {}),
   };
 }
 

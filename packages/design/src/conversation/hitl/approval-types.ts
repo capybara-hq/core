@@ -28,6 +28,8 @@ export type NetworkAsk = {
   command: string;
   /** The detail explicitly supplied an empty shell command, not a service URL. */
   emptyCommand?: true;
+  /** Reset expansion when a refreshed review replaces the previous evidence. */
+  reviewId?: string | undefined;
   incomplete?: boolean;
   /** The command's description (model-controlled), when it had one. */
   description?: string;

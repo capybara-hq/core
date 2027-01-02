@@ -224,7 +224,7 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
   const actionOrder = useActionOrder();
   const t = useDesignT();
   const hosts = p.network.hosts;
-  const review = useApprovalText(p.network.command);
+  const review = useApprovalText(p.network.command, p.network.reviewId);
   const [checked, setChecked] = useState<string[]>(hosts);
   const [denying, setDenying] = useState(p.defaultDeny !== undefined);
   const [reason, setReason] = useState(p.defaultDeny?.reason ?? "");
@@ -271,7 +271,7 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
           review,
           scopes.map((scope, i) => (
             <ScopeChoice
-              key={scope}
+              key={`${scope}:${p.network.reviewId ?? ""}`}
               primary={i === 0}
               disabled={busy || none}
               label={networkScopeLabel(scope, priv, p.scopeLabels, t)}

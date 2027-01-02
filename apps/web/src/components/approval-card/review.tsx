@@ -29,14 +29,28 @@ export function toolCommand(a: Approval) {
   return undefined;
 }
 
-export function clippedNetworkCommand(a: Approval | null | undefined) {
+export function privateCommandOf(a: Approval | null | undefined) {
   const d = a?.kind === "network" ? a.detail : null;
-  // clipText(..., 2000) can leave one UTF-16 unit unused before the marker.
-  if (d && "command" in d && d.command?.length >= 1999) return d.command;
-  return undefined;
+  return d && (d.kind === "command" || d.kind === undefined) && d.class === "private"
+    ? d
+    : undefined;
 }
 
-/** The inbox and the individual read both carry ApprovalView. The log never proves completeness. */
+/** Only the signed-in detail read supplies verified command text and its decision digest. */
+export function privateReview(a: Approval | null | undefined) {
+  const d = privateCommandOf(a);
+  if (
+    d?.complete !== true ||
+    d.reason !== null ||
+    typeof d.command !== "string" ||
+    !d.command ||
+    typeof d.digest !== "string" ||
+    !/^[0-9a-f]{64}$/.test(d.digest)
+  )
+    return undefined;
+  return { command: d.command, digest: d.digest };
+}
+
 export function approvalSubject(a: Approval | null | undefined): string | undefined {
   if (!a) return undefined;
   if (a.kind === "command") {
@@ -50,9 +64,7 @@ export function approvalSubject(a: Approval | null | undefined): string | undefi
     const d = a.detail;
     if (!d) return undefined;
     if (d.kind === "service" || d.kind === "loopback" || d.kind === "site") return "";
-    return clippedNetworkCommand(a) === undefined && typeof d.command === "string"
-      ? d.command
-      : undefined;
+    return d.class === "private" ? privateReview(a)?.command : d.command;
   }
   return toolCommand(a) ?? "";
 }

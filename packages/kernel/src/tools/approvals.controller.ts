@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, HttpCode, Inject, Param, Post } from "@nestjs/common";
+import { Controller, Delete, Get, Header, HttpCode, Inject, Param, Post } from "@nestjs/common";
 import { z } from "zod";
 import { NETWORK_ASK_MAX_HOSTS, NETWORK_HOST_MAX_CHARS } from "../conversations/events.js";
 import {
@@ -31,6 +31,7 @@ const DecisionBody = z
   .object({
     decision: z.enum(["approve", "deny"]),
     scope: z.enum(["once", "session", "always"]).optional(),
+    digest: z.string().optional(),
     note: z.string().max(1000).optional(),
     /** Only with `deny`: passed to the model with the denied call's result. */
     // no control characters but newline and tab, and no format characters (bidi, invisible; ZWNJ
@@ -104,6 +105,7 @@ export class ApprovalsController {
   }
 
   @Get(":id")
+  @Header("Cache-Control", "private, no-store")
   @OrgAction("approvals.decide")
   async get(
     @CurrentPrincipal() principal: Principal,
@@ -111,7 +113,7 @@ export class ApprovalsController {
     @Param("id") id: string,
   ): Promise<{ approval: ApprovalView }> {
     const p = requireUser(principal);
-    return { approval: await this.approvals.get(org.orgId, id, p.account.id) };
+    return { approval: await this.approvals.get(org.orgId, id, p.account.id, p) };
   }
 
   @SessionOnly()

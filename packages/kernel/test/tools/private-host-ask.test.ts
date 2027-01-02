@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   DEFAULT_SANDBOX_ROOTS,
   OPERATION_RULES_MAX_PRIVATE_HOSTS,
@@ -35,7 +35,7 @@ import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-
 import { PrivateHostKills } from "../../src/sandbox/private-host-kills.js";
 import { DevicePrivateHosts, privateHostRevokeJobId } from "../../src/sandbox/private-hosts.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
-import { NETWORK_ASK_CANCELLED_NOTE } from "../../src/tools/approvals.service.js";
+import { ApprovalsService, NETWORK_ASK_CANCELLED_NOTE } from "../../src/tools/approvals.service.js";
 import {
   deniedNote,
   expiredNote,
@@ -88,6 +88,8 @@ const origin = "https://cap.example";
 const CURL_ERR = "curl: (7) Failed to connect: the private address is not allowed";
 const HOME = "/home/me";
 const DB = "db.corp:5432";
+const digestOf = (command: string) => createHash("sha256").update(command).digest("hex");
+const digest = digestOf(`curl ${DB}`);
 const METADATA = "169.254.169.254";
 
 let pgc: TestContainer;
@@ -444,6 +446,121 @@ describe("the private-host ask and its outcomes", () => {
     },
   );
 
+  it.each([1999, 2000, 2001, 2016])(
+    "preserves every unit of a %i-unit private command",
+    async (length) => {
+      const prefix = `curl ${DB} `;
+      const suffix = length === 2016 ? "😀 ; rm -rf /tmp/x" : "…";
+      const command = prefix.padEnd(length - suffix.length, "x") + suffix;
+      await post([curl([DB], { command })]);
+      const ask = await nextAsk();
+      const digest = digestOf(command);
+      expect(ask.detail).toMatchObject({ command, complete: true, reason: null, digest });
+      const url = `/api/v1/orgs/${orgId}/approvals/${ask.id}`;
+      const read = await s.req({ method: "GET", url });
+      expect(read.headers["cache-control"]).toContain("no-store");
+      expect(read.json().approval.detail).toMatchObject({
+        command,
+        digest,
+        complete: true,
+        reason: null,
+      });
+      const response = await decide(ask.id, { decision: "approve", scope: "once", digest });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().approval.detail).not.toHaveProperty("command");
+      await waitForTerminal(db, s.conversationId, 1, 20_000);
+      expect(curlExecs()).toHaveLength(1);
+      expect((await results())[0]?.content).toContain(CURL_ERR);
+      expect((await s.req({ method: "GET", url })).json().approval.detail).not.toHaveProperty(
+        "command",
+      );
+    },
+  );
+
+  it("keeps private commands out of summaries, tokens, other accounts and channel cards", async () => {
+    const command = `curl ${DB} PRIVATE_SUFFIX`;
+    await post([curl([DB], { command, description: "PRIVATE_DESCRIPTION" })]);
+    const ask = await nextAsk();
+    const base = `/api/v1/orgs/${orgId}`;
+    const url = `${base}/approvals/${ask.id}`;
+    const { token } = await apiTokensFor(db).createPersonal(s.accountId, { name: "cli" });
+    for (const response of [
+      await s.req({ method: "GET", url: `${base}/approvals` }),
+      await s.req({ method: "GET", url: `${base}/inbox` }),
+      await k.http.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } }),
+    ]) {
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain(ask.id);
+      expect(response.body).not.toMatch(/PRIVATE_SUFFIX|PRIVATE_DESCRIPTION/);
+    }
+    const approvals = k.app.get(ApprovalsService);
+    for (const view of [
+      await withOrgScope(orgId, () => approvals.describe(ask.id)),
+      await withOrgScope(orgId, () => approvals.get(orgId, ask.id, s.accountId)),
+    ]) {
+      expect(view?.detail).not.toHaveProperty("command");
+      expect(view?.detail).not.toHaveProperty("description");
+    }
+    const admin = await session(k, "owner");
+    const other = await setup();
+    for (const req of [admin, other.req])
+      expect((await req({ method: "GET", url })).statusCode).toBe(404);
+    await sql`UPDATE capybara.runs SET trigger_account_id = ${other.accountId} WHERE conversation_id = ${s.conversationId}`.execute(
+      raw,
+    );
+    expect((await other.req({ method: "GET", url })).statusCode).toBe(404);
+    expect((await s.req({ method: "GET", url })).body).not.toContain("PRIVATE_SUFFIX");
+    expect(
+      (await decide(ask.id, { decision: "approve", digest: digestOf(command) })).statusCode,
+    ).toBe(403);
+    expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
+  });
+
+  it("rejects changed, missing or legacy evidence before any remembered write and still accepts denial", async () => {
+    await post([curl([DB])]);
+    const ask = await nextAsk();
+    const original = ask.detail as Record<string, unknown>;
+    const { digest: _digest, complete: _complete, reason: _reason, ...legacy } = original;
+    const write = vi.spyOn(k.app.get(DevicePrivateHosts), "rememberLocked");
+    try {
+      for (const [detail, submitted] of [
+        [original, undefined],
+        [original, digestOf("different")],
+        [{ ...original, command: "changed" }, digest],
+        [{ ...original, digest: digestOf("changed") }, digestOf("changed")],
+        [{ ...original, complete: false }, digest],
+        [{ ...original, kind: "unknown" }, digest],
+        [{ ...original, reason: "too_large" }, digest],
+        [{ ...original, digest: undefined }, digest],
+        [legacy, digest],
+      ] as const) {
+        await sql`UPDATE capybara.approvals SET detail = ${JSON.stringify(detail)}::jsonb WHERE id = ${ask.id}`.execute(
+          raw,
+        );
+        for (const scope of ["once", "always"]) {
+          expect(
+            (await decide(ask.id, { decision: "approve", scope, digest: submitted })).statusCode,
+          ).toBe(409);
+        }
+        if (detail !== original) {
+          const response = await s.req({
+            method: "GET",
+            url: `/api/v1/orgs/${orgId}/approvals/${ask.id}`,
+          });
+          expect(response.json().approval).toMatchObject({
+            scopes: [],
+            detail: { complete: false },
+          });
+        }
+        expect(write).not.toHaveBeenCalled();
+        expect(await remembered()).toEqual([]);
+      }
+      expect((await decide(ask.id, { decision: "deny" })).statusCode).toBe(200);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
   it("asks on first private access", async () => {
     await post([curl([DB])]);
     const ask = await nextAsk();
@@ -477,7 +594,7 @@ describe("the private-host ask and its outcomes", () => {
       },
     });
     expect(ofType(evs, "tool_result")).toEqual([]);
-    const invalid = await decide(ask.id, { decision: "approve", scope: "session" });
+    const invalid = await decide(ask.id, { decision: "approve", digest, scope: "session" });
     expect(invalid.statusCode).toBe(409);
     expect(curlExecs()).toHaveLength(1);
   });
@@ -503,7 +620,7 @@ describe("the private-host ask and its outcomes", () => {
   it("the owner can allow just this run without remembering the host", async () => {
     await post([curl([DB]), curl([DB])]);
     const ask = await nextAsk();
-    const response = await decide(ask.id, { decision: "approve", scope: "once" });
+    const response = await decide(ask.id, { decision: "approve", digest, scope: "once" });
     expect(response.statusCode, response.body).toBe(200);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     expect((await asks())[0]).toMatchObject({
@@ -528,7 +645,7 @@ describe("the private-host ask and its outcomes", () => {
     return { host, ask };
   }
 
-  const allow = (id: string) => decide(id, { decision: "approve", scope: "always" });
+  const allow = (id: string) => decide(id, { decision: "approve", digest, scope: "always" });
 
   it("a changed machine ceiling invalidates the pending decision and rolls back the grant", async () => {
     await post([curl([DB])]);
@@ -639,7 +756,9 @@ describe("the private-host ask and its outcomes", () => {
     capture.reset();
     await post([curl([DB]), curl([DB])]);
     const ask = await nextAsk();
-    expect((await decide(ask.id, { decision: "approve", scope: "always" })).statusCode).toBe(200);
+    expect(
+      (await decide(ask.id, { decision: "approve", digest, scope: "always" })).statusCode,
+    ).toBe(200);
     await waitForTerminal(db, s.conversationId, 1, 20_000);
     const [first, second] = await results();
     expect(first?.content).toContain(CURL_ERR);
@@ -1054,7 +1173,8 @@ describe("sub-agents and unattended runs", () => {
     expect(ask?.requested_for).toBe(s.accountId);
     expect(waiting.payload).toMatchObject({ approvalId: ask?.id, requestedFor: s.accountId });
     expect(
-      (await decide(ask?.id as string, { decision: "approve", scope: "always" })).statusCode,
+      (await decide(ask?.id as string, { decision: "approve", digest, scope: "always" }))
+        .statusCode,
     ).toBe(200);
     await waitFor(async () => (await results(child)).length > 0, 30_000, "the child's result");
     const [r] = await results(child);

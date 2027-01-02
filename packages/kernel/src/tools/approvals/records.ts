@@ -26,6 +26,7 @@ import { isSessionGrantableRule } from "../../sandbox/review/types.js";
 import type { ServiceNetworks } from "../../sandbox/service-networks.js";
 import type { OrgToolPolicyRevision as OrgAskRevision } from "../org-tool-policies.js";
 import type { ToolRegistry } from "../registry.js";
+import { isPrivateCommand } from "./private-command.js";
 import {
   type ApprovalKind,
   type ApprovalPublicRecord,
@@ -57,6 +58,8 @@ export interface CommandDecision {
 
 /** What a network ask's decision took effect as, passed to the decision's transaction. */
 export interface NetworkDecision {
+  /** The exact destination and device evidence checked under the device lock. */
+  privateDetail?: CommandNetworkAskDetail | ServiceNetworkAskDetail;
   rememberedHostId?: string;
   /** The hosts the owner chose to allow (empty when denied). */
   wanted: string[];
@@ -223,6 +226,17 @@ export function publicRecord(r: ApprovalRecord): ApprovalPublicRecord {
     const { result: _result, ...rest } = d;
     return rest;
   };
+  if (isPrivateCommand(r.detail)) {
+    const {
+      command: _command,
+      description: _description,
+      digest: _digest,
+      complete: _complete,
+      reason: _reason,
+      ...summary
+    } = r.detail;
+    r = { ...r, detail: summary, scopes: [] };
+  }
   const { orgAskRevisions: _internalBinding, ...visible } = r;
   return {
     ...visible,
