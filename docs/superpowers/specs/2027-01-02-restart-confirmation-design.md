@@ -1,199 +1,120 @@
-# Confirm a computer restart to release stranded local work
+# One owner confirmation after restarting a Mac
 
-For #2410, restart the original computer and confirm once in Capybara. Skip the
-restart if it already happened. Reuse [restart decisions and delivery](../plans/2026-12-30-restart-protocol.md).
-Replace [manual preparation and sealed replacement](2026-12-29-same-enrollment-restart.md)
-with evidence from the original installation.
+For #2410, adapt [same-enrollment recovery](2026-12-29-same-enrollment-restart.md)
+in [V1](../plans/2026-12-30-restart-protocol.md). Restart the original Mac if needed,
+then confirm once on its device page. Keep device, projects and chat history.
 
-A missing tree receipt can block dispatch on reconnect and later probes of the
-same service (`dial-in/machines/queries.ts`). Keep both checks. Use #3081 exit
-receipts and proven unsent reservations first. Leave ordinary install retries,
-service status and mode selection after reauthorization to #3083.
+## What retirement does today
 
-## Eligibility
+- `devices/retirement.ts` groups owed services, commands, detached and legacy work.
+  A stopping tree alone may yield no offer. Ambiguous groups and stale reviews fail.
+- `OwnerDecisions.retire` archives the reviewed group as `owner_acknowledged_uncertain`.
+  The ordinary current enrollment survives (`requiresSignIn=false`). Directory and
+  private-host permissions can be lost. Retirement leaves local files alone and
+  creates no stop receipts or per-message results.
+- Web sign-out can revoke a stuck login and detach work (`dial-in/revoke-enrollment.ts`).
+  Local logout and replacing the same connection can still fail. `logout-evidence.ts`
+  counts missing receipts even after launcher exit. `commands/logout.ts` and `relogin.ts`
+  check those stores. `commands/login/destination.ts` also guards reuse after sign-out.
+- If creation is allowed, a **different device ID** can use a clean directory without
+  retiring the first. Six typical stages cover CLI login, web code approval with New
+  device, local permission choices, starting the connection, adding projects and
+  approving/starting services, then choosing a mode in a new chat. Each can take several
+  clicks. Web sign-out is separate. Reserve retirement for unavailable computers.
+- Files remain on disk. Projects and grants do not follow a new ID. Old chats stay
+  bound to the old ID (`device-projects.service.ts`, `external/service/writes.ts`).
+  After web sign-out, active chats become read-only and unresolved turns show unknown
+  unless an exact outcome exists (`external/local-turns.ts`).
 
-| Situation | Decision |
-| --- | --- |
-| Personal `device-local`, original active enrollment, `local-agents.agents` | One exact old placement, 1–4096 unresolved conversation trees. No minimum reservation count, seal, successor plan or active execution grant. |
-| Host permission, file approval or personal mode withdrawn | Allow proof and cleanup even with the local host switch off. Match historical grants and revisions. Never require reauthorization first. |
-| Ready, sealed, installing or start refused | A refusal or install state alone proves nothing. Recover only work tied to the actual old placement. A pending install on a different generation cannot identify its predecessor. |
-| No old trees | Use ordinary service stop, rotation or #3083. An interrupted install with no dispatch can be retried there. An unknown install outcome still needs ordinary reconciliation. |
-| Program updated, restarted or reconnected | Version and run ID may change. Keep the original identity, state directory and evidence. A program restart alone never qualifies. |
-| Original boot missing or unverifiable | Stay blocked even after a reboot. No retroactive preparation, inferred boot or owner override. |
-| Device logged in again | A replacement machine, changed epoch, revoked login, pending handoff or enrollment debt excludes this path. Keep `devices/debt-settlement.ts` for covered original debt. A new login cannot sign for the old one. |
-| Other work | Exclude delegated work, commands, sandboxes, other services and ambiguous legacy rows. Keep the [command stop rules](2026-12-31-command-stop-evidence.md). |
+**B exceeds budget.** Even without a boot ID, a reliably grouped retirement can
+archive uncertainty. It cannot prove exit or unlock the old directory. One web click
+could start a replacement, but local consent and fresh grants remain necessary.
+Estimate 2,500–3,500 lines with tests for crash-safe credential handoff, separate
+storage and links to prior chats and project suggestions. A login link alone saves no steps.
 
-The reported case (149 missing receipts, ready, 353 reservations, permission revoked)
-qualifies only if the original boot, pinned key and all launch records survive.
+## A. Change V1 in place
 
-## Evidence and trust decision
+1. **Drop the seal, full bucket, successor and live server grant requirements.**
+   Accept one personal macOS `device-local` enrollment and one ready or sealed
+   `local-agents.agents` placement. Require its dispatched installation, host row,
+   digest, entry, generation and 1–4096 stopping trees. Bind the actual placement and
+   stop mark in the existing snapshot digest. Seal and grants govern replacement only.
+2. **Keep exact work matching.** Match original owner, org, machine, epoch, instance,
+   conversation, binding ID/revision, accepted dispatched launch and provider stop per
+   tree. Require the three original dependencies at the revisions saved by the launch.
+   Owner revocation can increment a consent row in place (`OwnerDecisions`).
+   Accept its one-step increment only for that same owner-revoked ID and scope.
+   Allow withdrawn modes and prior tree-end reports. Neither settles a tree.
+3. **Drop manual preparation and the pre-restart launcher requirement.** The owner
+   accepts the private installation boot recorded before launch by `Placements.install`.
+   `Placements.check` prevents reuse across boots. After ordinary sweep require
+   `launch=exited`, no launcher, occupant, start or unsent item, and exact equality of
+   local pending, stopping and server trees. Real receipts win. Pin the checked file
+   identity, mutation and bytes under service, sweep and state locks. Recheck throughout.
+   Replace the journal's launcher fingerprint with this exit evidence. Never invent a token.
+4. **Keep one protocol and journal.** Replace the bare pre-release offer with
+   `localRestartV1Placement` in raw hello features. Strip reporter offers. Keep the
+   V1 ready echo and protocol 10. After sweep and negotiation send one private hint
+   (placement ID and installation boot) on the existing channel. Carry it with the
+   current lease in `restart-transport.ts`. A bounded hint only selects a candidate.
+   Keep the live boot separately. Mixed peers skip recovery. No dual reader or migration.
+5. **Run prepare and observe back to back after reboot.** On deliberate owner page
+   entry, start the existing POSTs only for a changed boot. GET and prefetch stay passive.
+   Reserve with the hinted old boot, never the mutable hello. Route prepare on the
+   current connection. Require its old boot to match the private placement at every step.
+   Pin the exited file directly in the captured journal. Keep real signed prepare
+   and observe challenges, since 0317 checks both transitions. Observe binds both
+   boots. Compare a fresh `kern.bootsessionuuid` with hello and require distinct v4
+   UUIDs. Clocks, sleep, upgrades and process restarts cannot establish the change.
+6. **Remove the review opener, checkbox and extra dialog.** Show the device name,
+   ID, service, affected chats and warning inline. Bind review to the browser session.
+   Only the interactive owner with `approvals.decide` may submit the opaque review ID.
+   No default action. Recheck the live lease and original unbroken key pin with a fresh
+   confirm challenge. Reject known copies, restores or reinstalls. Software cannot
+   exclude a complete clone, so the owner's declaration remains essential.
 
-**Decision requested.** Accept the original private placement's boot UUID even when
-normal cleanup removed the launcher before any preparation. A signature made today
-authenticates the reporter but cannot date a file or detect all tampering. Without
-this trust extension, previously unprepared cases remain blocked.
+## Commit and release
 
-- At installation, before launch, `services/placements.ts` writes machine ID, placement ID,
-  generation, digest, entry and `bootId`. Its reuse check rejects a different boot.
-  Accept existing records only where that invariant is established for every possible
-  writer. For new launches the kernel also saves the authenticated boot at reservation,
-  requires the same boot at dispatch and compares it at recovery. A pending ID alone
-  can come from a stop request.
-- On connection the trusted program reads the OS boot via `boot-id.ts`. Use only
-  macOS `kern.bootsessionuuid` or Linux `/proc/sys/kernel/random/boot_id` from the host.
-  Normalize v4 UUIDs. Refuse unknown sources, container substitutes and malformed IDs.
-  Compare the live hello with a fresh local reading. Require old and current IDs to differ.
-  Sleep, wake, process replacement and clock changes supply no evidence. Never use
-  uptime, wall time, PID, hostname, `kern.boottime` or the mutable `device_machines.boot_id`
-  as the original boot. Clock skew can invalidate a challenge and require a retry.
-- Bind both boots to org, active owner, device, authenticated machine, consent epoch and
-  first-connection Ed25519 verifier (`debt_commitment`). Require the original credential
-  and pinned key, no sticky `debt_key_unavailable`, no competing enrollment and no
-  conflicting prior observation. Never infer a missing old UUID from a later hello.
-- Under state, service and sweep serialization, validate private ownership, modes, links,
-  bounded canonical bytes and mutation. For a live launcher record, preserve the matching
-  token, entry, boot and identity locally before normal sweep. Check macOS process-group
-  or Linux group/cgroup records with their own validators. Persist only the expected exit
-  transition. Reject token conflicts, unexpected replacements, new occupants or starts.
-  For an already exited placement require `launch=exited`, no launcher and an unchanged
-  private record. Lost, contradictory or incomplete sweep evidence must stay disqualifying
-  after cleanup. Persist that failure before discarding evidence. Exit alone proves no tree stop.
-- Require the owner's explicit declaration of a full restart on the original installation.
-  Reject known copies, snapshot restores, reinstalls and rollbacks. A resumed VM may keep
-  its boot ID. A clone or restored key and disk followed by a fresh boot could pass the
-  software checks while the original still runs. There is no hardware attestation.
-  If unsure, the owner must decline. Reinstalling or restoring a backup is never advice.
+Keep V1 locks, generation checks, database deadlines, single-use nonces and one audited
+restart decision. Before commit a changed session or connection requires fresh review.
+After commit resume that decision only. Duplicate clicks, two gateways or lost replies
+must converge through existing outbox, per-row journal acknowledgments and finish.
+Only verified finish releases matching bindings, provider tree stops and dependencies.
+Keep `restartDecision` separate from daemon receipts and `stop_acknowledged`.
+For ready placements schedule any missing host stop in the finish transaction. Wait for
+`stopOriginTx` acknowledgment. Keep sealed rotation separate and recheck every blocker.
+Never restore revoked grants. Use #3083 for setup and explicit mode selection.
 
-## From reconnect to one decision
+Keep accepted IDs consumed in `localReceipt`. Use finished restart work to show unknown
+for accepted messages without a turn result. Exclude open or ambiguous claims. Never retry those IDs
+or answers, including on hello and stop wakes. Independent unsent inputs retain their
+queue and authorization checks. Never infer a successful outcome from process exit.
 
-1. Add an optional `localRestartV2` offer and explicit ready echo on protocol 10.
-   Reserve it in staged observation. Only authenticated device-local peers negotiate it.
-   Allow these closed control frames while ordinary dispatch is draining or consent is
-   withdrawn. Keep login, provider, lease and shutdown checks. No plugin frames, service
-   execution, installation, commands, process inspection for individual trees or new sends.
-2. On ready or failed cleanup, send a bounded hint with placement, original boot and
-   pending set digest. The kernel derives the work list. Challenge the device to sign
-   the full match. On the same boot only advise restart for a verified, exited, blocked
-   service. No page read contacts the computer. A hint has no authority.
-3. Match pending trees in both directions against bindings, instances, conversations,
-   original dispatched message decisions, accepted local launches and the three historical
-   dependencies (host, service, personal mode). Bind IDs, revisions, digest, entry, generation,
-   full tree identities and every existing stop obligation and timestamp. Include a prior
-   `tree_ended` or recorded resume state without treating it as a receipt. Reject uncertain
-   initial launches, missing or extra members, duplicated claims and concurrent handoffs.
-   Scope equality to this placement. Never combine unrelated services to make a match.
-4. After a boot change durably fence exact local pending IDs before signing. Exclude
-   proven unsent items. For accepted launches still marked running, verify the signed
-   match under lock and call `stopBinding` before allocating the final snapshot. This
-   closes requests and owes stops. It settles nothing. Re-read after triggers and normal
-   receipts. Require identical pending and stopping sets and a signed final observation.
-5. Reuse the restart cursor, writer visibility barrier, ordered work, private journal,
-   review and decision records. Start V2 observation from the surviving placement, without
-   inventing a V1 prepare proof. Bind protocol, phase, scope, sequence, both boots, pin,
-   connection, nonce, expiry and review or decision ID in each applicable proof. Check the
-   negotiated byte limit and 512 KiB ceiling before offering recovery. Never truncate.
-6. Render the existing review content inline on the owner device page. When the owner
-   opens this page, bind the verified snapshot to that browser session through the existing
-   review POST. No confirmation on mount, refresh, Enter by default or navigation.
-   Show computer name and ID, service, affected chats and the copy warning before one
-   explicit button. Remove the extra dialog, checkbox and preparation steps for V2.
-   Only the interactive owner with `approvals.decide` can POST the opaque review ID.
-   Consume it once and challenge the live device again. Exclude tokens, CLI and agents.
-
-## Settlement, races and messages
-
-- Under org, membership, account, owner, device, authority and enrollment locks, recheck
-  the exact projection, generation, live lease, session and database clock after waits.
-  Use the existing 24-hour attempt, five-minute review and single-use 15-second challenges.
-  A change away and back, ordinary receipt, expiry or disconnect before commit invalidates
-  stale proof. Reobserve surviving evidence, never demand another reboot just for expiry.
-- Commit one audited `device.local_agent.restart_decision` with source `owner_os_restart`,
-  owner, decision, review and snapshot references. Persist both boots and exact work in
-  restricted history. Owe delivery in the same transaction. Return saved progress on
-  duplicate clicks. Two gateways share PostgreSQL uniqueness, locks and nonce consumption.
-- After commit, resume only that decision under a fresh lease on the same enrollment and
-  observed boot. Revalidate immutable work independently of later permission withdrawal.
-  Serialize late receipts against the decision. Keep work fenced across partial replies,
-  crashes and deterministic outbox retries. After every row is durable, finish via
-  atomic placement rewrite with `restartDecision`, empty pending/stopping sets and a
-  durable tombstone. Never add ordinary stopped IDs or write daemon receipt files.
-  A changed identity, second boot or irreconcilable journal during delivery stays blocked.
-- Only a verified finish lets `settleRestartWork` stop exact binding revisions, settle their
-  provider tree obligations and remove matching dependencies atomically. Check row counts.
-  Keep launch outcome, `death_reported`, `stop_acknowledged` and resume evidence intact.
-  Project finished restart work separately in process and turn reads. Never invent success.
-  Avoid cursor-to-source lock inversion with ordered NOWAIT and full transaction retry.
-- Fence delivery and reclaim from reconnect through settlement. Under conversation
-  locks, record `external_send_result: uncertain` once per possibly dispatched start
-  or follow-up without a definitive outcome, keyed by message ID. Preserve completed
-  turns and known failures. Close pending answers without replay. Never auto-resend those
-  inputs, retry approvals or infer that side effects were undone. A distinct later input
-  proven unsent retains its own queue, deadline, cancellation and authorization checks.
-  Gate hello, ready and stop wakes for affected chats until this outbox work completes.
-- Retire the exact old placement through `service.stopHost` and `stopOriginTx`, including
-  an ordinary ready placement with no previous stop request. At finish owe that stop
-  transactionally if absent for ordinary placements. Check the exact acknowledgment and mark.
-  Leave sealed rotation to its existing worker, subject to independent replacement approval.
-  Recheck all gateway blockers, including other services, before announcing availability.
-  Allow fresh work on a new generation under still-valid grants. No grant, mode, digest
-  approval or launch follows from the click. Route revoked owners to reauthorize, then
-  #3083 setup and explicit mode selection where required.
-
-## Existing screens only
-
-Give recovery priority over retirement-only diagnostics and generic service warnings.
-Use one contextual action. Before reboot the action is the owner's OS restart, never
-a remote restart button. Conversation and first-send notices link to this device.
+## Existing screens
 
 | State | 中文 | English |
 | --- | --- | --- |
-| Device, same boot | 请重启这台电脑，回来后点一次确认。 | Restart this computer, then come back to confirm. |
-| Device, changed boot | 只有亲自重启了原电脑，且没有复制、还原或重装系统，才能确认。 **我已重启原电脑** | Confirm only if you restarted the original computer without copying, restoring or reinstalling the system. **I restarted this computer** |
-| Warning next to the action | 系统无法识别所有副本，旧消息不会重发。 | We can’t detect every copy, and we won’t resend old messages. |
-| Chat | 这台电脑上还有旧任务需要确认。 **查看电脑** | Earlier tasks on this computer need your attention. **View computer** |
-| Offline | 请让原电脑重新上线。 **刷新** | Bring the original computer online. **Refresh** |
-| Checking or finishing | 正在确认旧任务是否已停止，请保持电脑在线。 | Keep this computer online while we check earlier tasks. |
-| Unknown outcome | 任务可能已执行，请先检查结果。 **查看消息** | This task may have run. **Review message** |
-| Cleared | 旧任务已停止。 **返回会话** | Earlier tasks have stopped. **Return to chat** |
-| Cleared, permission off | 旧任务已停止，权限仍关闭。 **查看权限** | Earlier tasks stopped and access remains off. **Review access** |
-| Unsupported program | 请在原电脑上更新设备程序。 **查看更新说明** | Update the device program on the original computer. **View instructions** |
-| Insufficient evidence | 无法确认旧任务已停止，这台电脑仍暂停使用。 **查看原因** | We can’t verify that earlier tasks stopped. **See why this computer is blocked** |
+| Same boot | 请重启原电脑，回来后点一次确认。 | Restart the original Mac, then return to confirm. |
+| Ready | 系统无法识别所有副本，复制、还原或重装过系统请勿确认。 **我已重启原电脑** | We can’t detect every copy. Only confirm if you didn’t copy, restore or reinstall the system. **I restarted the original Mac** |
+| Chat | 旧任务需要你确认。 **查看电脑** | Earlier tasks need your attention. **View computer** |
+| Blocked | 无法确认旧任务已停止。 **查看原因** | We can’t verify that earlier tasks stopped. **See why** |
 
-For a stale review refresh the evidence and ask again. Explain the specific missing
-record or other stop. Try the original connection and ordinary receipts. When evidence
-is gone, further restarts cannot recreate it. Offer eligible owner retirement only for
-a genuinely unavailable machine. It archives uncertainty. A separate device can take
-new work without clearing the original obligation. No manual status edits.
+## Deliberate exclusions and delivery
 
-## Rollout and PRs
+Keep blocked on Linux, local host switch off, missing boot/key, relogin, conflicting or
+partial sets, running or ambiguous launches, commands, other services, handoff or changed
+evidence. Reconnect the original Mac or update its program for transient failures. No
+reboot recreates missing evidence. Installation or refusal alone belongs to #3083.
+An expired attempt after reboot, another boot during delivery or authority drift can
+still leave work blocked. A separate new device remains available where permitted.
+Before cutover verify no active V1 attempts need finishing. Source cannot prove usage.
 
-Estimates include tests. Paths below are relative to each package's `src`.
-Add a numbered migration for the attempt variant, launch boot and candidate challenge.
-Extend 0317–0323 guards with a V2-only path from collecting to observation, checking
-cardinality and proof. Preserve V1 and separate post-commit cleanup from grant changes.
-Never backfill boots. Finish outstanding V1 work exclusively through V1. Deploy schema
-and all kernel roles before activation, then devices. Old/old and either mixed pair keep
-existing negotiated behavior. Never send unknown ready fields or downgrade a V2 attempt.
-Only new/new offers this path. Enable each OS after its real reboot test passes.
-
-1. **Contract and storage, 700–1,000 lines, independent.** SDK `local-restart.ts`, `dial-in.ts`, API report, kernel `migrations/`, `db/kernel-schema.ts`. Test four version pairs, forged offers, cross-phase replay, frame limits, RLS, upgrade, erasure and invalid transitions.
-2. **Device, 800–1,200 lines, after 1 and #3081.** `staged-{device,session,restart,observation}.ts`, `restart-responder.ts`, `services/{placements,restart-*,supervisor/restart,host-launcher/sweep}.ts`. Isolated file fixtures for both OSes, exited and token cases, revoked access, missing boot, same boot, clock jumps, file substitution, concurrent launch, real receipt precedence and crashes at each write.
-3. **Kernel proof, 900–1,400 lines, after 1.** `device-access/{local-launches,local-admission-actions,restart/*}.ts`, `devices/grant-lifecycle.ts`, `dial-in/gateway/{handshake,restart-*}.ts`. Test 1, 149 and 4096 trees, same-count swaps, running plus stopping, withdrawn modes, lost keys, relogin, commands and two replicas racing revocation, receipts, leases and expiry.
-4. **Settlement, 650–950 lines, after 2, 3 and #3083.** `device-access/{restart/{delivery,settle,retry},host-services/stops}.ts`, `dial-in/machines/lifecycle.ts`, `conversations/external/{local-*,service/*}`. Test lost finish, duplicate clicks, lock inversion, late events, queued sends, separate host and second-service blockers. Assert zero replay and one fresh authorized send.
-5. **Owner UI and activation, 400–650 lines, after 4.** Kernel `devices/local-restart.*`, `restart/status.ts`, `service/targets.ts`. Web `OwnerSections`, `OwnerRestart`, `RestartPreparation`, `RestartReviewDialog`, #3083 `LocalServiceNotice`, owner queries and both catalogs. Test both languages, narrow and wide screens, keyboard, stale tabs, no passive confirmation and no repeated restart advice.
-
-Only real boots validate OS UUID transitions, disk survival across upgrade and power cycles,
-startup sweep ordering, stale process isolation and successful fresh work. With separate
-permission use a spare Mac mini and a disposable full Linux VM without snapshot restore,
-synthetic work and isolated accounts. Compare sleep and program-only restart. Never use
-the user's current computer or run `packages/device/test/host-services.test.ts` locally.
-
-This omits same-boot process discovery, PID-based termination, daemon data decoders,
-a second recovery ledger and plugin changes. It cannot clear same-boot work without proof.
+| PR and estimated additions including tests | Files | Verification |
+| --- | --- | --- |
+| 1. Evidence, 800 after #3081, disabled until PR 2 | SDK `local-restart.ts`, device `staged-*`, `restart-responder.ts`, `services/restart-*`, kernel `dial-in/{gateway/restart-*,restart-transport}.ts`, `device-access/restart/{intent,snapshot*,probe}.ts` | Adapt fixtures for mixed peers, same boot, clock jumps, missing or replaced files, forged hints and lost replies. |
+| 2. Eligibility and UI, 700 after PR 1 and #3083 | Kernel `restart/{enrollment,work,status,proof}.ts`, `external/local-turns.ts`, Web `OwnerSections`, `OwnerRestart`, `RestartPreparation`, `RestartReviewDialog`, `LocalServiceNotice`, owner queries and catalogs | Test 149 exact trees, swaps, revocation, two replicas, duplicate clicks, disconnect, zero replay, fresh sends and bilingual narrow screens. Test upgrade, sleep and real reboot only on a spare Mac. |
 
 ## AGENTS.md rules touched
 
-- Owner-only interactive control, local execution ceilings and Platform exclusions.
-- Org-scoped transactions, forced RLS, immutable migrations, outbox, retention and erasure.
-- SDK report and changesets, design components, bilingual copy and isolated replica tests.
+- Owner-only decisions, scoped transactions, outbox, SDK reports, changesets and localized design components.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
