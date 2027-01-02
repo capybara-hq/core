@@ -8,7 +8,11 @@ import {
   type ConversationTargetResult,
   canonicalLocalAgentMode,
   EXTERNAL_EVENT_LIMITS,
+  EXTERNAL_REVIEW_KNOWN_MISSING,
   type ExternalEvent,
+  type ExternalReviewFailure,
+  externalReviewDigest,
+  externalReviewTextBytes,
   type LocalCommandCatalogObservation,
   type LocalGoalObservation,
   type LocalTargetReadCall,
@@ -17,6 +21,7 @@ import {
   localAgentSpecs,
   parseConversationTargetResult,
   parseExternalEvents,
+  parseExternalReview,
   parsePendingAnswer,
   parseTargetLaunch,
 } from "../src/index.js";
@@ -215,6 +220,20 @@ describe("parseExternalEvents", () => {
       expect(JSON.stringify(result)).not.toContain("example");
       expect(JSON.stringify(result)).not.toContain("\u202e");
     }
+  });
+  it("accepts approval_unavailable without parameters and rejects an unknown notice in a batch", () => {
+    const payload = { noticeId: "unavailable", code: "approval_unavailable" };
+    const notice = { type: "external_notice", payload };
+    expect(parseExternalEvents([message, notice, turn])).toStrictEqual([message, notice, turn]);
+    for (const extra of [
+      { code: "future_notice" },
+      { tool: "bash" },
+      { params: {} },
+      { text: "private" },
+    ])
+      expect(() =>
+        parseExternalEvents([message, { ...notice, payload: { ...payload, ...extra } }, turn]),
+      ).toThrow(TypeError);
   });
   it("rejects the unused agent_stopped notice", () => {
     expect(() =>
@@ -969,5 +988,289 @@ describe("conversation-target@1", () => {
 
   it("has a ref constant", () => {
     expect(CONVERSATION_TARGET_EXTENSION_POINT).toBe("conversation-target@1");
+  });
+});
+
+describe("external approval review", () => {
+  const label = { zh: "选", en: "Pick" };
+  const options = [
+    { id: "yes", label, answer: { decision: "allow" } },
+    { id: "grant-turn", label, answer: { decision: "allow" } },
+    { id: "always", label, answer: { decision: "allow-session" } },
+    { id: "no", label, answer: { decision: "deny" } },
+  ] as const;
+  const review = (text = '  运行😀\r\n"\\\t') => ({
+    text,
+    complete: true as const,
+    reason: null,
+    digest: createHash("sha256").update(text).digest("hex"),
+    missing: ["cwd"],
+    scopes: { yes: "once", "grant-turn": "turn", always: "session" } as const,
+  });
+  const event = (text?: string, detail = "") => ({
+    ...request,
+    payload: { ...request.payload, options: [...options], review: review(text), detail },
+  });
+  const parse = (value: unknown) =>
+    parseExternalEvents([{ ...request, payload: { ...event().payload, review: value } }]);
+  const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+  it("bounds distinct omission keys while accepting future fields", () => {
+    const missing = ["future_2", "x".repeat(32)];
+    expect(parseExternalReview({ ...review(), missing }, options).missing).toEqual(missing);
+    for (const keys of [
+      ["x".repeat(33)],
+      ["x".repeat(60000)],
+      ["_id"],
+      ["1a"],
+      ["X"],
+      ["a-b"],
+      ["a "],
+      ["cwd", "cwd"],
+      Array.from({ length: 8 }, (_, i) => `k${i}`),
+    ]) {
+      expect(() => parse({ ...review(), missing: keys })).toThrow(TypeError);
+    }
+    expect(EXTERNAL_REVIEW_KNOWN_MISSING).toEqual(["command", "cwd", "target", "diff", "scope"]);
+  });
+
+  it("keeps maximal review metadata within one KiB without text", () => {
+    const offered = Array.from({ length: 8 }, (_, i) => ({
+      ...options[2],
+      id: String(i).repeat(64),
+    }));
+    const scopes = Object.fromEntries(offered.map(({ id }) => [id, "session"]));
+    const missing = Array.from({ length: 7 }, (_, i) => `k${String(i).repeat(31)}`);
+    const { text, ...metadata } = parseExternalReview({ ...review(), scopes, missing }, offered);
+    expect(text).toBe(review().text);
+    expect(size(metadata)).toBe(991);
+    expect(size({ review: metadata })).toBeLessThanOrEqual(1024);
+    expect(() =>
+      parseExternalReview({ ...review(), scopes, missing: [...missing, "z".repeat(32)] }, offered),
+    ).toThrow(TypeError);
+  });
+
+  it("requires visible content and preserves surrounding characters", () => {
+    for (const text of [
+      " \t\n\u00a0",
+      "\u0000\u007f\u009f",
+      "\u200b\u200d\u202e",
+      "\u034f\ufe0f\u3164",
+      " \r\n\u0001\u2060\u{e0100}",
+    ])
+      expect(() => parse(review(text))).toThrow(TypeError);
+    const exact = review(" \t\u200b命令\u0001\u007f\r\n ");
+    expect(parseExternalReview(exact, options)).toStrictEqual(exact);
+  });
+
+  it.each([
+    ["digest", externalReviewDigest],
+    ["encoded size", externalReviewTextBytes],
+    ["review parser", (text: string) => parseExternalReview(review(text), options)],
+  ] as const)("rejects embedded NUL in the %s", (_, check) => {
+    expect(() => check("before\u0000after")).toThrow(TypeError);
+  });
+
+  it("rejects duplicate option IDs even when the positive scope keys still match", () => {
+    expect(() => parseExternalReview(review(), [...options, options[3]])).toThrow(TypeError);
+  });
+
+  it("rejects a scope getter without reading it", () => {
+    const value = review();
+    let read = false;
+    Object.defineProperty(value.scopes, "yes", {
+      get() {
+        read = true;
+        return "once";
+      },
+    });
+    expect(() => parseExternalReview(value, options)).toThrow(TypeError);
+    expect(read).toBe(false);
+  });
+
+  it("rejects a custom scopes prototype even with all expected own keys", () => {
+    const value = review();
+    const scopes = Object.assign(Object.create({}), value.scopes);
+    expect(() => parseExternalReview({ ...value, scopes }, options)).toThrow(TypeError);
+  });
+
+  it("rejects inherited review without invoking getters", () => {
+    const payload = Object.assign(Object.create({ review: review() }), request.payload);
+    expect(() => parseExternalEvents([{ ...request, payload }])).toThrow(TypeError);
+    const getter = Object.defineProperty({ ...request.payload }, "review", {
+      get() {
+        throw new Error("getter ran");
+      },
+    });
+    expect(() => parseExternalEvents([{ ...request, payload: getter }])).toThrow(TypeError);
+  });
+
+  it("requires only real negative options and empty scopes after capture failure", () => {
+    const failed = {
+      complete: false,
+      text: null,
+      digest: null,
+      reason: "capture_failed",
+      missing: [],
+      scopes: {},
+    };
+    expect(() => parse({ ...failed, scopes: review().scopes })).toThrow(TypeError);
+    for (const option of [
+      options[0],
+      options[2],
+      { id: "unknown", label },
+      { id: "other", label, answer: { decision: "choice" as const } },
+    ])
+      expect(() => parseExternalReview(failed, [option])).toThrow(TypeError);
+    expect(() => parseExternalReview(failed, [])).toThrow(TypeError);
+    expect(() =>
+      parseExternalEvents([
+        { ...request, payload: { ...request.payload, options: [], review: failed } },
+      ]),
+    ).toThrow(TypeError);
+    expect(() => parseExternalReview({ ...failed, scopes: { no: "once" } }, [options[3]])).toThrow(
+      TypeError,
+    );
+    expect(
+      parseExternalReview(failed, [{ ...options[3], answer: { decision: "cancel" } }]),
+    ).toEqual(failed);
+  });
+
+  it("hashes exact UTF-8 only after validating Unicode", () => {
+    expectTypeOf<ExternalReviewFailure>().toEqualTypeOf<
+      "capture_failed" | "truncated" | "too_large"
+    >();
+    expect(externalReviewDigest(review().text)).toBe(review().digest);
+    for (const text of ["\ud800", "end\udfff"])
+      expect(() => externalReviewDigest(text)).toThrow(TypeError);
+  });
+
+  it("keeps legacy requests and answer calls valid without inferring evidence", () => {
+    const legacy = { ...request, payload: { ...request.payload, options: [...options] } };
+    expect(parseExternalEvents([legacy])).toStrictEqual([legacy]);
+    type Call = Parameters<ConversationTarget["answer"]>[0];
+    expectTypeOf<Pick<Call, "digest" | "expiresAt">>().toEqualTypeOf<{
+      digest?: string;
+      expiresAt?: number;
+    }>();
+    expectTypeOf<Omit<Call, "digest" | "expiresAt">>().toExtend<Call>();
+    expectTypeOf(event()).toExtend<ExternalEvent>();
+  });
+
+  it("preserves exact text, omissions and actual effects independently of purpose", () => {
+    const value = review();
+    const parsed = parse(value);
+    value.missing.length = 0;
+    expect(parsed).toStrictEqual([event()]);
+    expect(parseExternalReview(review(), options)).toStrictEqual(review());
+  });
+
+  it.each(["too_large", "truncated", "capture_failed"])("keeps %s without evidence", (reason) => {
+    const failed = { text: null, digest: null, complete: false, reason, missing: [], scopes: {} };
+    const negative = {
+      ...request,
+      payload: { ...request.payload, options: [options[3]], review: failed },
+    };
+    expect(parseExternalEvents([negative])).toStrictEqual([negative]);
+    for (const patch of [
+      { reason: null },
+      { reason: "other" },
+      { text: "prefix" },
+      { digest: review().digest },
+    ])
+      expect(() => parseExternalReview({ ...failed, ...patch }, [options[3]])).toThrow(TypeError);
+  });
+
+  it("rejects absent, malformed or inconsistent fields and changed bytes", () => {
+    const valid = review();
+    for (const key of Object.keys(valid)) {
+      const partial: Record<string, unknown> = { ...valid };
+      delete partial[key];
+      expect(() => parse(partial)).toThrow(TypeError);
+    }
+    for (const bad of [
+      null,
+      [],
+      Object.create(valid),
+      review(""),
+      review("\ud800"),
+      review("\udfff"),
+      ...[
+        { other: true },
+        { complete: 1 },
+        { complete: false },
+        { reason: "truncated" },
+        { text: `${valid.text}!` },
+        { digest: valid.digest.toUpperCase() },
+        { missing: null },
+        { missing: [""] },
+        { missing: [2] },
+        { missing: Array(1) },
+        { scopes: {} },
+        { scopes: { ...valid.scopes, no: "once" } },
+        { scopes: { ...valid.scopes, yes: "always" } },
+        { scopes: { ...valid.scopes, always: "once" } },
+        { scopes: { ...valid.scopes, yes: "session" } },
+      ].map((patch) => ({ ...valid, ...patch })),
+    ])
+      expect(() => parse(bad)).toThrow(TypeError);
+  });
+
+  it.each(["a", "é", "😀", "\n", "\\", '"', "\u0001"])(
+    "bounds encoded %j without counting the enclosing quotes",
+    (unit) => {
+      const text = unit.repeat(Math.floor(65536 / (size(unit) - 2)));
+      const full = text + "x".repeat(65536 - (size(text) - 2));
+      expect(externalReviewTextBytes(full)).toBe(65536);
+      const visible = `ok${unit.repeat(Math.floor(65534 / (size(unit) - 2)))}`;
+      const body = visible + "x".repeat(65536 - (size(visible) - 2));
+      expect(externalReviewTextBytes(body)).toBe(65536);
+      expect(parseExternalEvents([event(body)])).toStrictEqual([event(body)]);
+      expect(() => parseExternalEvents([event(`${body}x`)])).toThrow(/65536/);
+    },
+  );
+
+  it("preserves own scope keys even when an ID names an object property", () => {
+    const scopes = { ["__proto__"]: "turn" };
+    const value = { ...review(), scopes, missing: [] };
+    const offered = [{ ...options[1], id: "__proto__" }];
+    expect(parseExternalReview(value, offered)).toStrictEqual(value);
+    expect(() => parseExternalReview({ ...value, scopes: Object.create(scopes) }, offered)).toThrow(
+      TypeError,
+    );
+  });
+
+  it("fits eight session options with maximal escaped labels and a full body", () => {
+    const title = "\u0001".repeat(200);
+    const offered = Array.from({ length: 8 }, (_, i) => ({
+      ...options[2],
+      id: String(i).repeat(64),
+      label: { zh: title, en: title },
+    }));
+    const scopes = Object.fromEntries(offered.map(({ id }) => [id, "session"]));
+    const payload = {
+      ...request.payload,
+      title,
+      options: offered,
+      review: { ...review("x".repeat(65536)), scopes, missing: [] },
+    };
+    const full = { ...request, payload };
+    expect(parseExternalEvents([full])).toStrictEqual([full]);
+  });
+
+  it("checks overhead separately and includes JSON delimiters at event and batch limits", () => {
+    const detail = "x".repeat(65536 - size(event("")));
+    const full = event(`ok${"\n".repeat(32767)}`, detail);
+    expect(size(full)).toBe(131072);
+    expect(parseExternalEvents([full])).toStrictEqual([full]);
+    expect(() => parseExternalEvents([event("x", `${detail}x`)])).toThrow(/65536/);
+    expect(() => parseExternalEvents([event(full.payload.review.text, `${detail}x`)])).toThrow(
+      /131072/,
+    );
+    const batch = [...Array(7).fill(full), event(full.payload.review.text, detail.slice(9))];
+    expect(size(batch)).toBe(1048576);
+    expect(parseExternalEvents(batch)).toStrictEqual(batch);
+    batch[7] = event(full.payload.review.text, detail.slice(8));
+    expect(() => parseExternalEvents(batch)).toThrow(/1048576/);
   });
 });

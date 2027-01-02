@@ -40,6 +40,13 @@ describe("buildModelRequest", () => {
     );
     log.add(
       ConversationEventSchema.parse({
+        type: "external_notice",
+        payload: { noticeId: "unavailable-private", code: "approval_unavailable" },
+      }),
+      null,
+    );
+    log.add(
+      ConversationEventSchema.parse({
         type: "external_turn",
         payload: {
           state: "failed",
@@ -60,6 +67,8 @@ describe("buildModelRequest", () => {
       expect(json).toContain("question 1");
       for (const value of [
         "notice-private",
+        "unavailable-private",
+        "approval_unavailable",
         "version_newer",
         "identity_mismatch",
         "private-vendor-detail",
