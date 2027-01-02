@@ -12,6 +12,7 @@ import {
   requireUser,
   SessionOnly,
 } from "../identity/principal.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
@@ -92,6 +93,7 @@ class FirstMessageDto extends createZodDto(FirstMessageBody, "ConversationFirstM
 @Controller("api/v1/orgs/:orgId")
 export class PermissionProfilesController {
   constructor(
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
     @Inject(ReadinessService) private readonly readiness: ReadinessService,
     @Inject(MentionableConnectorsService) private readonly mentions: MentionableConnectorsService,
     @Inject(ConversationLocations) private readonly locations: ConversationLocations,
@@ -120,11 +122,20 @@ export class PermissionProfilesController {
   @OrgAction("agents.use")
   async direct(@CurrentOrg() org: OrgContext, @CurrentPrincipal() p: Principal) {
     const { account } = requireUser(p);
+    if (!this.config.get().directChat)
+      return {
+        enabled: false,
+        available: false,
+        reason: "disabled",
+        model: null,
+        repair: null,
+        connectors: [],
+      };
     const [state, mentions] = await Promise.all([
       this.readiness.direct(org.orgId, org.role, account),
       this.mentions.forDefinition(org, account.id, { disabledTools: [] }),
     ]);
-    return { ...state, ...mentions };
+    return { enabled: true, ...state, ...mentions };
   }
 
   @Get("conversations/:id/permissions")

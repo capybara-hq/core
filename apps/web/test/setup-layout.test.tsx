@@ -5,12 +5,15 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { setupRouteOf } from "../src/components/shell/setup";
 import { navigateBrowser } from "../src/lib/browser";
+import { directDraftKey, readDirectDraft, saveDirectDraft } from "../src/lib/direct-draft";
 import { agentsQuery } from "../src/lib/query/agents";
 import { orgSettingsQuery } from "../src/lib/query/settings";
+import { resetSession } from "../src/lib/query/workspace";
 import type { Me } from "../src/lib/session";
+import { broadcastSession } from "../src/lib/session-sync";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { pathname, resetNavigation, router } from "./support/navigation";
-import { ME } from "./support/render";
+import { currentPageClient, ME } from "./support/render";
 import {
   NOT_READY,
   OPTIONAL_PENDING,
@@ -57,7 +60,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("retains drafts on same-account reauthentication but removes them on an SSO account change", async () => {
+  const key = directDraftKey(ME.account.id, "o1", "c1");
+  const frame = renderFrame();
+  saveDirectDraft(key, ["unsent"]);
+  frame.unmount();
+  await resetSession(currentPageClient(), () => {});
+  broadcastSession("signed-in");
+  const same = renderFrame();
+  expect(readDirectDraft(key)).toEqual(["unsent"]);
+  same.unmount();
+  // An SSO redirect can replace the session without a local sign-in broadcast.
+  renderFrame({ me: { ...ME, account: { ...ME.account, id: "other" } } });
+  expect(readDirectDraft(key)).toEqual([]);
+});
+
 describe("setup layout scope", () => {
+  it.each(["enabled", "history"] as const)(
+    "keeps owned direct history accessible without a Bot or model (%s)",
+    (directChat) => {
+      resetNavigation("/chat/c1");
+      renderFrame({ readiness: { ...NOT_READY, directChat } });
+      expect(setupSidebar()).toBeNull();
+      expect(workSidebar()).not.toBeNull();
+      expect(screen.getByText("page body")).toBeTruthy();
+    },
+  );
+
   it("not ready on /: the setup home in the setup sidebar's frame, with the org and the account", async () => {
     renderFrame();
     expect(screen.getByRole("heading", { level: 1, name: s.title })).toBeTruthy();

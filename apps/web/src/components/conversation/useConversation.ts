@@ -54,6 +54,14 @@ import {
   visibleSuggestion,
 } from "../../lib/stream";
 import { useErrorMessage } from "../../lib/use-error-message";
+import {
+  type ConversationFailure,
+  deliveryUnknown,
+  draftFailure,
+  failureText,
+  isDraftError,
+  refreshAfterRefusal,
+} from "./send-failure";
 import { useDetailReview } from "./use-detail-review";
 
 /** Consecutive reopen attempts after the browser gave up the stream (reset by any open). */
@@ -179,32 +187,6 @@ function refreshForEvent(
       );
     refreshPermissionViews(qc, orgId, conversationId);
   }
-}
-
-// A proxy can lose a committed response, and a notification can fail after commit.
-function deliveryUnknown(error: unknown) {
-  if (!(error instanceof ApiClientError)) return true;
-  return error.status === 0 || error.status === 408 || error.status >= 500;
-}
-
-type ConversationFailure = string | { revision: number } | { draftError: string } | undefined;
-
-function failureText(
-  failure: ConversationFailure,
-  revision: number | undefined,
-  reconfirm: string,
-) {
-  if (typeof failure !== "object") return failure;
-  if ("draftError" in failure) return failure.draftError;
-  return failure.revision === revision ? reconfirm : undefined;
-}
-
-function isDraftError(failure: ConversationFailure) {
-  return typeof failure === "object" && "draftError" in failure;
-}
-
-function draftFailure(fromDraft: boolean, reason: string) {
-  return fromDraft ? { draftError: reason } : reason;
 }
 
 /** `onSend`'s outcome: on failure the error (to mark the files it names). */
@@ -338,6 +320,17 @@ export function useConversation(
   const [failure, setFailure] = useState<ConversationFailure>();
   const error = failureText(failure, unconfirmedRevision, t("reconfirmMode"));
   const setError = useCallback((e: unknown) => setFailure(errorMessage(e)), [errorMessage]);
+  // Reconnect and refused writes can both replace the cached row before onOpen.
+  const directReadOnly = row.data?.entry === "direct" ? !!row.data.directReadOnly : undefined;
+  const previousRow = useRef({ orgId, conversationId, directReadOnly });
+  useEffect(() => {
+    const last = previousRow.current;
+    previousRow.current = { orgId, conversationId, directReadOnly };
+    if (last.orgId !== orgId || last.conversationId !== conversationId) return;
+    if (directReadOnly === undefined || last.directReadOnly === undefined) return;
+    if (directReadOnly !== last.directReadOnly)
+      invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
+  }, [orgId, conversationId, directReadOnly, qc]);
   const loaded = events !== undefined;
   /**
    * The current open has not delivered a new event yet: the first one ends its catch-up. A
@@ -434,18 +427,24 @@ export function useConversation(
       }
       const before = qc.getQueryData<Conversation>(queryKey);
       if (disposed || !before) return;
-      if (before.kind !== "external" && (titleChecked || before.title !== null)) return;
+      if (
+        before.entry !== "direct" &&
+        before.kind !== "external" &&
+        (titleChecked || before.title !== null)
+      )
+        return;
       titleChecked = true;
       await qc.refetchQueries({ queryKey, exact: true });
       const after = qc.getQueryData<Conversation>(queryKey);
+      if (disposed || !after) return;
+      // A whole off/on cycle can pass during a disconnect without a queue event.
+      if (after.entry === "direct") invalidate(c.queue());
       if (
-        !disposed &&
-        after &&
-        (!!after.localStartReview !== !!before.localStartReview ||
-          after.localTurn?.state !== before.localTurn?.state ||
-          after.localReadOnly !== before.localReadOnly ||
-          after.title !== before.title ||
-          after.external?.state !== before.external?.state)
+        !!after.localStartReview !== !!before.localStartReview ||
+        after.localTurn?.state !== before.localTurn?.state ||
+        after.localReadOnly !== before.localReadOnly ||
+        after.title !== before.title ||
+        after.external?.state !== before.external?.state
       ) {
         invalidate(groups);
       }
@@ -618,7 +617,7 @@ export function useConversation(
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
         const closed = e instanceof ApiClientError && e.code === "conversation.request_closed";
-        if (closed && external?.extension === "local-agents") {
+        if (refreshAfterRefusal(e, external?.extension)) {
           void qc.invalidateQueries({
             queryKey: keys.org(orgId).conversation(conversationId).row(),
           });

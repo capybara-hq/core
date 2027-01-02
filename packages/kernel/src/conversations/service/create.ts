@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { ModelRef } from "../../agents/definition.js";
-import { directDefinition, firstChatModel, provisionDirect } from "../../agents/direct.js";
+import {
+  directDefinition,
+  directDisabled,
+  firstChatModel,
+  provisionDirect,
+} from "../../agents/direct.js";
 import type { NewConversationDevice } from "../../devices/conversation-devices.js";
 import { lockSelectedDevice, placement } from "../../devices/conversation-policy.js";
 import { ApiError } from "../../errors.js";
@@ -11,7 +16,7 @@ import type { LocationRef } from "../conversation-locations.js";
 import type { ConversationEvent } from "../events.js";
 import { userMessageIdemKey } from "../idem-keys.js";
 import { NO_SELECTION, type Selection } from "../selection.js";
-import { messageFiles, toTargetView, viewColumns } from "./sql-helpers.js";
+import { conversationView, messageFiles, viewColumns } from "./sql-helpers.js";
 import {
   COLUMNS,
   type ConversationsHost,
@@ -111,9 +116,11 @@ async function findCreated(
   const events = (await host.eventLog.readAfter(row.id, 0, event.seq)).filter(
     (e) => e.seq <= event.seq,
   );
-  await host.runs.ensureRunAfterCommit(row.id);
+  // Recover a lost receipt even during rollback, without waking the conversation.
+  const conversation = await conversationView(host, row);
+  if (!conversation.directReadOnly) await host.runs.ensureRunAfterCommit(row.id);
   return {
-    conversation: await toTargetView(host.targetIcons, row),
+    conversation,
     event,
     events,
     created: false,
@@ -125,8 +132,8 @@ async function rowView(
   orgId: string,
   id: string,
 ): Promise<ConversationView> {
-  return toTargetView(
-    host.targetIcons,
+  return conversationView(
+    host,
     await host.db
       .selectFrom("conversations")
       .select(viewColumns())
@@ -169,7 +176,7 @@ export async function createConversationTx(
     })
     .returning(COLUMNS)
     .executeTakeFirstOrThrow();
-  return toTargetView(host.targetIcons, row);
+  return conversationView(host, row);
 }
 
 function firstPick(agentId: string | null, input: UserMessageInput, model: ModelRef) {
@@ -223,6 +230,7 @@ export async function createWithMessageFlow(
     );
   const prior = await replay();
   if (prior) return prior;
+  if (agentId === null && !host.directChatEnabled) throw directDisabled();
   let all: ConversationEvent[] | undefined;
   const id = randomUUID();
   try {

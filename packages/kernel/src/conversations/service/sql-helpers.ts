@@ -16,6 +16,7 @@ import { fileLine, foldLabel, numberLabels } from "../inline-tokens.js";
 import { NO_SELECTION, type Selection } from "../selection.js";
 import {
   COLUMNS,
+  type ConversationsHost,
   type ConversationView,
   type ProjectState,
   type ResolvedExtra,
@@ -235,6 +236,16 @@ export const toUsage = (r: UsageRow): UsageTotals => ({
   cacheWriteTokens: Number(r.cache_write_tokens),
   ...(r.cache_write_by_ttl !== null && { cacheWriteByTtl: r.cache_write_by_ttl }),
 });
+
+/** Keep the read-only hint across detail reads, metadata writes and receipt recovery. */
+export async function conversationView(
+  host: Pick<ConversationsHost, "targetIcons" | "directChatEnabled">,
+  row: Parameters<typeof toView>[0],
+) {
+  const view = await toTargetView(host.targetIcons, row);
+  if (view.entry === "direct" && !host.directChatEnabled) view.directReadOnly = true;
+  return view;
+}
 
 export async function toTargetView(
   icons: Pick<TargetIcons, "resolve">,

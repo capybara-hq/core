@@ -7,6 +7,10 @@ import { survivingOwners } from "../orgs/org-owner.js";
 import type { ProviderRegistry } from "../runtime/providers.js";
 import { AgentDefinitionSchema, type ModelRef } from "./definition.js";
 
+export function directDisabled() {
+  return new ApiError("conversation.direct_disabled", "Direct chat is disabled on this platform.");
+}
+
 export function directOwner(db: KernelSchemaDb, orgId: string, lock = false) {
   const owners = survivingOwners(db, orgId)
     .where("accounts.status", "=", "active")

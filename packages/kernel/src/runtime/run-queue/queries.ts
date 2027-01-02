@@ -1,6 +1,7 @@
 import type { Logger } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { conversationVisibleTo } from "../../agents/agent-lookup.js";
+import { directChatSql } from "../../agents/direct.js";
 import { wakeDecisionIn } from "../../background/wake-rules.js";
 import { conversationTree } from "../../conversations/tree.js";
 import type { ConversationKind, KernelSchemaDb } from "../../db/kernel-schema.js";
@@ -103,6 +104,30 @@ export async function authorCanSend(
 }
 
 /**
+ * Lock a disabled direct root before the child, in the same order as dispatch.
+ * RunFinish takes this row before ending the run. Read active runs in a separate
+ * statement so a finish we waited for is visible under READ COMMITTED.
+ */
+// org-filter: rootId is the trusted ancestor of the kernel-resolved sub-agent
+export async function lockDirectTreeIn(
+  db: KernelSchemaDb,
+  rootId: string,
+  config: Pick<KernelConfigService, "get">,
+): Promise<"ordinary" | "finishing" | "stopped"> {
+  if (config.get().directChat) return "ordinary";
+  const root = await db
+    .selectFrom("conversations")
+    .select(["tree_stopped_at", "deleted_at"])
+    .where("id", "=", rootId)
+    .where(directChatSql)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (!root) return "ordinary";
+  if (root.deleted_at || root.tree_stopped_at || !(await activeRun(db, rootId))) return "stopped";
+  return "finishing";
+}
+
+/**
  * Whether a person's stop of the root conversation holds its tree (`tree_stopped_at`, agent map
  * spec §6): set by the stop, cleared when the root next starts a run.
  */
@@ -113,7 +138,7 @@ export async function treeStopped(db: KernelSchemaDb, rootId: string): Promise<b
     .select("tree_stopped_at")
     .where("id", "=", rootId)
     .executeTakeFirst();
-  return root?.tree_stopped_at != null;
+  return !root || root.tree_stopped_at !== null;
 }
 
 /**

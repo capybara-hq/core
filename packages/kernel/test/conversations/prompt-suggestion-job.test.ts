@@ -85,6 +85,7 @@ beforeAll(async () => {
     runConfig(
       { pg: pgc.url, redis: rd.url },
       {
+        directChat: true,
         roles: ["api", "worker"],
         extensions: [MODEL_FAKE],
         extensionConfig: { "model-fake": { models: [{ id: "fake-1" }] } },

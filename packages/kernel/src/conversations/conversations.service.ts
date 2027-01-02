@@ -1,5 +1,6 @@
 import { Inject, Injectable } from "@nestjs/common";
 import { AgentLookup } from "../agents/agent-lookup.js";
+import type { KernelConfig } from "../config/schema.js";
 import {
   ConversationDevices,
   type NewConversationDevice,
@@ -10,6 +11,7 @@ import { ExtensionPointDefaults } from "../extensions/point-defaults.js";
 import { LibraryFilesService } from "../files/library-files.service.js";
 import type { PersonRef } from "../identity/account-avatar.js";
 import { InboxItemsService } from "../inbox/inbox-items.service.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -216,11 +218,14 @@ export class ConversationsService {
     @Inject(TargetIcons) private readonly targetIcons: Pick<TargetIcons, "resolve">,
     @Inject(ConversationLocations)
     private readonly locations: Pick<ConversationLocations, "scope" | "validatePick">,
+    @Inject(KernelConfigService)
+    private readonly config: { get(): Pick<KernelConfig, "directChat"> },
   ) {}
 
   /** Live facade view backed by `this`, preserving `@Transactional` boundaries and test seams. */
   private host(): ConversationsHost {
     return {
+      directChatEnabled: this.config.get().directChat,
       permissions: this.permissions,
       db: this.db,
       eventLog: this.eventLog,

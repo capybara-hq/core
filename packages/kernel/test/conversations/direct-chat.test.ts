@@ -12,6 +12,7 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { ApiError } from "../../src/errors.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PlatformActor } from "../../src/platform/actor.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -45,6 +46,7 @@ beforeAll(async () => {
     runConfig(
       { pg: pg.url, redis: redis.url },
       {
+        directChat: true,
         roles: ["api"],
         db: { rls: "enforce" },
         ...MODEL_PLUGINS_CONFIG,
@@ -95,6 +97,80 @@ const identities = () =>
     .where("is_direct", "=", true)
     .execute();
 const model = { provider: "model-fake", model: "fake-1" };
+
+it("keeps committed receipts and history readable during rollback, blocking new execution", async () => {
+  const config = k.app.get(KernelConfigService);
+  const off = { ...config.get(), directChat: false };
+  const toggle = vi.spyOn(config, "get");
+  const denied = (r: Awaited<ReturnType<Req>>) => {
+    expect(r.statusCode, r.body).toBe(409);
+    expect(r.json().error.code).toBe("conversation.direct_disabled");
+  };
+  try {
+    toggle.mockReturnValue(off);
+    expect((await get("direct-chat")).json()).toEqual({
+      available: false,
+      enabled: false,
+      reason: "disabled",
+      model: null,
+      repair: null,
+      connectors: [],
+    });
+    expect((await get("readiness")).json()).not.toHaveProperty("directChat");
+    denied(await send(direct()));
+    expect(await identities()).toHaveLength(0);
+    toggle.mockReturnValue({ ...off, directChat: true });
+    await enableModelProviders(k, orgId);
+    expect((await get("readiness")).json().directChat).toBe("enabled");
+    const body = direct();
+    const created = await send(body);
+    expect(created.statusCode, created.body).toBe(201);
+    const id = created.json().conversation.id;
+    const path = `conversations/${id}`;
+    toggle.mockReturnValue(off);
+    expect((await get("readiness")).json().directChat).toBe("history");
+    expect(
+      (await get("readiness", (await person("other", "member")).req)).json(),
+    ).not.toHaveProperty("directChat");
+    const receipt = await send(body);
+    expect(receipt.statusCode, receipt.body).toBe(200);
+    expect(receipt.json()).toMatchObject({
+      conversation: { id, directReadOnly: true },
+      event: created.json().event,
+    });
+    expect((await get(path)).json().conversation.directReadOnly).toBe(true);
+    denied(await send(direct()));
+    denied(await post(`${path}/messages`, { text: "new turn" }));
+    denied(await post(`${path}/compact`, {}));
+    denied(
+      await owner({
+        method: "PATCH",
+        url: `${base}/${path}/permissions`,
+        payload: { profile: "request-approval", expectedRevision: 1 },
+      }),
+    );
+    const rename = await owner({
+      method: "PATCH",
+      url: `${base}/${path}`,
+      payload: { title: "Preserved", archived: true },
+    });
+    expect(rename.statusCode, rename.body).toBe(200);
+    expect(rename.json().conversation.directReadOnly).toBe(true);
+    expect((await get("conversations?archived=1&q=Preserved&withTotal=true")).json().total).toBe(1);
+    toggle.mockReturnValue({ ...off, directChat: true });
+    expect((await get(path)).json().conversation.directReadOnly).toBeUndefined();
+    expect((await post(`${path}/messages`, { text: "restored" })).statusCode).toBe(202);
+    toggle.mockReturnValue(off);
+    const remove = { method: "DELETE" as const, url: `${base}/${path}` };
+    const stranger = await person("stranger", "member");
+    expect((await stranger.req(remove)).statusCode).toBe(404);
+    expect((await owner(remove)).statusCode).toBe(204);
+    expect((await get(path)).statusCode).toBe(404);
+    expect((await get("readiness")).json()).not.toHaveProperty("directChat");
+  } finally {
+    toggle.mockRestore();
+  }
+});
 
 async function startDirect() {
   await enableModelProviders(k, orgId);
