@@ -1,4 +1,3 @@
-import katex from "katex";
 import type {
   Definition,
   ImageReference,
@@ -72,7 +71,48 @@ export function isHttpUrl(url: string): boolean {
  * punctuation opens and closes emphasis, which plain CommonMark's flanking rules refuse. The
  * strikethrough extension must come after `gfm()`. Display only: the text itself is unchanged.
  */
-const MD_EXTENSIONS = [math(), gfm(), cjkFriendlyExtension(), gfmStrikethroughCjkFriendly()];
+// Reject a doubtful pair at tokenization time. Markdown can then still
+// interpret escapes, links and code between the two literal dollar signs.
+function formulaSyntax() {
+  const extension = math();
+  const inline = extension.text?.[36];
+  if (!inline || Array.isArray(inline)) return math({ singleDollarTextMath: false });
+  const tokenize = inline.tokenize;
+  inline.tokenize = function (effects, ok, nok) {
+    return tokenize.call(
+      this,
+      effects,
+      (next) => {
+        const token = this.events.at(-1)?.[1];
+        if (token?.type !== "mathText") return nok(next);
+        const source = this.sliceSerialize(token);
+        if (source.startsWith("$$")) return ok(next);
+        if (next !== null && next >= 48 && next <= 57) return nok(next);
+        return obviousFormula(source.slice(1, -1)) ? ok(next) : nok(next);
+      },
+      nok,
+    );
+  };
+  return extension;
+}
+
+function obviousFormula(value: string) {
+  if (!value || value.trim() !== value || /[\r\n$]/.test(value)) return false;
+  // Preserve currency ranges, environment variables and ordinary prose.
+  if (/^[A-Z][A-Z0-9_]+\b/.test(value)) return false;
+  return (
+    /^[a-zA-Zα-ωΑ-Ω]$/.test(value) ||
+    /\\[a-zA-Z]+/.test(value) ||
+    /[a-zA-Zα-ωΑ-Ω0-9)]\s*[=+\-*/^_<>×÷±≤≥]\s*[\w({α-ωΑ-Ω]/.test(value)
+  );
+}
+
+const MD_EXTENSIONS = [
+  formulaSyntax(),
+  gfm(),
+  cjkFriendlyExtension(),
+  gfmStrikethroughCjkFriendly(),
+];
 const MDAST_EXTENSIONS = [mathFromMarkdown(), gfmFromMarkdown()];
 
 // Native MathML keeps formulas selectable and accessible without injected HTML or fonts.
@@ -81,18 +121,26 @@ function Formula({ value, display = false }: { value: string; display?: boolean 
   const render = useCallback(
     (node: HTMLSpanElement | null) => {
       if (!node) return;
-      try {
-        katex.render(value, node, {
-          output: "mathml",
-          displayMode: display,
-          trust: false,
-          maxSize: 20,
-          maxExpand: 500,
-          throwOnError: true,
+      let active = true;
+      node.textContent = value;
+      void import("katex")
+        .then(({ default: katex }) => {
+          if (!active) return;
+          katex.render(value, node, {
+            output: "mathml",
+            displayMode: display,
+            trust: false,
+            maxSize: 20,
+            maxExpand: 500,
+            throwOnError: true,
+          });
+        })
+        .catch(() => {
+          if (active) node.textContent = value;
         });
-      } catch {
-        node.textContent = value;
-      }
+      return () => {
+        active = false;
+      };
     },
     [display, value],
   );

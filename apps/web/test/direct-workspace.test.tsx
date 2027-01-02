@@ -418,7 +418,7 @@ it("renders structured replies with the same semantic and safe Markdown as a con
   expect(screen.getByRole("table").textContent).toContain("42");
   expect(container.querySelector("pre code")?.textContent).toContain("answer");
   expect(container.querySelector("blockquote")?.textContent).toContain("quoted");
-  expect(container.querySelector("math msup")).toBeTruthy();
+  await waitFor(() => expect(container.querySelector("math msup")).toBeTruthy());
   expect(container.querySelector("math mfrac")).toBeTruthy();
   expect(screen.getByRole("link", { name: "docs" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "bad" })).toBeNull();
