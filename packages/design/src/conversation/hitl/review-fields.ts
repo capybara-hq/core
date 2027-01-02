@@ -462,22 +462,44 @@ function labelOf(field: Field, parent: Field, t: Translate) {
     : fillCopy(t("local.other"), { name: field.name || '""' });
 }
 
-// Only compare the explicit working directory with the bound project on this
-// computer. A matching basename, a launch directory or a nested path proves nothing.
-function omitRepeatedFields(fields: Field[], hidden: Set<Field>, projectPath?: string) {
+function nonemptyCommand(field: Field) {
+  if (field.name !== "command" && field.name !== "argv") return false;
+  if (field.quoted) return field.value.trim() !== "";
+  // An argument vector needs an executable. Later arguments can be empty.
+  if (!field.array || !field.children?.[0]?.value.trim()) return false;
+  return field.children.every((arg) => arg.quoted);
+}
+
+function omitRepeatedFields(doc: Field, fields: Field[], hidden: Set<Field>, projectPath?: string) {
+  const input = object(unique(doc, "input"));
+  const raw = object(unique(input, "rawInput"));
+  const request = object(unique(doc, "request"));
+  // Count conflicts everywhere, but only a visible sibling command in an
+  // execution request distinguishes its working directory from a tool target.
   const directories = fields.filter((f) => lookup(labels, f.name) === "cwd");
   const [directory] = directories;
   if (
     directories.length === 1 &&
     directory?.quoted &&
     projectPath &&
-    directory.value === projectPath
+    directory.value === projectPath &&
+    [doc, input, raw, request].some(
+      (source) =>
+        source?.children?.includes(directory) &&
+        source.children.some((f) => !hidden.has(f) && nonemptyCommand(f)),
+    )
   )
     hidden.add(directory);
-  // Tokens are in source order. Visit descendants first so heading-only
-  // chains disappear, without dropping genuinely empty objects or arrays.
-  for (let index = fields.length - 1; index > 0; index--) {
-    const field = fields[index];
+  // Only protocol wrappers can disappear with their contents. Option items
+  // are checked against the actual buttons in metadata. Visit rawInput first.
+  const options = unique(doc, "options");
+  for (const field of [
+    raw,
+    input,
+    request,
+    object(unique(doc, "launchCwd")),
+    options?.array ? options : undefined,
+  ]) {
     if (field?.children?.length && field.children.every((f) => hidden.has(f))) hidden.add(field);
   }
 }
@@ -551,7 +573,7 @@ export function reviewFields(
   const title = fillCopy(t(`local.title.${kind}`), { agent });
   if (!doc) return { title, actions, rows: undefined };
   const facts = metadata(doc, t, kind, actions, local);
-  omitRepeatedFields(fields, facts.hidden, local?.place ? local.projectPath : undefined);
+  omitRepeatedFields(doc, fields, facts.hidden, local?.place ? local.projectPath : undefined);
   let rows = rowsOf(doc, t, facts);
   if (!rows.some((row) => row.value !== "")) {
     // A title or a location alone cannot stand in for the entire request.

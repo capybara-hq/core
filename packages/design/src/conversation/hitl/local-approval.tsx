@@ -65,7 +65,7 @@ function shortcutTarget(event: KeyboardEvent, card: HTMLElement) {
     return;
   if (Array.from(doc.querySelectorAll(overlays)).some(visible)) return;
   const focus = doc.activeElement;
-  if (focus && focus !== doc.body) {
+  if (focus && focus !== doc.body && focus !== doc.documentElement) {
     if (!card.contains(focus)) return;
   } else {
     if (Array.from(doc.querySelectorAll("[data-conversation-panel]")).some(visible)) return;
