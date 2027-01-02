@@ -184,6 +184,7 @@ export interface WorkspaceModelNotice {
 }
 
 export interface WorkspaceHomeProps {
+  pending?: ReactNode;
   extraNotice?: WorkspaceModelNotice | undefined;
   greeting: string;
   showLake?: boolean | undefined;

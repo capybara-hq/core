@@ -1,10 +1,11 @@
 "use client";
 
 import type { WorkspaceModelNotice } from "@capybara-hq/design";
-import { useTranslations } from "next-intl";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { MessageInput } from "../../lib/conversations";
+import { useErrorMessage } from "../../lib/use-error-message";
 import { newClientMessageId } from "../conversation/ComposerBar";
+import type { useConversationTimeline } from "../conversation/conversation-view/useConversationTimeline";
 import type { ConversationState } from "../conversation/useConversation";
 import { useDirectDraft } from "./use-direct-draft";
 import { useDirectFiles } from "./use-direct-files";
@@ -22,44 +23,72 @@ export function useDirectReply(
   id: string,
   conv: ConversationState,
   options: ReturnType<typeof useDirectOptions>,
+  tl: ReturnType<typeof useConversationTimeline>,
 ) {
   const draft = useDirectDraft(orgId, id);
   const key = `${draft.key}:reply`;
   const [pending, setPending] = useState<MessageInput>();
   const busy = useRef(false);
   const [sending, setSending] = useState(false);
-  const labels = useTranslations();
+  const explain = useErrorMessage();
   const files = useDirectFiles(orgId, !!pending);
-  useLayoutEffect(() => setPending(readAttempt(key)), [key]);
+  const { add, drop } = tl.pending;
+  const clear = useCallback(
+    (id: string) => {
+      drop(id);
+      setPending(undefined);
+      try {
+        sessionStorage.removeItem(key);
+      } catch {}
+    },
+    [key, drop],
+  );
+  const restore = useRef(post);
+  useLayoutEffect(() => {
+    restore.current = post;
+  });
+  useLayoutEffect(() => {
+    const saved = readAttempt(key);
+    setPending(saved);
+    if (saved) add(saved, () => void restore.current(saved));
+  }, [key, add]);
   const confirmed =
     pending &&
     conv.events.some(
       (e) => e.type === "user_message" && e.payload.clientMessageId === pending.clientMessageId,
     );
   useLayoutEffect(() => {
-    if (!confirmed) return;
-    setPending(undefined);
-    try {
-      sessionStorage.removeItem(key);
-    } catch {}
-  }, [confirmed, key]);
+    if (!confirmed || !pending) return;
+    clear(pending.clientMessageId);
+    files.sent();
+  }, [confirmed, pending, clear, files.sent]);
 
   async function post(message: MessageInput) {
     if (busy.current) return;
     busy.current = true;
     setSending(true);
-    const result = await conv.send(message);
+    const id = message.clientMessageId;
+    tl.sentHere.set(id, Date.now());
+    const visible = { ...message, display: files.display };
+    add(visible);
+    const result = await conv.send(message, "pending");
     if (!draft.mounted.current) return;
     busy.current = false;
     setSending(false);
-    if (result.ok || !result.unconfirmed) {
-      setPending(undefined);
-      try {
-        sessionStorage.removeItem(key);
-      } catch {}
-      if (result.ok) files.sent();
-      else draft.change([message.text, draft.current.current].filter(Boolean).join("\n"));
-    }
+    // Only the event (from POST or SSE) replaces the optimistic row. A
+    // successful request can resolve before the query observer repaints.
+    if (result.ok) return;
+    tl.sentHere.delete(id);
+    add(
+      visible,
+      () => void restore.current(message),
+      result.unconfirmed
+        ? undefined
+        : {
+            reason: result.reason ?? explain(result.error),
+            dismiss: () => clear(id),
+          },
+    );
   }
   const onSend = () => {
     const text = draft.current.current;
@@ -80,15 +109,7 @@ export function useDirectReply(
     void post(message);
   };
   let notice: WorkspaceModelNotice | undefined;
-  if (sending) notice = { message: labels("direct.sending") };
-  else if (pending)
-    notice = {
-      retryText: true,
-      message: labels("direct.unknown", { text: pending.text }),
-      actionLabel: labels("common.retry"),
-      onAction: () => void post(pending),
-    };
-  else if (conv.error && !options.notice) notice = { message: conv.error };
+  if (conv.error && !options.notice) notice = { message: conv.error };
   return {
     notice,
     editor: {

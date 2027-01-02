@@ -271,7 +271,7 @@ export function Thread({
                 : entry;
             return (
               <EntryView
-                key={e.key}
+                key={e.kind === "user" && e.clientMessageId ? `client:${e.clientMessageId}` : e.key}
                 e={e}
                 c={ctx}
                 replyRef={

@@ -642,3 +642,78 @@ it("keeps every timeline kind in the shared thread or its expandable groups", ()
   ])
     expect(container.textContent).toContain(label);
 });
+
+it("keeps the original first message visible during delivery", async () => {
+  let finish = (r: Response) => {
+    void r;
+  };
+  api(
+    () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const view = home();
+  await type("sending now");
+  fireEvent.click(send());
+  await waitFor(() =>
+    expect(view.container.querySelector('[data-part="bubble"]')?.textContent).toContain(
+      "sending now",
+    ),
+  );
+  finish(accepted());
+  await waitFor(() => expect(router.push).toHaveBeenCalled());
+});
+
+it("keeps the same follow-up bubble through its receipt and preserves new text", async () => {
+  let finish = (r: Response) => {
+    void r;
+  };
+  const path = `${base}/conversations/c1/messages`;
+  const { calls } = thread({
+    [`POST ${path}`]: () =>
+      new Promise<Response>((resolve) => {
+        finish = resolve;
+      }),
+  });
+  await type("follow up");
+  fireEvent.click(send());
+  fireEvent.change(input(), { target: { value: "next sentence" } });
+  const bubble = screen.getByText("follow up").closest('[data-part="bubble"]');
+  expect(bubble?.getAttribute("data-queued")).toBe("true");
+  expect(screen.getAllByText(/Sending/).length).toBeGreaterThan(0);
+  await waitFor(() => expect(calls.some((c) => c.url.endsWith("/messages"))).toBe(true));
+  const { clientMessageId } = bodyOf(calls.find((c) => c.url.endsWith("/messages")) as Call) as {
+    clientMessageId: string;
+  };
+  finish(json(201, { event: userMsg(5, "follow up", { clientMessageId }) }));
+  await waitFor(() => expect(bubble?.hasAttribute("data-queued")).toBe(false));
+  expect(screen.queryByText(/Sending/)).toBeNull();
+  expect(screen.getByText("follow up").closest('[data-part="bubble"]')).toBe(bubble);
+  expect(input().value).toBe("next sentence");
+});
+
+it("keeps a rejected or uncertain follow-up beside its own retry and never merges new typing", async () => {
+  let count = 0;
+  const { calls } = thread({
+    [`POST ${base}/conversations/c1/messages`]: (call) => {
+      if (++count === 1) throw new TypeError("offline");
+      if (count === 2) return json(403, { code: "forbidden", message: "Denied" });
+      const { clientMessageId } = bodyOf(call) as { clientMessageId: string };
+      return json(201, { event: userMsg(5, "question", { clientMessageId }) });
+    },
+  });
+  await type("question");
+  fireEvent.click(send());
+  fireEvent.change(input(), { target: { value: "later" } });
+  await screen.findByText("Delivery unconfirmed");
+  expect(screen.getAllByText("question")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await screen.findByText("Dismiss failed message");
+  expect(input().value).toBe("later");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(screen.queryByText("Dismiss failed message")).toBeNull());
+  await waitFor(() => expect(count).toBe(3));
+  expect(new Set(calls.filter((c) => c.url.endsWith("/messages")).map((c) => c.body)).size).toBe(1);
+  expect(input().value).toBe("later");
+});

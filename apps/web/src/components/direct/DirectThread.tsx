@@ -83,7 +83,7 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
   const options = useDirectOptions(orgId, conv.conversation, {
     picker: conv.conversation?.deviceId ? permission.picker : undefined,
   });
-  const reply = useDirectReply(orgId, id, conv, options);
+  const reply = useDirectReply(orgId, id, conv, options, tl);
   const afterUser = useHandoff(orgId, conv);
   const details = () => router.push(`/chat/${encodeURIComponent(id)}?classic=1`);
 
@@ -100,7 +100,13 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
   ];
   return (
     <WorkspaceActions.Provider
-      value={{ conversationId: id, afterUser, retry: (run) => actions.retry(run, options.pick) }}
+      value={{
+        blocked: options.blocked,
+        pending: tl.pending.shown,
+        conversationId: id,
+        afterUser,
+        retry: (run) => actions.retry(run, options.pick),
+      }}
     >
       <WorkspaceThread
         conversation={page}
@@ -112,7 +118,7 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
           extras,
           placeholder: t("ws.composer.placeholder"),
           contextPercent: contextPct ?? undefined,
-          running: tl.active,
+          running: conv.running || conv.waiting,
           onStop: conv.stop,
         }}
       />

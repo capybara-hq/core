@@ -99,10 +99,12 @@ export function usePendingSends(events: readonly ConversationEvent[] | undefined
 /** The pending bubbles after the thread: the user bubble in the queued pattern's pending look. */
 export function PendingBubbles({
   items,
+  feedbackOnly = false,
   composer,
   readOnly,
 }: {
   readOnly?: boolean | undefined;
+  feedbackOnly?: boolean;
   items: readonly PendingSend[];
   composer?: RefObject<ComposerControl | null>;
 }) {
@@ -175,27 +177,29 @@ export function PendingBubbles({
           onPointerCancel={endPress}
           onPointerLeave={endPress}
         >
-          <UserBubble
-            {...(p.segments !== undefined ? { segments: p.segments } : { text: p.text })}
-            queued
-            {...(p.skill !== undefined ? { skill: p.skill } : {})}
-            {...(p.files.length > 0
-              ? {
-                  attachments: (
-                    <BubbleAttachments
-                      items={p.files.map(
-                        (f, i): BubbleAttachment => ({
-                          id: `${p.clientMessageId}:${i}`,
-                          kind: f.kind,
-                          name: f.name,
-                          ...(f.type !== undefined ? { type: f.type } : {}),
-                        }),
-                      )}
-                    />
-                  ),
-                }
-              : {})}
-          />
+          {!feedbackOnly && (
+            <UserBubble
+              {...(p.segments !== undefined ? { segments: p.segments } : { text: p.text })}
+              queued
+              {...(p.skill !== undefined ? { skill: p.skill } : {})}
+              {...(p.files.length > 0
+                ? {
+                    attachments: (
+                      <BubbleAttachments
+                        items={p.files.map(
+                          (f, i): BubbleAttachment => ({
+                            id: `${p.clientMessageId}:${i}`,
+                            kind: f.kind,
+                            name: f.name,
+                            ...(f.type !== undefined ? { type: f.type } : {}),
+                          }),
+                        )}
+                      />
+                    ),
+                  }
+                : {})}
+            />
+          )}
           {p.retry && (
             <Stack direction="row" align="center" gap={8} wrap>
               <div role="alert" id={alertId(p)}>

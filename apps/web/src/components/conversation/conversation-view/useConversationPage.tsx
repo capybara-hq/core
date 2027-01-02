@@ -150,6 +150,25 @@ function waitingForLocalStart(conv: ReturnType<typeof useConversation>) {
   );
 }
 
+// Keep the optimistic row inside the same keyed list as its receipt. The
+// event log stays authoritative for read positions, prompts and process grouping.
+function withSendingRows(tl: ReturnType<typeof useConversationTimeline>) {
+  if (!tl.pending.shown.length) return tl.threadEntries;
+  return [
+    ...tl.threadEntries,
+    ...tl.pending.shown.map((p) => ({
+      kind: "user" as const,
+      key: `client:${p.clientMessageId}`,
+      clientMessageId: p.clientMessageId,
+      seq: -1,
+      text: p.text,
+      attachments: [],
+      files: [],
+      pending: true as const,
+    })),
+  ];
+}
+
 function ConversationThread({
   orgId,
   conversationId,
@@ -215,7 +234,7 @@ function ConversationThread({
       <Thread
         orgId={orgId}
         conversationId={conversationId}
-        entries={tl.threadEntries}
+        entries={workspace ? withSendingRows(tl) : tl.threadEntries}
         read={tl.read}
         {...(tl.latestPrompt ? { latestPrompt: tl.latestPrompt } : {})}
         info={tl.info}
@@ -236,11 +255,16 @@ function ConversationThread({
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
       <PendingBubbles
-        items={tl.pending.shown}
+        items={workspace ? tl.pending.shown.filter((p) => p.retry) : tl.pending.shown}
+        feedbackOnly={!!workspace}
         composer={composer}
-        readOnly={conv.conversation?.localReadOnly || conv.conversation?.directReadOnly}
+        readOnly={
+          workspace?.blocked ||
+          conv.conversation?.localReadOnly ||
+          conv.conversation?.directReadOnly
+        }
       />
-      {tl.delivery ? (
+      {tl.delivery && !(workspace && tl.pending.shown.length) ? (
         // The page's persistent status region announces this line once.
         <div aria-hidden="true">
           <Text variant="small" tone="muted">

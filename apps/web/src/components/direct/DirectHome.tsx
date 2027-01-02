@@ -2,6 +2,7 @@
 
 import {
   formatWorkspaceCopy,
+  Text,
   untitledLabel,
   useDesignLocale,
   useDesignT,
@@ -17,6 +18,7 @@ import { useRouter } from "../../i18n/navigation";
 import { agentsQuery } from "../../lib/query/agents";
 import { drawerRecentQuery } from "../../lib/query/shell";
 import { newConversationPath } from "../../lib/routes";
+import { PendingBubbles } from "../conversation/PendingBubbles";
 import { useSession } from "../shell/session";
 import { item } from "./DirectFrame";
 import { useComputer } from "./use-computer";
@@ -95,6 +97,20 @@ export function DirectHome({ orgId, id }: { orgId: string; id: string }) {
   return (
     <WorkspaceHome
       greeting={useGreeting()}
+      pending={
+        first.bubble && (
+          <>
+            <PendingBubbles items={[first.bubble]} readOnly={options.blocked} />
+            {first.sending && (
+              <div role="status">
+                <Text variant="small" tone="muted">
+                  {labels("direct.sending")}
+                </Text>
+              </div>
+            )}
+          </>
+        )
+      }
       extraNotice={computer.extraNotice}
       recentTitle={t("ws.section.recent")}
       recentItems={recentItems}

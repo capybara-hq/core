@@ -343,6 +343,7 @@ export interface StepRef {
 export type TimelineEntry =
   | {
       kind: "user";
+      clientMessageId?: string;
       localSend?: {
         messageId: string;
         status: "waiting" | "stopping" | "sending" | LocalSendResult;

@@ -12,12 +12,13 @@ import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { newClientMessageId } from "../conversation/ComposerBar";
+import type { PendingSend } from "../conversation/PendingBubbles";
 import { deliveryUnknown } from "../conversation/send-failure";
 import { useDirectDraft } from "./use-direct-draft";
 import { useDirectFiles } from "./use-direct-files";
 import type { useDirectOptions } from "./use-direct-options";
 
-type Attempt = { text: string; body: string };
+type Attempt = PendingSend & { body: string };
 function recover(key: string): Attempt | undefined {
   try {
     const body = sessionStorage.getItem(key);
@@ -28,7 +29,12 @@ function recover(key: string): Attempt | undefined {
       typeof parsed.message?.text === "string" &&
       typeof parsed.message.clientMessageId === "string"
     )
-      return { text: parsed.message.text, body };
+      return {
+        clientMessageId: parsed.message.clientMessageId,
+        text: parsed.message.text,
+        files: [],
+        body,
+      };
   } catch {}
 }
 
@@ -56,11 +62,10 @@ export function useDirectFirst(
     fn: (body: string) => submitFirstMessage(orgId, body),
     invalidates: () => [],
   });
-  function clear() {
+  function forget() {
     try {
       sessionStorage.removeItem(key);
     } catch {}
-    setPending(undefined);
   }
   async function deliver(attempt: Attempt) {
     if (lock.current) return;
@@ -73,7 +78,7 @@ export function useDirectFirst(
       seedNewConversation(qc, orgId, conversation, answer);
       files.sent();
       draft.transfer(conversation.id);
-      clear();
+      forget();
       setNavigating(true);
       void qc.invalidateQueries({ queryKey: keys.org(orgId).conversationGroupsAll() });
       router.push(`/chat/${encodeURIComponent(conversation.id)}`);
@@ -81,9 +86,7 @@ export function useDirectFirst(
       if (!draft.mounted.current) return;
       lock.current = false;
       if (deliveryUnknown(e)) return;
-      clear();
       files.failed(e);
-      draft.change([attempt.text, draft.current.current].filter(Boolean).join("\n"));
       setError(message(e));
       void qc.invalidateQueries({ queryKey: keys.org(orgId).directChat() });
       void qc.invalidateQueries({ queryKey: keys.org(orgId).readiness() });
@@ -92,6 +95,7 @@ export function useDirectFirst(
   function submit() {
     const text = draft.current.current;
     if (lock.current || pending || files.blocked(text) || options.blocked) return;
+    const clientMessageId = newClientMessageId();
     const body = JSON.stringify({
       direct: true,
       devicePolicy: options.deviceId ? "selected" : "none",
@@ -99,7 +103,7 @@ export function useDirectFirst(
       permission: options.permission,
       message: messageBody({
         text,
-        clientMessageId: newClientMessageId(),
+        clientMessageId,
         ...options.pick,
         ...files.message,
       }),
@@ -110,28 +114,33 @@ export function useDirectFirst(
       setError(t("direct.storage"));
       return;
     }
-    const next = { text, body };
+    const next = { text, body, clientMessageId, ...files.display };
     setPending(next);
     draft.change("");
     void deliver(next);
   }
   let notice: WorkspaceModelNotice | undefined;
-  if (send.isPending || navigating) notice = { message: t("direct.sending") };
-  else if (pending)
-    notice = {
-      retryText: true,
-      message: t("direct.retryFirst", { text: pending.text }),
-      actionLabel: t("common.retry"),
-      onAction: () => void deliver(pending),
-    };
-  else if (error && !options.notice) notice = { message: error };
+  const sending = send.isPending || navigating;
+  if (!pending && error && !options.notice) notice = { message: error };
+  const dismiss = () => {
+    forget();
+    setPending(undefined);
+    setError(undefined);
+  };
+  const bubble: PendingSend | undefined = pending && {
+    ...pending,
+    ...(!sending && { retry: () => void deliver(pending) }),
+    ...(error && { rejected: { reason: error, dismiss } }),
+  };
   return {
+    bubble,
+    sending,
     notice,
     editor: {
       ...files.editor,
       value: draft.text,
       onChange: (text: string) => {
-        setError(undefined);
+        if (!pending) setError(undefined);
         draft.change(text);
       },
       onSend: submit,

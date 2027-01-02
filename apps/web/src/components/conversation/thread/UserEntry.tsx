@@ -183,7 +183,13 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
   const srcOf = (id: string) => imageSrcOf(c, id);
 
   const workspace = useContext(WorkspaceActions);
-  const atts = buildUserAttachments(e, srcOf);
+  const sending =
+    e.seq === -1
+      ? workspace?.pending.find((p) => p.clientMessageId === e.clientMessageId)
+      : undefined;
+  const atts: BubbleAttachment[] = sending
+    ? sending.files.map((f, i) => ({ ...f, id: `pending:${i}`, downloadable: false }))
+    : buildUserAttachments(e, srcOf);
   // The message's images, all navigable in the viewer; the one it shows is `zoomId`.
   const pictures = e.files.filter((f) => f.kind === "image");
   const zoomIndex = pictures.findIndex((f) => f.attachmentId === zoomId);
@@ -212,6 +218,7 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
   return (
     <>
       <UserBubble
+        queued={!!sending}
         {...(e.segments !== undefined
           ? {
               segments: e.segments,
@@ -233,6 +240,7 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
                   items={atts}
                   onImageError={onImageError}
                   onOpen={(id) => {
+                    if (sending) return;
                     const file = e.files.find((f) => f.attachmentId === id);
                     // An image zooms in the page; another upload opens in the right panel
                     // once the files list has it (downloads otherwise: before the list is
@@ -253,6 +261,11 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
             }
           : {})}
       />
+      {sending && !sending.retry && (
+        <Text variant="small" tone="muted">
+          {t("status.sending")}
+        </Text>
+      )}
       {workspace?.conversationId === c.conversationId && workspace.afterUser(e)}
       {pictures.length > 0 ? (
         <ImageViewer
