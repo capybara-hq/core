@@ -28,6 +28,7 @@ my $child;
 my $lock;
 our $failure = "Check Docker Desktop, registry access and the release checkout.";
 my $digest = qr/\Asha256:[a-f0-9]{64}\z/;
+my $boolean = qr/\A(?:true|false)\z/;
 my $uuid = qr/\A[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\z/;
 my @compose = qw(compose --env-file /dev/null -p capybara-personal -f docker/compose.personal.yaml);
 
@@ -211,6 +212,8 @@ sub check_model {
         }
         if ($name =~ /^(api|worker|gateway|init)$/) {
             my $env = $s->{environment};
+            check(($env->{CAPYBARA_DIRECT_CHAT}//'') =~ $boolean
+                && $env->{CAPYBARA_DIRECT_CHAT} eq ($ENV{CAPYBARA_DIRECT_CHAT}//'false'));
             check($env->{CAPYBARA_DEPLOYMENT__ID} eq $id && $env->{CAPYBARA_EXTENSION_HOST__PERSONAL_STORAGE} eq 'true');
             check(!grep {/ISOLATION|AUTO_APPROVE/} keys %$env);
             check(same(decode_json($env->{CAPYBARA_BOOTSTRAP__APPROVED_REVIEWS}),[$ENV{PERSONAL_REVIEW}]));
@@ -297,7 +300,7 @@ sub check_slot_mounts {
 # Compare Docker's resolved image IDs and actual mounts, not tags or Compose's
 # configuration hash. The expected entrypoint and defaults come from the pinned image.
 sub check_container {
-    my ($model,$name,$c,$image,$seen) = @_;
+    my ($model,$name,$c,$image,$seen,$direct_changed) = @_;
     local $failure = "Unexpected $name image, command, mounts or privileges. Restore the matching release.";
     my $s = $model->{services}{$name};
     my ($cfg,$host,$base) = ($c->{Config},$c->{HostConfig},$image->{Config});
@@ -372,7 +375,13 @@ sub check_container {
         %expected_env = (%expected_env,%{$s->{environment}//{}});
         check(keys(%actual) == @{$cfg->{Env}} && keys(%actual) == keys(%expected_env));
         for my $key (keys %expected_env) {
-            check(defined $actual{$key} && $actual{$key} eq $expected_env{$key});
+            check(defined $actual{$key});
+            next if $actual{$key} eq $expected_env{$key};
+            # Only the old generation may differ. Newly created containers must match exactly.
+            check($direct_changed && $name =~ /\A(?:init|api|worker|gateway)\z/
+                && $key eq 'CAPYBARA_DIRECT_CHAT' && $actual{$key} =~ $boolean
+                && $expected_env{$key} =~ $boolean);
+            $$direct_changed = 1;
         }
         check($actual{CAPYBARA_ROLES} eq $name) if $name =~ /^(api|worker|gateway)$/;
     }
@@ -497,13 +506,18 @@ sub check_project {
         check(names($containers,@services) && names($volumes,@data,@ipc) && names($networks,@networks));
     }
     my (%images,%seen);
+    my $direct_changed = 0;
     for my $name (keys %$containers) {
         # Even on partial recovery the slot must own a volume verified by inventory.
         check(defined $volumes->{$name}) if $name =~ /^store-/;
         check(!grep {!defined $volumes->{$_}} @slots) if $name eq 'ipc-init';
         my $image = $model->{services}{$name}{image};
         $images{$image} //= inspect('image',$image)->[0];
-        check_container($model,$name,$containers->{$name},$images{$image},\%seen);
+        check_container($model,$name,$containers->{$name},$images{$image},\%seen,
+            $complete ? undef : \$direct_changed);
+    }
+    if ($direct_changed && grep {$_->{State}{Running}} values %$containers) {
+        refuse('Run ./docker/personal.sh stop before changing CAPYBARA_DIRECT_CHAT.');
     }
 }
 
@@ -643,6 +657,8 @@ sub main {
         print "Stopped. Run ./docker/personal.sh to resume.\n";
         return;
     }
+    refuse('Set CAPYBARA_DIRECT_CHAT to true or false.')
+        unless ($ENV{CAPYBARA_DIRECT_CHAT}//'false') =~ $boolean;
     docker('compose','version');
     my $arch=docker('info','--format','{{.OSType}}/{{.Architecture}}');
     check($arch =~ m{^linux/(amd64|x86_64|aarch64|arm64)$});

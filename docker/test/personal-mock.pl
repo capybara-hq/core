@@ -52,10 +52,20 @@ if ($action =~ /^run /) {
     exit($failure eq 'signature'?1:0);
 }
 if ($action eq 'compose version') {exit}
-if ($action =~ /^compose .* config --format json$/) {respond(read_json("model"))}
+my $direct=$ENV{CAPYBARA_DIRECT_CHAT}//'false';
+if ($action =~ /^compose .* config --format json$/) {
+    my $model=read_json("model");
+    for my $name (qw(init api worker gateway)) {
+        $model->{services}{$name}{environment}{CAPYBARA_DIRECT_CHAT}=$direct;
+    }
+    respond($model);
+}
 if ($action =~ /^compose .* create /) {
     die unless $ENV{PERSONAL_MASTER} eq 'synthetic-private-value';
     if ($failure eq 'partial') {mark('volumes');mark('removed-capybara-personal_valkeydata');exit 1}
+    open my $flag,'>',"$home/direct" or die;
+    print $flag $direct;
+    close $flag;
     mark('up');unlink glob("$home/removed-*");unlink "$home/stopped";
     exit;
 }
@@ -76,6 +86,15 @@ my $fixture=read_json('inspect');
 my $present=-f "$home/up";
 my $stopped=-f "$home/stopped";
 for my $c (values %{$fixture->{container}}) {
+    if ($present) {
+        open my $flag,'<',"$home/direct" or die;
+        my $saved=<$flag>;
+        $saved='TRUE' if $failure eq 'invalid-old';
+        for (@{$c->{Config}{Env}}) {
+            s/^CAPYBARA_DIRECT_CHAT=.*/CAPYBARA_DIRECT_CHAT=$saved/;
+            s/^CAPYBARA_DB__RLS=.*/CAPYBARA_DB__RLS=off/ if $failure eq 'other-env';
+        }
+    }
     $c->{State}{Running}=JSON::PP::false if $stopped;
     $c->{State}{Status}='created' if $failure eq 'unstarted';
     $c->{Config}{Labels}{'dev.capybara.personal'}='foreign' if $failure eq 'foreign';

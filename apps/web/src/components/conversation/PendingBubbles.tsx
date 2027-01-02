@@ -11,7 +11,7 @@ import {
   UserBubble,
   useToast,
 } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import {
   type FocusEvent,
@@ -25,8 +25,9 @@ import {
   useState,
 } from "react";
 import { type ConversationEvent, type QueueItem, resumeQueue } from "../../lib/conversations";
-import { retryOnMountOf } from "../../lib/query/client";
+import { invalidateLive, retryOnMountOf } from "../../lib/query/client";
 import { queueQuery } from "../../lib/query/conversation";
+import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { skillChipLabel } from "../../lib/skills";
 import { useErrorMessage } from "../../lib/use-error-message";
@@ -288,9 +289,16 @@ export function LeftoverBubbles({
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const left = useLeftovers(orgId, conversationId, events);
+  const qc = useQueryClient();
+  const c = keys.org(orgId).conversation(conversationId);
   const resume = useAppMutation({
     fn: () => resumeQueue(orgId, conversationId),
-    invalidates: () => [queueQuery(orgId, conversationId).queryKey],
+    invalidates: () => [c.queue()],
+    onError: (error) => {
+      if (error.status !== 409 || error.code !== "conversation.direct_disabled") return;
+      invalidateLive(qc, c.row());
+      invalidateLive(qc, c.queue());
+    },
   });
   if (left.items.length === 0) return null;
   return (

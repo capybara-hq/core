@@ -474,6 +474,70 @@ describe("the conversation page (ConversationPage)", () => {
     },
   );
 
+  it("refreshes a held direct queue and sidebar on silent reconnects and a refused resume", async () => {
+    let locked = false;
+    let held = false;
+    let reads = 0;
+    const calls = api({
+      [`GET ${BASE}`]: () =>
+        json(
+          200,
+          CONV("c1", {
+            entry: "direct",
+            agentId: null,
+            title: "History",
+            ...(locked && { directReadOnly: true }),
+          }),
+        ),
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hello")] }),
+      [`GET ${BASE}/queue`]: () => {
+        reads++;
+        return json(200, {
+          items: [{ id: "q", text: "held", files: [], clientMessageId: "queued" }],
+          paused: held,
+          ...(held && { pauseReason: "direct_disabled" }),
+        });
+      },
+      [`POST ${BASE}/queue/resume`]: () => {
+        locked = true;
+        return json(409, { error: { code: "conversation.direct_disabled", message: "disabled" } });
+      },
+    });
+    const { client } = await renderChat();
+    const groups = sidebarRefreshes();
+    const reconnect = async () => {
+      const n = FakeEventSource.instances.length;
+      act(() => FakeEventSource.instances.at(-1)?.giveUp());
+      await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(n + 1));
+      act(() => FakeEventSource.instances.at(-1)?.emit("open"));
+      await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    };
+    await screen.findByText("held");
+    await reconnect();
+    expect(groups()).toBe(0);
+    locked = held = true;
+    await reconnect();
+    expect(await screen.findByText(en.chat.directReadOnly)).toBeTruthy();
+    expect(groups()).toBe(1);
+    locked = false;
+    await reconnect();
+    const resume = await screen.findByRole("button", { name: "Continue sending" });
+    expect(input()).toBeTruthy();
+    expect(groups()).toBe(2);
+    expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(0);
+    const before = reads;
+    await userEvent.setup().click(resume);
+    expect(await screen.findByText(en.chat.directReadOnly)).toBeTruthy();
+    expect(reads).toBeGreaterThan(before);
+    const afterRefusal = groups();
+    locked = false;
+    await reconnect();
+    expect(await screen.findByRole("button", { name: "Continue sending" })).toBeTruthy();
+    expect(groups()).toBeGreaterThan(afterRefusal);
+    expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(1);
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
   it("restores only the owner's unsent direct draft after a reload and clears it on sign-out", async () => {
     const direct = CONV("c1", { entry: "direct", agentId: null, title: "History" });
     let locked = false;

@@ -75,19 +75,44 @@ export class RunQueue {
 
   // A queue behind a waiting run may see no dispatch attempt throughout a rollback.
   // Record the hold before accepting jobs. Concurrent worker starts are idempotent.
-  @Transactional()
   async holdDirectQueues(): Promise<void> {
     if (this.config.get().directChat) return;
-    await asPlatform("hold queued direct messages on worker startup", () => {
+    let after: string | undefined;
+    do {
+      after = await this.holdDirectBatch(after);
+    } while (after);
+  }
+
+  // Lock in the same order on every replica. Wait for contended rows: skipping
+  // one could admit jobs before another worker commits its hold.
+  @Transactional({ propagation: "requires_new" })
+  private async holdDirectBatch(after: string | undefined): Promise<string | undefined> {
+    return asPlatform("hold queued direct messages on worker startup", async () => {
       // org-filter: deployment-wide hold on direct queues before starting consumers
-      return this.db
-        .updateTable("conversations")
-        .set({ queue_paused: true, queue_pause_reason: "direct_disabled" })
+      const batch = await this.db
+        .selectFrom("conversations")
+        .select("id")
         .where("id", "in", this.db.selectFrom("conversation_queue").select("conversation_id"))
         .where("queue_paused", "=", false)
         .where("kind", "=", "chat")
         .where(directChatSql)
+        .$call((q) => (after ? q.where("id", ">", after) : q))
+        .orderBy("id")
+        .limit(100)
+        .forUpdate()
         .execute();
+      if (batch.length === 0) return undefined;
+      // org-filter: deployment-wide update of the locked direct queues above
+      await this.db
+        .updateTable("conversations")
+        .set({ queue_paused: true, queue_pause_reason: "direct_disabled" })
+        .where(
+          "id",
+          "in",
+          batch.map((row) => row.id),
+        )
+        .execute();
+      return batch.at(-1)?.id;
     });
   }
 

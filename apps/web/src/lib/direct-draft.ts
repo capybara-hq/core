@@ -56,11 +56,14 @@ export function readDirectDraft(key: string): ComposerSegment[] {
   }
 }
 
-export function clearDirectDrafts() {
+export function clearDirectDrafts(keepAccount?: string) {
+  const keep =
+    keepAccount === undefined ? undefined : `${directDraftPrefix}[${JSON.stringify(keepAccount)},`;
   try {
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i);
-      if (key?.startsWith(directDraftPrefix)) sessionStorage.removeItem(key);
+      if (key?.startsWith(directDraftPrefix) && !(keep && key.startsWith(keep)))
+        sessionStorage.removeItem(key);
     }
   } catch {
     // Storage may be blocked.

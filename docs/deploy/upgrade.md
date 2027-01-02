@@ -18,8 +18,14 @@ is no separate web flag.
    For Helm set `config.directChat` to `true`. Restart or recreate every kernel role with
    the same value. Changing a file alone has no effect.
 3. Verify the session-only `GET /api/v1/orgs/:orgId/direct-chat` returns `enabled: true` on
-   every API instance. A missing model can still make `available` false. Resume traffic
-   and refresh open tabs to pick up the new state.
+   every API instance. A missing model can still make `available` false. Resume traffic.
+   Open direct threads pick up the setting when their streams reconnect.
+
+For a personal deployment, run `./docker/personal.sh stop` before changing the setting.
+Start again with `CAPYBARA_DIRECT_CHAT=true ./docker/personal.sh` to enable it or
+`CAPYBARA_DIRECT_CHAT=false ./docker/personal.sh` to disable it. The launcher keeps the
+data volumes and private state. Supply the setting on each start. Omitting it selects
+the default, `false`.
 
 Once direct conversations exist, keep the upgraded binaries even when turning the feature
 off. Older APIs can expose the hidden identity as an ordinary Bot. Older workers can mix
@@ -30,19 +36,23 @@ memory between people. Older inbox pages can fail to render when the agent is nu
 Pause admission and drain workers with the old setting before switching roles together.
 Set `CAPYBARA_DIRECT_CHAT=false`, restart or recreate all kernel roles and wait for workers
 to start with the queue hold in place. Verify `enabled: false`, `available: false` and
-`reason: "disabled"` before restoring traffic. Refresh open tabs. A mixed deployment
+`reason: "disabled"` before restoring traffic. A mixed deployment
 cannot enforce a consistent cutover.
 
 - New direct chats and writes to existing direct threads return HTTP 409
   (`conversation.direct_disabled`). A retry can still retrieve an already committed first
   message receipt without starting work again.
 - People can read, search, rename, archive and delete their threads. A turn already in progress may
-  finish or be stopped. Pending questions and approvals can still be answered.
-- Queued messages stay in place. Turning the setting back on restores editing, and the
-  owner must explicitly choose **Continue sending** to resume a held queue.
+  finish its work, including sub-agent follow-ups and background results, or be stopped.
+  Pending questions and approvals can still be answered.
+- After you re-enable direct chat, a background command or sub-agent result that arrived
+  while it was off may wake the conversation for another turn. Queued user messages stay
+  on hold and never send automatically. Only the owner can resume them by choosing
+  **Continue sending**.
 - Existing direct threads keep unsent text and inline references in the same browser tab
   across a refresh when session storage is available. The draft is scoped to the account,
-  organization and thread. Sign-out clears it. Unsaved local files do not survive a reload.
+  organization and thread. Signing back in as the same person after session expiry
+  preserves it. Switching accounts or signing out clears it. Unsaved local files do not survive a reload.
 
 ## Name an object store that browsers reach directly
 

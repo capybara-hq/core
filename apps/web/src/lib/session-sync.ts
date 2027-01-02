@@ -30,7 +30,7 @@ function openChannel(): BroadcastChannel | null {
 
 /** Tells the other tabs of this browser that the session changed. */
 export function broadcastSession(kind: SessionChange): void {
-  if (kind !== "org-switched") clearDirectDrafts();
+  if (kind === "signed-out") clearDirectDrafts();
   const message: Message = { kind, from: TAB, at: Date.now() };
   const channel = openChannel();
   if (channel !== null) {
@@ -65,7 +65,7 @@ export function useSessionSync(onSignedChange: () => void, onOrgSwitched: () => 
       if (!isMessage(m) || m.from === TAB) return;
       if (m.kind === "org-switched") org.current();
       else {
-        clearDirectDrafts();
+        if (m.kind === "signed-out") clearDirectDrafts();
         signed.current();
       }
     };
