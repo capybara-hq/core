@@ -10,6 +10,34 @@ export function intentMismatch(
   return intent === undefined ? dispatched !== null : intent !== current;
 }
 
+export function clearedForReplacement(
+  p: {
+    placement_id: string;
+    status: string;
+    install_dispatched_at: Date | null;
+    reservations: number;
+  },
+  intent:
+    | {
+        placement_id: string | null;
+        digest: string | null;
+        started_at: Date | null;
+        stop_owed_at: Date | null;
+      }
+    | undefined,
+  confirmed: boolean,
+) {
+  return (
+    confirmed ||
+    (p.install_dispatched_at === null &&
+      !intentMismatch(p.placement_id, p.install_dispatched_at, intent?.placement_id) &&
+      !intent?.digest &&
+      !intent?.started_at &&
+      !intent?.stop_owed_at &&
+      (p.status !== "installing" || p.reservations === 0))
+  );
+}
+
 export function isHostRotation(p: { status: string; rotation_from: string | null }) {
   return (
     p.status === "sealed" ||
@@ -66,6 +94,10 @@ export async function agentServiceStates(
     )
     .select([
       "p.device_id",
+      "p.account_id",
+      "p.reservations",
+      "h.digest",
+      "h.started_at",
       "p.status",
       "p.placement_id as current",
       "h.device_id as intent_device",
@@ -91,20 +123,44 @@ export async function agentServiceStates(
         .as("stopping"),
     )
     .where("p.org_id", "=", orgId)
-    .where("p.account_id", "=", accountId)
+    .where((eb) =>
+      eb.or([
+        eb("p.account_id", "=", accountId),
+        eb.and([
+          sql<boolean>`p.next_spec ? 'recovery'`,
+          eb.exists(
+            eb
+              .selectFrom("devices as d")
+              .select("d.id")
+              .where("d.org_id", "=", orgId)
+              .whereRef("d.id", "=", "p.device_id")
+              .where("d.owner_account_id", "=", accountId),
+          ),
+        ]),
+      ]),
+    )
     .where("p.extension", "=", extension)
     .where("p.service", "=", "agents")
     .$if(deviceId !== undefined, (q) => q.where("p.device_id", "=", deviceId as string))
     .execute();
+  function recoveryState(row: (typeof rows)[number]) {
+    if (row.account_id !== accountId) return "stop_unconfirmed";
+    if (!row.recovering) return;
+    if (row.status === "sealed" || row.status === "retiring") return "retiring";
+    if (row.status === "retired" || row.status === "stopped")
+      return clearedForReplacement(
+        { ...row, placement_id: row.current },
+        row.intent_device ? row : undefined,
+        row.confirmed,
+      )
+        ? "not_started"
+        : "stop_unconfirmed";
+  }
+
   const states = new Map<string, HostState>();
   for (const row of rows) {
-    if (row.recovering && (row.status === "sealed" || row.status === "retiring"))
-      states.set(row.device_id, "retiring");
-    else if (row.recovering && (row.status === "retired" || row.status === "stopped"))
-      states.set(
-        row.device_id,
-        row.confirmed || row.install_dispatched_at === null ? "not_started" : "stop_unconfirmed",
-      );
+    const recovery = recoveryState(row);
+    if (recovery) states.set(row.device_id, recovery);
     else if (isHostRotation(row)) states.set(row.device_id, "restarting");
     else if (row.stopping) states.set(row.device_id, "stopping");
     else if (row.stop_owed_at) states.set(row.device_id, "service_stopping");

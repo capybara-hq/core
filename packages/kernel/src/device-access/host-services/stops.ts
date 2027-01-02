@@ -30,7 +30,7 @@ import {
   STOP_JOB_DEVICE_TIMEOUT_MS,
 } from "./errors.js";
 import { readPlacement } from "./placements.js";
-import { recoveryWriter } from "./recovery.js";
+import { HostStopRefusal, recoveryWriter } from "./recovery.js";
 import {
   type HostAt,
   type HostServiceHost,
@@ -261,7 +261,20 @@ export async function stopExactService(
         return;
       }
     } else await normal(AbortSignal.timeout(STOP_JOB_DEVICE_TIMEOUT_MS));
-  } else await normal(AbortSignal.timeout(STOP_JOB_DEVICE_TIMEOUT_MS));
+  } else {
+    try {
+      await normal(AbortSignal.timeout(STOP_JOB_DEVICE_TIMEOUT_MS));
+    } catch (err) {
+      // Only these two exact replies from stopSingleHost reject the target.
+      // Pending exit evidence and transport failures can resolve on a later check.
+      if (
+        err instanceof Error &&
+        (err.message === "Unverified host placement" || err.message === "Wrong host enrollment")
+      )
+        throw new HostStopRefusal(err.message, { cause: err });
+      throw err;
+    }
+  }
   await host.stopOrigin(k, origin);
 }
 

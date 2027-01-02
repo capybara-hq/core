@@ -107,6 +107,7 @@ import { TitleProcessor } from "../../src/runtime/run-processors.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
+import { PermissionCeilingWrites } from "../../src/sandbox/permission-ceiling-writes.js";
 import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { installObservationProvider } from "../dial-in/observation-plugin.js";
@@ -8352,6 +8353,247 @@ describe("rolling recovery", () => {
       db,
     );
   }
+  async function archivedCheck(offline = false) {
+    const { s, k, hold } = await sealed();
+    // Deliver this placement's jobs explicitly, including the original queued
+    // rotation, so the test controls exactly when the network recovers.
+    const worker = b.app.get(GrantWorker);
+    const process = worker.process.bind(worker);
+    const paused = vi.spyOn(worker, "process").mockImplementation(async (job) => {
+      if (job.kind !== "rotate" || job.placementId !== k.placementId) return process(job);
+    });
+    onTestFinished(() => {
+      paused.mockRestore();
+    });
+    if (offline) {
+      await s.connected.close();
+      await waitFor(async () => !(await b.app.get(DialInRelay).online(s.deviceId)));
+      await s.change(3, false);
+      await s.change(4, true);
+      const url = `/api/v1/orgs/${orgId}/devices/${s.deviceId}`;
+      const payload = (await s.first({ method: "GET", url: `${url}/machine-consents` })).json()
+        .retirement;
+      expect(payload).toMatchObject({ machineId: s.machineId });
+      const archive = await s.first({ method: "POST", url: `${url}/retire-old-work`, payload });
+      expect(archive.statusCode, archive.body).toBe(201);
+      expect((await s.placement()).status).toBe("retired");
+      expect((await s.placement()).next_spec).not.toHaveProperty("recovery.stoppedPlacement");
+    } else await retireWithoutEvidence(s);
+    hold.mockRestore();
+    const placements = b.app.get(HostPlacements);
+    const run = () => withOrgScope(orgId, () => process({ ...k, kind: "rotate" }));
+    return { s, k, placements, run };
+  }
+  async function scanTwice(placementId: string) {
+    const repair = b.app.get(GrantRepair);
+    const other = new GrantRepair(
+      repair.config,
+      repair.lockService,
+      repair.log,
+      a.app.get(KernelDb),
+      a.app.get(TransactionHost),
+      a.app.get(OutboxService),
+      a.app.get(PermissionCeilingWrites),
+    );
+    const spies = [a, b].map((kernel) => vi.spyOn(kernel.app.get(OutboxService), "add"));
+    try {
+      await sql`UPDATE capybara.device_service_placements SET updated_at=now()-interval '2 minutes' WHERE org_id=${orgId} AND placement_id=${placementId}`.execute(
+        db,
+      );
+      await Promise.all([repair, other].map((r) => withOrgScope(orgId, () => r.repair(orgId))));
+      return spies
+        .flatMap((spy) => spy.mock.calls)
+        .filter(([j]) => j.jobId === `device-grant-rotate-${placementId}`).length;
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
+  }
+  it.each(["offline", "timeout", "lock", "redis"])(
+    "retries a transient stop check after %s",
+    async (mode) => {
+      const { s, k, placements, run } = await archivedCheck(mode === "offline");
+      if (mode !== "offline") {
+        const errors: Record<string, Error> = {
+          timeout: new DOMException("timeout", "TimeoutError"),
+          lock: Error("Lock wait expired"),
+          redis: Error("Connection is closed."),
+        };
+        const failed = vi.spyOn(placements, "retire").mockRejectedValueOnce(errors[mode]);
+        onTestFinished(() => {
+          failed.mockRestore();
+        });
+      }
+      await expect(run()).rejects.toMatchObject({ name: "ApiError" });
+      expect((await s.placement()).next_spec).not.toHaveProperty("recovery.parked", true);
+      expect(await scanTwice(k.placementId)).toBe(1);
+      const online = mode === "offline" ? await s.reconnect() : s.connected;
+      const since = online.requests.length;
+      const installs = () =>
+        online.requests.slice(since).filter((raw) => {
+          const r = raw as { op: string; spec?: { name: string }; ifRunning?: boolean };
+          return r.op === "service.ensure" && r.spec?.name === s.service && !r.ifRunning;
+        });
+      await run();
+      expect((await s.placement()).next_spec).toHaveProperty(
+        "recovery.stoppedPlacement",
+        k.placementId,
+      );
+      expect(await scanTwice(k.placementId)).toBe(0);
+      expect(installs()).toHaveLength(0);
+      expect((await s.target()).serviceState).toBe("not_started");
+      const clicks = await Promise.allSettled([s.click(a, upgrade), s.click(b, upgrade)]);
+      expect(clicks).toContainEqual(expect.objectContaining({ status: "fulfilled" }));
+      expect(installs()).toHaveLength(1);
+    },
+  );
+  it.each(["Unverified host placement", "Wrong host enrollment"])(
+    "reopens a parked stop check only on click (%s)",
+    async (message) => {
+      const { s, k, run } = await archivedCheck();
+      s.connected.onRequest(async () => ({ ok: false, error: { kind: "error", message } }));
+      await run();
+      expect((await s.placement()).next_spec).toHaveProperty("recovery.parked", true);
+      expect(await scanTwice(k.placementId)).toBe(0);
+      s.connected.onRequest(hostMachine(s.deviceId, s.machineId, EXT));
+      await expect(s.ensure(a, upgrade)).rejects.toThrow();
+      expect((await s.placement()).next_spec).toHaveProperty("recovery.parked", true);
+      const out = vi.spyOn(a.app.get(OutboxService), "add");
+      try {
+        await expect(s.click(a, upgrade)).rejects.toMatchObject({
+          code: "host_service_stop_unconfirmed",
+        });
+        expect(out.mock.calls.map(([j]) => j.jobId)).toContain(
+          `device-grant-rotate-${k.placementId}`,
+        );
+      } finally {
+        out.mockRestore();
+      }
+      expect((await s.placement()).next_spec).not.toHaveProperty("recovery.parked", true);
+      await run();
+      expect((await s.placement()).next_spec).toHaveProperty(
+        "recovery.stoppedPlacement",
+        k.placementId,
+      );
+      expect(s.installs()).toHaveLength(1);
+      expect((await s.click(a, upgrade)).state).toBe("running");
+      expect(s.installs()).toHaveLength(2);
+    },
+  );
+  it.each(["revoke", "logout", "device"])(
+    "never installs across %s during a stop check",
+    async (mode) => {
+      const { s, k, placements, run } = await archivedCheck();
+      const retire = placements.retire.bind(placements);
+      const paused = vi.spyOn(placements, "retire").mockImplementationOnce(async (key) => {
+        const done = await retire(key);
+        if (mode === "revoke") await s.change(3, false);
+        if (mode === "logout")
+          await a.app.get(DialInMachines).logOut({
+            orgId,
+            deviceId: s.deviceId,
+            accountId: s.accountId,
+            machineId: s.machineId,
+          });
+        if (mode === "device")
+          await a.app.get(DevicesService).remove(orgId, s.accountId, s.deviceId);
+        return done;
+      });
+      onTestFinished(() => {
+        paused.mockRestore();
+      });
+      await run();
+      expect(placements.retire).toHaveBeenCalledOnce();
+      expect(await scanTwice(k.placementId)).toBe(0);
+      expect(s.installs()).toHaveLength(1);
+    },
+  );
+  it.each([
+    "confirmed",
+    "unsent",
+    "fresh review",
+    "unknown",
+    "other account",
+    "inconsistent intent",
+  ])("checks recovery at re-login (%s)", async (mode) => {
+    const { s, k } = await sealed();
+    if (mode === "unknown") await retireWithoutEvidence(s);
+    else {
+      expect(await withOrgScope(orgId, () => a.app.get(HostPlacements).retire(k))).toBe(true);
+      if (mode === "unsent" || mode === "inconsistent intent") {
+        await withOrgScope(orgId, () =>
+          a.app.get(TransactionHost).run(async () => {
+            const conn = a.app.get(KernelDb).db;
+            await sql`SELECT set_config('capybara.recovery_placement',${k.placementId},true)`.execute(
+              conn,
+            );
+            await sql`UPDATE capybara.device_service_placements SET install_dispatched_at=NULL,next_spec=next_spec #- '{recovery,stoppedPlacement}' WHERE org_id=${orgId} AND placement_id=${k.placementId}`.execute(
+              conn,
+            );
+          }),
+        );
+      }
+    }
+    const who = { orgId, deviceId: s.deviceId, accountId: s.accountId };
+    const dial = a.app.get(DialInMachines);
+    await s.connected.close();
+    expect(await withOrgScope(orgId, () => dial.logOut({ ...who, machineId: s.machineId }))).toBe(
+      true,
+    );
+    const fresh = await withOrgScope(orgId, () =>
+      dial.issue({ ...who, name: "box", os: "darwin", arch: "arm64", programVersion: "0.1.0" }),
+    );
+    const epoch = randomUUID();
+    const machine = await connectToB(
+      { ...fresh, deviceId: s.deviceId },
+      { ...hostCeiling, epoch, revision: 3 },
+    );
+    if (mode === "other account")
+      await sql`UPDATE capybara.device_service_placements SET account_id=${ownerId} WHERE org_id=${orgId} AND placement_id=${k.placementId}`.execute(
+        db,
+      );
+    if (mode === "inconsistent intent")
+      await sql`INSERT INTO capybara.device_host_services(org_id,device_id,extension,service,placement_id,started_at) VALUES (${orgId},${s.deviceId},'local-agents','agents',${k.placementId},now())`.execute(
+        db,
+      );
+    const canStart = mode === "confirmed" || mode === "unsent" || mode === "fresh review";
+    if (mode === "fresh review") {
+      const request = await review(s);
+      expect(request.scope).toMatchObject({
+        machineId: fresh.machineId,
+        epoch,
+        ceilingRevision: 3,
+        revisions: [0, 0],
+      });
+      expect(machine.requests.some((raw) => (raw as { op: string }).op === "service.ensure")).toBe(
+        false,
+      );
+      const response = await approve(s, request.id);
+      expect(response.statusCode, response.body).toBe(201);
+      await waitFor(async () => (await s.placement()).status === "ready");
+    } else {
+      await approveFixture(db, orgId, s.deviceId, s.accountId, s.service, upgrade);
+      expect((await s.target()).serviceState).toBe(canStart ? "not_started" : "stop_unconfirmed");
+      if (canStart) expect((await s.click(a, upgrade)).state).toBe("running");
+      else
+        await expect(s.click(a, upgrade)).rejects.toMatchObject({
+          code: "host_service_stop_unconfirmed",
+        });
+    }
+    if (canStart) {
+      expect(await s.placement()).toMatchObject({
+        machine_id: fresh.machineId,
+        epoch,
+        status: "ready",
+        next_spec: null,
+      });
+    }
+    expect(
+      machine.requests.filter((raw) => {
+        const r = raw as { op: string; spec?: { name: string }; ifRunning?: boolean };
+        return r.op === "service.ensure" && r.spec?.name === s.service && !r.ifRunning;
+      }),
+    ).toHaveLength(canStart ? 1 : 0);
+  });
   async function review(s: Recovery) {
     await expect(s.click(a, changed)).rejects.toMatchObject({ code: "host_consent_missing" });
     return db
@@ -8677,6 +8919,18 @@ describe("rolling recovery", () => {
     const result = await approve(s, r.id);
     expect(result.statusCode, result.body).toBe(409);
     expect(result.json().error.code).toBe("conversation.local_service_stop_unconfirmed");
+    const event = await db
+      .selectFrom("audit_events")
+      .select("detail")
+      .where("org_id", "=", orgId)
+      .where("action", "=", "device.host_service.decision")
+      .where("target", "=", s.deviceId)
+      .where(sql<boolean>`detail->>'intentId'=${r.id}`)
+      .executeTakeFirstOrThrow();
+    expect(event.detail).toMatchObject({
+      allow: false,
+      reason: "conversation.local_service_stop_unconfirmed",
+    });
     const pending = await s.second({ method: "GET", url: s.decisions });
     expect(pending.json().pending).toHaveLength(0);
     expect(s.installs()).toHaveLength(1);

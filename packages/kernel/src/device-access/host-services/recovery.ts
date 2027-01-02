@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { DeviceAccessError } from "@capybara-hq/plugin-sdk";
 import { type Selectable, sql } from "kysely";
 import type { KernelDatabase, KernelSchemaDb } from "../../db/kernel-schema.js";
-import { sealPlacement } from "../../devices/grant-lifecycle.js";
+import { owe, sealPlacement } from "../../devices/grant-lifecycle.js";
 import {
   type DeviceOwner,
   type ExpectedEnrollment,
@@ -15,7 +15,7 @@ import { LOCAL_SERVICE } from "../host-decisions.js";
 import type { HostPlan } from "../host-intents.js";
 import { forgetHostStart } from "../host-starts.js";
 import { STOP_UNCONFIRMED_TEXT } from "../scope-text.js";
-import { intentMismatch } from "./state.js";
+import { clearedForReplacement, intentMismatch } from "./state.js";
 
 type Placement = Selectable<KernelDatabase["device_service_placements"]>;
 type Recovery = ExpectedEnrollment & {
@@ -23,6 +23,7 @@ type Recovery = ExpectedEnrollment & {
     consents: { id: string; revision: number }[];
     digest?: string;
     parked?: boolean;
+    verifyOnly?: boolean;
     stoppedPlacement?: string;
   };
 };
@@ -97,7 +98,11 @@ export async function workerRecovery(
     throw staleDecision();
   const next = recoveryOf(p);
   if (!next) return;
-  if (next.recovery.parked || next.recovery.stoppedPlacement !== p.placement_id)
+  if (
+    next.recovery.verifyOnly ||
+    next.recovery.parked ||
+    next.recovery.stoppedPlacement !== p.placement_id
+  )
     throw stopUnconfirmed();
   const { service, digest, caller, spec } = next;
   if (
@@ -152,6 +157,67 @@ export async function checkRecovery(
     );
 }
 
+export class HostStopRefusal extends Error {}
+
+export function recoveryTask(p: Placement) {
+  const recovery = recoveryOf(p)?.recovery;
+  if (!recovery || !p.install_dispatched_at || recovery.parked) return;
+  const verify = recovery.stoppedPlacement !== p.placement_id;
+  // Neither an ordinary stop nor a recheck grants replacement authority.
+  if (!verify && (p.status === "stopped" || recovery.verifyOnly)) return;
+  return { saved: p.next_spec, verify };
+}
+
+function sameEnrollment(p: Placement, current: ExpectedEnrollment) {
+  return p.machine_id === current.machineId && p.epoch === current.epoch;
+}
+
+// Reopening a stop check grants no installation. The next click after the
+// receipt must authorize a new start under the then-current enrollment.
+export async function requestStopCheck(
+  db: KernelSchemaDb,
+  outbox: OutboxService,
+  w: DeviceOwner,
+  p: Placement | undefined,
+  current: ExpectedEnrollment,
+) {
+  if (!p) return false;
+  const next = recoveryOf(p);
+  if (
+    !next ||
+    (p.status !== "stopped" && p.status !== "retired") ||
+    !p.install_dispatched_at ||
+    next.recovery.stoppedPlacement === p.placement_id ||
+    p.account_id !== w.accountId ||
+    !sameEnrollment(p, current)
+  )
+    return false;
+  await recoveryWriter(db, p.placement_id);
+  await db
+    .updateTable("device_service_placements")
+    .set({ next_spec: recheckSpec(false), updated_at: sql`clock_timestamp()` })
+    .where("org_id", "=", w.orgId)
+    .where("placement_id", "=", p.placement_id)
+    .execute();
+  await owe(outbox, {
+    kind: "rotate",
+    orgId: w.orgId,
+    deviceId: w.deviceId,
+    extension: p.extension,
+    service: p.service,
+    placementId: p.placement_id,
+  });
+  return true;
+}
+
+// Preserve the legacy scan fence even for a record created before migration 0331.
+export function recheckSpec(parked: boolean) {
+  return sql<string>`jsonb_set(jsonb_set(next_spec,'{recovery}', (next_spec->'recovery') ||
+    jsonb_build_object('parked',${parked}::boolean,'verifyOnly',true,
+      'digest',coalesce(next_spec #> '{recovery,digest}',next_spec->'digest'))),
+    '{digest}','"!recovery"')`;
+}
+
 export async function checkReviewHistory(
   db: KernelSchemaDb,
   w: DeviceOwner,
@@ -160,27 +226,19 @@ export async function checkReviewHistory(
   enrollment: ExpectedEnrollment,
 ) {
   if (!p || !handlesRecovery(p, plan, undefined, false)) return;
-  if (
-    p.account_id !== w.accountId ||
-    p.machine_id !== enrollment.machineId ||
-    p.epoch !== enrollment.epoch
-  )
-    throw stopUnconfirmed();
-  if (ordinaryInstall(p) && samePlan(p.spec, plan)) {
+  if (p.account_id !== w.accountId) throw stopUnconfirmed();
+  if (ordinaryInstall(p) && sameEnrollment(p, enrollment) && samePlan(p.spec, plan)) {
     await checkOldIntent(db, w, p, true);
     return;
   }
   const stopped = recoveryOf(p)?.recovery.stoppedPlacement === p.placement_id;
-  if (
-    (p.status === "retired" || p.status === "stopped") &&
-    !stopped &&
-    p.install_dispatched_at !== null
-  )
-    throw stopUnconfirmed();
   const row = stopped ? undefined : await checkOldIntent(db, w, p);
   if (
-    p.install_dispatched_at === null &&
-    (row?.digest || row?.started_at || (p.status === "installing" && p.reservations))
+    !clearedForReplacement(p, row, stopped) &&
+    (!sameEnrollment(p, enrollment) ||
+      p.status === "retired" ||
+      p.status === "stopped" ||
+      p.install_dispatched_at === null)
   )
     throw stopUnconfirmed();
   return { row, stopped };
@@ -227,7 +285,10 @@ export async function prepareRecovery(
   if (action === "passive") throw stopUnconfirmed();
   const { row, stopped } = history;
   if (recoveryOf(p)) await recoveryWriter(db, p.placement_id);
-  if (p.status === "stopped" || (p.status === "retired" && action === "setup"))
+  if (
+    p.status === "stopped" ||
+    (p.status === "retired" && (action === "setup" || !sameEnrollment(p, enrollment)))
+  )
     return "installing" as const;
   if ((p.status === "installing" || p.status === "retired") && p.install_dispatched_at === null) {
     if (row)

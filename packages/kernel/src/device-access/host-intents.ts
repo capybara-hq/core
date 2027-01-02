@@ -38,6 +38,7 @@ import {
   prepareRecovery,
   recoveryOf,
   recoveryWriter,
+  requestStopCheck,
   workerRecovery,
 } from "./host-services/recovery.js";
 import type { HostInvocation } from "./person-handles.js";
@@ -69,6 +70,11 @@ export function hostPlan(caller: DeviceAccessCaller, spec: DeviceServiceSpec) {
   };
 }
 export type HostPlan = ReturnType<typeof hostPlan>;
+
+function firstMessage(service: string, invocation?: HostInvocation) {
+  if (service === LOCAL_SERVICE && invocation?.call === "start" && invocation.messageId)
+    return { conversationId: invocation.conversationId, messageId: invocation.messageId };
+}
 export function unpack(plan: HostPlan) {
   const spec = {
     ...plan.spec,
@@ -426,10 +432,7 @@ export class HostIntents {
       caller: { extension },
       spec,
     } = plan;
-    const first =
-      service === LOCAL_SERVICE && invocation?.call === "start" && invocation.messageId
-        ? { conversationId: invocation.conversationId, messageId: invocation.messageId }
-        : undefined;
+    const first = firstMessage(service, invocation);
     const allowed = await serverAllows(this.db.db, w, "service", service, digest);
     const prior = first && (await this.liveFirstConsent(w, first, allowed));
     if (
@@ -442,34 +445,22 @@ export class HostIntents {
         prior.epoch !== epoch)
     )
       throw missing();
-    const old = await this.db
-      .selectFrom("device_service_placements")
-      .selectAll()
-      .where("org_id", "=", w.orgId)
-      .where("device_id", "=", w.deviceId)
-      .where("extension", "=", extension)
-      .where("service", "=", spec.name)
-      .forUpdate()
-      .executeTakeFirst();
+    const old = await this.reviewPlacement(w, plan);
+    const enrollment = { machineId, epoch, ceilingRevision };
+    if (explicitSetup && (await requestStopCheck(this.db.db, this.outbox, w, old, enrollment)))
+      return "retiring";
     if (!allowed) {
       if (prior || !interactive) throw missing();
-      await checkReviewHistory(this.db.db, w, old, plan, { machineId, epoch, ceilingRevision });
+      await checkReviewHistory(this.db.db, w, old, plan, enrollment);
       return this.requestStartConsent(w, plan, machineId, epoch, ceilingRevision, first);
     }
-    const recovery = await workerRecovery(
-      this.db.db,
-      w,
-      old,
-      plan,
-      { machineId, epoch, ceilingRevision },
-      rotation,
-    );
+    const recovery = await workerRecovery(this.db.db, w, old, plan, enrollment, rotation);
     if (old) {
       const result = await this.prepareExistingPlacement(
         w,
         old,
         plan,
-        { machineId, epoch, ceilingRevision },
+        enrollment,
         rotation,
         first,
         prior,
@@ -672,7 +663,7 @@ export class HostIntents {
     });
   }
 
-  private reviewPlacement(w: DeviceOwner, scope: Start) {
+  private reviewPlacement(w: DeviceOwner, scope: HostPlan) {
     return this.db
       .selectFrom("device_service_placements")
       .selectAll()
@@ -755,7 +746,7 @@ export class HostIntents {
       actorAccountId: w.accountId,
       action: "device.host_service.decision",
       target: w.deviceId,
-      detail: evidence,
+      detail: conflict ? { ...evidence, reason: conflict.code } : evidence,
     });
     return conflict ?? { intentId, allow };
   }
