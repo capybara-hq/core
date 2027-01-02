@@ -26,6 +26,9 @@ export const EXTERNAL_REVIEW_KNOWN_MISSING = Object.freeze([
  * The digest covers only text. Include omissions and actual option effects in that text.
  * Core must validate against the saved event only, never client-supplied scopes or labels.
  *
+ * The event log replaces NUL with U+FFFD for PostgreSQL jsonb. If the source contains NUL,
+ * plugins must report complete: false with reason capture_failed. Never replace or delete it.
+ *
  * On capture failure, send a request with complete: false, empty scopes and only real deny or
  * cancel options if available. Only when neither exists, omit the request, emit a parameter-free
  * external_notice with code approval_unavailable and cancel via the protocol. If cancellation
@@ -49,8 +52,8 @@ export type ExternalReview = {
 export const reviewByteLimit = 65536;
 
 function validateUnicode(text: string): void {
-  if (typeof text !== "string" || /\p{Cs}/u.test(text))
-    throw new TypeError("review text must be valid Unicode");
+  if (typeof text !== "string" || /[\0\p{Cs}]/u.test(text))
+    throw new TypeError("review text must be valid Unicode without NUL");
 }
 
 /** Lowercase SHA-256 over the exact UTF-8 text, before any display annotations. */

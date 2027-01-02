@@ -1059,8 +1059,39 @@ describe("external approval review", () => {
       " \r\n\u0001\u2060\u{e0100}",
     ])
       expect(() => parse(review(text))).toThrow(TypeError);
-    const exact = review(" \t\u200b命令\u0000\r\n ");
+    const exact = review(" \t\u200b命令\u0001\u007f\r\n ");
     expect(parseExternalReview(exact, options)).toStrictEqual(exact);
+  });
+
+  it.each([
+    ["digest", externalReviewDigest],
+    ["encoded size", externalReviewTextBytes],
+    ["review parser", (text: string) => parseExternalReview(review(text), options)],
+  ] as const)("rejects embedded NUL in the %s", (_, check) => {
+    expect(() => check("before\u0000after")).toThrow(TypeError);
+  });
+
+  it("rejects duplicate option IDs even when the positive scope keys still match", () => {
+    expect(() => parseExternalReview(review(), [...options, options[3]])).toThrow(TypeError);
+  });
+
+  it("rejects a scope getter without reading it", () => {
+    const value = review();
+    let read = false;
+    Object.defineProperty(value.scopes, "yes", {
+      get() {
+        read = true;
+        return "once";
+      },
+    });
+    expect(() => parseExternalReview(value, options)).toThrow(TypeError);
+    expect(read).toBe(false);
+  });
+
+  it("rejects a custom scopes prototype even with all expected own keys", () => {
+    const value = review();
+    const scopes = Object.assign(Object.create({}), value.scopes);
+    expect(() => parseExternalReview({ ...value, scopes }, options)).toThrow(TypeError);
   });
 
   it("rejects inherited review without invoking getters", () => {
