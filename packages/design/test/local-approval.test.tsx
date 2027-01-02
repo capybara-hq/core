@@ -128,6 +128,29 @@ it("requires a shortcut boundary on every conversation aside, including new pane
   }
   expect(missed).toEqual([]);
 });
+it("treats the document element as page focus and still yields to open panels", () => {
+  select.mockClear();
+  const view = render(<Card />);
+  const html = document.documentElement;
+  html.tabIndex = -1;
+  try {
+    html.focus();
+    expect(document.activeElement).toBe(html);
+    keys();
+    expect(select).toHaveBeenCalledTimes(2);
+    view.rerender(
+      <>
+        <Card />
+        <PropertiesPanel>Context</PropertiesPanel>
+      </>,
+    );
+    keys();
+    expect(select).toHaveBeenCalledTimes(2);
+  } finally {
+    html.blur();
+    html.removeAttribute("tabindex");
+  }
+});
 it("never treats focus on an unrelated control as page focus", () => {
   select.mockClear();
   render(
@@ -198,6 +221,50 @@ it.each([
 ])("retains conflicting directories and restores an empty review %#", (text) => {
   render(<Card text={text} />);
   expect(body()).toContain("/repo");
+});
+it.each([
+  [
+    { tool: "delete_directory", input: { deleteTarget: { cwd: "/repo" }, force: true } },
+    "deleteTarget",
+  ],
+  [
+    { tool: "delete_workspaces", input: { targetsToWipe: [{ cwd: "/repo" }], dryRun: false } },
+    "targetsToWipe",
+  ],
+  [{ tool: "Bash", input: { command: "ls" }, backup: { workdir: "/repo" } }, "backup"],
+  [{ tool: "delete_directory", input: { cwd: "/repo", force: true } }, "force"],
+] as const)("keeps the directory and its operation context %#", (request, name) => {
+  render(<Card text={JSON.stringify(request)} />);
+  expect(body()).toContain(name);
+  expect(body()).toContain("/repo");
+});
+it.each([
+  '{"command":"ls","input":{"cwd":"/repo"}}',
+  '{"input":{"command":"ls","cwd":"/repo"},"input":{}}',
+  '{"input":{"rawInput":{"command":"ls","cwd":"/repo"},"rawInput":{}}}',
+  '{"input":{"rawInput":{"command":"ls","cwd":"/repo"}},"input":{}}',
+  '{"request":{"command":"ls","cwd":"/repo"},"request":{}}',
+  '{"rawInput":{"command":"ls","cwd":"/repo"}}',
+  '{"input":[{"command":"ls","cwd":"/repo"}]}',
+  '{"cwd":"/repo","command":"  "}',
+  '{"cwd":"/repo","command":false}',
+  '{"cwd":"/repo","command":{"command":"ls"}}',
+  '{"cwd":"/repo","argv":[]}',
+  '{"cwd":"/repo","argv":["  "]}',
+  '{"cwd":"/repo","cmd":"ls","args":["ls"]}',
+])("keeps directories outside unambiguous command objects %#", (text) => {
+  render(<Card text={text} />);
+  expect(body()).toContain("/repo");
+});
+it.each([
+  { command: "ls", cwd: "/repo" },
+  { input: { command: ["ls", "-l"], cwd: "/repo" } },
+  { input: { rawInput: { argv: ["ls"], workdir: "/repo" } } },
+  { request: { command: "ls", working_directory: "/repo" } },
+])("omits a matching execution directory alongside the visible command %#", (request) => {
+  render(<Card text={JSON.stringify(request)} />);
+  expect(body()).toContain("ls");
+  expect(body()).not.toContain("/repo");
 });
 it("drops empty headings but preserves genuine empty objects", () => {
   render(
@@ -308,14 +375,38 @@ it.each([
   if (parts.includes("false")) expect(body()).toContain("false");
 });
 
+function seededPick(seed: number) {
+  return function pick<T>(items: readonly T[]): T {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+    return items[Math.floor((seed / 4294967296) * items.length)] as T;
+  };
+}
+
+it("preserves generated target paths and container names (seed 30853)", () => {
+  const pick = seededPick(30853);
+  const view = render(<Card />);
+  for (let i = 0; i < 48; i++) {
+    const name = `${pick(["backup", "wipe", "archive"])}_${pick(["root", "target", "dir"])}_${i}`;
+    const directory = { [pick(["cwd", "workdir", "working_directory"])]: "/repo" };
+    const target = pick([directory, { ...directory, command: "ls" }]);
+    const input = [
+      { [name]: target, command: "pwd" },
+      { [name]: [target], dryRun: false },
+      { ...directory, [name]: true },
+    ][i % 3];
+    const text = JSON.stringify({ tool: "delete_directory", input });
+    view.rerender(<Card text={text} />);
+    expect(body(), text).toContain(name);
+    expect(body(), text).toContain("Working directory");
+    expect(body(), text).toContain("/repo");
+    if (i % 3 === 1) expect(body(), text).toContain("#1");
+  }
+});
+
 // Build the expected visible leaves while creating the wire text. No JSON.parse:
 // duplicate names must survive, and counts matter even for identical values.
 it("accounts for every generated leaf independently of presentation (seed 3085)", () => {
-  let seed = 3085;
-  function pick<T>(items: readonly T[]): T {
-    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
-    return items[Math.floor((seed / 4294967296) * items.length)] as T;
-  }
+  const pick = seededPick(3085);
   const view = render(<Card />);
   for (let i = 0; i < 64; i++) {
     const tool = methods[i % methods.length] as string;
@@ -340,7 +431,7 @@ it("accounts for every generated leaf independently of presentation (seed 3085)"
         `"request":{"${pick(["cwd", "workdir", "working_directory"])}":${JSON.stringify(conflict)}}`,
       );
       visible.push("/repo", String(conflict));
-    }
+    } else if (duplicate) visible.push("/repo");
     const text = `{${pieces.join(",")}}`;
     for (const targetKey of ["codex", "claude-code", "acp", undefined]) {
       view.rerender(<Card text={text} targetKey={targetKey} />);
