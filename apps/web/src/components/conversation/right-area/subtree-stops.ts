@@ -55,7 +55,6 @@ function reportReadFailure(e: unknown) {
 function trackStops(qc: QueryClient, orgId: string, rootId: string, changed: () => void) {
   const attempts = new Map<string, Attempt>();
   const query = agentTreeQuery(orgId, rootId);
-  const filter = { queryKey: query.queryKey };
   const hash = hashKey(query.queryKey);
   let again = false;
   function release(a: Attempt) {
@@ -64,13 +63,13 @@ function trackStops(qc: QueryClient, orgId: string, rootId: string, changed: () 
     changed();
   }
   function readTree(force = false) {
-    if (qc.isFetching(filter)) {
+    if (qc.isFetching({ queryKey: query.queryKey, exact: true })) {
       if (!force) {
         again = true;
         return;
       }
       // The deadline must not just join a stalled request.
-      void qc.cancelQueries(filter);
+      void qc.cancelQueries({ queryKey: query.queryKey, exact: true });
     }
     again = false;
     return qc.fetchQuery({ ...query, staleTime: 0, retry: false }).catch(reportReadFailure);

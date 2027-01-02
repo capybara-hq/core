@@ -108,7 +108,7 @@ function ComposerSendButton({
         disabled={send.busy}
         aria-busy={send.busy ? true : undefined}
         onKeyDown={(e) => {
-          if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
+          if (e.repeat && e.key === " ") e.preventDefault();
         }}
         onClick={(e) => {
           if (canStop(e.detail)) send.onClick();

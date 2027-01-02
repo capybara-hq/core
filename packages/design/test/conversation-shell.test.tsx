@@ -441,6 +441,8 @@ describe("ComposerBox (§6.16.2)", () => {
       fireEvent.click(button, { detail: 2 });
       expect(stop).not.toHaveBeenCalled();
       expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(button, { key: " ", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(button, { key: "Enter", repeat: false })).toBe(true);
       fireEvent.click(button, { detail: 0 });
       expect(stop).toHaveBeenCalledOnce();
       act(() => vi.advanceTimersByTime(401));
