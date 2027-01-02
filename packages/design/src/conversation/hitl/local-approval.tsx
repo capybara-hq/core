@@ -14,6 +14,31 @@ import { stackActions } from "./shared";
 
 const pending = '[data-part="approval-block"][data-pending]';
 
+const overlays = [
+  '[aria-modal="true"]',
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+  "dialog[open]",
+  '[role="menu"]',
+  '[role="listbox"]',
+  '[data-part="composer-picker-panel"]',
+  '[data-part="principal-picker-panel"]',
+].join(",");
+const panels = '[data-part="right-panel"], [data-part="panel-slot"], [data-part="pushed"]';
+
+function visible(element: Element) {
+  if (element.closest("[hidden], dialog:not([open])") || element.matches('[data-state="closed"]'))
+    return false;
+  if (element.checkVisibility)
+    return element.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")
+      return false;
+  }
+  return true;
+}
+
 function shortcutTarget(event: KeyboardEvent, card: HTMLElement) {
   const doc = card.ownerDocument;
   if (
@@ -35,10 +60,21 @@ function shortcutTarget(event: KeyboardEvent, card: HTMLElement) {
     )
   )
     return;
-  if (card.closest('[inert], [aria-hidden="true"]') || doc.querySelector('[aria-modal="true"]'))
+  if (card.closest('[inert], [aria-hidden="true"]') || !visible(card)) return;
+  if (Array.from(doc.querySelectorAll(overlays)).some(visible)) return;
+  if (
+    !allow &&
+    !card.contains(doc.activeElement) &&
+    Array.from(doc.querySelectorAll(panels)).some(visible)
+  )
     return;
   const focused = target?.closest(pending) ?? doc.activeElement?.closest(pending);
-  if (focused ? focused !== card : doc.querySelectorAll(pending).length !== 1) return;
+  if (
+    focused
+      ? focused !== card
+      : Array.from(doc.querySelectorAll(pending)).filter(visible).length !== 1
+  )
+    return;
   return allow ? "allow" : "deny";
 }
 
@@ -48,18 +84,39 @@ function useShortcuts() {
     const card = ref.current;
     if (!card) return;
     const doc = card.ownerDocument;
-    function key(event: KeyboardEvent) {
+    const win = doc.defaultView;
+    if (!win) return;
+    // Snapshot before an overlay can unmount, then let its own handlers run first.
+    const targets = new WeakMap<KeyboardEvent, "allow" | "deny">();
+    function capture(event: KeyboardEvent) {
       if (!card) return;
       const action = shortcutTarget(event, card);
-      if (!action) return;
+      if (action) targets.set(event, action);
+      // A focused button also has native Enter activation, independent of the shortcut.
+      else if (
+        event.metaKey &&
+        event.key === "Enter" &&
+        event.target instanceof Element &&
+        card.contains(event.target) &&
+        event.target.closest("button")
+      )
+        event.preventDefault();
+    }
+    function key(event: KeyboardEvent) {
+      const action = targets.get(event);
+      if (!card || !action || event.defaultPrevented) return;
       const button = card.querySelector<HTMLButtonElement>(`button[data-local-key="${action}"]`);
       // Suppress the browser's Enter on a focused reject/expand control too.
       event.preventDefault();
       // Use the actual control so replacement and stale gesture guards still apply.
       button?.click();
     }
-    doc.addEventListener("keydown", key);
-    return () => doc.removeEventListener("keydown", key);
+    win.addEventListener("keydown", capture, true);
+    win.addEventListener("keydown", key);
+    return () => {
+      win.removeEventListener("keydown", capture, true);
+      win.removeEventListener("keydown", key);
+    };
   }, []);
   return ref;
 }
