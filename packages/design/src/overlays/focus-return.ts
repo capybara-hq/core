@@ -76,14 +76,17 @@ function tryFocus(el: HTMLElement) {
 
 /** Controlled overlays can open outside their trigger's component tree. */
 export function useFocusReturn(findNeighbour = true) {
-  const returnTo = useRef<{ el: HTMLElement; position: Range; findNeighbour: boolean } | null>(
-    null,
-  );
+  const returnTo = useRef<
+    { el: HTMLElement; position: Range; findNeighbour: boolean } | "page" | null
+  >(null);
   return {
     capture() {
       const el = focusOrigin();
-      returnTo.current = null;
-      if (!el) return;
+      if (!el) {
+        // The shell can supply its own search fallback. Capture that choice before it closes.
+        returnTo.current = findNeighbour ? "page" : null;
+        return;
+      }
       const position = document.createRange();
       position.selectNode(el);
       returnTo.current = { el, position, findNeighbour };
@@ -91,7 +94,8 @@ export function useFocusReturn(findNeighbour = true) {
     restore(e: Event, dismissedFrom?: Element | null) {
       const origin = returnTo.current;
       returnTo.current = null;
-      if (!origin) {
+      if (!origin) return;
+      if (origin === "page") {
         if (document.activeElement !== document.body) return;
         const main = document.querySelector<HTMLElement>('main[tabindex="-1"]');
         if (main && tryFocus(main)) e.preventDefault();
