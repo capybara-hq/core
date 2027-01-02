@@ -1,15 +1,25 @@
 import { QueryObserver } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import ChatPage from "../src/app/(app)/chat/[conversationId]/page";
+import { useMessageRecovery } from "../src/components/conversation/conversation-view/useMessageRecovery";
 import { navigateBrowser } from "../src/lib/browser";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { broadcastSession } from "../src/lib/session-sync";
+import * as uploads from "../src/lib/uploads";
 import { bodyOf, type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { draftText, pressComposer, sendComposer, typeComposer } from "./support/composer";
 import {
@@ -33,6 +43,7 @@ import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { currentPageClient, ME, pageElement } from "./support/render";
 import { expectNoFirstPaintFetch, onServer } from "./support/server";
 import { NOT_READY, renderFrame, shellOf } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 const params = { conversationId: "c1" };
 const search = new URLSearchParams();
@@ -108,6 +119,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // A deliberately pending send survives unmount. Only mounts within one test share a tab.
+  sessionStorage.removeItem(`capybara:pending:${JSON.stringify(["a1", "o1", "c1"])}`);
   vi.unstubAllGlobals();
   FakeEventSource.instances = [];
 });
@@ -474,6 +487,82 @@ describe("the conversation page (ConversationPage)", () => {
     },
   );
 
+  it("keeps a held direct queue separate from an unconfirmed retry across rollback", async () => {
+    let locked = false;
+    let check: Promise<Response> | undefined;
+    let original: string | undefined;
+    const calls = api({
+      [`GET ${BASE}`]: () =>
+        json(200, CONV("c1", { entry: "direct", agentId: null, directReadOnly: locked })),
+      [`GET ${BASE}/events`]: (c) =>
+        (c.url.includes("after=1") && check) || json(200, { events: [userMsg(1, "first")] }),
+      [`GET ${BASE}/queue`]: () =>
+        json(200, {
+          items: [{ id: "q", text: "held", files: [], clientMessageId: "queued" }],
+          paused: true,
+          pauseReason: "direct_disabled",
+        }),
+      [`POST ${BASE}/messages`]: (c) => {
+        const { clientMessageId } = bodyOf(c) as { clientMessageId: string };
+        if (!original) {
+          original = clientMessageId;
+          return json(503, { error: { code: "upstream_unavailable", message: "Lost" } });
+        }
+        return json(200, { event: userMsg(2, "unsure", { clientMessageId }) });
+      },
+    });
+    const first = await renderChat();
+    sendComposer("unsure");
+    typeComposer("newer draft");
+    await screen.findByText(en.chat.deliveryUnknown);
+    first.unmount();
+    locked = true;
+    const { client } = await renderChat();
+    const toggle = async (off: boolean) => {
+      locked = off;
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: keys.org("o1").conversation("c1").row() });
+      });
+    };
+    const expectHeld = async () => {
+      await screen.findByText(en.chat.directReadOnly);
+      await screen.findByText(en.chat.deliveryUnknown);
+      expect(screen.getByText("held")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Continue sending" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+      expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(0);
+    };
+    await expectHeld();
+    await toggle(false);
+    expect(await screen.findByRole("button", { name: "Continue sending" })).toBeTruthy();
+    expect(draftText()).toBe("newer draft");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+
+    // The switch can turn off while the explicit retry is still checking the receipt.
+    let complete!: (r: Response) => void;
+    check = new Promise((resolve) => {
+      complete = resolve;
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(en.chat.deliveryChecking);
+    await toggle(true);
+    await act(async () => complete(json(200, { events: [] })));
+    await expectHeld();
+    check = undefined;
+    await toggle(false);
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+    const writes = posts(calls, `${BASE}/messages`).map(bodyOf);
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(writes[1]).toMatchObject({ clientMessageId: original, text: "unsure" });
+    expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(0);
+    expect(draftText()).toBe("newer draft");
+    clearDirectDrafts();
+  });
+
   it("refreshes a held direct queue and sidebar on silent reconnects and a refused resume", async () => {
     let locked = false;
     let held = false;
@@ -576,11 +665,7 @@ describe("the conversation page (ConversationPage)", () => {
     });
     await renderChat("en");
     await userEvent.setup().click(await screen.findByRole("button", { name: en.chat.stop }));
-    expect(
-      await screen.findByText(
-        "Couldn't stop: Cannot reach the server. Check your network connection.",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText(en.chat.external.stopUnconfirmed)).toBeTruthy();
     expect(String(warn.mock.calls[0]?.[2])).toContain("Load failed");
     // the run still shows as running: Stop can be pressed again
     expect(screen.getByRole("button", { name: en.chat.stop })).toHaveProperty("disabled", false);
@@ -595,7 +680,7 @@ describe("the conversation page (ConversationPage)", () => {
     await renderChat("en");
     await userEvent.setup().click(await screen.findByRole("button", { name: en.chat.stop }));
     // the HTTP answer is in: the stop is still under way (disabled), not pressable again
-    await act(async () => await new Promise((r) => setTimeout(r, 20)));
+    expect(await screen.findByText(en.chat.stopRequested)).toBeTruthy();
     expect(screen.getByRole("button", { name: en.chat.stop })).toHaveProperty("disabled", true);
     act(() => {
       FakeEventSource.instances[0]?.emit(
@@ -1349,9 +1434,9 @@ describe("the conversation page (ConversationPage)", () => {
       await user.click(await screen.findByRole("button", { name: "Retry" }));
       const remove = await screen.findByRole("button", { name: "Dismiss failed message" });
       expect(screen.queryByText(en.chat.deliveryUnknown)).toBeNull();
-      expect(screen.getByText("Message not sent").closest('[role="alert"]')?.textContent).toContain(
-        en.errors.validation_failed,
-      );
+      expect(
+        screen.getByText(en.chat.deliveryRejected).closest('[role="alert"]')?.textContent,
+      ).toContain(en.errors.validation_failed);
       expect(screen.getByText(en.errors.validation_failed).closest("[data-pending]")).toBeTruthy();
       await user.click(remove);
       expect(screen.queryByText(en.errors.validation_failed)).toBeNull();
@@ -1578,6 +1663,254 @@ describe("the conversation page (ConversationPage)", () => {
       expect(document.activeElement).not.toBe(input());
     });
   });
+
+  it("waits for a receipt before offering retry and settles only the matching message", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = api({
+      [`GET ${BASE}/events`]: async (c) => {
+        if (c.url.includes("after=1")) await held;
+        return json(200, { events: [userMsg(1, "hi")] });
+      },
+      [`POST ${BASE}/messages`]: () =>
+        json(408, { error: { code: "http_error", message: "timeout" } }),
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    sendComposer("alpha");
+    await screen.findByText(en.chat.deliveryChecking);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await act(async () => release());
+    await screen.findByText(en.chat.deliveryUnknown);
+    sendComposer("beta");
+    await waitFor(() => expect(screen.getAllByText(en.chat.deliveryUnknown)).toHaveLength(2));
+    typeComposer("gamma");
+    const { clientMessageId } = bodyOf(posts(calls, `${BASE}/messages`)[0]) as {
+      clientMessageId: string;
+    };
+    act(() =>
+      FakeEventSource.instances[0]?.emit("event", userMsg(2, "alpha", { clientMessageId })),
+    );
+    await screen.findByText(en.chat.deliveryReceived);
+    expect(document.querySelector("[data-pending]")?.textContent).toContain("beta");
+    expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+    expect(draftText()).toBe("gamma");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(2);
+  });
+
+  it("isolates damaged fields and rows without losing valid attachments or picks", () => {
+    const scope = JSON.stringify(["a1", "o1", "c1"]);
+    const restore = vi.fn();
+    const file = { kind: "file", name: "memo.pdf" };
+    sessionStorage.setItem(
+      `capybara:pending:${scope}`,
+      JSON.stringify({
+        at: Date.now(),
+        items: [
+          null,
+          {},
+          {
+            message: {
+              clientMessageId: "m1",
+              text: "memo",
+              files: [null, "f1"],
+              skill: { name: 3 },
+              tokens: {},
+              display: {
+                files: [false, { ...file, type: 42 }],
+                skill: "Note",
+                segments: [{ kind: "file", id: 1 }],
+              },
+            },
+            pick: { model: { model: 1 }, effort: "high" },
+          },
+          { message: { clientMessageId: "m2", text: "later" }, pick: null },
+        ],
+      }),
+    );
+    renderHook(() => useMessageRecovery(scope, [], true, restore), {
+      wrapper: ({ children }) => pageElement(children),
+    });
+    expect(restore.mock.calls).toEqual([
+      [
+        {
+          message: {
+            clientMessageId: "m1",
+            text: "memo",
+            files: ["f1"],
+            display: { files: [file], skill: "Note" },
+          },
+          pick: { effort: "high" },
+        },
+      ],
+      [{ message: { clientMessageId: "m2", text: "later" }, pick: {} }],
+    ]);
+  });
+
+  const recoveryScope = JSON.stringify(["a1", "o1", "c1"]);
+  const recoveryKey = `capybara:pending:${recoveryScope}`;
+  function storedMessage(id: string, at = Date.now(), segments?: unknown[]) {
+    sessionStorage.setItem(
+      recoveryKey,
+      JSON.stringify({
+        at,
+        items: [
+          {
+            message: {
+              text: "read or copy",
+              clientMessageId: id,
+              display: { files: [], segments },
+            },
+            pick: {},
+          },
+        ],
+      }),
+    );
+  }
+  it("falls back to selectable text for blank recovered segments", async () => {
+    const calls = api({ [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }) });
+    storedMessage("original", Date.now(), ["", " \n", "\t"]);
+    await renderChat();
+    await screen.findByRole("button", { name: "Retry" });
+    const text = screen.getByText("read or copy");
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    expect(range.toString()).toBe("read or copy");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
+  it.each([
+    ["overlong", "x".repeat(201)],
+    ["control character", "a\u0001b"],
+    ["lone surrogate", "a\ud800b"],
+    ["whitespace", "  \u3000 "],
+  ])("recovers text for copying only when the message id is invalid (%s)", async (_, id) => {
+    const calls = api({ [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }) });
+    storedMessage(id);
+    await renderChat();
+    await screen.findByText("read or copy");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Dismiss recovered text" })).toBeTruthy();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
+  it.each([0, 1])("expires recovered sends only after 15 minutes (+%i ms)", (extra) => {
+    const id = "🌙".repeat(100);
+    const now = vi.spyOn(Date, "now").mockReturnValue(2000000);
+    try {
+      storedMessage(id, Date.now() - 15 * 60 * 1000 - extra);
+      const restore = vi.fn();
+      const { result } = renderHook(() => useMessageRecovery(recoveryScope, [], true, restore), {
+        wrapper: ({ children }) => pageElement(children),
+      });
+      expect(result.current.copyOnly).toBeUndefined();
+      expect([...result.current.pending.keys()]).toEqual(extra ? [] : [id]);
+      expect(restore).toHaveBeenCalledTimes(extra ? 0 : 1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+  it("keeps readable text without a usable message id for copying only", async () => {
+    const calls = api({ [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }) });
+    const key = `capybara:pending:${JSON.stringify(["a1", "o1", "c1"])}`;
+    sessionStorage.setItem(
+      key,
+      JSON.stringify({
+        at: Date.now(),
+        items: [{ message: { clientMessageId: null, text: "only this remains" } }],
+      }),
+    );
+    await renderChat();
+    await screen.findByText("only this remains");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sessionStorage.getItem(key)).toContain("only this remains");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Dismiss recovered text" }));
+    expect(screen.queryByText("only this remains")).toBeNull();
+    expect(sessionStorage.getItem(key)).toBeNull();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(sessionStorage.getItem(key)).toBeNull();
+  });
+
+  it("keeps the text and id of a damaged display without resending on restore", async () => {
+    const calls = api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: () =>
+        json(202, {
+          event: userMsg(2, "keep this", { clientMessageId: "original" }),
+        }),
+    });
+    sessionStorage.setItem(
+      `capybara:pending:${JSON.stringify(["a1", "o1", "c1"])}`,
+      JSON.stringify({
+        at: Date.now(),
+        items: [
+          {
+            message: {
+              clientMessageId: "original",
+              text: "keep this",
+              display: { files: "broken", skill: {}, segments: [null] },
+            },
+            pick: {},
+          },
+        ],
+      }),
+    );
+    await renderChat();
+    await screen.findByText("keep this");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(en.chat.deliveryReceived);
+    expect(bodyOf(posts(calls, `${BASE}/messages`)[0])).toMatchObject({
+      clientMessageId: "original",
+      text: "keep this",
+    });
+  });
+
+  it.each(["refresh", "fast reload", "switch"])(
+    "reconciles an unconfirmed message on %s before any manual retry",
+    async (action) => {
+      const calls = api({
+        [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+        [`POST ${BASE}/messages`]: () =>
+          json(503, { error: { code: "internal", message: "timeout" } }),
+      });
+      await renderChat();
+      await screen.findByText("hi");
+      sendComposer("check again");
+      await screen.findByText(en.chat.deliveryUnknown);
+      const original = bodyOf(posts(calls, `${BASE}/messages`)[0]) as { clientMessageId: string };
+      if (action !== "switch") window.dispatchEvent(new Event("pagehide"));
+      cleanup();
+      if (action === "fast reload") {
+        const scope = JSON.stringify(["a1", "o1", "c1"]);
+        expect(sessionStorage.getItem(`capybara:pending:${scope}`)).toContain(
+          original.clientMessageId,
+        );
+        renderHook(() => useMessageRecovery(scope, [], false, vi.fn()), {
+          wrapper: ({ children }) => pageElement(children),
+        });
+        window.dispatchEvent(new Event("pagehide"));
+        cleanup();
+      }
+      const next = api({
+        [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+        [`POST ${BASE}/messages`]: () =>
+          json(202, {
+            event: userMsg(2, "check again", { clientMessageId: original.clientMessageId }),
+          }),
+      });
+      await renderChat();
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      expect(posts(next, `${BASE}/messages`)).toHaveLength(0);
+      await userEvent.setup().click(retry);
+      await screen.findByText(en.chat.deliveryReceived);
+      expect(posts(next, `${BASE}/messages`).map((c) => bodyOf(c))).toEqual([original]);
+    },
+  );
 
   it("an unconfirmed submission retries with the original id and leaves later text alone", async () => {
     let received = false;
@@ -2361,6 +2694,61 @@ describe("the first message from / (conversation send spec §2.1)", () => {
     return { calls, client, answer: (r: Response) => answer(r), cmid: () => cmid };
   }
 
+  async function attach(name: string) {
+    const file = new File(["a"], name, { type: "image/png" });
+    await userEvent
+      .setup()
+      .upload(document.querySelector('input[type="file"]') as HTMLInputElement, file);
+    await screen.findByRole("button", { name: `Remove ${name}` });
+  }
+
+  it.each(["rejected", "created"])(
+    "keeps both attachments and lets interrupted uploads retry after the first message is %s",
+    async (outcome) => {
+      using upload = vi.spyOn(uploads, "uploadFile").mockImplementation(async (_, file) => {
+        if (file.name === "pending.png") return new Promise<uploads.UploadedFile>(() => {});
+        return { id: file.name, name: file.name, contentType: file.type, size: file.size };
+      });
+      const d = await startNew();
+      await attach("alpha.png");
+      await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull());
+      sendComposer();
+      await vi.waitFor(() => expect(d.cmid()).not.toBe(""));
+      await attach("beta.png");
+      await attach("pending.png");
+      typeComposer("beta");
+      if (outcome === "rejected") {
+        await act(async () =>
+          d.answer(json(400, { error: { code: "validation_failed", message: "no" } })),
+        );
+      } else {
+        const event = userMsg(1, "alpha", { clientMessageId: d.cmid() });
+        await act(async () =>
+          d.answer(json(201, { conversation: CONV("c9").conversation, event, events: [event] })),
+        );
+        cleanup();
+        resetNavigation("/chat/c9");
+        params.conversationId = "c9";
+        await renderRouteEmptyCache("/chat/c9", snapshotDefaults("c9"), { client: d.client });
+      }
+      if (outcome === "rejected") {
+        expect(screen.getByRole("button", { name: "Remove alpha.png" })).toBeTruthy();
+        expect.soft(screen.queryByRole("button", { name: "Remove beta.png" })).toBeTruthy();
+      }
+      expect.soft(draftText()).toBe("beta");
+      expect(screen.queryByRole("progressbar")).toBeNull();
+      upload.mockResolvedValueOnce({
+        id: "done",
+        name: "pending.png",
+        contentType: "image/png",
+        size: 1,
+      });
+      await userEvent.setup().click(screen.getByRole("button", { name: "Retry pending.png" }));
+      await waitFor(() => expect(screen.queryByRole("progressbar")).toBeNull());
+      expect(upload).toHaveBeenCalledTimes(4);
+    },
+  );
+
   it("switches to the conversation layout with the pending bubble at once", async () => {
     const d = await startNew();
     sendComposer("start");
@@ -2465,6 +2853,53 @@ describe("the first message from / (conversation send spec §2.1)", () => {
     );
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     expect(screen.queryByText(en.chat.sendAfterCreate)).toBeNull();
+
+    cleanup();
+    resetNavigation("/chat/c9");
+    params.conversationId = "c9";
+    await renderRouteEmptyCache("/chat/c9", snapshotDefaults("c9"), { client: d.client });
+    expect(draftText()).toBe("again");
+    cleanup();
+    await renderRouteEmptyCache("/chat/c9", snapshotDefaults("c9"), { client: d.client });
+    expect(draftText()).toBe("");
+  });
+
+  it("preserves the next draft when the first message times out, then retries only the original", async () => {
+    const d = await startNew();
+    sendComposer("alpha");
+    await vi.waitFor(() => expect(d.calls.some((c) => c.method === "POST")).toBe(true));
+    typeComposer("beta");
+    await act(async () =>
+      d.answer(json(408, { error: { code: "http_error", message: "timeout" } })),
+    );
+    expect(
+      await screen.findByRole("button", { name: en.chat.firstSend.retryOriginal }),
+    ).toBeTruthy();
+    expect(draftText()).toBe("beta");
+    expect(document.body.textContent).toContain("alpha");
+    const first = d.cmid();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: en.chat.firstSend.retryOriginal }));
+    const writes = d.calls.filter((c) => c.method === "POST");
+    expect(writes.map((c) => bodyOf(c))).toEqual([bodyOf(writes[0]), bodyOf(writes[0])]);
+    const event = userMsg(1, "alpha", { clientMessageId: first });
+    await act(async () =>
+      d.answer(json(201, { conversation: CONV("c9").conversation, event, events: [event] })),
+    );
+    expect(await screen.findByRole("link", { name: en.chat.firstSend.open })).toBeTruthy();
+    expect(draftText()).toBe("beta");
+  });
+
+  it("returns a refused first message before the next draft", async () => {
+    const d = await startNew();
+    sendComposer("alpha");
+    await vi.waitFor(() => expect(d.calls.some((c) => c.method === "POST")).toBe(true));
+    typeComposer("beta");
+    await act(async () =>
+      d.answer(json(400, { error: { code: "validation_failed", message: "invalid" } })),
+    );
+    expect(draftText()).toBe("alpha\nbeta");
   });
 
   it("a failed create goes back to the new conversation with the text in the composer", async () => {
@@ -3166,12 +3601,85 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         expect(
           screen.getByRole("button", { name: locale === "zh" ? zh.chat.stop : en.chat.stop }),
         ).toBeTruthy();
+        expect(
+          screen
+            .getByRole("button", { name: locale === "zh" ? zh.chat.stop : en.chat.stop })
+            .hasAttribute("disabled"),
+        ).toBe(true);
         if (localStop === "online")
           expect(screen.queryByText(/等待电脑上线|Waiting for your computer/)).toBeNull();
         cleanup();
       }
     },
   );
+  it("sends immediately after Stop without flashing a short wait or repeating the write", async () => {
+    let stopping = false;
+    let sent = false;
+    const calls = apiExternal("running", log.slice(0, 1), {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            ...(stopping && { localStop: "online" }),
+            ...(sent && stopping && { localSendWaits: [{ messageId: "u2", remainingMs: null }] }),
+          },
+        }),
+      [`POST ${BASE}/abort`]: () => {
+        stopping = true;
+        return json(202, { runId: null });
+      },
+      [`POST ${BASE}/messages`]: (c) => {
+        sent = true;
+        const { clientMessageId } = bodyOf(c) as { clientMessageId: string };
+        return json(200, {
+          event: {
+            ...followUp,
+            payload: { ...followUp.payload, clientMessageId },
+            createdAt: new Date().toISOString(),
+          },
+        });
+      },
+    });
+    const { container } = await renderChat("zh");
+    const stop = await screen.findByRole("button", { name: zh.chat.stop });
+    const flashes: string[] = [];
+    const watch = new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          if (/等待上一轮停止|等待电脑上线/.test(node.textContent ?? ""))
+            flashes.push(node.textContent ?? "");
+    });
+    watch.observe(container, { childList: true, subtree: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+    const refresh = () =>
+      FakeEventSource.instances.at(-1)?.emit("changed", { what: "external_state" });
+    try {
+      act(() => {
+        stop.click();
+        stop.click();
+      });
+      await tick(10);
+      expect(screen.getByText(zh.chat.external.send.stopOnline)).toBeTruthy();
+      sendComposer("Next", input(zh));
+      await tick(10);
+      act(refresh);
+      await tick(500);
+      expect(screen.getByText("Next")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: zh.chat.external.send.cancel })).toBeNull();
+      stopping = false;
+      act(refresh);
+      await tick(2000);
+      expect(flashes).toEqual([]);
+      expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+      expect(screen.getAllByText("Next")).toHaveLength(1);
+    } finally {
+      watch.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps cancellation without an offline flash between a stop reply and the next claim", async () => {
     apiExternal("running", [...log.slice(0, 1), followUp], {
       [`GET ${BASE}`]: () =>
@@ -4339,6 +4847,57 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     },
   );
 
+  it.each(["en", "zh"] as const)(
+    "keeps the draft on an ordinary local 409 after a stop in %s",
+    async (locale) => {
+      const messages = locale === "zh" ? zh : en;
+      const calls = apiExternal("idle", [log[0] as never], {
+        [`POST ${BASE}/messages`]: () =>
+          json(409, {
+            error: {
+              code: "conversation.request_closed",
+              message: "closed",
+              details: [{ reason: "stopping", message: "Stopping" }],
+            },
+          }),
+      });
+      await renderChat(locale);
+      await screen.findByText("fix the bug");
+      sendComposer("next", input(messages));
+      await screen.findByText(messages.chat.sendAfterStop);
+      expect(draftText()).toBe("next");
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["device_unavailable", "localDeviceUnavailable"],
+    ["permission_revoked", "localPermissionRevoked"],
+    [undefined, "localSendClosed"],
+  ] as const)("does not infer stopping from an older turn for %s", async (reason, key) => {
+    const calls = apiExternal(
+      "idle",
+      [log[0] as never, x(2, "external_turn", { state: "failed", code: "stopped", turnId: "u1" })],
+      {
+        [`POST ${BASE}/messages`]: () =>
+          json(409, {
+            error: {
+              code: "conversation.request_closed",
+              message: "closed",
+              details: reason ? [{ reason, message: "unavailable" }] : [],
+            },
+          }),
+      },
+    );
+    await renderChat("en");
+    await screen.findByText("fix the bug");
+    sendComposer("draft");
+    await waitFor(() => expect(draftText()).toBe("draft"));
+    expect(screen.queryByText(en.chat.sendAfterStop)).toBeNull();
+    expect(await screen.findByText(en.chat[key])).toBeTruthy();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+  });
+
   it("a 409 conversation.request_closed shows the request closed", async () => {
     apiExternal("waiting", log, {
       [`POST ${BASE}/external-requests/q1`]: () =>
@@ -4735,7 +5294,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
   });
 
   it.each(["success", "fallback"])(
-    "refreshes the local stop detail on %s without a stream event",
+    "refreshes the online stop detail on %s without a stream event",
     async (phase) => {
       let pending = false;
       apiExternal("running", [log[0] as never], {
@@ -4743,11 +5302,11 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
           json(200, {
             conversation: {
               ...external("running").conversation,
-              ...(pending && { localStop: "offline" }),
+              ...(pending && { localStop: "online" }),
             },
           }),
         [`POST ${BASE}/abort`]: () => {
-          pending = phase === "success";
+          pending ||= phase === "success";
           return json(202, { runId: null });
         },
       });
@@ -4765,14 +5324,234 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
             await vi.advanceTimersByTimeAsync(15000);
           });
         }
-        await vi.waitFor(() =>
-          expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy(),
-        );
+        if (phase === "success") {
+          await vi.waitFor(() =>
+            expect(screen.getByText(en.chat.external.send.stopOnline)).toBeTruthy(),
+          );
+          await act(async () => vi.advanceTimersByTimeAsync(15000));
+        }
+        expect(screen.getByText(en.chat.external.stopUnconfirmed)).toBeTruthy();
+        expect(stop.hasAttribute("disabled")).toBe(false);
+        await act(async () => {
+          stop.click();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(stop.hasAttribute("disabled")).toBe(true);
+        expect(screen.getByText(en.chat.external.send.stopOnline)).toBeTruthy();
       } finally {
         vi.useRealTimers();
       }
     },
   );
+
+  it.each(["desktop", "phone", "fallback"] as const)(
+    "keeps an offline local stop visible past 15 seconds without errors (%s)",
+    async (mode) => {
+      const phone = mode === "phone";
+      if (phone) stubPointer(true, 390);
+      let offline = false;
+      const calls = apiExternal("running", log.slice(0, 1), {
+        [`GET ${BASE}`]: () =>
+          json(200, {
+            conversation: {
+              ...external("running").conversation,
+              ...(offline && { localStop: "offline" }),
+              ...(offline && phone && { localTurn: { state: "unknown" } }),
+            },
+          }),
+        [`POST ${BASE}/abort`]: () => {
+          offline = mode !== "fallback";
+          return json(202, { runId: null });
+        },
+      });
+      const { container } = await renderChat("zh");
+      const stop = () => screen.getByRole("button", { name: zh.chat.stop });
+      await screen.findByText("fix the bug");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        await act(async () => {
+          stop().click();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        if (mode === "fallback") offline = true;
+        await act(async () => vi.advanceTimersByTimeAsync(30000));
+        const notice = screen.getByText(zh.chat.external.send.stopOffline);
+        expect(notice.closest('[role="status"]')).toBeTruthy();
+        expect(stop()).toHaveProperty("disabled", true);
+        expect(container.textContent).not.toContain(zh.chat.external.stopUnconfirmed);
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(document.querySelector(".cb-toast-msg")).toBeNull();
+        expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps one cancellable follow-up on a phone during a restored offline stop", async () => {
+    stubPointer(true, 390);
+    const url = `${BASE}/local-sends/u2/cancel`;
+    let cancelled = false;
+    const calls = apiExternal("running", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            localStop: "offline",
+            ...(!cancelled && { localSendWaits: waitingDetail().conversation.localSendWaits }),
+          },
+        }),
+      [`GET ${BASE}/events`]: () =>
+        json(200, {
+          events: cancelled
+            ? [x(3, "external_send_result", { messageId: "u2", outcome: "cancelled" })]
+            : [log[0], followUp],
+        }),
+      [`POST ${url}`]: () => {
+        cancelled = true;
+        return json(200, { result: "cancelled" });
+      },
+    });
+    await renderChat("zh");
+    await screen.findByText(zh.chat.external.send.stopOffline);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(60000));
+      expect(screen.getByText("等待电脑上线").closest('[data-part="bubble-details"]')).toBeTruthy();
+      expect(screen.getByText(zh.chat.external.send.stopOffline)).toBeTruthy();
+      expect(screen.queryByText(zh.chat.external.stopUnconfirmed)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    await userEvent.setup().click(screen.getByRole("button", { name: "取消发送" }));
+    await screen.findByText("已取消发送");
+    expect(screen.queryByText("等待电脑上线")).toBeNull();
+    expect(screen.getByText(zh.chat.external.send.stopOffline)).toBeTruthy();
+    expect(posts(calls, url)).toHaveLength(1);
+    expect(posts(calls, `${BASE}/abort`)).toHaveLength(0);
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
+  it("replaces a stop warning on disconnect and retires it on a confirmed local turn", async () => {
+    let status: "online" | "offline" | "stopped" | undefined;
+    const calls = apiExternal("running", log.slice(0, 1), {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            localTurn: { state: status === "stopped" ? "stopped" : "unknown" },
+            ...(status !== "stopped" && { localStop: status }),
+          },
+        }),
+      [`POST ${BASE}/abort`]: () => {
+        status = "online";
+        return json(202, { runId: null });
+      },
+    });
+    await renderChat("en");
+    const stop = await screen.findByRole("button", { name: en.chat.stop });
+    const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+    const change = async (next: typeof status) => {
+      status = next;
+      act(() => FakeEventSource.instances[0]?.emit("changed", { what: "external_state" }));
+      await tick(20);
+    };
+    const warning = () => screen.queryByText(/Cannot confirm whether the task has stopped/);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      act(() => stop.click());
+      await tick(15050);
+      expect(warning()).toBeTruthy();
+      await change("offline");
+      expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy();
+      expect(warning()).toBeNull();
+      await tick(60000);
+      await change("online");
+      await tick(14000);
+      expect(screen.getByText(en.chat.external.send.stopOnline)).toBeTruthy();
+      expect(warning()).toBeNull();
+      await tick(1000);
+      expect(warning()).toBeTruthy();
+      await change("stopped");
+      expect(screen.getByText(/Claude Code .*Stopped/)).toBeTruthy();
+      expect(warning()).toBeNull();
+      expect(screen.queryByText(en.chat.external.send.stopOnline)).toBeNull();
+      expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers Stop for a running turn newer than the previous stopped detail", async () => {
+    const old = projected("stopped");
+    old.conversation.lastSeq = 2;
+    const calls = apiExternal(
+      "running",
+      [
+        ...log.slice(0, 1),
+        x(2, "external_turn", { treeId: "old", turnId: "u1", state: "failed", code: "stopped" }),
+      ],
+      {
+        [`GET ${BASE}`]: () => json(200, old),
+        [`POST ${BASE}/abort`]: () => json(202, { runId: null }),
+      },
+    );
+    await renderChat("en");
+    await screen.findByText(/Claude Code .*Stopped/);
+    expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+    const stream = FakeEventSource.instances[0];
+    if (!stream) throw new Error("Missing conversation stream");
+    await act(async () => {
+      stream.emit("event", x(3, "external_user_message", followUp.payload));
+    });
+    await screen.findByText("Next");
+    expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+    await act(async () => {
+      stream.emit(
+        "event",
+        x(4, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
+      );
+    });
+    await screen.findByText("Next");
+    const stop = screen.getByRole("button", { name: en.chat.stop });
+    await userEvent.setup().click(stop);
+    await screen.findByText(en.chat.stopRequested);
+    expect(screen.getByRole("button", { name: en.chat.stop })).toHaveProperty("disabled", true);
+    expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+  });
+
+  it("keeps the stop control and notice when a stale stopped row is pushed mid-request", async () => {
+    let stale = false;
+    const calls = apiExternal(
+      "running",
+      [
+        ...log.slice(0, 1),
+        x(2, "external_turn", { treeId: "old", turnId: "u1", state: "failed", code: "stopped" }),
+        x(3, "external_user_message", followUp.payload),
+        x(4, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
+      ],
+      {
+        [`GET ${BASE}`]: () => json(200, projected(stale ? "stopped" : "running")),
+        [`POST ${BASE}/abort`]: () => new Promise<Response>(() => {}),
+      },
+    );
+    await renderChat("en");
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.chat.stop }));
+    await screen.findByText(en.chat.stopRequested);
+    const client = currentPageClient();
+    const queryKey = keys.org("o1").conversation("c1").row();
+    stale = true;
+    await act(async () =>
+      FakeEventSource.instances[0]?.emit("changed", { what: "external_state" }),
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(queryKey)).toMatchObject({ localTurn: { state: "stopped" } }),
+    );
+    expect(screen.getByText(en.chat.stopRequested)).toBeTruthy();
+    expect(screen.getByRole("button", { name: en.chat.stop })).toHaveProperty("disabled", true);
+    expect(screen.queryByText(/Claude Code .*Stopped/)).toBeNull();
+    expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+  });
 
   it("Stop posts the abort route", async () => {
     const calls = apiExternal("running", [log[0] as never], {

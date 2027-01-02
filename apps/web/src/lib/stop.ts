@@ -1,78 +1,137 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ConversationEvent } from "./conversations";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Conversation, ConversationEvent } from "./conversations";
 
-/**
- * How long a stop may stay under way without the run's end reaching the log: then the page reads
- * the log (and what else the caller names) once more and lets Stop be pressed again (the kernel's
- * abort is idempotent). AC5 fix round 1.
- */
 export const STOP_FALLBACK_MS = 15_000;
+const READ_LIMIT_MS = 5_000;
 
-/**
- * The newest run end (or a local agent's turn end) of a log (its terminal event's seq; 0 without one). A seq, not a count, so
- * earlier pages of the log loaded meanwhile (history paging spec §5) never look like a new end.
- */
-export const runEnds = (events: readonly ConversationEvent[]): number =>
-  events.findLast(
+/** A lost response can also mean the re-read never settles. Never lock Stop indefinitely. */
+export async function boundedStopRead(read: () => Promise<unknown>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, READ_LIMIT_MS);
+    });
+    await Promise.race([read(), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function stopBoundary(events: readonly ConversationEvent[]) {
+  // A cloud interjection can arrive before the preceding run's end. Its seq is not a boundary.
+  return events.findLast(
     (e) =>
+      e.type === "run_started" ||
+      e.type === "external_user_message" ||
       e.type === "run_finished" ||
       e.type === "run_failed" ||
       e.type === "run_aborted" ||
-      // a local agent's turn (external conversation) has no run: its end is its `external_turn`
       e.type === "external_turn",
-  )?.seq ?? 0;
+  );
+}
 
-/**
- * A stop under way (agent map §6.16.28 `stopping`, the composer's stop): `begin()` at the click; it
- * ends when the log gains a run's end after the click (so an end followed at once by a restart
- * does not carry it into the new run), when the caller calls `release()` (the request failed),
- * or after {@link STOP_FALLBACK_MS}, once `fallback` (a merged re-read) has settled. `scope` is the
- * conversation: a stop never carries over to another one (every caller is keyed per conversation
- * today; this holds without the key too).
- */
+type Attempt = {
+  scope: string;
+  seq: number;
+  token: symbol;
+  restored: boolean;
+  offline: boolean;
+  unconfirmed: boolean;
+};
+
+type LocalStop = Conversation["localStop"] | "stopped";
+
+/** Only server detail for the owner can suspend the timer or confirm a local stop. */
+export function localStopStatus(
+  row: Pick<Conversation, "accountId" | "localStop" | "localTurn"> | undefined,
+  accountId: string | undefined,
+  loaded: boolean,
+): LocalStop {
+  if (!loaded || !accountId || row?.accountId !== accountId) return;
+  return row.localStop ?? (row.localTurn?.state === "stopped" ? "stopped" : undefined);
+}
+
+/** Bind a request to its run. An end or another start retires the request, not the new run. */
 export function useStopUnderWay(
   scope: string,
   events: readonly ConversationEvent[],
   fallback: () => Promise<unknown>,
-): { requested: boolean; begin(): void; release(): void } {
-  const ends = useMemo(() => runEnds(events), [events]);
-  /**
-   * The log's newest seq at the click: a run end past it came after the click (earlier pages
-   * loaded meanwhile hold only older ends). Null while no stop is under way.
-   */
-  const [endsAtClick, setEndsAtClick] = useState<number | null>(null);
-  const [stopScope, setStopScope] = useState(scope);
-  if (stopScope !== scope) {
-    // another conversation: its stop state starts empty (adjusted while rendering, no effect)
-    setStopScope(scope);
-    setEndsAtClick(null);
-  }
-  const endsNow = useRef(0);
-  endsNow.current = events.at(-1)?.seq ?? 0;
-  useEffect(() => {
-    if (endsAtClick !== null && ends > endsAtClick) setEndsAtClick(null);
-  }, [ends, endsAtClick]);
+  localStatus?: LocalStop,
+) {
+  const offline = localStatus === "offline";
+  const localPending = offline || localStatus === "online";
+  const boundary = useMemo(() => stopBoundary(events)?.seq ?? 0, [events]);
+  const [attempt, setAttempt] = useState<Attempt>();
+  const current = useRef<symbol | undefined>(undefined);
+  const reading = useRef<symbol | undefined>(undefined);
+  const sawLocalStop = useRef(false);
   const fallbackRef = useRef(fallback);
-  fallbackRef.current = fallback;
+  const seq = useRef(0);
+  useLayoutEffect(() => {
+    seq.current = boundary || events.at(-1)?.seq || 0;
+    fallbackRef.current = fallback;
+  }, [boundary, events, fallback]);
+  const release = useCallback(() => {
+    current.current = undefined;
+    setAttempt(undefined);
+  }, []);
+  const expired =
+    attempt &&
+    (scope !== attempt.scope || boundary > attempt.seq || (attempt.restored && !localPending));
+  // A stopped detail has no turn ID. Record only a transition to a pending
+  // status after this click, never an online status left over from a retry.
+  useLayoutEffect(() => {
+    if (localStatus === "online" || localStatus === "offline") sawLocalStop.current = true;
+  }, [localStatus]);
+  useLayoutEffect(() => {
+    if (!attempt) return;
+    if (expired || (localStatus === "stopped" && sawLocalStop.current)) return release();
+    // Retire checks from before the disconnect. Reconnecting starts a full
+    // interval on the same turn without submitting a second stop.
+    if (attempt.offline === offline) return;
+    const token = Symbol();
+    current.current = token;
+    setAttempt({ ...attempt, token, offline, unconfirmed: false });
+  }, [attempt, expired, localStatus, offline, release]);
+  const begin = useCallback(
+    (submit?: (token: symbol) => void, restored = false) => {
+      if (current.current) return;
+      const token = Symbol();
+      current.current = token;
+      sawLocalStop.current = restored;
+      setAttempt({ scope, seq: seq.current, token, restored, offline, unconfirmed: false });
+      submit?.(token);
+    },
+    [scope, offline],
+  );
+  // Adopt a server-side wait once. A stale detail must not renew the lock on timeout or restart.
+  const adopted = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (localPending && adopted.current !== scope && !attempt) begin(undefined, true);
+    adopted.current = localPending ? scope : undefined;
+  }, [scope, localPending, begin, attempt]);
+  const check = useCallback(async (token: symbol) => {
+    if (current.current !== token || reading.current === token) return;
+    reading.current = token;
+    await boundedStopRead(fallbackRef.current).catch(() => undefined);
+    if (current.current !== token) return;
+    current.current = undefined;
+    setAttempt((a) => (a?.token === token ? { ...a, unconfirmed: true } : a));
+  }, []);
   useEffect(() => {
-    if (endsAtClick === null) return;
-    let live = true;
-    const timer = setTimeout(() => {
-      void fallbackRef
-        .current()
-        .catch(() => undefined)
-        .finally(() => {
-          if (live) setEndsAtClick(null);
-        });
-    }, STOP_FALLBACK_MS);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [endsAtClick]);
-  const begin = useCallback(() => setEndsAtClick(endsNow.current), []);
-  const release = useCallback(() => setEndsAtClick(null), []);
-  return { requested: endsAtClick !== null, begin, release };
+    if (!attempt || attempt.offline || attempt.unconfirmed) return;
+    const timer = setTimeout(() => void check(attempt.token), STOP_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [attempt, check]);
+  const isCurrent = useCallback((token: symbol) => current.current === token, []);
+  return {
+    requested: !!attempt && !expired && !attempt.unconfirmed,
+    unconfirmed: !!attempt?.unconfirmed && !expired,
+    begin,
+    release,
+    check,
+    isCurrent,
+  };
 }

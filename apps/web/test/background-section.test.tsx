@@ -412,6 +412,7 @@ describe("the task output panel", () => {
     await renderChatRoute();
     const panel = await screen.findByRole("complementary", { name: "Start the dev server" });
     const button = await within(panel).findByRole("button", { name: "Stop Start the dev server" });
+    expect(button.title).toBe("Stop only Start the dev server");
     await userEvent.setup().click(button);
     await vi.waitFor(() =>
       expect(within(panel).queryByRole("button", { name: "Stop Start the dev server" })).toBeNull(),

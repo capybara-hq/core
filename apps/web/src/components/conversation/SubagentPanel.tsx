@@ -7,12 +7,13 @@ import {
   Spinner,
   SubagentTask,
   subagentWaitingLabel,
+  Text,
   ThreadHistory,
   useNow,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import type { ConversationEvent, ModelRef } from "../../lib/conversations";
 import { groupProcess } from "../../lib/process";
 import { conversationQuery } from "../../lib/query/conversation";
@@ -28,12 +29,14 @@ import {
   workedMsAt,
 } from "../../lib/timeline";
 import { useToolInfo } from "../../lib/tool-info";
+import type { SubtreeStops } from "./right-area/subtree-stops";
 import { Thread } from "./Thread";
 import { useConversation } from "./useConversation";
 
 type Started = Extract<ConversationEvent, { type: "subagent_started" }>["payload"];
 
 export type SubagentPanelProps = {
+  subtree: SubtreeStops;
   orgId: string;
   /** The conversation the panel opens in: only its own sub-agents are shown. */
   parentId: string;
@@ -125,6 +128,7 @@ function renderChildMeta(params: {
  * timeline as any conversation, no composer (that says it is read-only) and no footer.
  */
 function ChildRecord({
+  subtree,
   orgId,
   subagentId,
   description,
@@ -140,6 +144,9 @@ function ChildRecord({
   const tc = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
   const child = useConversation(orgId, subagentId);
+  const { observe } = subtree;
+  useEffect(() => observe(subagentId, child.events), [observe, subagentId, child.events]);
+  const stopping = subtree.ids.has(subagentId);
   const keys = useMemo(() => toolKeysOf(child.events), [child.events]);
   const info = useToolInfo(orgId, subagentId, keys);
   const whoWaits = useWhoWaits(child.people);
@@ -159,7 +166,7 @@ function ChildRecord({
       e.type === "subagent_started",
   )?.payload as Started | undefined;
   const model = latestModel(child.events);
-  const active = child.running || child.waiting;
+  const active = child.running || child.waiting || stopping || subtree.unconfirmed.has(subagentId);
   // the header's elapsed time ticks each second only while the child works and stops at a wait
   const now = useNow(stats.resumedAt !== null ? 1000 : 0);
   const ms = workedMsAt(stats, now) ?? undefined;
@@ -187,7 +194,13 @@ function ChildRecord({
       meta={meta}
       actions={
         active ? (
-          <Button aria-label={t("stop")} onClick={child.stop} disabled={child.stopping}>
+          <Button
+            aria-label={t("stop")}
+            title={t("stopScope", { name: title })}
+            aria-description={t("stopScope", { name: title })}
+            onClick={() => subtree.stop(subagentId)}
+            disabled={stopping}
+          >
             {tc("stop")}
           </Button>
         ) : undefined
@@ -196,6 +209,13 @@ function ChildRecord({
       onFullscreen={onFullscreen}
       body="subagent"
     >
+      {active && (
+        <div role="status">
+          <Text variant="small" tone="muted">
+            {stopping ? tc("stopRequested") : t("stopScope", { name: title })}
+          </Text>
+        </div>
+      )}
       {child.history ? (
         <ThreadHistory state={child.history.state} onLoadEarlier={child.history.loadEarlier} />
       ) : null}

@@ -46,9 +46,12 @@ function AttemptRecoveryRow({
   if (attempt.state === "resolved" && attempt.result) {
     // resolved by Retry original: its own conversation, the newer draft stays here
     return (
-      <LinkButton href={`/chat/${encodeURIComponent(attempt.result.conversationId)}`}>
-        {t("firstSend.open")}
-      </LinkButton>
+      <div role="status">
+        <Text variant="small">{t("deliveryReceived")}</Text>{" "}
+        <LinkButton href={`/chat/${encodeURIComponent(attempt.result.conversationId)}`}>
+          {t("firstSend.open")}
+        </LinkButton>
+      </div>
     );
   }
   return null;

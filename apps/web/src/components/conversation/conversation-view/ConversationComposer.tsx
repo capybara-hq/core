@@ -18,6 +18,7 @@ import type { composerWait } from "../../../lib/timeline";
 import { FormError } from "../../form-error";
 import { useSession } from "../../shell/session";
 import { ComposerBar, type ComposerControl, type ComposerMessage } from "../ComposerBar";
+import { useNextDraft } from "../composer/next-draft";
 import type { useLocalMode } from "../LocalMode";
 import type { useComposerUsage } from "../useComposerUsage";
 import type { SendResult, useConversation } from "../useConversation";
@@ -46,6 +47,7 @@ export function ConversationComposer({
   permissionNotice,
   stop,
   stopping,
+  stopNotice,
   onSend,
   local,
   devicePicker,
@@ -79,6 +81,7 @@ export function ConversationComposer({
   permissionNotice: ReactNode;
   stop: () => void;
   stopping: boolean;
+  stopNotice: string | undefined;
   onSend: (m: ComposerMessage) => Promise<SendResult>;
   local: ReturnType<typeof useLocalMode>;
   devicePicker: PickerProps | undefined;
@@ -98,6 +101,7 @@ export function ConversationComposer({
 }) {
   const t = useTranslations("chat");
   const session = useSession();
+  const nextDraft = useNextDraft(session.me.account.id, orgId, conversationId);
   if (conversation?.localReadOnly)
     return (
       <Text variant="prose" tone="muted">
@@ -136,9 +140,11 @@ export function ConversationComposer({
         active={active}
         stop={stop}
         stopping={stopping}
+        stopNotice={stopNotice}
       />
       <ComposerBar
         orgId={orgId}
+        initialDraft={nextDraft}
         suspended={conversation?.directReadOnly}
         draftStorageKey={ownerDraftKey(conversation, session.me.account.id, orgId)}
         sendDisabled={sendDisabled || conversation?.directReadOnly === true}
@@ -213,24 +219,34 @@ function StopNotice({
   uncertain,
   stop,
   stopping,
+  stopNotice,
 }: {
   conversation: Conversation | undefined;
   active: boolean;
   uncertain: boolean;
   stop: () => void;
   stopping: boolean;
+  stopNotice: string | undefined;
 }) {
   const t = useTranslations("chat");
   const session = useSession();
   const status =
     conversation?.accountId === session.me.account.id ? conversation?.localStop : undefined;
-  const showButton = conversation?.directReadOnly ? active : !active && (uncertain || status);
+  let notice = stopNotice;
+  if (stopping) notice = t("stopRequested");
+  if (status && stopping)
+    notice = status === "offline" ? t("external.send.stopOffline") : t("external.send.stopOnline");
+  const showButton = conversation?.directReadOnly
+    ? active
+    : !active && (uncertain || (status && (stopping || stopNotice)));
   return (
     <>
-      {status && (
-        <Text variant="small" tone="muted">
-          {status === "offline" ? t("external.send.stopOffline") : t("external.send.stopOnline")}
-        </Text>
+      {notice && (
+        <div role="status">
+          <Text variant="small" tone="muted">
+            {notice}
+          </Text>
+        </div>
       )}
       {showButton && (
         <Button variant="secondary" onClick={stop} disabled={stopping}>

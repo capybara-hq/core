@@ -168,6 +168,10 @@ export const enFeatures = {
   "background.stopWaiting.recorded": "Stop recorded; waiting for the device",
   "background.stopWaiting.unreachable": "Stops when the device answers",
   "background.stopWaiting.failed": "The device's stop failed; retrying",
+  "background.stopTask": "Stop only {name}",
+  "background.stopSubtree":
+    "Stop {name} and all its sub-agents. The parent and other branches keep running.",
+  "background.requested": "Stop requested",
   "background.stop": "Stop {name}",
   "background.unavailable.starting": "The task is starting; no output yet.",
   "background.unavailable.not_started": "The task did not start.",

@@ -37,7 +37,7 @@ import { refreshUiViews } from "../../lib/query/ui";
 import { HOME_PATH } from "../../lib/routes";
 import type { Me } from "../../lib/session";
 import { isVisibleReturn, onForeground } from "../../lib/sse";
-import { useStopUnderWay } from "../../lib/stop";
+import { localStopStatus, useStopUnderWay } from "../../lib/stop";
 import {
   acceptCompaction,
   acceptSuggestion,
@@ -54,13 +54,14 @@ import {
   visibleSuggestion,
 } from "../../lib/stream";
 import { useErrorMessage } from "../../lib/use-error-message";
+import { reconcileMessage, useDirectReadOnlySync } from "./delivery";
 import {
   type ConversationFailure,
   deliveryUnknown,
-  draftFailure,
   failureText,
   isDraftError,
-  refreshAfterRefusal,
+  type SendAttempt,
+  sendFailure,
 } from "./send-failure";
 import { useDetailReview } from "./use-detail-review";
 
@@ -199,6 +200,7 @@ export type ConversationState = {
   state: ChatState;
   /** The cached window of the log (its latest part; earlier pages once loaded). */
   events: ConversationEvent[];
+  streamOpens: number;
   /** How many runs started before the window's first event (the Turns row's count). */
   turnsBefore: number;
   /** The accounts the events name, by id; an id it lacks has left the platform. */
@@ -225,9 +227,14 @@ export type ConversationState = {
   running: boolean;
   waiting: boolean;
   stopping: boolean;
+  stopNotice: string | undefined;
   stop(): void;
   /** Sends (interjects while running). */
-  send(m: MessageInput, source?: "composer" | "pending"): Promise<SendResult>;
+  send(
+    m: MessageInput,
+    source?: "composer" | "pending",
+    checking?: () => void,
+  ): Promise<SendResult>;
   /** Merges events a route returned (a queued message sent at once, …). */
   merge(events: ConversationEvent[]): void;
   error: string | undefined;
@@ -274,6 +281,7 @@ export function useConversation(
   const peopleOfWindow = log.data?.people ?? NO_PEOPLE;
   /** The deltas since the log last changed in a way that drops them (applied per frame). */
   const [deltas, setDeltas] = useState<readonly StreamDelta[]>([]);
+  const [streamOpens, opened] = useReducer((n) => n + 1, 0);
   const [progress, dispatchProgress] = useReducer(reduceProgress, {});
   // the running compaction's progress (ephemeral, not in the log); the row follows the stream
   const [compaction, setCompaction] = useState<CompactionProgress | null>(null);
@@ -320,17 +328,7 @@ export function useConversation(
   const [failure, setFailure] = useState<ConversationFailure>();
   const error = failureText(failure, unconfirmedRevision, t("reconfirmMode"));
   const setError = useCallback((e: unknown) => setFailure(errorMessage(e)), [errorMessage]);
-  // Reconnect and refused writes can both replace the cached row before onOpen.
-  const directReadOnly = row.data?.entry === "direct" ? !!row.data.directReadOnly : undefined;
-  const previousRow = useRef({ orgId, conversationId, directReadOnly });
-  useEffect(() => {
-    const last = previousRow.current;
-    previousRow.current = { orgId, conversationId, directReadOnly };
-    if (last.orgId !== orgId || last.conversationId !== conversationId) return;
-    if (directReadOnly === undefined || last.directReadOnly === undefined) return;
-    if (directReadOnly !== last.directReadOnly)
-      invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
-  }, [orgId, conversationId, directReadOnly, qc]);
+  useDirectReadOnlySync(orgId, conversationId, row.data);
   const loaded = events !== undefined;
   /**
    * The current open has not delivered a new event yet: the first one ends its catch-up. A
@@ -453,6 +451,7 @@ export function useConversation(
       catchingUp.current = !seeded;
       close = openConversationStream(orgId, conversationId, resumeAt(), {
         onOpen: () => {
+          opened();
           failures = 0;
           // The browser's own reconnect: its catch-up follows the same rule.
           catchingUp.current = !seeded;
@@ -548,35 +547,26 @@ export function useConversation(
 
   const unresolved = useRef(new Set<string>());
   const sendMutation = useAppMutation({
-    fn: async (m: MessageInput) => {
-      const logged = () =>
-        qc
-          .getQueryData<EventWindow>(keys.org(orgId).conversation(conversationId).events())
-          ?.events.findLast(
-            (entry) =>
-              (entry.type === "user_message" || entry.type === "external_user_message") &&
-              entry.payload.clientMessageId === m.clientMessageId,
-          );
-      const reconcile = async () => {
-        const receipt = logged();
-        if (receipt) return receipt;
-        // Preserve the send error if the connection is still down. The stream may
-        // confirm acceptance even when the read fails.
-        await catchUpEvents(qc, orgId, conversationId, (e) =>
+    fn: async ({ m, checking, again }: SendAttempt) => {
+      const reconcile = () =>
+        reconcileMessage(qc, orgId, conversationId, m.clientMessageId, (e) =>
           refreshForEvent(qc, orgId, conversationId, e),
-        ).catch(() => undefined);
-        return logged();
-      };
-      if (unresolved.current.has(m.clientMessageId)) {
+        );
+      if (again || unresolved.current.has(m.clientMessageId)) {
+        checking?.();
         const previous = await reconcile();
         if (previous) return previous;
       }
+      // A reconnect can make the conversation read-only during receipt reconciliation.
+      if (qc.getQueryData<Conversation>(rowQ.queryKey)?.directReadOnly)
+        throw new ApiClientError(409, "conversation.direct_disabled", "Direct chat is disabled.");
       let event: ConversationEvent;
       try {
         ({ event } = await postMessage(orgId, conversationId, m));
       } catch (error) {
         // A lost acknowledgement can follow a committed write. Never replay the POST.
         if (!deliveryUnknown(error)) throw error;
+        checking?.();
         const confirmed = await reconcile();
         if (!confirmed) throw error;
         return confirmed;
@@ -587,7 +577,7 @@ export function useConversation(
     },
     // A switch was logged with the message: the row's selection changed. Sent files are in the
     // person's library now (the `@` menu's recent files).
-    invalidates: (m) => [
+    invalidates: ({ m }) => [
       ...(m.model !== undefined || m.effort !== undefined
         ? [keys.org(orgId).conversation(conversationId).row()]
         : []),
@@ -595,7 +585,11 @@ export function useConversation(
     ],
   });
   const send = useCallback(
-    async (m: MessageInput, source: "composer" | "pending" = "composer"): Promise<SendResult> => {
+    async (
+      m: MessageInput,
+      source: "composer" | "pending" = "composer",
+      checking?: () => void,
+    ): Promise<SendResult> => {
       // A new draft supersedes its previous rejection. Pending bubbles own their
       // feedback separately and must not dismiss a newer draft's error.
       const fromDraft = source === "composer" && m.retryOf === undefined;
@@ -603,7 +597,7 @@ export function useConversation(
         setFailure((cur) => (isDraftError(cur) ? undefined : cur));
       }
       try {
-        await sendMutation.mutateAsync(m);
+        await sendMutation.mutateAsync({ m, checking, again: source === "pending" });
         unresolved.current.delete(m.clientMessageId);
         if (source !== "pending") {
           setFailure((cur) => (isDraftError(cur) ? cur : undefined));
@@ -612,34 +606,37 @@ export function useConversation(
       } catch (e) {
         // A transport failure gives no evidence that the kernel refused the message.
         // Keep the original submission apart from subsequent edits.
-        const unconfirmed = deliveryUnknown(e);
+        const unconfirmed = deliveryUnknown(e, source === "pending");
         const inline = source === "pending" || (m.retryOf === undefined && unconfirmed);
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
-        const closed = e instanceof ApiClientError && e.code === "conversation.request_closed";
-        if (refreshAfterRefusal(e, external?.extension)) {
+        const failure = sendFailure({
+          error: e,
+          message: m,
+          extension: external?.extension,
+          unconfirmedRevision,
+          fromDraft,
+          retry: source === "pending",
+          t,
+          owner,
+          errorMessage,
+        });
+        if (failure.refresh)
           void qc.invalidateQueries({
             queryKey: keys.org(orgId).conversation(conversationId).row(),
           });
-        }
-        if (closed && m.expectedLocalModeRevision !== undefined) {
-          const reason = owner("stale");
-          if (!inline) setFailure(draftFailure(fromDraft, reason));
-          return { ok: false, error: e, reason };
-        }
-        // Delegated sends can succeed even with a revoked personal mode.
-        if (!inline) {
-          setFailure(
-            closed && unconfirmedRevision !== undefined
-              ? { revision: unconfirmedRevision }
-              : draftFailure(fromDraft, errorMessage(e)),
-          );
-        }
-        return { ok: false, error: e, unconfirmed };
+        if (!inline) setFailure(failure.notice);
+        return {
+          ok: false,
+          error: e,
+          unconfirmed,
+          ...(failure.reason && { reason: failure.reason }),
+        };
       }
     },
     [
       sendMutation.mutateAsync,
+      t,
       errorMessage,
       unconfirmedRevision,
       external?.extension,
@@ -650,7 +647,6 @@ export function useConversation(
     ],
   );
 
-  // Catch up from the cached end after a stop so a missed terminal releases the button.
   const localStop = external?.extension === "local-agents";
   const catchUp = useCallback(() => {
     if (localStop) invalidateLive(qc, keys.org(orgId).conversation(conversationId).row());
@@ -658,26 +654,28 @@ export function useConversation(
       refreshForEvent(qc, orgId, conversationId, e),
     );
   }, [qc, orgId, conversationId, localStop]);
-  const stopState = useStopUnderWay(conversationId, state.events, catchUp);
+  const stopState = useStopUnderWay(
+    conversationId,
+    state.events,
+    catchUp,
+    localStopStatus(row.data, accountId, loaded),
+  );
   const interrupted = archiveChange === conversationId || stopState.requested || log.isError;
   const blocked = interrupted || row.data?.localReadOnly || Object.keys(externalFrames).length;
   const input = blocked ? undefined : events;
   const localStartReview = useDetailReview(orgId, conversationId, accountId, row, input);
   const { begin: beginStop, release: releaseStop } = stopState;
-  // A pending local stop is detail state and may have no log event.
   const abort = useAppMutation({
-    fn: () => abortRun(orgId, conversationId),
+    fn: (_token: symbol) => abortRun(orgId, conversationId),
     invalidates: () => (localStop ? [keys.org(orgId).conversation(conversationId).row()] : []),
-    onError: (e) => {
-      releaseStop();
-      if (e.code === "run.not_active") {
-        // Nothing runs: its terminal event arrives through the stream, or the log shown is stale
-        // (an event the stream missed): read what it lacks, so a stale Stop goes (AC5).
-        catchUp().catch((err: unknown) =>
-          console.warn("conversation: re-read after run.not_active failed", err),
-        );
+    onError: (e, token) => {
+      if (!stopState.isCurrent(token)) return;
+      if (deliveryUnknown(e) || e.code === "run.not_active") {
+        if (deliveryUnknown(e)) console.warn("conversation: stop unconfirmed", e.code, e);
+        void stopState.check(token);
         return;
       }
+      releaseStop();
       // The browser's own reason ("Failed to fetch", "Load failed") for diagnosis.
       console.warn("conversation: stop failed", e.code, e);
       setFailure(t("stopFailed", { reason: errorMessage(e) }));
@@ -685,8 +683,7 @@ export function useConversation(
   });
   const { mutate: mutateAbort } = abort;
   const stop = useCallback(() => {
-    beginStop();
-    mutateAbort(undefined);
+    beginStop(mutateAbort);
   }, [beginStop, mutateAbort]);
 
   const replaceConversation = useCallback(
@@ -774,6 +771,7 @@ export function useConversation(
   return {
     state,
     events: state.events,
+    streamOpens,
     turnsBefore: log.data?.turnsBefore ?? 0,
     people: peopleOfWindow,
     history,
@@ -787,6 +785,7 @@ export function useConversation(
     running: state.running,
     waiting: state.waiting,
     stopping: stopState.requested,
+    stopNotice: stopState.unconfirmed ? t("external.stopUnconfirmed") : undefined,
     stop,
     send,
     merge,

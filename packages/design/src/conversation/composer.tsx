@@ -14,6 +14,7 @@ import {
   useTokenWarning,
   withoutTokenLike,
 } from "./composer/parts";
+import { useStopGuard } from "./composer/stop-guard";
 import { ComposerEditor, type ComposerEditorHandle } from "./composer-editor/index";
 import type { ComposerMenuCaret } from "./composer-menu";
 import { useComposerSelection } from "./composer-options";
@@ -94,6 +95,7 @@ function ComposerSendButton({
   onSendClick(): void;
 }): JSX.Element {
   const t = useDesignT();
+  const { sent, canStop } = useStopGuard(send.mode === "stop");
   if (send.mode === "stop") {
     return (
       <IconButton
@@ -105,7 +107,12 @@ function ComposerSendButton({
         icon={<Icon name="square" size={14} />}
         disabled={send.busy}
         aria-busy={send.busy ? true : undefined}
-        onClick={send.onClick}
+        onKeyDown={(e) => {
+          if (e.repeat && e.key === " ") e.preventDefault();
+        }}
+        onClick={(e) => {
+          if (canStop(e.detail)) send.onClick();
+        }}
       />
     );
   }
@@ -127,7 +134,10 @@ function ComposerSendButton({
       }
       disabled={send.disabled || send.busy}
       aria-busy={send.busy ? true : undefined}
-      onClick={onSendClick}
+      onClick={(e) => {
+        sent(e.detail);
+        onSendClick();
+      }}
     />
   );
 }

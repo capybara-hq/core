@@ -105,6 +105,7 @@ export function useBackgroundTasks(
   const r = useQuery({ ...query, enabled, retryOnMount: retryOnMountOf(query.queryKey) });
   const listKey = query.queryKey;
   /** The tasks whose stop this page sent and the kernel has not answered yet (each its own). */
+  const busy = useRef(new Set<string>());
   const [inFlight, setInFlight] = useState<ReadonlySet<string>>(NONE_STOPPING);
   const { mutateAsync } = useAppMutation({
     fn: (taskId: string) => stopBackgroundTask(orgId, conversationId, taskId),
@@ -112,22 +113,21 @@ export function useBackgroundTasks(
     invalidates: () => [],
     onSuccess: ({ task }) =>
       qc.setQueryData<BackgroundTaskView[]>(listKey, (l) =>
-        l?.map((x) => (x.id === task.id ? task : x)),
+        l?.map((x) => (x.id === task.id && x.status === "running" ? task : x)),
       ),
   });
   const stop = useCallback(
     (taskId: string) => {
-      setInFlight((s) => new Set(s).add(taskId));
+      if (busy.current.has(taskId)) return;
+      busy.current.add(taskId);
+      setInFlight(new Set(busy.current));
       // `mutateAsync` settles each call (mutate's own callbacks follow only the latest one)
       mutateAsync(taskId)
         .catch((e: unknown) => toast.error(errorMessage(e)))
-        .finally(() =>
-          setInFlight((s) => {
-            const next = new Set(s);
-            next.delete(taskId);
-            return next;
-          }),
-        );
+        .finally(() => {
+          busy.current.delete(taskId);
+          setInFlight(new Set(busy.current));
+        });
     },
     [mutateAsync, toast, errorMessage],
   );

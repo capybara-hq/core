@@ -1937,9 +1937,17 @@
   "chat": {
     "directChat": "直接聊",
     "directReadOnly": "平台已关闭直接聊。你仍可查看记录、停止当前任务和回答待处理的请求。排队消息已保留，恢复后需手动继续发送。",
-    "deliveryRejected": "消息未发送",
+    "deliveryChecking": "正在核对消息是否送达，请稍等。",
+    "deliveryReceived": "已收到这条消息，不用再发。",
+    "sendAfterStop": "上一轮还在停止中。草稿已保留，稍后可以再发。",
+    "localDeviceUnavailable": "这台设备暂时不可用。请确认设备仍绑定在你的账号下，再发送。",
+    "localPermissionRevoked": "这个会话的发送权限已失效。请重新确认本地智能体模式后再发。",
+    "localSendClosed": "消息没发出去。请检查本地会话和权限后再发。",
+    "deliveryRejected": "消息没发出去。请先查看原因，再决定是否重试。",
     "dismissRejected": "移除失败消息",
-    "deliveryUnknown": "尚未确认送达",
+    "deliveryMissingId": "消息编号丢失，无法核对是否送达。请先查看对话。",
+    "dismissRecoveredText": "移除找回的文字",
+    "deliveryUnknown": "还没确认是否送达。点“重试”会沿用原消息编号。",
     "process": {
       "thinking": "思考中",
       "waiting": "等待你处理",
@@ -2240,6 +2248,7 @@
     "panelExtensions": "扩展",
     "agentMapFailed": "智能体图加载失败。",
     "reconfirmMode": "请重新选择并确认本地智能体模式，然后再次发送消息。",
+    "stopRequested": "已请求停止，等待确认。",
     "stopFailed": "停止失败：{reason}",
     "fullOutput": "完整输出",
     "fileUploaded": "上传",
@@ -7896,6 +7905,7 @@
     "view": {
       "title": "子智能体",
       "stop": "停止子智能体",
+      "stopScope": "只停止「{name}」和它派出的所有子智能体。上级和其他分支继续运行。",
       "toolsNone": "无",
       "loadFailed": "无法打开该子智能体。"
     },

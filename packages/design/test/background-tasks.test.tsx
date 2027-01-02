@@ -39,6 +39,21 @@ const agent = (
 });
 
 describe("BackgroundTasks sub-agent rows", () => {
+  it("keeps an ended target visible while its descendants are stopping", () => {
+    wrap(
+      <BackgroundTasks
+        items={[agent({ status: "aborted", stopping: true })]}
+        now={NOW}
+        onOpen={vi.fn()}
+        onStop={vi.fn()}
+      />,
+      "en",
+    );
+    expect(screen.getByRole("status").textContent).toMatch(/Stop requested/);
+    expect(screen.getByText("列出目录树")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Stop/ })).toBeNull();
+  });
+
   it("a sub-agent waiting for a person has no spinner and says what for instead of the time", () => {
     const { container } = wrap(
       <BackgroundTasks

@@ -1765,6 +1765,42 @@ States: `default`, `untitled`, `rename-menu`, `panel-active`, `overflow`, `long-
   - **Context meter** (`ContextMeter`, `composer-context-meter`). The ring has a `line` track and a `muted` arc bounded to 0–100. In forced colors, distinguish the thin track and thicker arc by weight. Outline the usage bars and fill them with system text color. Use `fail` when the host signals the compaction threshold or usage exceeds the window. Preserve the actual percentage in accessible text. Standalone meters remain read-only.
   - **Usage details** (`ComposerBox.usage`). Place the trigger before mode and send. Hover and focus preview usage. Activate to inspect the used and total counts when known, remaining account balances and optional localized reset times. Account windows never imply context. Zero balance is valid. Show a gauge for quota alone and omit the control without valid data. Show manual compaction only with context and a host action. Disable repeats until settlement, preserve the draft, and return focus on Escape.
   - Send: a `control.default` square icon button with `arrow-up` 16 on the `accent` ground, `on-accent` icon; disabled (no text and no files) it is the `selected` ground with a `faint` icon and no border (§6.1: an icon button never gains a border when disabled). While a run is going it becomes Stop (`square` 14, `selected` ground, `ink` icon, "停止" / "Stop").
+  - Ignore repeated pointer presses on Stop for 400 ms after a pointer send or layer dismissal.
+    A keyboard send or persistent listbox never blocks a click. Ignore held keys. The first deliberate
+    press needs no confirmation. Announce the request in a polite status and disable repeat stops
+    until a terminal event or an inconclusive re-read. A pending local stop survives refresh.
+    Only a recorded end can say Stopped. A local stopped detail has no turn ID. For a new
+    stop, accept it only after observing a pending local stop since that click. A repeated
+    detail from an earlier turn cannot release Stop. A new terminal event still resolves
+    the request independently. Show Stop when the log has a new input and running activity
+    beyond the stopped detail's snapshot. A queued input alone does not establish activity.
+    After 15 seconds or a lost response, read again and allow up to 5 seconds for that read.
+    If still unresolved, show missing confirmation and
+    allow another stop even if the local stop is still online. When the server reports
+    an offline local stop, replace any warning with a single wait for the computer. There is
+    no deadline while offline. On reconnect start a fresh 15 seconds without repeating Stop.
+    Keep the follow-up message's own wait and Cancel in its bubble. Hide brief online waits
+    for the first 1.5 seconds. A new run or local message clears the previous request and
+    any warning. Keep all feedback static.
+  - **Message receipts**. A timeout, including HTTP 408, starts a check for the matching
+    client message ID in an existing conversation. Show a polite checking line without Retry.
+    If still unconfirmed, explain that a manual retry uses the original ID. A refusal gives
+    the reason and the option to review the draft. A matching receipt removes just that
+    bubble and announces receipt after uncertainty. Never resend automatically.
+    On reload, reconcile outstanding ordinary sends against the log first. For this tab only,
+    transfer the message and its choices on page exit or navigation, scoped to account, org
+    and conversation. Never overwrite an unread transfer during another reload.
+    Consume once within 15 minutes. Exclude raw files, draft objects and permission reviews.
+    Ignore damaged or blank display segments and keep readable text. If the ID is blank,
+    longer than 200 UTF-16 units or contains controls or unpaired surrogates, keep the text
+    for copying only. Dismissal removes the saved text immediately. Never invent a retry ID.
+    A first message with no answer keeps its own retry action apart from any newer draft.
+    On creation, carry a newer draft into that conversation once, without sending it.
+    A refused first message goes before newer text. Keep both sets of files by server ID,
+    offer Retry for an interrupted upload, and keep the original skill with its token.
+    For a local follow-up, suggest sending again shortly only when the server returns the
+    stopping reason. Device and permission refusals explain what to check. Preserve the draft.
+    Expired questions keep their own wording.
   - In an existing idle cloud conversation, submitting or retrying a pending bubble shows one
     muted line below the messages, 正在发送 / Sending. The matching user message in the log changes
     it to 待处理 / Pending until the run starts or the 60-second wait expires. The page announces
@@ -2729,6 +2765,13 @@ States: `view`, `embed`, `loading`, `failed`
 - The properties panel is `layout.properties` wide and sits **inside** the middle column, under its title bar, right of the thread (padding `space.2` `space.4` `space.4` 0); its sections stack `space.2` apart and it scrolls on its own.
 - A section: `panel` ground, no border, radius `md`, padding `space.3`, gap `space.1`; a head with the title in `muted` and a value at the right, `space.1` above the body. A section may carry a **hint** (`PropertySection.hint`, a note about the section such as Background tasks' starting-grant sentence): an `info` 12 button in `faint` (`property-hint`, `ink` on hover and while open) `space.1` after the title, named "关于「<title>」" / "About <title>" and described by the text; its Tooltip (max 320 wide, wrapping) opens on hover or focus and a press toggles it (a touch screen neither hovers nor focuses first); the button's hit area reaches `space.2` past the icon without growing the head. No muted paragraph in the body says the same. A section may be **hidden while empty** (`PropertySection.hideWhenEmpty`, an extension's client component): it is not drawn (`data-empty`, `display: none`, no gap) while its body renders no node, and appears once it does; the check runs after each commit before paint. A RightPanel given `emptyText` draws the panel `EmptyState` with that line while its ready body renders nothing.
 - Built-in sections, in order: **Context** (the usage ratio as the value; a meter `space.1` high, `line` track, `ink` fill, radius `sm`; then labeled rows in `small` (`context-facts`, maintainer decision 2026-11-23): the labels in `muted` in a column as wide as the widest label, the values in `ink` `space.3` after it, the rows `space.1` apart: 模型 / Model; 设备 / Device "<name> · <state>" with the device's mark (`ContextSection.deviceBadge`) as a Badge on its own line under it; 连接器 / Connectors (the connectors used, when any); 轮次 / Turns "第 N 轮 · 已用 <elapsed>" / "Turn N · <elapsed>" (`context-rounds`, maintainer decision 2026-11-28, the elapsed is the run's working time, ticking only while the run works; shown once a round has run; `ContextSection.rounds`) before the last run; 上次运行 / Last run "<duration> · <tokens>" (`context-last-run`, once a run ended; the run's model leads only when it differs from the Model row; cost joins it only when the log carries one); and once the conversation has sub-agents, 合计 / Total with its tokens including theirs, worded by the page (`context-total`). A value breaks between words only (`word-break: keep-all`: never 「已暂/停」; a word longer than the line still breaks)); extension sections (slot `conversation.properties.section`, rendered `dense`; each sits after its `after` anchor `context` (default), `files` or `background`, and in the org's arrangement order within it); **Files** (the count as the value, the conversation's own files and its sub-agents' deliveries; rows `row.dense`: type badge, name with an ellipsis, for a sub-agent's file "来自 <sub-agent>" / "from <sub-agent>" in `faint` (at most 40% of the row, with an ellipsis), size in `muted`; then "全部 N 个文件" / "All N files" with `chevron-right` 12 in `muted`); **Background tasks** (sub-agents and background Bash tasks, running ones only; rows `row.dense`: `spinner`, name, duration `muted` (a sub-agent waiting for a person: no `spinner`, and what it waits for in `accent` instead of the duration), a dense stop icon button `square` 12 named "停止「<name>」" / "Stop <name>"; a task whose stop is under way keeps its `spinner` and shows "正在停止…" / "Stopping…" in `muted` instead of the button; a sub-agent's own tasks are nested under it, indented `space.4` (a task with a parent is nested whatever the parent's status); then "已完成 N 项" / "N completed" with a chevron, counting finished tasks and sub-agents together and opening their list in the right panel). The section shows running items only: finished tasks and sub-agents are not rows, they are counted in "N completed". **The finished list** (`BackgroundFinishedList`, the body of the right panel "已完成的后台任务" / "Finished background tasks" that "N completed" opens, §6.16.18): the finished tasks and sub-agents (a sub-agent's own tasks as rows of their own, not indented), newest finished first, as `BackgroundTaskRow`s in their finished states `space.1` apart, each ending with when it finished (`DateTime` compact, `faint`, `task-time`); a row's name opens its task's output (whose header then has back, returning to the list) or its sub-agent; with none, the panel `EmptyState` "没有已完成的后台任务" / "No finished background tasks". `BackgroundTaskRow`'s finished states: no `spinner`, ending with the status word: "已完成" / "Done", "已停止" / "Stopped" and "已丢失" / "Lost" in `muted` (success is not colored), "失败" / "Failed" and "已超时" / "Timed out" in `fail`; a sub-agent that reached a limit "已达上限" / "Limit reached" in `warn`.
+- **Stop scope** (§6.16.18, §6.16.28). Name the target in the button description and tooltip.
+  The task output names just that task. The child record and both map levels explain that the
+  selected agent and all its descendants stop together, leaving its parent and siblings running.
+  Keep the explanation above the map footer in muted small text, wrapping long names within
+  four scrollable lines. Replace it with a polite request status while waiting. The list, record
+  and map share one pending state per child. Keep the item available until its outcome arrives.
+  Returning to the parent only navigates. No new animation.
 - **Task output** (`TaskOutputPanel`, the body of the right panel for a task, §6.16.18): a head line with the status word (`muted`, `fail` when failed or timed out), the elapsed time in `faint` and, while running, a dense stop icon button at the right (once a stop is under way, the task view's `stopping` or the page's own stop in flight, "正在停止…" / "Stopping…" in `muted` with `role="status"` instead of the button); the command in the design's monospace (`font.mono`, which the size table cannot express: it holds numbers and colors only) in `ink`; when the output cannot be read now, a note in `muted` (`small`) saying why, naming where the task ran: "设备" / "device" for a local device, "沙箱" / "sandbox" for a cloud one, never the sandbox for a device: the task is starting ("任务正在启动，还没有输出。"), did not start ("任务没有启动。", with the launch's reason under it in the design's monospace, `faint`, and no output line), the device is offline ("设备离线，读不到完整输出。"), the {env} is suspended ("{env}已暂停，读不到完整输出。"), was rebuilt ("{env}已重建，输出没有保留。"), the output file is gone ("{env}上的输出文件已不在。"), the conversation can no longer use it, the {env} is unavailable, or the read failed; when the finish event's last lines follow, the note ends "下面是任务结束时保留的最后几行。" / "Below are the last lines kept when it finished."; the last lines in a `CodeBlock` (§6.8), or, when there are none, "没有输出" / "No output" in `muted` (`small`, `task-output-empty`) instead of an empty block. The elements sit `space.2` apart.
 - A failing extension section shows the load-failure line in that section only.
 - **Boxes inside a section** (§1): an extension section's embed, table and code blocks draw their unboxed forms, as in an inline card (§6.16.16).
@@ -3330,9 +3373,14 @@ not jump while the agent works; head, body and footer pad themselves (compact, a
 - **Footer** (padding `space.2` `space.4`, 1px `line-soft` above): "打开完整记录" / "Open transcript"
   and, while the agent runs (`onStop` given), "停止" / "Stop" (`danger`; stops its descendants too).
   The buttons share the row; a finished agent's "Open transcript" fills it.
-- **Stopping** (`stopping`): from the click until the agent's terminal event arrives, until the
-  request fails, or at most about 15 s (the page then reads the agent's log and the tree once more
-  and lets Stop be pressed again; the stop is idempotent), Stop stays in its place in the Button's loading state (spinner, `disabled`,
+- **Stopping** (`stopping`): keep the branch in the background list until a successful tree read
+  started after the click shows the target and no queued, running or waiting descendants.
+  The target must be inactive or its log must show an end for the exact run ID returned by
+  Stop. Without that ID only the tree counts. An end during a read requests one follow-up
+  read when it finishes. After about 15 s request a fresh tree and log. If still unconfirmed,
+  say so and enable Stop for a manual retry. Recheck unresolved branches on foreground return
+  and on root stream reconnect, without polling or sending another stop.
+  During the wait Stop stays in its place in the Button's loading state (spinner, `disabled`,
   `aria-busy`, label unchanged, §6.1), even when `onStop` is absent; it
   never disappears and cannot be pressed again while the stop is under way.
 

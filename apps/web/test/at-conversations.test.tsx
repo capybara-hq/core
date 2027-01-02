@@ -190,6 +190,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  // A deliberately pending send survives unmount. Only mounts within one test share a tab.
+  sessionStorage.removeItem(`capybara:pending:${JSON.stringify(["a1", "o1", "c1"])}`);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   FakeEventSource.instances = [];

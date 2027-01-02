@@ -18,6 +18,7 @@ import { useFocusReturn } from "../../overlays/focus-return";
 import { useDesignLocale, useDesignT } from "../../provider";
 import { type AgentMapStatus, agentMapTokens, StatusDot } from "../agent-status";
 import type { BackgroundTaskStatus } from "../subagents";
+import { fillCopy } from "../tool-copy";
 import type { AgentMapBackground, AgentMapNode, Spawner } from "./types";
 
 /**
@@ -372,10 +373,12 @@ export function DetailSection({
  * (spinner, disabled, `aria-busy`), so it cannot be pressed again and does not disappear.
  */
 export function StopButton({
+  name,
   onStop,
   stopping,
   density,
 }: {
+  name: string;
   onStop: (() => void) | undefined;
   stopping: boolean;
   density?: "dense" | undefined;
@@ -385,6 +388,8 @@ export function StopButton({
   return (
     <Button
       variant="danger"
+      title={fillCopy(t("background.stopSubtree"), { name })}
+      aria-description={fillCopy(t("background.stopSubtree"), { name })}
       {...(density ? { density } : {})}
       loading={stopping}
       {...(onStop && !stopping ? { onClick: onStop } : {})}

@@ -1,9 +1,12 @@
 "use client";
 
 import {
+  Button,
   type ConversationPageProps,
   RenameDialog,
+  Stack,
   Text,
+  UserBubble,
   untitledLabel,
   useNow,
   useTimeZone,
@@ -148,6 +151,31 @@ function waitingForLocalStart(conv: ReturnType<typeof useConversation>) {
   );
 }
 
+// A detail snapshot can predate both a new input and its live activity.
+// This only exposes Stop. It never settles a request or proves a turn ended.
+function newerRunningTurn(conv: ReturnType<typeof useConversation>) {
+  const through = conv.conversation?.lastSeq;
+  if (!through) return false;
+  const latest = conv.events.findLast(
+    (e) => e.type === "external_user_message" || e.type === "external_turn",
+  );
+  if (latest?.type !== "external_user_message" || latest.seq <= through) return false;
+  const activity = conv.events.findLast((e) => e.type === "external_activity");
+  return activity && activity.seq > latest.seq && activity.payload.status === "running";
+}
+
+function externalDisplayState(
+  conv: ReturnType<typeof useConversation>,
+  reviewing: boolean,
+): ExternalDisplayState {
+  if (reviewing) return "waiting";
+  const turn = conv.conversation?.localTurn?.state;
+  const state = conv.conversation?.external?.state ?? "idle";
+  if (turn !== "stopped") return turn ?? state;
+  if (newerRunningTurn(conv)) return "running";
+  return conv.stopping || conv.stopNotice ? state : turn;
+}
+
 function ConversationThread({
   orgId,
   conversationId,
@@ -167,6 +195,7 @@ function ConversationThread({
   tl,
   reasoningOf,
   onRetry,
+  copyOnly,
   slotThread,
 }: {
   orgId: string;
@@ -187,8 +216,10 @@ function ConversationThread({
   tl: ReturnType<typeof useConversationTimeline>;
   reasoningOf: ReturnType<typeof useSelection>["reasoningOf"];
   onRetry: ReturnType<typeof useConversationActions>["retry"];
+  copyOnly: ReturnType<typeof useConversationActions>["copyOnly"];
   slotThread: RightAreaSlot["thread"] | undefined;
 }) {
+  const t = useTranslations("chat");
   return (
     <>
       <StartedBy orgId={orgId} taskId={conv.conversation?.automationId ?? null} />
@@ -197,6 +228,7 @@ function ConversationThread({
           external={external}
           deviceLabel={deviceLabel ?? null}
           externalState={externalState}
+          hasStopNotice={conv.stopping || !!conv.stopNotice}
         />
       ) : null}
       <div ref={projectNotice}>
@@ -232,6 +264,19 @@ function ConversationThread({
         {...(slotThread ?? {})}
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
+      {copyOnly && (
+        <Stack gap={8}>
+          <UserBubble text={copyOnly.text} queued />
+          <div role="status">
+            <Text variant="small" tone="warn">
+              {t("deliveryMissingId")}
+            </Text>
+          </div>
+          <Button variant="ghost" density="dense" onClick={copyOnly.dismiss}>
+            {t("dismissRecoveredText")}
+          </Button>
+        </Stack>
+      )}
       <PendingBubbles
         items={tl.pending.shown}
         composer={composer}
@@ -361,9 +406,7 @@ export function useConversationPage(
   const isExternal = conv.conversation?.kind === "external";
   const external = conv.conversation?.external ?? null;
   const reviewing = waitingForLocalStart(conv);
-  const externalState = reviewing
-    ? "waiting"
-    : (conv.conversation?.localTurn?.state ?? external?.state ?? "idle");
+  const externalState = externalDisplayState(conv, reviewing);
   const tail = titlePathTail(
     agent,
     external,
@@ -505,6 +548,7 @@ export function useConversationPage(
     ...(tl.stats.turns > 0 ? { rounds: <RunStatsText stats={tl.stats} /> } : {}),
     subagents: tl.subagents.views,
     total: totalContext,
+    streamOpens: conv.streamOpens,
     progress: conv.state.progress,
     untitled,
     eventsLoaded: !conv.loading,
@@ -543,6 +587,7 @@ export function useConversationPage(
         tl={tl}
         reasoningOf={selection.reasoningOf}
         onRetry={actions.retry}
+        copyOnly={actions.copyOnly}
         slotThread={slot?.thread}
       />
     ),
@@ -564,6 +609,7 @@ export function useConversationPage(
         permissionNotice={permission.notice}
         stop={conv.stop}
         stopping={conv.stopping}
+        stopNotice={conv.stopNotice}
         onSend={actions.send}
         local={local}
         devicePicker={devicePicker}

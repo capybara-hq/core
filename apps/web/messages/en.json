@@ -1937,9 +1937,17 @@
   "chat": {
     "directChat": "Direct chat",
     "directReadOnly": "Direct chat is off. You can still view history, stop the current run and answer pending requests. Queued messages are saved until you resume sending after direct chat is back on.",
-    "deliveryRejected": "Message not sent",
+    "deliveryChecking": "Checking whether your message arrived. Please wait.",
+    "deliveryReceived": "Message received. No need to resend.",
+    "sendAfterStop": "The previous turn is still stopping. Your draft is saved. Send it again in a moment.",
+    "localDeviceUnavailable": "This device is unavailable. Check that it’s still connected to your account before sending again.",
+    "localPermissionRevoked": "This session no longer has permission to send. Review the local agent mode and try again.",
+    "localSendClosed": "Your message was declined. Check the local session and its permissions, then send again.",
+    "deliveryRejected": "Message not sent. Check the reason before retrying.",
     "dismissRejected": "Dismiss failed message",
-    "deliveryUnknown": "Delivery unconfirmed",
+    "deliveryMissingId": "The message ID is missing. Check the conversation to see if this text arrived.",
+    "dismissRecoveredText": "Dismiss recovered text",
+    "deliveryUnknown": "Delivery unconfirmed. Retry uses the same message ID.",
     "process": {
       "thinking": "Thinking",
       "waiting": "Waiting for you",
@@ -2240,6 +2248,7 @@
     "panelExtensions": "Extensions",
     "agentMapFailed": "The agent map could not be loaded.",
     "reconfirmMode": "Select the local agent mode again and confirm it, then resend your message.",
+    "stopRequested": "Stop requested. Waiting for confirmation.",
     "stopFailed": "Couldn't stop: {reason}",
     "fullOutput": "Full output",
     "fileUploaded": "Uploaded",
@@ -7908,6 +7917,7 @@
     "view": {
       "title": "Sub-agent",
       "stop": "Stop sub-agent",
+      "stopScope": "Stop {name} and all its sub-agents. The parent and other branches keep running.",
       "toolsNone": "None",
       "loadFailed": "The sub-agent cannot be opened."
     },

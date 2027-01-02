@@ -419,6 +419,69 @@ const composer = (over: Partial<ComposerBoxProps> = {}): ComposerBoxProps => ({
 });
 
 describe("ComposerBox (§6.16.2)", () => {
+  it("guards the pointer across send, overlay dismissal and stop without delaying keyboard activation", () => {
+    vi.useFakeTimers();
+    try {
+      const stop = vi.fn();
+      const send = vi.fn();
+      const box = (running: boolean) => (
+        <DesignProvider locale="en">
+          <ComposerBox
+            {...composer({
+              send: running ? { mode: "stop", onClick: stop } : { mode: "send", onClick: send },
+            })}
+          />
+        </DesignProvider>
+      );
+      const view = render(box(false));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }), { detail: 1 });
+      expect(send).toHaveBeenCalledOnce();
+      view.rerender(box(true));
+      const button = screen.getByRole("button", { name: "Stop" });
+      fireEvent.click(button, { detail: 2 });
+      expect(stop).not.toHaveBeenCalled();
+      expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(button, { key: " ", repeat: true })).toBe(false);
+      expect(fireEvent.keyDown(button, { key: "Enter", repeat: false })).toBe(true);
+      fireEvent.click(button, { detail: 0 });
+      expect(stop).toHaveBeenCalledOnce();
+      act(() => vi.advanceTimersByTime(401));
+      const overlay = document.createElement("div");
+      overlay.setAttribute("role", "dialog");
+      document.body.append(overlay);
+      fireEvent.pointerDown(overlay);
+      overlay.remove();
+      fireEvent.click(button, { detail: 1 });
+      expect(stop).toHaveBeenCalledOnce();
+      act(() => vi.advanceTimersByTime(401));
+      fireEvent.click(button, { detail: 1 });
+      expect(stop).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("accepts a first deliberate Stop immediately after keyboard send with a persistent listbox", () => {
+    const stop = vi.fn();
+    const box = (running: boolean) => (
+      <DesignProvider locale="en">
+        <div role="listbox" aria-label="Files" />
+        <ComposerBox
+          {...composer({
+            send: running ? { mode: "stop", onClick: stop } : { mode: "send", onClick: noop },
+          })}
+        />
+      </DesignProvider>
+    );
+    const view = render(box(false));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }), { detail: 0 });
+    view.rerender(box(true));
+    const button = screen.getByRole("button", { name: "Stop" });
+    fireEvent.pointerDown(button);
+    fireEvent.click(button, { detail: 1 });
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it("stop mode renders a Stop button", () => {
     wrap(<ComposerBox {...composer({ send: { mode: "stop", onClick: noop } })} />);
     expect(screen.getByRole("button", { name: "停止" })).toBeTruthy();

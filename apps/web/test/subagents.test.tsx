@@ -1018,6 +1018,42 @@ describe("the conversation page's server snapshot (web-SSR spec §6.2)", () => {
 });
 
 describe("the properties panel with sub-agents", () => {
+  it("keeps only the requested subtree busy across the list, child and back", async () => {
+    const calls = api(
+      {
+        [`GET ${PARENT}/subagents`]: () =>
+          json(200, {
+            subagents: [view("ch2", "Check tests", "running"), view("ch3", "Build app", "running")],
+            next: null,
+          }),
+        [`POST ${CHILD}/abort`]: () => json(202, { runId: "run-ch2" }),
+      },
+      { child: childEvents(true) },
+    );
+    window.history.replaceState(null, "", "/chat/c1#properties");
+    await renderChat();
+    const props = await screen.findByRole("complementary", { name: "Properties" });
+    const user = userEvent.setup();
+    const stop = await within(props).findByRole("button", { name: "Stop Check tests" });
+    expect(stop.title).toContain("all its sub-agents");
+    await user.click(stop);
+    expect(await within(props).findByText("Stop requested")).toBeTruthy();
+    expect(within(props).getByRole("button", { name: "Stop Build app" })).toHaveProperty(
+      "disabled",
+      false,
+    );
+    await user.click(within(props).getByRole("button", { name: "Check tests" }));
+    const panel = await childPanelWith((p) => within(p).getByText("Do Check tests"));
+    expect(within(panel).getByRole("button", { name: en.subagents.view.stop })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    await user.click(within(panel).getByRole("button", { name: "Back" }));
+    expect(
+      calls.filter((c) => c.method === "POST" && c.url.endsWith("/abort")).map((c) => c.url),
+    ).toEqual([`${CHILD}/abort`]);
+  });
+
   it("background tasks: running ones with stop and open, then the completed count", async () => {
     const calls = api({ [`POST ${CHILD}/abort`]: () => json(202, { runId: "run-ch2" }) });
     window.history.replaceState(null, "", "/chat/c1#properties");

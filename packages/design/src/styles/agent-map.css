@@ -541,6 +541,16 @@ button.cb-amap-task:focus-visible {
   color: var(--cb-faint);
   white-space: nowrap;
 }
+.cb-amap-stop-scope {
+  flex: none;
+  padding: var(--cb-space-2) var(--cb-space-4);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+  color: var(--cb-muted);
+  overflow-wrap: anywhere;
+  max-height: calc(4 * var(--cb-type-small-line) + 2 * var(--cb-space-2));
+  overflow-y: auto;
+}
 .cb-amap-foot {
   display: flex;
   flex: none;

@@ -342,8 +342,8 @@ export const getConversationUsage = (orgId: string, id: string) =>
   apiFetch<{ usage: ConversationUsage }>(`${one(orgId, id)}/usage`);
 
 /** The agent tree of a root conversation (its owner only; 404 for a sub-agent conversation). */
-export const getAgentTree = (orgId: string, id: string) =>
-  apiFetch<{ root: AgentTreeNode }>(`${one(orgId, id)}/agent-tree`);
+export const getAgentTree = (orgId: string, id: string, signal?: AbortSignal) =>
+  apiFetch<{ root: AgentTreeNode }>(`${one(orgId, id)}/agent-tree`, signal ? { signal } : {});
 
 /** The conversation's background tasks and its sub-agents', newest first. */
 export const listBackgroundTasks = (orgId: string, id: string) =>

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
 import {
   backspaceComposer,
@@ -281,6 +282,32 @@ describe("the / menu", () => {
     expect(sentMessage(post[0] as Call)).toEqual({ text: "123", skill: { name: "fix-issue" } });
     // sent: the token is gone
     await vi.waitFor(() => expect(skillToken("fix-issue")).toBeNull());
+  });
+
+  it("restores the picked skill with its token even when the list changed", async () => {
+    let answer: (r: Response) => void = () => {};
+    const calls = api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    });
+    const { client } = await renderChatRoute();
+    await screen.findByText("hi");
+    const user = userEvent.setup();
+    typeComposer("/");
+    await user.click(await screen.findByRole("option", { name: /^fix-issue/ }));
+    sendComposer();
+    await vi.waitFor(() => expect(posts(calls, `${BASE}/messages`)).toHaveLength(1));
+    typeComposer("/");
+    await user.click(await screen.findByRole("option", { name: /^release-check/ }));
+    await act(async () => {
+      client.setQueryData(keys.org("o1").invocableSkills("ag1", "c1", undefined), []);
+      answer(json(400, { error: { code: "validation_failed", message: "invalid" } }));
+    });
+    await vi.waitFor(() => expect(skillToken("fix-issue")).not.toBeNull());
+    expect(argumentHint()).toBe("[issue-number]");
   });
 
   it("a skill without arguments can be sent with its token alone; Backspace removes the token", async () => {

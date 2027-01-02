@@ -39,6 +39,7 @@ type Rejection = { reason: string; dismiss(): void };
 export type PendingSend = {
   clientMessageId: string;
   retry?: () => void;
+  checking?: boolean;
   rejected?: Rejection;
   text: string;
   skill?: string;
@@ -68,13 +69,14 @@ export function usePendingSends(events: readonly ConversationEvent[] | undefined
   shown: PendingSend[];
   add(m: ComposerMessage, retry?: () => void, rejected?: Rejection): void;
   drop(clientMessageId: string): void;
+  check(clientMessageId: string): void;
 } {
   const [list, setList] = useState<PendingSend[]>([]);
   const logged = useMemo(() => loggedIds(events), [events]);
   const shown = useMemo(() => list.filter((p) => !logged.has(p.clientMessageId)), [list, logged]);
   // A late stream receipt also releases the retry closure and its original files.
   useEffect(() => {
-    if (list.some((p) => p.retry && logged.has(p.clientMessageId))) {
+    if (list.some((p) => logged.has(p.clientMessageId))) {
       setList((cur) => cur.filter((p) => !logged.has(p.clientMessageId)));
     }
   }, [list, logged]);
@@ -94,7 +96,12 @@ export function usePendingSends(events: readonly ConversationEvent[] | undefined
     (id: string) => setList((cur) => cur.filter((x) => x.clientMessageId !== id)),
     [],
   );
-  return { shown, add, drop };
+  const check = useCallback(
+    (id: string) =>
+      setList((cur) => cur.map((p) => (p.clientMessageId === id ? { ...p, checking: true } : p))),
+    [],
+  );
+  return { shown, add, drop, check };
 }
 
 /** The pending bubbles after the thread: the user bubble in the queued pattern's pending look. */
@@ -197,6 +204,13 @@ export function PendingBubbles({
                 }
               : {})}
           />
+          {p.checking && (
+            <div role="status">
+              <Text variant="small" tone="muted">
+                {t("chat.deliveryChecking")}
+              </Text>
+            </div>
+          )}
           {p.retry && (
             <Stack direction="row" align="center" gap={8} wrap>
               <div role="alert" id={alertId(p)}>

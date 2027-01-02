@@ -17,6 +17,7 @@ import type { RightAreaSlot } from "../ConversationView";
 import { FilePanel } from "../FilePanel";
 import { SubagentPanel } from "../SubagentPanel";
 import { NO_SUBAGENTS, NO_TASKS } from "./hooks";
+import type { SubtreeStops } from "./subtree-stops";
 
 type ChatTranslator = ReturnType<typeof useTranslations<"chat">>;
 
@@ -162,6 +163,7 @@ export function renderTargetPanel({
   tools,
   entries,
   subagents,
+  subtree,
   background,
   lastLines,
   hasSubagents,
@@ -185,6 +187,7 @@ export function renderTargetPanel({
   files: FileOutput[];
   tools: ReadonlyMap<string, TimelineTool>;
   entries: readonly TimelineEntry[];
+  subtree: SubtreeStops;
   subagents: SubagentView[] | undefined;
   background: {
     tasks: BackgroundTaskView[] | undefined;
@@ -250,6 +253,7 @@ export function renderTargetPanel({
           .find((r) => r.row.id === target.id)?.row.description;
       return (
         <SubagentPanel
+          subtree={subtree}
           key={target.id}
           orgId={orgId}
           parentId={conversationId}
@@ -267,6 +271,7 @@ export function renderTargetPanel({
     case "backgroundList":
       return (
         <BackgroundListPanel
+          subtree={subtree}
           views={subagents ?? NO_SUBAGENTS}
           tasks={background.tasks ?? NO_TASKS}
           loading={background.pending}

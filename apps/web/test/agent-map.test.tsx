@@ -1,14 +1,17 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { agentTreeNodes, liveStatus, logWord } from "../src/components/conversation/AgentMap";
+import { useSubtreeStops } from "../src/components/conversation/right-area/subtree-stops";
 import type { AgentTreeNode, ConversationEvent } from "../src/lib/conversations";
 import {
   agentTreeQuery,
   conversationFollowUps,
   conversationQuery,
 } from "../src/lib/query/conversation";
+import { keys } from "../src/lib/query/keys";
+import { STOP_FALLBACK_MS, useStopUnderWay } from "../src/lib/stop";
 import { TREE_PROGRESS_MS, TREE_TRAILING_READS } from "../src/lib/subagents";
 import { type Call, json, stubApi } from "./support/api";
 import {
@@ -22,6 +25,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
+import { pageElement, testQueryClient } from "./support/render";
 
 /**
  * Agent map spec §9.2 (Task C1): the agent map's level 1 opened from the conversation page, from
@@ -91,7 +95,10 @@ const node = (over: Partial<AgentTreeNode> & { id: string }): AgentTreeNode => (
   ...over,
 });
 
-const tree = (childStatus: AgentTreeNode["status"]) => ({
+const tree = (
+  childStatus: AgentTreeNode["status"],
+  grandchildStatus: AgentTreeNode["status"] = "running",
+) => ({
   root: node({
     id: "c1",
     description: "Release notes",
@@ -102,11 +109,20 @@ const tree = (childStatus: AgentTreeNode["status"]) => ({
         id: "ch1",
         description: "Scan docs",
         status: childStatus,
-        children: [node({ id: "gc1", description: "Read the changelog", agentType: null })],
+        children: [
+          node({
+            id: "gc1",
+            description: "Read the changelog",
+            agentType: null,
+            status: grandchildStatus,
+          }),
+        ],
       }),
     ],
   }),
 });
+
+const settledDescendants = () => json(200, tree("running", "idle"));
 
 const CHILD = `${ORG}/conversations/ch1`;
 const GRANDCHILD = `${ORG}/conversations/gc1`;
@@ -188,7 +204,7 @@ function childEvents(id = "ch1", parent = "c1", task = "Do Scan docs"): Conversa
 
 function api(
   events: ConversationEvent[],
-  answer: () => Response = () => json(200, tree("running")),
+  answer: () => Response | Promise<Response> = () => json(200, tree("running")),
   extra: Record<string, (c: Call) => Response | Promise<Response>> = {},
 ): Call[] {
   return stubApi({
@@ -794,14 +810,16 @@ describe("the agent map's levels 2 and 3", () => {
   });
 
   it("Stop calls abortRun with the child id and is absent once finished", async () => {
-    const calls = api(parentEvents(), undefined, {
+    const calls = api(parentEvents(), settledDescendants, {
       [`POST ${CHILD}/abort`]: () => json(202, { runId: "run-ch1" }),
     });
     window.history.replaceState(null, "", "/chat/c1#agents=ch1");
     await renderChatRoute();
     const dialog = await detailDialog();
     const stop = await within(dialog).findByRole("button", { name: "Stop" });
+    expect(stop.title).toContain("Scan docs and all its sub-agents");
     await userEvent.setup().click(stop);
+    expect(await within(dialog).findByText(/Stop requested/)).toBeTruthy();
     await waitFor(() =>
       expect(calls.some((c) => c.method === "POST" && c.url === `${CHILD}/abort`)).toBe(true),
     );
@@ -1276,7 +1294,7 @@ describe("stopping a sub-agent from the map (AC5)", () => {
 
   it("Stop stays rendered, busy and disabled while the stop is pending, until the terminal event", async () => {
     let answer: (r: Response) => void = () => {};
-    const calls = api(parentEvents(), undefined, {
+    const calls = api(parentEvents(), settledDescendants, {
       [`POST ${CHILD}/abort`]: () =>
         new Promise<Response>((resolve) => {
           answer = resolve;
@@ -1308,21 +1326,618 @@ describe("stopping a sub-agent from the map (AC5)", () => {
     expect(headStatus(dialog)).toBe("aborted");
   });
 
-  it("a failed request shows one stop-specific toast, logs the browser's reason, and frees Stop", async () => {
+  it("keeps Stop visible until the last descendant ends and allows retry on timeout", async () => {
+    fakePollTimers();
+    const calls = api(parentEvents(), undefined, {
+      [`POST ${CHILD}/abort`]: () => json(202, { runId: "run-ch1" }),
+    });
+    window.history.replaceState(null, "", "/chat/c1#agents=ch1");
+    await renderChatRoute();
+    const dialog = await detailDialog();
+    const stop = () => within(dialog).getByRole("button", { name: "Stop" });
+    await userEvent.setup().click(await within(dialog).findByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(childStream()).toBeTruthy());
+    act(() =>
+      childStream()?.emit("event", c(9, "run_aborted", { byAccountId: "a1", reason: "user" })),
+    );
+    await waitFor(() => expect(headStatus(dialog)).toBe("aborted"));
+    expect(stop().getAttribute("aria-busy")).toBe("true");
+    await advance(STOP_FALLBACK_MS);
+    expect(toasts()).toEqual([en.chat.external.stopUnconfirmed]);
+    expect(stop().hasAttribute("disabled")).toBe(false);
+    await userEvent.setup().click(stop());
+    expect(abortCalls(calls)).toBe(2);
+  });
+
+  function mountStops() {
+    const client = testQueryClient();
+    const hook = renderHook(() => useSubtreeStops("o1", "c1", []), {
+      wrapper: ({ children }) => pageElement(children, { client }),
+    });
+    return { ...hook, client };
+  }
+  const idle = () => json(200, tree("idle", "idle"));
+  const running = () => json(200, tree("running", "idle"));
+  const accepted = { [`POST ${CHILD}/abort`]: () => json(202, { runId: "target" }) };
+  const treeKey = keys.org("o1").conversation("c1").agentTree();
+  const childKey = keys.org("o1").conversation("ch1").events();
+
+  it.each(["run_finished", "run_failed", "run_aborted"])(
+    "matches only the abort receipt after an intervening %s",
+    async (type) => {
+      api(parentEvents(), running, accepted);
+      const { result, client } = mountStops();
+      const old = runStarted(2, "old");
+      client.setQueryData(childKey, { events: [old], turnsBefore: 0 });
+      await act(async () => result.current.stop("ch1"));
+      const log = [old, c(3, type, {}, "old"), runStarted(4, "target")];
+      await act(async () => result.current.observe("ch1", log));
+      expect(result.current.ids.has("ch1")).toBe(true);
+      await act(async () =>
+        result.current.observe("ch1", [...log, c(5, type, {}, "target"), runStarted(6, "new")]),
+      );
+      expect(result.current.ids.size).toBe(0);
+    },
+  );
+
+  it("never matches a null receipt to an end with a null run id", async () => {
+    api(parentEvents(), running, { [`POST ${CHILD}/abort`]: () => json(202, { runId: null }) });
+    const { result } = mountStops();
+    await act(async () => result.current.stop("ch1"));
+    await act(async () => result.current.observe("ch1", [c(5, "run_aborted", {}, null)]));
+    expect(result.current.ids.has("ch1")).toBe(true);
+  });
+
+  it("keeps an offline local stop independent of a subtree stop across reconnect", async () => {
+    fakePollTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const down = () => json(503, { error: { code: "internal", message: "offline" } });
+    let read = down;
+    const calls = api(parentEvents(), () => read(), {
+      ...accepted,
+      [`GET ${CHILD}/events`]: down,
+    });
+    // Local sessions have no cloud tree. Both views share the tab's client and reconnect.
+    const client = testQueryClient();
+    const fallback = vi.fn(async () => {});
+    const submit = vi.fn();
+    const localLog = [ev(1, "external_user_message", { messageId: "m1" }, null, "local")];
+    type State = { status?: "offline" | "online" | "stopped"; opens: number };
+    const { result, rerender } = renderHook(
+      ({ status, opens }: State) => ({
+        local: useStopUnderWay("local", localLog, fallback, status),
+        branch: useSubtreeStops("o1", "c1", [], opens),
+      }),
+      {
+        initialProps: { opens: 0 } as State,
+        wrapper: ({ children }) => pageElement(children, { client }),
+      },
+    );
+    try {
+      await act(async () => {
+        result.current.local.begin(submit);
+        result.current.branch.stop("ch1");
+        result.current.branch.stop("ch1");
+      });
+      rerender({ status: "offline", opens: 0 });
+      await advance(2 * STOP_FALLBACK_MS);
+      expect(result.current.local.requested).toBe(true);
+      expect(result.current.local.unconfirmed).toBe(false);
+      expect(result.current.branch.unconfirmed.has("ch1")).toBe(true);
+      read = () => json(200, tree("aborted", "waiting"));
+      await act(async () => rerender({ status: "online", opens: 1 }));
+      expect(result.current.branch.unconfirmed.has("ch1")).toBe(true);
+      rerender({ status: "stopped", opens: 1 });
+      expect(result.current.local.requested).toBe(false);
+      expect(result.current.branch.unconfirmed.has("ch1")).toBe(true);
+      read = idle;
+      await act(async () => rerender({ status: "stopped", opens: 2 }));
+      expect(result.current.branch.unconfirmed.size).toBe(0);
+      expect(result.current.branch.ids.size).toBe(0);
+      expect(submit).toHaveBeenCalledOnce();
+      expect(abortCalls(calls)).toBe(1);
+      expect(fallback).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("checks all descendants, even below an inactive intermediate agent", async () => {
+    const snapshot = tree("idle", "idle");
+    const grandchild = snapshot.root.children[0]?.children[0];
+    if (!grandchild) throw Error("missing grandchild");
+    grandchild.children.push(node({ id: "ggc", status: "queued" }));
+    api(parentEvents(), () => json(200, snapshot), accepted);
+    const { result, client } = mountStops();
+    await act(async () => result.current.stop("ch1"));
+    expect(result.current.ids.has("ch1")).toBe(true);
+    grandchild.children = [];
+    snapshot.root.children.push(node({ id: "sibling", status: "running" }));
+    await act(async () => {
+      await client.fetchQuery({ ...agentTreeQuery("o1", "c1"), staleTime: 0 });
+    });
+    expect(result.current.ids.size).toBe(0);
+  });
+
+  it("does not use a log end after a lost abort receipt and restart", async () => {
+    fakePollTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    api(parentEvents(), running, {
+      [`POST ${CHILD}/abort`]: () => {
+        throw new TypeError("offline");
+      },
+      [`GET ${CHILD}/events`]: () => json(200, { events: [finishedAt(9), runStarted(10, "new")] }),
+    });
+    const { result, client } = mountStops();
+    client.setQueryData(childKey, { events: childEvents(), turnsBefore: 0 });
+    await act(async () => result.current.stop("ch1"));
+    expect(result.current.ids.has("ch1")).toBe(true);
+    await advance(STOP_FALLBACK_MS);
+    expect(result.current.unconfirmed.has("ch1")).toBe(true);
+    expect(toasts()).toEqual([en.chat.external.stopUnconfirmed]);
+    warn.mockRestore();
+  });
+
+  it("coalesces end signals during the 202 read into one trailing tree read", async () => {
+    let answer!: (r: Response) => void;
+    let count = 0;
+    const calls = api(
+      parentEvents(),
+      () =>
+        ++count === 1
+          ? new Promise<Response>((resolve) => {
+              answer = resolve;
+            })
+          : idle(),
+      accepted,
+    );
+    const { result, client } = mountStops();
+    const log = [runStarted(2, "target")];
+    client.setQueryData(childKey, { events: log, turnsBefore: 0 });
+    await act(async () => result.current.stop("ch1"));
+    const end = [...log, c(3, "run_aborted", {}, "target")];
+    await act(async () => {
+      result.current.observe("ch1", end);
+      result.current.observe("ch1", [...end, runStarted(4, "next")]);
+    });
+    expect(treeReads(calls)).toBe(1);
+    await act(async () => answer(json(200, tree("aborted", "running"))));
+    expect(treeReads(calls)).toBe(2);
+    expect(result.current.ids.size).toBe(0);
+    expect(abortCalls(calls)).toBe(1);
+  });
+
+  it.each(["foreground", "root reconnect"])(
+    "corrects a 503 stop once on %s without polling",
+    async (trigger) => {
+      fakePollTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      let current = running;
+      let online = true;
+      const down = () => json(503, { error: { code: "internal", message: "down" } });
+      const calls = api(parentEvents(), () => (online ? current() : down()), {
+        [`POST ${CHILD}/abort`]: () => {
+          online = false;
+          return down();
+        },
+        [`GET ${CHILD}/events`]: () => (online ? json(200, { events: childEvents() }) : down()),
+      });
+      window.history.replaceState(null, "", "/chat/c1#agents=ch1");
+      await renderChatRoute();
+      const dialog = await detailDialog();
+      const root = FakeEventSource.instances.find((s) => s.url.startsWith(`${PARENT}/stream`));
+      expect(root).toBeTruthy();
+      await act(async () => root?.emit("open"));
+      await userEvent.setup().click(await within(dialog).findByRole("button", { name: "Stop" }));
+      await advance(STOP_FALLBACK_MS);
+      expect(toasts()).toEqual([en.chat.external.stopUnconfirmed]);
+      await act(async () => childStream()?.emit("event", finishedAt(9)));
+      expect(within(dialog).getByRole("button", { name: "Stop" })).toBeTruthy();
+      const before = treeReads(calls);
+      await advance(STOP_FALLBACK_MS * 2);
+      expect(treeReads(calls)).toBe(before);
+      current = idle;
+      online = true;
+      await act(async () => {
+        if (trigger === "foreground") window.dispatchEvent(new Event("pageshow"));
+        else root?.emit("open");
+      });
+      await waitFor(() =>
+        expect(within(dialog).queryByRole("button", { name: "Stop" })).toBeNull(),
+      );
+      await act(async () => root?.emit("open"));
+      expect(treeReads(calls)).toBe(before + 1);
+      expect(abortCalls(calls)).toBe(1);
+      warn.mockRestore();
+    },
+  );
+
+  it("rejects a tree read begun before the click and manual cache writes", async () => {
+    let answer!: (r: Response) => void;
+    let reads = 0;
+    const calls = api(
+      parentEvents(),
+      () =>
+        ++reads === 1
+          ? new Promise<Response>((resolve) => {
+              answer = resolve;
+            })
+          : running(),
+      {
+        [`POST ${CHILD}/abort`]: () => new Promise<Response>(() => {}),
+      },
+    );
+    const { result, client } = mountStops();
+    const fetchTree = () => client.fetchQuery({ ...agentTreeQuery("o1", "c1"), staleTime: 0 });
+    const early = fetchTree();
+    await act(async () => result.current.stop("ch1"));
+    await act(async () => {
+      answer(idle());
+      await early;
+    });
+    expect(result.current.ids.has("ch1")).toBe(true);
+    await act(async () => {
+      await fetchTree();
+    });
+    act(() => {
+      client.setQueryData(treeKey, tree("idle", "idle").root);
+    });
+    expect(result.current.ids.has("ch1")).toBe(true);
+    expect(treeReads(calls)).toBe(2);
+  });
+
+  it("keeps a missing target unconfirmed until a fresh tree accounts for it", async () => {
+    fakePollTimers();
+    let reply = () => json(200, { root: node({ id: "c1", status: "idle" }) });
+    const calls = api(parentEvents(), () => reply(), accepted);
+    const { result, client } = mountStops();
+    await act(async () => result.current.stop("ch1"));
+    await act(async () => result.current.observe("ch1", [c(9, "run_aborted", {}, "target")]));
+    expect(result.current.ids.has("ch1")).toBe(true);
+    await advance(STOP_FALLBACK_MS);
+    expect(result.current.unconfirmed.has("ch1")).toBe(true);
+    act(() => {
+      client.setQueryData(treeKey, tree("idle", "idle").root);
+    });
+    expect(result.current.unconfirmed.has("ch1")).toBe(true);
+    reply = () => json(200, tree("idle", "waiting"));
+    await act(async () => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    expect(result.current.unconfirmed.has("ch1")).toBe(true);
+    reply = idle;
+    await act(async () => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    expect(result.current.unconfirmed.size).toBe(0);
+    const reads = treeReads(calls);
+    await act(async () => {
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    expect(treeReads(calls)).toBe(reads);
+  });
+
+  it("forces a new tree at the deadline instead of joining a stalled read", async () => {
+    fakePollTimers();
+    let count = 0;
+    const calls = api(
+      parentEvents(),
+      () => (++count === 1 ? new Promise<Response>(() => {}) : idle()),
+      accepted,
+    );
+    const { result } = mountStops();
+    await act(async () => result.current.stop("ch1"));
+    expect(treeReads(calls)).toBe(1);
+    const first = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/agent-tree"));
+    await advance(STOP_FALLBACK_MS);
+    expect(treeReads(calls)).toBe(2);
+    expect(first?.[1]?.signal?.aborted).toBe(true);
+    expect(result.current.ids.size).toBe(0);
+    expect(toasts()).toEqual([]);
+  });
+
+  it.each(["orgId", "rootId"])("resets both stop sets when %s changes", async (field) => {
+    fakePollTimers();
+    api(parentEvents(), undefined, {
+      ...accepted,
+      [`POST ${GRANDCHILD}/abort`]: () => json(202, { runId: "gc" }),
+    });
+    const client = testQueryClient();
+    const props = { orgId: "o1", rootId: "c1" };
+    const { result, rerender } = renderHook(
+      ({ orgId, rootId }) => useSubtreeStops(orgId, rootId, []),
+      {
+        initialProps: props,
+        wrapper: ({ children }) => pageElement(children, { client }),
+      },
+    );
+    await act(async () => result.current.stop("ch1"));
+    await advance(STOP_FALLBACK_MS);
+    await act(async () => result.current.stop("gc1"));
+    expect(result.current.unconfirmed.has("ch1")).toBe(true);
+    expect(result.current.ids.has("gc1")).toBe(true);
+    rerender({ ...props, [field]: "other" });
+    expect(result.current.ids.size).toBe(0);
+    expect(result.current.unconfirmed.size).toBe(0);
+  });
+
+  it("ignores an idle cache when the second run and all stop reads lose the network", async () => {
+    fakePollTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const down = () => json(503, { error: { code: "internal", message: "down" } });
+    const calls = api(parentEvents(), down, {
+      [`POST ${CHILD}/abort`]: down,
+      [`GET ${CHILD}/events`]: down,
+    });
+    const { result, client } = mountStops();
+    client.setQueryData(keys.org("o1").conversation("c1").agentTree(), tree("idle").root);
+    client.setQueryData(keys.org("o1").conversation("ch1").events(), {
+      events: [finishedAt(9), runStarted(10, "r2")],
+      turnsBefore: 0,
+    });
+    await act(async () => result.current.stop("ch1"));
+    await advance(STOP_FALLBACK_MS);
+    expect(toasts()).toEqual([en.chat.external.stopUnconfirmed]);
+    expect(result.current.ids.size).toBe(0);
+    await act(async () => result.current.stop("ch1"));
+    expect(abortCalls(calls)).toBe(2);
+    warn.mockRestore();
+  });
+
+  it.each(["running", "queued", "waiting", "idle"] as const)(
+    "waits for an active grandchild after the target aborts (final %s)",
+    async (status) => {
+      fakePollTimers();
+      const snapshot = tree("aborted");
+      const gc = snapshot.root.children[0]?.children[0];
+      if (!gc) throw Error("missing grandchild");
+      const calls = api(parentEvents(), () => json(200, snapshot), {
+        [`POST ${CHILD}/abort`]: () => json(202, { runId: "run-ch1" }),
+        [`GET ${CHILD}/events`]: () => json(200, { events: [] }),
+      });
+      const { result, client } = mountStops();
+      client.setQueryData(keys.org("o1").conversation("ch1").events(), {
+        events: childEvents(),
+        turnsBefore: 0,
+      });
+      await act(async () => result.current.stop("ch1"));
+      const log = [...childEvents(), c(9, "run_aborted", {})];
+      await act(async () => result.current.observe("ch1", log));
+      expect(result.current.ids.has("ch1")).toBe(true);
+      gc.status = status;
+      await act(async () => {
+        await client.fetchQuery({ ...agentTreeQuery("o1", "c1"), staleTime: 0 });
+      });
+      expect(result.current.ids.has("ch1")).toBe(status !== "idle");
+      const reads = treeReads(calls);
+      await advance(STOP_FALLBACK_MS);
+      expect(result.current.ids.size).toBe(0);
+      expect(toasts()).toEqual(status === "idle" ? [] : [en.chat.external.stopUnconfirmed]);
+      expect(treeReads(calls) - reads).toBe(status === "idle" ? 0 : 1);
+      expect(abortCalls(calls)).toBe(1);
+    },
+  );
+
+  it.each([200, 503])(
+    "checks the receipt against the deadline log and latest tree (%i)",
+    async (status) => {
+      fakePollTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      let first = true;
+      const calls = api(
+        parentEvents(),
+        () => {
+          if (first || status === 200) return running();
+          return json(503, { error: { code: "internal", message: "down" } });
+        },
+        {
+          ...accepted,
+          [`GET ${CHILD}/events`]: () =>
+            json(200, { events: [c(9, "run_aborted", {}, "target"), runStarted(10, "new")] }),
+        },
+      );
+      const { result } = mountStops();
+      await act(async () => result.current.stop("ch1"));
+      expect(result.current.ids.has("ch1")).toBe(true);
+      first = false;
+      await advance(STOP_FALLBACK_MS);
+      expect(treeReads(calls)).toBe(2);
+      expect(result.current.ids.size).toBe(0);
+      expect(result.current.unconfirmed.has("ch1")).toBe(status === 503);
+      expect(toasts()).toEqual(status === 503 ? [en.chat.external.stopUnconfirmed] : []);
+      warn.mockRestore();
+    },
+  );
+
+  it("reads the tree at the deadline even if the child log stalls", async () => {
+    fakePollTimers();
+    let idle = false;
+    const calls = api(parentEvents(), () => json(200, tree(idle ? "idle" : "running", "idle")), {
+      [`POST ${CHILD}/abort`]: () => json(202, { runId: "run-ch1" }),
+      [`GET ${CHILD}/events`]: () => new Promise<Response>(() => {}),
+    });
+    const { result } = mountStops();
+    await act(async () => result.current.stop("ch1"));
+    expect(result.current.ids.has("ch1")).toBe(true);
+    const reads = treeReads(calls);
+    idle = true;
+    await advance(STOP_FALLBACK_MS);
+    expect(treeReads(calls)).toBe(reads + 1);
+    expect(result.current.ids.size).toBe(0);
+    expect(toasts()).toEqual([]);
+  });
+
+  it("does not trust a cached end or a parent finish when the tree read fails", async () => {
+    fakePollTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const down = () => json(500, { error: { code: "internal", message: "down" } });
+    const calls = api(parentEvents(), down, {
+      [`POST ${CHILD}/abort`]: () => json(202, { runId: null }),
+      [`GET ${CHILD}/events`]: () => json(200, { events: [] }),
+    });
+    const client = testQueryClient();
+    const { result, rerender } = renderHook((events) => useSubtreeStops("o1", "c1", events), {
+      initialProps: parentEvents(),
+      wrapper: ({ children }) => pageElement(children, { client }),
+    });
+    client.setQueryData(keys.org("o1").conversation("ch1").events(), {
+      events: [finishedAt(9)],
+      turnsBefore: 0,
+    });
+    await act(async () => result.current.stop("ch1"));
+    const before = treeReads(calls);
+    rerender([...parentEvents(), ev(5, "subagent_finished", { subagentId: "ch1" })]);
+    await advance(1);
+    expect(treeReads(calls)).toBeGreaterThan(before);
+    expect(result.current.ids.has("ch1")).toBe(true);
+    await advance(STOP_FALLBACK_MS - 1);
+    expect(toasts()).toEqual([en.chat.external.stopUnconfirmed]);
+    warn.mockRestore();
+  });
+
+  it("stays pending when a queued restart starts after the click", async () => {
+    const snapshot = tree("queued");
+    const child = snapshot.root.children[0];
+    if (!child) throw Error("missing child");
+    child.children = [];
+    api(parentEvents(), () => json(200, snapshot), {
+      [`POST ${CHILD}/abort`]: () => json(202, { runId: null }),
+    });
+    const { result, client } = mountStops();
+    const log = [finishedAt(9), restart(10)];
+    client.setQueryData(keys.org("o1").conversation("ch1").events(), {
+      events: log,
+      turnsBefore: 0,
+    });
+    await act(async () => result.current.stop("ch1"));
+    log.push(runStarted(11, "r2"));
+    await act(async () => result.current.observe("ch1", log));
+    expect(result.current.ids.has("ch1")).toBe(true);
+    await act(async () => result.current.observe("ch1", [...log, ev(12, "run_failed", {}, "r2")]));
+    // The queued abort had no run id. Only a fresh inactive tree can settle it.
+    expect(result.current.ids.has("ch1")).toBe(true);
+    child.status = "idle";
+    await act(async () => {
+      await client.fetchQuery({ ...agentTreeQuery("o1", "c1"), staleTime: 0 });
+    });
+    expect(result.current.ids.size).toBe(0);
+    expect(toasts()).toEqual([]);
+  });
+
+  it("finishes a leaf across a restart without polling or aborting the new run", async () => {
+    fakePollTimers();
+    const calls = api(parentEvents(), undefined, {
+      [`POST ${GRANDCHILD}/abort`]: () => json(202, { runId: "g" }),
+    });
+    const { result, client } = mountStops();
+    const start = runStarted(2, "g");
+    client.setQueryData(keys.org("o1").conversation("gc1").events(), {
+      events: [start],
+      turnsBefore: 0,
+    });
+    await act(async () => result.current.stop("gc1"));
+    await act(async () =>
+      result.current.observe("gc1", [
+        start,
+        ev(3, "run_aborted", {}, "g", "gc1"),
+        runStarted(4, "g2"),
+      ]),
+    );
+    expect(result.current.ids.size).toBe(0);
+    const reads = treeReads(calls);
+    expect(reads).toBeGreaterThan(0);
+    await advance(STOP_FALLBACK_MS * 2);
+    expect(treeReads(calls)).toBe(reads);
+    expect(calls.filter((x) => x.method === "POST")).toHaveLength(1);
+    expect(toasts()).toEqual([]);
+  });
+
+  it("recognizes a cold end that beats the abort receipt and a fast restart", async () => {
+    let reply!: (r: Response) => void;
+    api(parentEvents(), settledDescendants, {
+      [`POST ${CHILD}/abort`]: () =>
+        new Promise<Response>((resolve) => {
+          reply = resolve;
+        }),
+    });
+    const { result } = mountStops();
+    await act(async () => result.current.stop("ch1"));
+    await act(async () => result.current.observe("ch1", [finishedAt(9), runStarted(10, "new")]));
+    expect(result.current.ids.has("ch1")).toBe(true);
+    await act(async () => reply(json(202, { runId: "run-ch1" })));
+    expect(result.current.ids.size).toBe(0);
+    expect(toasts()).toEqual([]);
+  });
+
+  it("releases a cold stop on the first terminal log without mistaking an earlier run for the current one", async () => {
+    let runId = "next";
+    api(parentEvents(), settledDescendants, {
+      [`POST ${CHILD}/abort`]: () => json(202, { runId }),
+    });
+    const { result } = mountStops();
+    await act(async () => result.current.stop("ch1"));
+    const end = finishedAt(9);
+    await act(async () => result.current.observe("ch1", [end, runStarted(10, "next")]));
+    expect(result.current.ids.has("ch1")).toBe(true);
+    await act(async () =>
+      result.current.observe("ch1", [
+        end,
+        runStarted(10, "next"),
+        ev(11, "run_aborted", {}, "next"),
+      ]),
+    );
+    expect(result.current.ids.has("ch1")).toBe(false);
+    runId = "run-ch1";
+    await act(async () => result.current.stop("ch1"));
+    await act(async () => result.current.observe("ch1", [end]));
+    expect(result.current.ids.has("ch1")).toBe(false);
+  });
+  it.each(["tree", "log"])(
+    "requires a fresh inactive tree after run.not_active (first update: %s)",
+    async (source) => {
+      const snapshot = tree("running");
+      const gc = snapshot.root.children[0]?.children[0];
+      if (gc && source === "tree") gc.status = "aborted";
+      api(parentEvents(), () => json(200, snapshot), {
+        [`POST ${GRANDCHILD}/abort`]: () =>
+          json(409, { error: { code: "run.not_active", message: "ended" } }),
+        [`GET ${GRANDCHILD}/events`]: () =>
+          json(200, { events: source === "log" ? [ev(3, "run_aborted", {}, "g", "gc1")] : [] }),
+      });
+      const { result, client } = mountStops();
+      client.setQueryData(keys.org("o1").conversation("c1").agentTree(), snapshot.root);
+      client.setQueryData(keys.org("o1").conversation("gc1").events(), {
+        events: [runStarted(2, "g")],
+        turnsBefore: 0,
+      });
+      await act(async () => result.current.stop("gc1"));
+      if (source === "log") {
+        expect(result.current.ids.has("gc1")).toBe(true);
+        if (gc) gc.status = "aborted";
+        await act(async () => {
+          await client.fetchQuery({ ...agentTreeQuery("o1", "c1"), staleTime: 0 });
+        });
+      }
+      await waitFor(() => expect(result.current.ids.size).toBe(0));
+      expect(toasts()).toEqual([]);
+    },
+  );
+  it("rechecks a lost stop response before freeing Stop", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const calls = api(parentEvents(), undefined, {
       [`POST ${CHILD}/abort`]: () => {
         throw new TypeError("Load failed");
       },
     });
+    fakePollTimers();
     window.history.replaceState(null, "", "/chat/c1#agents=ch1");
     await renderChatRoute();
     const dialog = await detailDialog();
     await userEvent.setup().click(await within(dialog).findByRole("button", { name: "Stop" }));
+    await advance(STOP_FALLBACK_MS);
     await waitFor(() => expect(toasts()).toHaveLength(1));
-    expect(toasts()[0]).toBe(
-      "Couldn't stop: Cannot reach the server. Check your network connection.",
-    );
+    expect(toasts()).toEqual([en.chat.external.stopUnconfirmed]);
+    expect(calls.some((c) => c.url.startsWith(`${CHILD}/events`) && afterOf(c) === 8)).toBe(true);
     expect(abortCalls(calls)).toBe(1);
     // the browser's own message goes to the console, not the UI
     expect(warn).toHaveBeenCalled();
@@ -1341,7 +1956,7 @@ describe("stopping a sub-agent from the map (AC5)", () => {
   it("409 run.not_active reads the tree, the child's row and its log again, and Stop goes", async () => {
     let logReads = 0;
     const catchUps: number[] = [];
-    const calls = api(parentEvents(), undefined, {
+    const calls = api(parentEvents(), idle, {
       // the page holds a stale running log (the stream missed the end); the kernel has the end
       [`GET ${CHILD}/events`]: (x) => {
         logReads++;
@@ -1384,6 +1999,7 @@ describe("stopping a sub-agent from the map (AC5)", () => {
       [`POST ${CHILD}/abort`]: () =>
         json(409, { error: { code: "run.not_active", message: "no active run" } }),
     });
+    fakePollTimers();
     window.history.replaceState(null, "", "/chat/c1#agents=ch1");
     await renderChatRoute();
     const dialog = await detailDialog();
@@ -1391,15 +2007,16 @@ describe("stopping a sub-agent from the map (AC5)", () => {
     await waitFor(() =>
       expect(warn.mock.calls.some((c) => String(c[0]).includes("re-read"))).toBe(true),
     );
+    await advance(STOP_FALLBACK_MS);
     const stop = within(dialog).getByRole("button", { name: "Stop" });
     expect(stop.getAttribute("aria-busy")).toBeNull();
-    expect(toasts()).toHaveLength(0);
+    expect(toasts()).toEqual(["Cannot confirm whether the task has stopped."]);
     warn.mockRestore();
   });
 
   it("409: an event the stream delivers while the re-read is pending survives it", async () => {
     let answer: (r: Response) => void = () => {};
-    api(parentEvents(), undefined, {
+    api(parentEvents(), idle, {
       [`GET ${CHILD}/events`]: (x) =>
         afterOf(x) === 0
           ? json(200, { events: childEvents() })
@@ -1432,6 +2049,7 @@ describe("stopping a sub-agent from the map (AC5)", () => {
           fail = reject;
         }),
     });
+    fakePollTimers();
     window.history.replaceState(null, "", "/chat/c1#agents=ch1");
     await renderChatRoute();
     const dialog = await detailDialog();
@@ -1441,13 +2059,14 @@ describe("stopping a sub-agent from the map (AC5)", () => {
     await user.keyboard("{Escape}");
     await waitFor(() => expect(window.location.hash).toBe("#agents"));
     await act(async () => fail(new TypeError("Failed to fetch")));
+    await advance(STOP_FALLBACK_MS);
     await waitFor(() => expect(toasts()).toHaveLength(1));
     expect(String(warn.mock.calls[0]?.[2])).toContain("Failed to fetch");
     warn.mockRestore();
   });
 
   it("an end followed at once by a restart leaves the new run's Stop free", async () => {
-    api(parentEvents(), undefined, {
+    api(parentEvents(), settledDescendants, {
       [`POST ${CHILD}/abort`]: () => json(202, { runId: "run-ch1" }),
     });
     window.history.replaceState(null, "", "/chat/c1#agents=ch1");

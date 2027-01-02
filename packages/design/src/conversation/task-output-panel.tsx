@@ -124,11 +124,18 @@ export function TaskOutputPanel({
           <IconButton
             density="dense"
             label={fillCopy(t("background.stop"), { name: description })}
+            title={fillCopy(t("background.stopTask"), { name: description })}
+            aria-description={fillCopy(t("background.stopTask"), { name: description })}
             icon={<Icon name="square" size={12} />}
             onClick={onStop}
           />
         ) : null}
       </div>
+      {status === "running" && !stopping && (
+        <div className="cb-muted cb-task-output-note">
+          {fillCopy(t("background.stopTask"), { name: description })}
+        </div>
+      )}
       <div className="cb-task-command" data-part="task-command">
         {command}
       </div>

@@ -103,7 +103,7 @@ async function resolveLocalSendAuthority(
   live: LiveExternalRow,
   expected: number | undefined,
 ): Promise<LocalSendAuthority> {
-  if (!live.device_id) throw closed();
+  if (!live.device_id) throw closed("device_unavailable");
   const active = await db
     .selectFrom("device_work_bindings as b")
     .select([
@@ -120,7 +120,8 @@ async function resolveLocalSendAuthority(
     .where("service", "=", "local-agents.agents")
     .where("status", "!=", "stopped")
     .executeTakeFirst();
-  if (active && (active.status === "stopping" || !active.authorized)) throw closed();
+  if (active?.status === "stopping") throw closed("stopping");
+  if (active && !active.authorized) throw closed("permission_revoked");
   if (active?.initiator === "agent") {
     if (expected !== undefined) throw closed();
     return { bindingId: active.id, revision: active.revision };
@@ -134,7 +135,7 @@ async function resolveLocalSendAuthority(
     .where("conversation_id", "=", conversationId)
     .where("revoked_at", "is", null)
     .executeTakeFirst();
-  if (!person) throw closed();
+  if (!person) throw closed("permission_revoked");
   if (
     expected !== undefined &&
     (expected !== person.revision ||
@@ -169,7 +170,8 @@ export async function sendInTx(
     live.external?.extension === "local-agents" && live.device_id
       ? await readEnrollment(deps.db.db, { orgId, deviceId: live.device_id, accountId })
       : undefined;
-  if (live.external?.extension === "local-agents" && !enrollment) throw closed();
+  if (live.external?.extension === "local-agents" && !enrollment)
+    throw closed("device_unavailable");
   const localAuthority =
     live.external?.extension === "local-agents"
       ? await resolveLocalSendAuthority(deps.db, orgId, conversationId, accountId, live, expected)

@@ -40,6 +40,7 @@ import { ExtensionSlot } from "../extension-ui/ExtensionSlot";
 import { SessionContext } from "../shell/session";
 import { useDeviceName } from "../use-device-name";
 import { BackgroundSection } from "./BackgroundSection";
+import type { SubtreeStops } from "./right-area/subtree-stops";
 
 /** A connector tool's key is `mcp__<connector slug>__<tool>`. */
 const slugOf = (toolKey: string): string | null => {
@@ -272,6 +273,7 @@ export function PropertiesSections({
         views: readonly SubagentView[];
         tasks: readonly BackgroundTaskView[];
         stopping: ReadonlySet<string>;
+        subtree: SubtreeStops;
         onStop(item: { kind: "task" | "subagent"; id: string }): void;
         onOpen(item: { kind: "task" | "subagent"; id: string }): void;
         /** "N completed ›": the list of finished items (`#bg`). */
@@ -308,6 +310,7 @@ export function PropertiesSections({
           views={background.views}
           tasks={background.tasks}
           stopping={background.stopping}
+          subtree={background.subtree}
           onStop={background.onStop}
           onOpen={background.onOpen}
           onOpenCompleted={background.onOpenCompleted}

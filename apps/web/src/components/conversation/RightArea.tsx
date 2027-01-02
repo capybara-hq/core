@@ -4,15 +4,9 @@ import { type AgentMapStatus, subagentStatusOfFinish } from "@capybara-hq/design
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useCallback, useEffect, useMemo } from "react";
-import {
-  abortRun,
-  type ConversationEvent,
-  type ModelRef,
-  type SubagentView,
-} from "../../lib/conversations";
+import type { ConversationEvent, ModelRef, SubagentView } from "../../lib/conversations";
 import { retryOnMountOf } from "../../lib/query/client";
 import { filesQuery } from "../../lib/query/conversation";
-import { useAppMutation } from "../../lib/query/mutation";
 import type { RightTarget } from "../../lib/right-area";
 import { agentsSummary, dispatchedAny, useAgentTree } from "../../lib/subagents";
 import type { TimelineEntry, TimelineTool } from "../../lib/timeline";
@@ -36,6 +30,7 @@ import {
   resolveRightKind,
   resolveRightLoading,
 } from "./right-area/panels";
+import { useSubtreeStops } from "./right-area/subtree-stops";
 import { useRightArea } from "./right-area/use-right-area";
 
 export { useRightArea };
@@ -105,6 +100,7 @@ export function useRightAreaSlot(p: {
   subagents?: SubagentView[] | undefined;
   /** The Context section's tokens-with-sub-agents line. */
   total?: string | undefined;
+  streamOpens: number;
   /** The stream's sub-agent progress by agent id (any depth): the agent map reads again on it. */
   progress: Readonly<Record<string, { step: number; lastToolKey?: string }>>;
   /** The conversation's name while it has no title (the agent map's root). */
@@ -170,6 +166,7 @@ export function useRightAreaSlot(p: {
     shown: target,
     open,
   });
+  const subtree = useSubtreeStops(p.orgId, p.conversationId, p.events, p.streamOpens);
   const background = useBackgroundTasks(p.orgId, p.conversationId, p.events);
   /** The finish events' last lines by task (the panel's text when the output is unreadable). */
   const lastLines = useMemo(() => {
@@ -257,6 +254,7 @@ export function useRightAreaSlot(p: {
           tools,
           entries: p.entries,
           subagents: p.subagents,
+          subtree,
           background,
           lastLines,
           hasSubagents,
@@ -285,12 +283,6 @@ export function useRightAreaSlot(p: {
     filesTitle: t("files"),
   });
   const right = resolveRightKind(target, panelNode, loading);
-  // A sub-agent's terminal event reaches the parent through its stream: nothing to invalidate.
-  const { mutate: stopSubagent } = useAppMutation({
-    fn: (id: string) => abortRun(p.orgId, id),
-    invalidates: () => [],
-  });
-
   const filePaths = useMemo(() => {
     const m = new Map<string, string>();
     // the parent's own files win a path a sub-agent delivered too
@@ -333,6 +325,7 @@ export function useRightAreaSlot(p: {
   const agentMap =
     mapTarget !== null && eligible ? (
       <AgentMap
+        subtree={subtree}
         orgId={p.orgId}
         target={mapTarget}
         root={tree.root}
@@ -390,8 +383,9 @@ export function useRightAreaSlot(p: {
                 views: p.subagents ?? NO_SUBAGENTS,
                 tasks: background.tasks ?? NO_TASKS,
                 stopping: background.stopping,
+                subtree,
                 onStop: (item) =>
-                  item.kind === "task" ? background.stop(item.id) : stopSubagent(item.id),
+                  item.kind === "task" ? background.stop(item.id) : subtree.stop(item.id),
                 onOpen: (item) =>
                   item.kind === "task"
                     ? openTask(item.id)
