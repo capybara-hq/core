@@ -573,6 +573,9 @@ echo "    init applied the bootstrap preseed $QUICKSTART_HASH (operator config)"
 WEB="http://127.0.0.1:$WEB_PORT"
 JAR="$TMP/cookies"
 echo "    web on $WEB"
+# A production build must not expose the visual tests' full-screen catalog.
+probe_status="$(curl -sS -o /dev/null -w '%{http_code}' "$WEB/dev/ui/whole/page-test-probe")"
+[ "$probe_status" = "404" ] || fail "full-screen test catalog returned $probe_status, expected 404"
 # api METHOD PATH [JSON]: prints "<status> <body>" of a request through web (cookie jar, CSRF header).
 api() {
   local out

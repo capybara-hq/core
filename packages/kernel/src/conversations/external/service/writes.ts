@@ -63,7 +63,7 @@ export interface LocalModeChangeBody {
 
 export interface SendTxDeps {
   db: KernelDb;
-  eventLog: Pick<EventLog, "appendInReport" | "publishChanged">;
+  eventLog: Pick<EventLog, "appendInReport" | "appendIn" | "notify" | "publishChanged">;
   outbox: Pick<OutboxService, "add">;
 }
 
@@ -192,7 +192,7 @@ export async function sendInTx(
     .where("type", "=", "external_user_message")
     .executeTakeFirstOrThrow();
   const localEnrollment =
-    (pending || (input.interactive && Number(live.external_delivered_seq) > 0)) && enrollment
+    (pending || input.interactive) && enrollment
       ? enrollmentKey(enrollment.machineId, enrollment.ceiling.epoch)
       : undefined;
   const seq = Number(max ?? 0) + 1;
@@ -222,8 +222,8 @@ export async function sendInTx(
       deviceId: live.device_id,
       seq: Number(pending),
     });
-  if (fresh && (waiting || pending) && localEnrollment && live.device_id) {
-    await openWindows(deps, { orgId, conversationId, deviceId: live.device_id }, seq - 1);
+  if (fresh && (pending || waiting) && localEnrollment && live.device_id) {
+    await openWindows(deps, { orgId, conversationId, deviceId: live.device_id }, seq - 1, false);
     afterCommit(() => deps.eventLog.publishChanged(conversationId, "external_state"));
   } else if (fresh)
     await deps.outbox.add(externalCallJob({ orgId, conversationId, call: "send", seq }));
@@ -448,7 +448,7 @@ async function stopBoundary(
 export async function stopInTx(
   db: KernelDb,
   outbox: Pick<OutboxService, "add">,
-  eventLog: Pick<EventLog, "appendIn" | "publishChanged">,
+  eventLog: Pick<EventLog, "appendIn" | "notify" | "publishChanged">,
   orgId: string,
   conversationId: string,
 ): Promise<number | null> {
@@ -563,9 +563,10 @@ export async function stopInTx(
       suffix = `wake-${boundary.tx}`;
       if (seq < live.lastSeq)
         await openWindows(
-          { db, outbox },
+          { db, outbox, eventLog },
           { orgId, conversationId, deviceId: live.device_id },
           Number(live.external_delivered_seq),
+          false,
         );
       await oweStopCheck(outbox, { orgId, conversationId, deviceId: live.device_id, seq });
       afterCommit(() => eventLog.publishChanged(conversationId, "external_state"));

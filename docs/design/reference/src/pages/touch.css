@@ -1,0 +1,75 @@
+[data-hit] { display: none; }
+/* Transparent hit regions only. Keep visual boxes on the approved grid. The hit span
+   owns the click even when its edge is inside the visible button at a shared boundary. */
+@media (max-width: 760px) {
+  /* Match the mobile input minimum in base.css so iOS does not zoom on focus. */
+  #app :is(input, textarea, select, [contenteditable]:not([contenteditable="false"])) {
+    font-size: 16px;
+  }
+  :is(.bar,.top,.foot,.ctl,.strip,.ft,.sets nav) button,
+  .sent .lk, .dlg :is(.cmd,.why,.fa) button,
+  .side .acts button, .cnt, .ask, .tool, .fold-l, .sw, .selb {
+    position: relative;
+    pointer-events: none;
+  }
+  :is(.bar,.top,.foot,.ctl,.strip,.ft,.sets nav) button > [data-hit],
+  .sent .lk > [data-hit], .dlg :is(.cmd,.why,.fa) button > [data-hit],
+  .side .acts button > [data-hit], .cnt > [data-hit], .ask > [data-hit], .tool > [data-hit], .fold-l > [data-hit], .sw > [data-hit], .selb > [data-hit] {
+    display: block;
+    position: absolute;
+    pointer-events: auto;
+    height: 44px;
+    top: calc(50% - 22px);
+    left: 0;
+    right: 0;
+  }
+  .bar .only > [data-hit] { left: -8px; right: -6px; }
+  .bar .ttl > [data-hit] { left: 2px; }
+  .bar .ghost > [data-hit] { left: auto; right: 12px; width: 44px; }
+  .bar .ib:not(.only) > [data-hit] { left: -16px; right: 2px; }
+  .bar .ib:last-child > [data-hit] { left: -6px; right: -8px; }
+  :is(.top,.foot) .ib > [data-hit] { left: auto; width: 44px; right: 7px; }
+  :is(.top,.foot) .ib:last-child > [data-hit] { right: -7px; }
+  /* Center an uninterrupted strip of equal targets around the visible segments. */
+  .bar .seg { position: relative; }
+  .bar .seg button { position: static; }
+  .bar .seg button > [data-hit] { left: calc(50% - 44px); width: 44px; }
+  .bar .seg:has(:nth-child(3)) button > [data-hit] { left: calc(50% - 66px); }
+  .bar .seg:has(:nth-child(4)) button > [data-hit] { left: calc(50% - 88px); }
+  .bar .seg button:nth-child(2) > [data-hit] { transform: translateX(44px); }
+  .bar .seg button:nth-child(3) > [data-hit] { transform: translateX(88px); }
+  .bar .seg button:nth-child(4) > [data-hit] { transform: translateX(132px); }
+  .ctl .ib > [data-hit] { left: -13px; right: -1px; }
+  .ctl .ib + .chip > [data-hit] { left: -1px; width: 44px; }
+  .ctl .chip:first-child > [data-hit] { left: -7px; width: 44px; }
+  .sent .lk > [data-hit], .dlg .why .lk > [data-hit] { left: -10px; right: -10px; }
+  /* End the details target before the dialog action row begins. */
+  .dlg .why .lk > [data-hit] { top: -14px; }
+  .dlg .cmd .ib > [data-hit] { left: -7px; right: -7px; }
+  .ctl .send > [data-hit] { left: -7px; right: -7px; }
+  .strip .chip > [data-hit] { top: -9px; }
+  .strip .chip:first-child > [data-hit] { left: auto; min-width: 44px; width: 100%; }
+  .sw > [data-hit] { left: -10px; right: -10px; }
+  .ask > [data-hit] { top: -1px; }
+  /* The hit span extends its row into the two-pixel gap. Inline controls paint above it. */
+  .side .row > [data-hit] {
+    display: block;
+    position: absolute;
+    inset: 0 0 -2px;
+  }
+  .side .acts .ib { z-index: 1; }
+  .side .acts .ib > [data-hit] {
+    left: auto;
+    right: -10px;
+    width: 44px;
+    top: -3px;
+    height: 32px;
+  }
+  .side .sec .acts .ib > [data-hit] { top: -17px; height: 44px; }
+  .side .row.sub .acts .ib > [data-hit] { right: -14px; }
+  .side .acts .ib:has(+ .x1) > [data-hit] { right: 0; }
+  .side .acts .ib.x1 > [data-hit] { left: 0; width: 34px; }
+  .side .bot .acts .ib > [data-hit] { top: -5.5px; height: 54px; }
+  .side .bot:has(.cnt) .acts .ib > [data-hit] { height: 27px; }
+  .side .bot .cnt > [data-hit] { left: auto; width: 78px; right: -12px; height: 27px; top: 0; }
+}

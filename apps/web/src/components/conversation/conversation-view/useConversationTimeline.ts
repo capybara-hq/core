@@ -51,7 +51,13 @@ export function useConversationTimeline(opts: {
   externalState: ExternalDisplayState;
 }) {
   const { orgId, conversationId, conv, accountId, isExternal, external, externalState } = opts;
-  const localSendWaits = useLocalSendWaits(orgId, conversationId, accountId, conv.conversation);
+  const localSendWaits = useLocalSendWaits(
+    orgId,
+    conversationId,
+    accountId,
+    conv.conversation,
+    conv.events,
+  );
   const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
 

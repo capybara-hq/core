@@ -100,6 +100,7 @@ async function cutover(
     finishOld = resolve;
   });
   const both = gate();
+  const prewarming = new Set<number>();
   let replicas = 0;
   let prepared = 0;
   // Substitute only sandbox registration and lane capacity. Both real hosts read the
@@ -122,7 +123,10 @@ async function cutover(
           })),
         startupWarmTargets: () => [],
         prewarm: async () => {
-          if (beforeBind && replica === 1) await pause;
+          if (beforeBind) {
+            prewarming.add(replica);
+            if (replica === 1) await pause;
+          }
           ready = 1;
           observations.push(`warm-${replica}`);
           return true;
@@ -385,6 +389,7 @@ async function cutover(
       vi.waitFor(
         async () => {
           expect(prepared).toBe(2);
+          expect(prewarming.size).toBe(2);
           expect(
             await db
               .selectFrom("extension_install_participants")
