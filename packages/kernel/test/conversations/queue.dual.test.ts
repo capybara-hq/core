@@ -515,10 +515,8 @@ it("holds a queued direct conversation with a smaller id inserted between batche
   const root = await openDirect("echo:seed").finally(disable);
   await waitForTerminal(dbA, root);
   const smaller = `0${randomUUID().slice(1)}`;
-  await seedDirectQueues(
-    root,
-    Array.from({ length: 100 }, () => `f${randomUUID().slice(1)}`),
-  );
+  const firstPage = Array.from({ length: 100 }, () => `f${randomUUID().slice(1)}`).sort();
+  await seedDirectQueues(root, firstPage);
 
   // Let the first transaction commit, then add a queue on the other replica
   // before the next transaction chooses its rows.
@@ -532,6 +530,8 @@ it("holds a queued direct conversation with a smaller id inserted between batche
   });
   try {
     await worker.holdDirectQueues();
+    // Continue beyond the committed prefix before wrapping for late inserts.
+    expect(first.mock.calls[1]?.[0]).toBe(firstPage.at(-1));
   } finally {
     first.mockRestore();
   }
