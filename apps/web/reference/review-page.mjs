@@ -11,6 +11,7 @@ const tokens = JSON.parse(
 // Component order of the review page, by project; a block's component is the longest matching
 // prefix.
 const GROUPS = [
+  { title: "V2 pages", components: ["page"] },
   {
     title: "UI refresh A: shell, list and form pages",
     components: [

@@ -9,6 +9,7 @@ import {
   recoverMessage,
 } from "../../../device-access/host-decisions.js";
 import { firstConsent } from "../../../device-access/host-intents.js";
+import { enrollmentKey } from "../../../device-access/local-send-claim.js";
 import type { SkippedHostStart } from "../../../device-access/person-handles.js";
 import { readEnrollment, serverAllows } from "../../../devices/owner-consent.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
@@ -386,6 +387,7 @@ export async function classifyLocalMessageError(
   startedApproved: boolean,
   skippedStart: SkippedHostStart | undefined,
   err: unknown,
+  originalEnrollment?: string,
 ): Promise<LocalErrorAction> {
   const receipt = await localReceipt(db, d, localMessage);
   if (receipt === "approved" && !startedApproved) return "done";
@@ -396,6 +398,17 @@ export async function classifyLocalMessageError(
   const proof = receipt === "approved" ? skippedStart : undefined;
   const restarting = err instanceof DeviceAccessError && err.code === "host_service_restarting";
   if (receipt === "pending") return "done";
+  // Admission rejects a stale epoch even if the mode survived registration.
+  // Recheck only on failure to keep successful online sends on the same path.
+  if (originalEnrollment && conv.device_id && (!receipt || receipt === "retry")) {
+    const current = await readEnrollment(db.db, {
+      orgId: d.orgId,
+      deviceId: conv.device_id,
+      accountId: conv.account_id,
+    });
+    if (current && enrollmentKey(current.machineId, current.ceiling.epoch) !== originalEnrollment)
+      return "drop";
+  }
   // Only follow-ups spend a BullMQ attempt. Starts keep their approval and rotation wakes.
   if (receipt === "retry") return d.call === "send" ? "continue" : "done";
   if (
@@ -429,7 +442,7 @@ export async function holdUnsentAnswerTx(
     .where("decision", "is not", null)
     .where("closed_at", "is", null)
     .where("dispatched_at", "is", null)
-    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+    .where(answerWindow)
     .forUpdate()
     .executeTakeFirst();
   if (!pending) return false;

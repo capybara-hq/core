@@ -123,6 +123,9 @@ jobs:
       - name: English comments
         if: github.event_name == 'pull_request'
         run: pnpm check:english-comments --base "$(git rev-parse HEAD^1)"
+      - name: Separate V2 references and product changes
+        if: github.event_name == 'pull_request'
+        run: pnpm check:page-standards --base "$(git rev-parse HEAD^1)"
       # Applied migrations are immutable: the diff may add migration files but not modify, delete or
       # rename existing ones (kernel and plugin migrations), and every file it adds must be numbered
       # above the highest number of its directory at the base (migration-number-behind-base: the

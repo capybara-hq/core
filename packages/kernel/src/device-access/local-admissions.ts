@@ -10,6 +10,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { z } from "zod";
+import { EventLog } from "../conversations/event-log.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
   confirmTree,
@@ -20,6 +21,7 @@ import {
 } from "../devices/grant-lifecycle.js";
 import { type DeviceOwner, readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { audit } from "../identity/audit.js";
+import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -288,6 +290,7 @@ export async function archiveLocalAgent(db: KernelSchemaDb, outbox: Owed, who: L
 @Injectable()
 export class LocalAdmissions {
   constructor(
+    @Inject(EventLog) private readonly events: EventLog,
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(OutboxService) private readonly outbox: OutboxService,
@@ -451,7 +454,12 @@ export class LocalAdmissions {
       revision: b?.revision ?? 1,
     };
     await bindTitleLaunch(this.db, conv.local_title_candidate, prepared, initialMode);
-    if (held) publishConversationState(this.hints, accountId);
+    // The open conversation can withdraw Cancel as soon as the claim commits,
+    // even while the device reply is outstanding.
+    if (held) {
+      publishConversationState(this.hints, accountId);
+      afterCommit(() => this.events.publishChanged(conversationId, "external_state"));
+    }
     return prepared;
   }
   async validate(w: Owner, service: string, placementId: string, p?: Prepared) {
@@ -534,6 +542,8 @@ export class LocalAdmissions {
       )
         throw closed();
       await currentTurn(this.db, a, a.treeId, a.action.turnId);
+      // The database window was checked before waiting for the live turn locks.
+      if (expected.expiresAt !== undefined && expected.expiresAt <= Date.now()) throw closed();
     }
   }
   @Transactional()

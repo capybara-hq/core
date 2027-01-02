@@ -1,6 +1,6 @@
 import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
-import { DelayedError, type Job, type Worker } from "bullmq";
+import { DelayedError, Job, type Worker } from "bullmq";
 import { LockService } from "../../infra/lock/lock.service.js";
 import { EXTERNAL_CALL_OPTS } from "../../infra/outbox/job-options.js";
 import { runJob } from "../../infra/queue/run-job.js";
@@ -19,7 +19,7 @@ import {
   ExternalConversationsService,
 } from "./external-conversations.service.js";
 import type { SendWake } from "./service/send-wake.js";
-import type { StopWake } from "./service/stop-wake.js";
+import { type StopWake, stopCheckId } from "./service/stop-wake.js";
 
 /** Concurrent target calls per worker replica. */
 const CALL_CONCURRENCY = 8;
@@ -169,7 +169,18 @@ export class LocalSendProcessor extends WorkerHost<Worker<SendWake | StopWake>> 
       });
     }
     if (job.name !== "local-send-wake" || !job.data.orgId || !job.data.conversationId) return;
-    await runJob(LOCAL_SEND_QUEUE, job, () => this.external.wakeSend(job.data as SendWake));
+    const wake = job.data as SendWake;
+    await runJob(LOCAL_SEND_QUEUE, job, async () => {
+      // Timer presence only tunes polling. The database still decides whether
+      // the stop blocks delivery, and reconnects bypass the timer entirely.
+      const { conversationId, stopSeq } = wake;
+      const slow =
+        wake.reason === "check" &&
+        !!stopSeq &&
+        !(await Job.fromId(this.worker, stopCheckId(conversationId, stopSeq))) &&
+        !(await Job.fromId(this.worker, stopCheckId(conversationId, stopSeq, true)));
+      await this.external.wakeSend(wake, slow);
+    });
   }
   start() {
     void this.worker.run().catch((err) => this.error(err));

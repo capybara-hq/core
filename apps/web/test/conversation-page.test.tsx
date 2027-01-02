@@ -3008,13 +3008,21 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
               conversation: {
                 ...external("running").conversation,
                 localStop,
-                localSendWaits: waitingDetail().conversation.localSendWaits,
+                localSendWaits:
+                  localStop === "online"
+                    ? [{ messageId: "u2", remainingMs: null }]
+                    : waitingDetail().conversation.localSendWaits,
               },
             }),
         });
         await renderChat(locale);
         await screen.findByText(notice);
         expect(screen.getByText(label)).toBeTruthy();
+        expect(
+          screen.getByRole("button", {
+            name: locale === "zh" ? zh.chat.external.send.cancel : en.chat.external.send.cancel,
+          }),
+        ).toBeTruthy();
         expect(
           screen.getByRole("button", { name: locale === "zh" ? zh.chat.stop : en.chat.stop }),
         ).toBeTruthy();
@@ -3082,6 +3090,110 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     expect(posts(calls, url)).toHaveLength(1);
   });
 
+  it("shows an older stop wait immediately on reload and lets the server cancel it", async () => {
+    const url = `${BASE}/local-sends/u2/cancel`;
+    const input = { ...followUp, createdAt: new Date(Date.now() - 2000).toISOString() };
+    let cancelled = false;
+    const calls = apiExternal("running", [...log.slice(0, 1), input], {
+      [`GET ${BASE}`]: () =>
+        json(
+          200,
+          cancelled
+            ? external("idle")
+            : {
+                conversation: {
+                  ...external("running").conversation,
+                  localStop: "online",
+                  localSendWaits: [{ messageId: "u2", remainingMs: null }],
+                },
+              },
+        ),
+      [`GET ${BASE}/events`]: () =>
+        json(200, {
+          events: cancelled
+            ? [x(3, "external_send_result", { messageId: "u2", outcome: "cancelled" })]
+            : [log[0], input],
+        }),
+      [`POST ${url}`]: () => {
+        cancelled = true;
+        return json(200, { result: "cancelled" });
+      },
+    });
+    await renderChat("zh");
+    await screen.findByText("等待上一轮停止");
+    await userEvent.setup().click(screen.getByRole("button", { name: "取消发送" }));
+    await screen.findByText("已取消发送");
+    expect(screen.queryByRole("button", { name: "取消发送" })).toBeNull();
+    expect(posts(calls, url)).toHaveLength(1);
+  });
+
+  it.each(["quick", "slow", "offline"] as const)(
+    "shows only a sustained stop wait and clears it on claim (%s)",
+    async (mode) => {
+      let waiting = false;
+      const offline = mode === "offline";
+      const calls = apiExternal("running", log.slice(0, 1), {
+        [`GET ${BASE}`]: () =>
+          json(
+            200,
+            waiting
+              ? {
+                  conversation: {
+                    ...external("running").conversation,
+                    localStop: offline ? "offline" : "online",
+                    localSendWaits: [{ messageId: "u2", remainingMs: offline ? 300000 : null }],
+                  },
+                }
+              : external("running"),
+          ),
+      });
+      await renderChat("zh");
+      await screen.findByText("fix the bug");
+      const es = FakeEventSource.instances.at(-1);
+      if (!es) throw new Error("Missing conversation stream");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const tick = async (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      const cancel = () => screen.queryByRole("button", { name: "取消发送" });
+      try {
+        waiting = true;
+        act(() => {
+          es.emit("event", { ...followUp, createdAt: new Date().toISOString() });
+          es.emit("changed", { what: "external_state" });
+        });
+        await tick(100);
+        expect(screen.getByText("Next")).toBeTruthy();
+        if (offline) {
+          expect(screen.getByText("等待电脑上线")).toBeTruthy();
+          expect(cancel()).toBeTruthy();
+        } else {
+          expect(screen.queryByText("等待上一轮停止")).toBeNull();
+          expect(cancel()).toBeNull();
+          if (mode === "slow") {
+            await tick(700);
+            act(() => es.emit("changed", { what: "external_state" }));
+            await tick(699);
+            expect(cancel()).toBeNull();
+            await tick(1);
+            expect(screen.getByText("等待上一轮停止")).toBeTruthy();
+            expect(cancel()).toBeTruthy();
+          }
+        }
+        waiting = false;
+        act(() => es.emit("changed", { what: "external_state" }));
+        await tick(20);
+        expect(cancel()).toBeNull();
+        expect(screen.queryByText("等待上一轮停止")).toBeNull();
+        await tick(2000);
+        expect(cancel()).toBeNull();
+        expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
   it("removes the wait on delivery without posting a second message", async () => {
     let held = true;
     const calls = apiExternal("idle", [...log.slice(0, 1), followUp], {

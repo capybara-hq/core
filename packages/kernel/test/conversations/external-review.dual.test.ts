@@ -20,8 +20,10 @@ import {
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import {
   dispatchTargetCall,
+  handleDeliveryError,
   prepareDelivery,
 } from "../../src/conversations/external/service/delivery.js";
+import { holdUnsentAnswerTx } from "../../src/conversations/external/service/delivery-local.js";
 import { LocalAdmissions } from "../../src/device-access/local-admissions.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionPointServing } from "../../src/extensions/point-serving.js";
@@ -490,8 +492,100 @@ it.each(["turn", "no", "expired"])(
         won.proof = { ...proof, expiresAt: 1 };
         await expect(check()).rejects.toMatchObject({ code: "conversation.request_closed" });
         won.proof = { ...proof };
+        // The gate can still cross the deadline while waiting on the active turn.
+        const deadline = proof?.expiresAt;
+        if (deadline === undefined) throw Error("Missing deadline");
+        const clock = vi.spyOn(Date, "now").mockReturnValue(deadline);
+        try {
+          await expect(check()).rejects.toMatchObject({ code: "conversation.request_closed" });
+        } finally {
+          clock.mockRestore();
+        }
         await expire(requestId);
         await expect(check()).rejects.toMatchObject({ code: "conversation.request_closed" });
       }
     }),
 );
+
+it("keeps a grant expiring during offline delivery out of both the retry and message failure paths", () =>
+  withOrgScope(orgId, async () => {
+    const { id, ask, answer, row } = await fixture();
+    const requestId = randomUUID();
+    await ask(requestId);
+    expect((await answer(requestId, "once", { digest })).statusCode).toBe(202);
+    const { id: decisionId } = await row(requestId);
+    const job: ExternalCallJobData = {
+      orgId,
+      conversationId: id,
+      call: "answer",
+      requestId,
+      optionId: "once",
+      decisionId,
+    };
+    const ready = await prepareDelivery(db, logger, job);
+    if (ready.kind !== "call") throw Error("Missing initial delivery");
+    // Keep the signed-off deadline and the row consistent. The clock alone must block a retry.
+    await sql`UPDATE capybara.device_host_decisions SET expires_at=to_timestamp(1),
+      decision=jsonb_set(decision,'{expiresAt}','1000') WHERE org_id=${orgId} AND id=${decisionId}`.execute(
+      db.db,
+    );
+    const add = vi.fn();
+    const markDelivered = vi.fn();
+    const dropAndNotify = vi.fn();
+    const holdUnsentAnswer = vi.fn(() =>
+      a.app.get(TransactionHost).run(() => holdUnsentAnswerTx(db, { add }, job)),
+    );
+    await handleDeliveryError(
+      { db, log: logger, holdUnsentAnswer, markDelivered, dropAndNotify },
+      job,
+      ready.plan,
+      new Error("offline"),
+      true,
+    );
+    expect(holdUnsentAnswer).toHaveBeenCalledWith(job);
+    expect(add).not.toHaveBeenCalled();
+    expect(markDelivered).not.toHaveBeenCalled();
+    expect(dropAndNotify).not.toHaveBeenCalled();
+    expect((await prepareDelivery(db, logger, job)).kind).toBe("done");
+    expect((await row(requestId)).dispatched_at).toBeNull();
+  }));
+
+it("skips the target when the grant expires after preflight", () =>
+  withOrgScope(orgId, async () => {
+    const { id, ask, answer, row } = await fixture();
+    const requestId = randomUUID();
+    await ask(requestId);
+    expect((await answer(requestId, "once", { digest })).statusCode).toBe(202);
+    const { id: decisionId } = await row(requestId);
+    const job: ExternalCallJobData = {
+      orgId,
+      conversationId: id,
+      call: "answer",
+      requestId,
+      optionId: "once",
+      decisionId,
+    };
+    const ready = await prepareDelivery(db, logger, job);
+    if (ready.kind !== "call" || !ready.plan.proof?.expiresAt)
+      throw Error("Missing prepared grant");
+    const send = vi.fn(async () => {});
+    const clock = vi.spyOn(Date, "now").mockReturnValue(ready.plan.proof.expiresAt);
+    try {
+      await dispatchTargetCall(
+        db,
+        a.app.get(KernelConfigService),
+        {
+          extension: "local-agents",
+          config: {},
+          impl: { answer: send } as unknown as ConversationTarget,
+        },
+        job,
+        ready.plan,
+        null,
+        new AbortController().signal,
+      );
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  }));
