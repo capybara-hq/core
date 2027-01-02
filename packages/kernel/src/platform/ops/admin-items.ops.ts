@@ -10,6 +10,7 @@ import {
 } from "../../admin/admin-items.schemas.js";
 import { AdminAgents } from "../../agents/admin-agents.js";
 import { AgentsService } from "../../agents/agents.service.js";
+import { isDirect } from "../../agents/direct.js";
 import { ApiError } from "../../errors.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";
 import { MembersService } from "../../orgs/members.service.js";
@@ -126,7 +127,10 @@ export class AdminItemsOperations implements OnModuleInit {
             .where("id", "=", rootId)
             .where("org_id", "=", ctx.orgId)
             .executeTakeFirst();
-          if (i.agentId === ctx.agentId || i.agentId === root?.agent_id) {
+          if (
+            (i.agentId === ctx.agentId || i.agentId === root?.agent_id) &&
+            !(await isDirect(this.kdb.db, ctx.orgId, i.agentId))
+          ) {
             return {
               ok: false,
               code: "agent.delete_current",

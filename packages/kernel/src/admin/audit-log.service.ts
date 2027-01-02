@@ -425,6 +425,7 @@ export class AuditLogService {
           "in",
           eb
             .selectFrom("agents as ag")
+            .where("ag.is_direct", "=", false)
             .innerJoin("agent_versions as v", (j) =>
               j.onRef("v.agent_id", "=", "ag.id").onRef("v.version", "=", "ag.current_version"),
             )
@@ -616,6 +617,7 @@ export class AuditLogService {
       case "agent":
         return db
           .selectFrom("agents as ag")
+          .where("ag.is_direct", "=", false)
           .leftJoin("agent_versions as v", (j) =>
             j.onRef("v.agent_id", "=", "ag.id").onRef("v.version", "=", "ag.current_version"),
           )

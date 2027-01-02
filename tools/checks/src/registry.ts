@@ -391,6 +391,15 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "page-standards",
+    cli: "page-standards",
+    ciMode: "full",
+    takesBase: true,
+    reason: "Every PR has a cheap diff against its base. Main has no PR boundary to check.",
+    description: "V2 references and comparison rules change separately from product components.",
+    inAll: false,
+  },
+  {
     name: "applied-migrations",
     cli: "applied-migrations",
     ciMode: "full",

@@ -197,6 +197,37 @@ describe("列表与详情的可见性", () => {
     expect(errCode(own)).toBe("approval.not_found");
   });
 
+  it("hides the reserved identity and refuses standing grants for direct approvals", async () => {
+    await sql`UPDATE capybara.agents SET is_direct=true WHERE id=${agentId}`.execute(raw);
+    const a = await request();
+    const url = `${base()}/${a.id}`;
+    const detail = await initiator.req({ method: "GET", url });
+    expect(detail.json().approval).toMatchObject({
+      agent: null,
+      scopes: ["once", "session"],
+    });
+    expect(detail.body).not.toContain(agentId);
+    const standing = await initiator.req({
+      method: "POST",
+      url: `${url}/decision`,
+      payload: { decision: "approve", scope: "always" },
+    });
+    expect(errCode(standing)).toBe("approval.scope_not_allowed");
+    const once = await initiator.req({
+      method: "POST",
+      url: `${url}/decision`,
+      payload: { decision: "approve", scope: "once" },
+    });
+    expect(once.statusCode, once.body).toBe(200);
+    expect(once.body).not.toContain(agentId);
+    const audits = await db
+      .selectFrom("audit_events")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .execute();
+    expect(JSON.stringify(audits)).not.toContain(agentId);
+  });
+
   it("详情：工具名、连接器、参数、agent、会话链接、过期时间", async () => {
     const a = await request();
     const res = await initiator.req({ method: "GET", url: `${base()}/${a.id}` });

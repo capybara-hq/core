@@ -30,6 +30,7 @@ import {
   TitleProcessor,
   UsageReportProcessor,
 } from "../runtime/run-processors.js";
+import { RunQueue } from "../runtime/run-queue.js";
 import { RunWorker } from "../runtime/run-worker.js";
 import { UsageReporter } from "../runtime/usage-report.js";
 import { ConnectorToolsProcessor } from "../tools/connector-tools.processor.js";
@@ -56,6 +57,7 @@ export class WorkerRole {
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
     @Inject(LockedIntervalScheduler) private readonly intervals: LockedIntervalScheduler,
     @Inject(ScheduledRuns) private readonly scheduledRuns: ScheduledRuns,
+    @Inject(RunQueue) private readonly runQueue: RunQueue,
     @Inject(RunWorker) private readonly runWorker: RunWorker,
     @Inject(EvalWorker) private readonly evalWorker: EvalWorker,
     @Inject(UsageReporter) private readonly usageReport: UsageReporter,
@@ -87,6 +89,10 @@ export class WorkerRole {
     private readonly extensionDbReconcileProcessor: ExtensionDbReconcileProcessor,
   ) {
     this.config = config.get();
+  }
+
+  async prepareQueues(): Promise<void> {
+    if (!this.config.directChat) await this.runQueue.holdDirectQueues();
   }
 
   /**

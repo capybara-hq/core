@@ -100,6 +100,7 @@ export class AgentProfileService {
     await this.agents.lockForWrite(orgId, agentId, actorAccountId);
     const current = await t
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .select(
         sql<string>`to_char(profile_updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`.as(
           "at",

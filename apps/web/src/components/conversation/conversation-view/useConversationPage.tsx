@@ -61,7 +61,13 @@ import {
 } from "./useConversationActions";
 import { useConversationTimeline, useLastRunParts } from "./useConversationTimeline";
 
-function titlePathTail(agent: Agent | undefined, external: ExternalConversationView | null) {
+function titlePathTail(
+  agent: Agent | undefined,
+  external: ExternalConversationView | null,
+  direct: boolean,
+  label: string,
+) {
+  if (direct) return [{ label }];
   if (agent) return [{ label: agent.definition.name, href: `/agents/${agent.id}` }];
   if (external !== null) return [{ label: external.label }];
   return [];
@@ -123,6 +129,10 @@ function buildPageLoading(
     ...(slotLoading !== undefined ? { rightArea: slotLoading } : {}),
   };
   return Object.keys(loading).length > 0 ? loading : undefined;
+}
+
+function permissionRow(row: ReturnType<typeof useConversation>["conversation"]) {
+  return row?.kind === "external" || row?.directReadOnly ? undefined : row;
 }
 
 // The log can advance before the refreshed detail arrives. A legacy failure
@@ -248,7 +258,9 @@ function ConversationThread({
           // a sub-agent conversation's trajectory is gated on the parent's agent: no link
           trajectory: !conv.conversation?.parentConversationId && !isExternal,
         }}
-        {...(tl.active || conv.conversation?.localReadOnly ? {} : { onRetry })}
+        {...(tl.active || conv.conversation?.localReadOnly || conv.conversation?.directReadOnly
+          ? {}
+          : { onRetry })}
         {...(slotThread ?? {})}
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
@@ -268,7 +280,7 @@ function ConversationThread({
       <PendingBubbles
         items={tl.pending.shown}
         composer={composer}
-        readOnly={conv.conversation?.localReadOnly}
+        readOnly={conv.conversation?.localReadOnly || conv.conversation?.directReadOnly}
       />
       {tl.delivery ? (
         // The page's persistent status region announces this line once.
@@ -326,7 +338,14 @@ function buildConversationPageProps(opts: {
     },
     thread,
     // messages an older version queued, until the kernel sends them (run input spec D3)
-    queue: <LeftoverBubbles orgId={orgId} conversationId={conversationId} events={conv.events} />,
+    queue: (
+      <LeftoverBubbles
+        readOnly={!conv.conversation || conv.conversation.directReadOnly === true}
+        orgId={orgId}
+        conversationId={conversationId}
+        events={conv.events}
+      />
+    ),
     composer,
     // the run state for screen readers (the composer's meter shows the context, the properties
     // panel the rounds)
@@ -388,7 +407,13 @@ export function useConversationPage(
   const external = conv.conversation?.external ?? null;
   const reviewing = waitingForLocalStart(conv);
   const externalState = externalDisplayState(conv, reviewing);
-  const path = usePagePath("org", ...titlePathTail(agent, external));
+  const tail = titlePathTail(
+    agent,
+    external,
+    conv.conversation?.entry === "direct",
+    t("directChat"),
+  );
+  const path = usePagePath("org", ...tail);
   // The agent's segment leads with its avatar (16, spec §6.30), from the cached agents.
   const avatar = titleAvatar(agent, external, orgId);
   const titlePath = path.map((seg, i) =>
@@ -432,7 +457,7 @@ export function useConversationPage(
   const permission = useConversationPermission({
     orgId,
     conversationId,
-    row: isExternal ? undefined : conv.conversation,
+    row: permissionRow(conv.conversation),
     events: conv.events,
     deviceLabel,
   });

@@ -1,6 +1,6 @@
 import type { ConversationSource } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { visibleTo } from "../agents/agent-lookup.js";
+import { conversationVisibleTo } from "../agents/agent-lookup.js";
 import { normalizeStoredDefinition } from "../agents/definition.js";
 import { agentIdOf } from "../conversations/conversation-agent.js";
 import { effectiveDefinition, readSelection, sameModel } from "../conversations/selection.js";
@@ -386,7 +386,7 @@ export class IdleCompactionJob {
           .where("id", "=", conv.agent_id)
           .where("org_id", "=", orgId)
           .where("deleted_at", "is", null)
-          .where(visibleTo(ownerId))
+          .where(conversationVisibleTo(ownerId))
           .executeTakeFirst(),
       ]);
       if (orgLive && owner !== undefined) agent = row;

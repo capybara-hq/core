@@ -199,7 +199,7 @@ async function seed(opts: { accountId?: string; orgId?: string } = {}) {
     .execute();
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId, permission_profile: "request-approval" })
+    .set({ device_policy: "auto", device_id: deviceId, permission_profile: "request-approval" })
     .where("id", "=", conversationId)
     .execute();
   return { db, orgId, accountId, conversationId, deviceId };

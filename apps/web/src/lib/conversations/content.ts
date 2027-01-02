@@ -214,4 +214,8 @@ export interface QueueItem {
 }
 
 /** Why the queue paused (kernel `QueuePauseReason`; absent when not recorded). */
-export type QueuePauseReason = "run_ended" | "author_cannot_send" | "skill_not_invocable";
+export type QueuePauseReason =
+  | "direct_disabled"
+  | "run_ended"
+  | "author_cannot_send"
+  | "skill_not_invocable";

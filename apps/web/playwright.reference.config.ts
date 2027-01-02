@@ -1,5 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const reference = `http://127.0.0.1:${process.env.REFERENCE_PORT ?? "3200"}`;
+
 /**
  * Renders the reference set (docs/design/reference/src) to docs/design/reference/<block>-<theme>.png:
  * `pnpm --filter @capybara-hq/web reference:render`. The committed PNGs come only from the
@@ -13,11 +15,11 @@ export default defineConfig({
   retries: 0,
   reporter: "list",
   use: {
-    baseURL: "http://127.0.0.1:3200",
+    baseURL: reference,
   },
   webServer: {
     command: "node reference/serve.mjs",
-    url: "http://127.0.0.1:3200/index.html",
+    url: `${reference}/index.html`,
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,
   },

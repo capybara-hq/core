@@ -103,7 +103,7 @@ function approvalFacts(
           { label: ta("command.device"), value: command.deviceName },
           { label: ta("command.reason"), value: commandReasonValue(command, lead, ta) },
         ]),
-    { label: ta("agent"), value: approval.agent.name },
+    ...(approval.agent ? [{ label: ta("agent"), value: approval.agent.name }] : []),
     // a link, never the raw id
     {
       label: t("conversation"),

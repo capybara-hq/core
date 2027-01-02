@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
+import { directChatSql } from "../../agents/direct.js";
 import { linkStartedRunIn } from "../../automations/run-tracker.js";
 import { automationRunAt } from "../../automations/unattended.js";
 import { wakeDecisionIn } from "../../background/wake-rules.js";
 import { agentIdOf } from "../../conversations/conversation-agent.js";
-import { dispatchQueuedIn, pauseQueueWith } from "../../conversations/queue.js";
+import { dispatchQueuedIn, pauseQueueIn, pauseQueueWith } from "../../conversations/queue.js";
 import type { ConversationSubject, KernelSchemaDb } from "../../db/kernel-schema.js";
 import { isLive, orgIsLive } from "../run-liveness.js";
 import { rootConversationOf } from "../subagents/child.js";
@@ -15,6 +16,7 @@ import {
   authorCanSend,
   inputPendingIn,
   jobIdFor,
+  lockDirectTreeIn,
   oweRunJob,
   treeStopped,
 } from "./queries.js";
@@ -45,8 +47,9 @@ export async function ensureRunTxIn(
   conversationId: string,
   st: EnsureState,
 ): Promise<string | null> {
-  const found = await db
+  const row = db
     .selectFrom("conversations")
+    .select(directChatSql.as("is_direct"))
     .select([
       "consumed_seq",
       "org_id",
@@ -59,16 +62,34 @@ export async function ensureRunTxIn(
       "subject",
     ])
     .where("id", "=", conversationId)
-    .forUpdate()
-    .executeTakeFirst();
-  // Hidden eval replay conversations are driven directly by the eval worker (tools replay
-  // recorded results only); never start a real run for them.
-  if (found?.kind !== "chat" && found?.kind !== "subagent") return null;
+    .forUpdate();
+  // Keep the single locking read for chats. A child needs its root first.
+  let found = await row.where("kind", "=", "chat").executeTakeFirst();
+  let rootId = conversationId;
+  let finishingDirect = false;
+  if (!found) {
+    rootId = await rootConversationOf(db, conversationId);
+    if (rootId === conversationId) return null;
+    const state = await lockDirectTreeIn(db, rootId, deps.config);
+    if (state === "stopped") return null;
+    finishingDirect = state === "finishing";
+    found = await row.where("kind", "=", "subagent").executeTakeFirst();
+    if (!found) return null;
+  }
   const conv = { ...found, agent_id: agentIdOf(found) };
   // A deleted conversation starts no run, whatever is still unconsumed or queued
   if (!isLive(conv.deleted_at)) return null;
   if (!(await orgIsLive(db, conv.org_id))) return null;
-  if (conv.kind === "subagent") return childWakeIn(db, deps, conversationId, conv, st);
+  if (conv.kind === "subagent")
+    return childWakeIn(db, deps, conversationId, { ...conv, rootId, finishingDirect }, st);
+  // A waiting run resumes through its own job. Block new boundaries (including a
+  // background wake) before reading or consuming any input. Persist the queue hold
+  // so a delayed ensure job cannot release it after the deployment enables chat.
+  if (conv.is_direct && !deps.config.get().directChat) {
+    if (!conv.queue_paused)
+      st.pausedNow = await pauseQueueIn(db, conversationId, "direct_disabled");
+    return null;
+  }
   return ensureChatRunIn(db, deps, conversationId, conv, st);
 }
 
@@ -318,7 +339,13 @@ async function childWakeIn(
   db: KernelSchemaDb,
   deps: EnsureRunDeps,
   conversationId: string,
-  conv: { consumed_seq: string; org_id: string; agent_id: string },
+  conv: {
+    consumed_seq: string;
+    org_id: string;
+    agent_id: string;
+    rootId: string;
+    finishingDirect: boolean;
+  },
   st: EnsureState,
 ): Promise<string | null> {
   if (await activeRun(db, conversationId)) return null;
@@ -336,11 +363,11 @@ async function childWakeIn(
     .limit(1)
     .executeTakeFirst();
   if (last?.status === "aborted") return null;
-  const rootId = await rootConversationOf(db, conversationId);
+  const { rootId, finishingDirect } = conv;
   // a tree a person stopped at its root (agent map spec §6, changed in acceptance 2026-11-13)
   // starts no sub-agent run here until the root runs again: an idle sub-agent the stop found
   // with nothing running (or one whose report raced the stop) is not woken by a late finish
-  if (await treeStopped(db, rootId)) return null;
+  if (!finishingDirect && (await treeStopped(db, rootId))) return null;
   const wake =
     (await pendingSubagentMessageIn(
       db,
@@ -348,10 +375,11 @@ async function childWakeIn(
       Number(conv.consumed_seq),
       rootId,
       conv.org_id,
+      finishingDirect,
     )) ??
     (await wakeDecisionIn(
       db,
-      { id: conversationId, orgId: conv.org_id, rootId },
+      { id: conversationId, orgId: conv.org_id, rootId, finishingDirect },
       Number(conv.consumed_seq),
       deps.config.get().runtime.wakeOnBackgroundTask,
       (accountId) => authorCanSend(db, rootId, accountId),
@@ -425,6 +453,7 @@ async function pendingSubagentMessageIn(
   consumed: number,
   rootId: string,
   orgId: string,
+  finishingDirect: boolean,
 ): Promise<{ kind: "wake"; seq: number; triggerAccountId: string } | null> {
   const message = await db
     .selectFrom("conversation_events")
@@ -438,11 +467,13 @@ async function pendingSubagentMessageIn(
   if (!message) return null;
   const root = await db
     .selectFrom("conversations")
-    .select(["queue_paused", "deleted_at"])
+    .select(["queue_paused", "queue_pause_reason", "deleted_at"])
     .where("id", "=", rootId)
     .where("org_id", "=", orgId)
     .executeTakeFirst();
-  if (!root || root.queue_paused || !isLive(root.deleted_at)) return null;
+  if (!root || !isLive(root.deleted_at)) return null;
+  if (root.queue_paused && !(finishingDirect && root.queue_pause_reason === "direct_disabled"))
+    return null;
   const accountId = (message.payload as { authorAccountId: string }).authorAccountId;
   if (!(await authorCanSend(db, rootId, accountId))) return null;
   return { kind: "wake", seq: Number(message.seq), triggerAccountId: accountId };

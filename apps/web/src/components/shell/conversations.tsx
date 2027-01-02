@@ -220,6 +220,7 @@ export function useConversationGroups(
 ): SidebarConversations {
   const router = useRouter();
   const owner = `${orgId}.${accountId}`;
+  const t = useTranslations("chat");
   const qc = useQueryClient();
   const warm = useWarm(router);
   const warmOnTouch = (href: string) => {
@@ -407,7 +408,8 @@ export function useConversationGroups(
       ...(confirmed && process && localAt(c, location) && { localProcess: process }),
       ...(!q.isPlaceholderData && filter.q === settledQ && c.unread && { unread: true }),
       ...(currentView && actions && { pendingActions: actions }),
-      agentName: c.agent?.name ?? c.external?.label ?? "",
+      agentName:
+        c.entry === "direct" ? t("directChat") : (c.agent?.name ?? c.external?.label ?? ""),
       agentAvatar: c.agent ? avatarValue(c.agent, orgId) : targetAvatar(c.external?.icon ?? null),
       updatedAt: new Date(c.updatedAt),
       id: c.id,

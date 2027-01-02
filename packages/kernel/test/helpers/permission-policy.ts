@@ -72,7 +72,7 @@ export async function permissionFixture(
   });
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "=", seed.conversationId)
     .execute();
   const workspace = `/home/owner/.capybara/workspace/${deviceId}`;

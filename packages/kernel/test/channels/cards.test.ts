@@ -216,6 +216,14 @@ describe("a Platform confirmation card", () => {
       },
     }) as never;
 
+  it("labels direct approval cards in the channel locale", async () => {
+    const direct = deps({ ...view, agent: null });
+    const zh = await approvalCard(direct, "ap1", "https://cap.example", "zh");
+    const en = await approvalCard(direct, "ap1", "https://cap.example", "en");
+    expect(zh?.agentName).toBe("直接聊");
+    expect(en?.agentName).toBe("Direct chat");
+  });
+
   it("names the operation, leads with the summary in the card language and offers only once", async () => {
     const zh = await approvalCard(deps(view), "ap1", "https://cap.example", "zh");
     expect(zh).toMatchObject({

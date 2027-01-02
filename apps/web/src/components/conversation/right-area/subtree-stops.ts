@@ -17,7 +17,7 @@ import { onForeground } from "../../../lib/sse";
 import { boundedStopRead, STOP_FALLBACK_MS } from "../../../lib/stop";
 import { isActiveStatus } from "../../../lib/subagents";
 import { useErrorMessage } from "../../../lib/use-error-message";
-import { deliveryUnknown } from "../delivery";
+import { deliveryUnknown } from "../send-failure";
 
 type Attempt = {
   id: string;

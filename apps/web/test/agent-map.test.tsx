@@ -11,7 +11,7 @@ import {
   conversationQuery,
 } from "../src/lib/query/conversation";
 import { keys } from "../src/lib/query/keys";
-import { STOP_FALLBACK_MS } from "../src/lib/stop";
+import { STOP_FALLBACK_MS, useStopUnderWay } from "../src/lib/stop";
 import { TREE_PROGRESS_MS, TREE_TRAILING_READS } from "../src/lib/subagents";
 import { type Call, json, stubApi } from "./support/api";
 import {
@@ -1386,6 +1386,60 @@ describe("stopping a sub-agent from the map (AC5)", () => {
     await act(async () => result.current.stop("ch1"));
     await act(async () => result.current.observe("ch1", [c(5, "run_aborted", {}, null)]));
     expect(result.current.ids.has("ch1")).toBe(true);
+  });
+
+  it("keeps an offline local stop independent of a subtree stop across reconnect", async () => {
+    fakePollTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const down = () => json(503, { error: { code: "internal", message: "offline" } });
+    let read = down;
+    const calls = api(parentEvents(), () => read(), {
+      ...accepted,
+      [`GET ${CHILD}/events`]: down,
+    });
+    // Local sessions have no cloud tree. Both views share the tab's client and reconnect.
+    const client = testQueryClient();
+    const fallback = vi.fn(async () => {});
+    const submit = vi.fn();
+    const localLog = [ev(1, "external_user_message", { messageId: "m1" }, null, "local")];
+    type State = { status?: "offline" | "online" | "stopped"; opens: number };
+    const { result, rerender } = renderHook(
+      ({ status, opens }: State) => ({
+        local: useStopUnderWay("local", localLog, fallback, status),
+        branch: useSubtreeStops("o1", "c1", [], opens),
+      }),
+      {
+        initialProps: { opens: 0 } as State,
+        wrapper: ({ children }) => pageElement(children, { client }),
+      },
+    );
+    try {
+      await act(async () => {
+        result.current.local.begin(submit);
+        result.current.branch.stop("ch1");
+        result.current.branch.stop("ch1");
+      });
+      rerender({ status: "offline", opens: 0 });
+      await advance(2 * STOP_FALLBACK_MS);
+      expect(result.current.local.requested).toBe(true);
+      expect(result.current.local.unconfirmed).toBe(false);
+      expect(result.current.branch.unconfirmed.has("ch1")).toBe(true);
+      read = () => json(200, tree("aborted", "waiting"));
+      await act(async () => rerender({ status: "online", opens: 1 }));
+      expect(result.current.branch.unconfirmed.has("ch1")).toBe(true);
+      rerender({ status: "stopped", opens: 1 });
+      expect(result.current.local.requested).toBe(false);
+      expect(result.current.branch.unconfirmed.has("ch1")).toBe(true);
+      read = idle;
+      await act(async () => rerender({ status: "stopped", opens: 2 }));
+      expect(result.current.branch.unconfirmed.size).toBe(0);
+      expect(result.current.branch.ids.size).toBe(0);
+      expect(submit).toHaveBeenCalledOnce();
+      expect(abortCalls(calls)).toBe(1);
+      expect(fallback).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("checks all descendants, even below an inactive intermediate agent", async () => {

@@ -114,7 +114,7 @@ async function seed() {
     .execute();
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "=", s.conversationId)
     .execute();
   const run = await startRun(k, raw, s.conversationId, s.accountId);

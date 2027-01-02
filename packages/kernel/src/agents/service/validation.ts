@@ -161,6 +161,7 @@ export async function assertSubagents(
     if (keptAgents.has(x.agentId)) continue;
     const row = await t
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .innerJoin("agent_versions", (j) =>
         j
           .onRef("agent_versions.agent_id", "=", "agents.id")
@@ -248,6 +249,7 @@ export async function keptDisabled(
 ): Promise<DisabledToolRef[]> {
   const row = await host.db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .innerJoin("agent_versions", (j) =>
       j
         .onRef("agent_versions.agent_id", "=", "agents.id")

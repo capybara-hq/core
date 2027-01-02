@@ -212,7 +212,9 @@ export async function resolveTargetDevice(
 ): Promise<string> {
   const listed = (id: string | null) => target.devices.some((d) => d.deviceId === id);
   if (chosen !== undefined) {
-    if (chosen !== null && listed(chosen)) return chosen;
+    const offered = target.devices.find((d) => d.deviceId === chosen);
+    if (chosen && offered && offered.ready !== false) return chosen;
+    if (offered?.ready === false) throw targetDevice("the selected computer is not ready");
     throw targetDevice("the target is not added on that device");
   }
   const fallback = await devices.existingDefault(orgId, accountId);

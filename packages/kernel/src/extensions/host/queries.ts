@@ -186,6 +186,7 @@ function silentTool(host: HostRuntime, instance: ExtensionInstance, name: string
 }
 
 export interface HostRegisteredTool {
+  deviceAccess?: true;
   plugin: string;
   spec: ToolSpec;
   handler: RegisteredTool["handler"];
@@ -210,6 +211,7 @@ export function listHostTools(host: HostRuntime): HostRegisteredTool[] {
   return host.registry.all().flatMap((i) =>
     i.tools.map((t) => ({
       plugin: i.name,
+      ...(i.manifest.permissions?.deviceAccess && { deviceAccess: true as const }),
       ...(i.isolated && { isolated: true as const }),
       spec: t.spec,
       handler: t.handler,

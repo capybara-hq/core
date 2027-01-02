@@ -33,6 +33,7 @@ export interface Detail {
 
 /** The labels the row titles start with. */
 export interface Labels {
+  directChat: string;
   skillChange: Record<SkillChange["kind"], string>;
   request: string;
   setup: string;

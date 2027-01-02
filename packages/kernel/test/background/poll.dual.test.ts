@@ -97,7 +97,7 @@ describe("background task poll (dual replica)", () => {
     const deviceId = await seedDevice(raw, c.orgId, c.accountId);
     await db
       .updateTable("conversations")
-      .set({ device_id: deviceId })
+      .set({ device_policy: "auto", device_id: deviceId })
       .where("id", "=", c.conversationId)
       .execute();
     const run = await startClaimedRun(launcher, raw, c.conversationId, c.accountId);

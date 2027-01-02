@@ -4,10 +4,11 @@ import { ToolError } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
 import { OrgAgentTemplates } from "../../src/agents/org-templates.js";
+import { isAutomationDispatch } from "../../src/automations/computer-policy.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OrgSettingsService } from "../../src/orgs/settings.service.js";
 import type { ActorFacts } from "../../src/platform/actor.js";
-import { availability } from "../../src/platform/availability.js";
+import { availability, requiresComputer } from "../../src/platform/availability.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperationsProvider } from "../../src/platform/ops/platform.ops.js";
@@ -171,6 +172,185 @@ function declaredOperationIds(): string[] {
   }
   return ids.sort();
 }
+
+// Separate lists make a new write (including a read becoming a write) fail until reviewed.
+// Stops and deletions are cleanup. Evals replay recorded tools. E2B builds a provider
+// template, without selecting a conversation device or starting a conversation.
+const independentWrites = `
+    accounts.create accounts.disable accounts.enable
+    admin.agent-delete admin.clear-icon admin.connector-delete admin.connector-set-status
+    admin.org-network-allowance-add admin.org-network-allowance-remove admin.outbox-discard
+    admin.set-icon admin.update-settings
+    agent-templates.delete agent-templates.save agent-templates.set-enabled
+    agent-templates.set-shareable agent-templates.update
+    agents.bind-connector agents.create agents.create-from-template agents.delete
+    agents.delete-skill agents.request-connector-setup agents.share-skill agents.update
+    agents.update-profile agents.upload-skill
+    automations.delete automations.grants-remove automations.pause
+    channels.create channels.delete channels.guide-ack channels.update
+    connectors.add-from-template connectors.clear-my-credential connectors.delete
+    connectors.guide-ack connectors.refresh connectors.set-git-push-policy
+    connectors.set-my-credential connectors.set-org-credential connectors.set-template-enabled
+    connectors.update
+    conversations.abort conversations.archive conversations.delete conversations.rename
+    conversations.revoke-share conversations.stop-background-task conversations.unarchive
+    evals.add-case evals.cancel-run evals.create-set evals.delete-set evals.label-result
+    evals.remove-case evals.sample-cases evals.start-run evals.update-set
+    extensions.drop-org-config extensions.e2b-template-build extensions.platform-clear-config
+    extensions.platform-disable extensions.platform-enable extensions.platform-set-capacity
+    extensions.platform-set-config extensions.platform-set-org-capacity
+    extensions.retry-db-login extensions.revoke-permissions extensions.save-org-config
+    extensions.set-enabled extensions.set-point-default extensions.set-previewers
+    extensions.take-org-config extensions.uninstall extensions.upload-package
+    files.add
+    inbox.dismiss-notice inbox.item-dismiss inbox.platform-dismiss-notice
+    login-sources.reorder login-sources.update
+    marketplaces.add marketplaces.import marketplaces.refresh marketplaces.remove
+    marketplaces.update
+    models.set-disabled models.set-platform-disabled models.set-platform-purpose
+    models.set-price models.set-purpose
+    org-security.update
+    orgs.invite orgs.remove-member orgs.revoke-invitation orgs.set-limits
+    orgs.set-member-model-budget orgs.set-member-role orgs.update
+    platform.set-preferences platform.set-push-preferences
+    plugins.apply-appearance plugins.delete plugins.import-file plugins.import-git
+    plugins.import-npm plugins.install plugins.owned-delete plugins.platform-apply-appearance
+    plugins.request-enable plugins.set-component-disabled plugins.set-component-scope
+    plugins.set-component-shown plugins.set-disabled plugins.set-enabled plugins.set-scope
+    plugins.set-shareable plugins.set-shown plugins.uninstall plugins.update
+    plugins.update-agent-template plugins.update-skill plugins.upload
+    requests.create requests.create-import
+    skills.create-from-file skills.delete skills.set-enabled skills.set-shareable
+`
+  .trim()
+  .split(/\s+/);
+const restrictedWrites = `
+    admin.outbox-retry
+    agents.register-skill
+    conversations.compact
+    devices.add-project devices.create devices.delete devices.remove-project devices.rename
+    devices.reset-files devices.revoke-private-host
+`
+  .trim()
+  .split(/\s+/);
+const conditionalWrites = `
+    automations.acceptance-set automations.create automations.grants-add automations.resume
+    automations.run automations.update
+    org-settings.update
+`
+  .trim()
+  .split(/\s+/);
+
+it("classifies every Platform write by computer use", () => {
+  const writes = ops
+    .all()
+    .filter((op) => op.confirm !== "read")
+    .map((op) => op.id);
+  expect(writes.sort()).toEqual(
+    [...independentWrites, ...restrictedWrites, ...conditionalWrites].sort(),
+  );
+  expect(writes.filter(requiresComputer)).toEqual(restrictedWrites);
+  expect(writes.filter(isAutomationDispatch)).toEqual(conditionalWrites);
+});
+
+it("classifies every Platform read by computer use", () => {
+  const reads = `
+    accounts.erasure-status accounts.get accounts.list accounts.request-erasure
+    admin.agent-get admin.agents-list admin.attention admin.audit admin.audit-actors
+    admin.connector-get admin.connectors-list admin.extension-usage admin.health admin.icons
+    admin.org-members admin.org-network-allowances admin.outbox-list-dead admin.overview
+    admin.settings admin.storage admin.usage admin.usage-counters
+    agent-templates.available agent-templates.delete-preview agent-templates.disable-preview
+    agent-templates.get agent-templates.list
+    agents.connector-setup-status agents.get agents.invocable-skills agents.list
+    agents.preview-from-template agents.readiness agents.skills agents.versions
+    approvals.get approvals.waiting
+    automations.acceptance-get automations.calendar automations.chat-targets
+    automations.event-source-settings automations.event-sources automations.get
+    automations.grantable-tools automations.grants-list automations.list automations.runs
+    channels.get channels.list channels.schema
+    connectors.connect connectors.get connectors.kinds connectors.list connectors.preview
+    connectors.template-disable-preview connectors.templates
+    conversations.agent-tree conversations.background-tasks conversations.events
+    conversations.files conversations.get conversations.list conversations.list-shares
+    conversations.subagents conversations.usage
+    evals.estimate-run evals.get-case evals.get-result evals.get-run evals.get-set
+    evals.list-results evals.list-runs evals.list-sets
+    extensions.delete-data extensions.directory-status extensions.e2b-template-status
+    extensions.isolation-status extensions.kill-exposure extensions.kill-exposures
+    extensions.list extensions.org-config extensions.org-counts
+    extensions.org-provider-availability extensions.pending-permissions
+    extensions.permission-inventory extensions.permission-review extensions.platform-capacity
+    extensions.platform-channel-summary extensions.platform-check
+    extensions.platform-check-status extensions.platform-config
+    extensions.platform-directory-status extensions.platform-get extensions.platform-guides
+    extensions.platform-list extensions.platform-org-capacity
+    extensions.platform-point-defaults extensions.platform-provider-availability
+    extensions.point-availability extensions.point-defaults extensions.points
+    extensions.previewers
+    files.delete files.get files.list files.usage
+    inbox.list inbox.platform-list
+    login-sources.list
+    marketplaces.entries marketplaces.list marketplaces.platform-entries
+    models.available models.catalog models.platform-list models.platform-purposes
+    models.prices models.purpose-availability models.purposes
+    org-security.get
+    org-settings.get
+    orgs.audit orgs.audit-actors orgs.current orgs.get orgs.invitations orgs.list
+    orgs.member-model-budget orgs.members orgs.network-allowances
+    platform.me platform.overview platform.preferences platform.push-preferences
+    platform.record-erasure-evidence
+    plugins.component-scope-preview plugins.component-versions plugins.components
+    plugins.disable-preview plugins.get plugins.import-review plugins.import-update-preview
+    plugins.installs plugins.list plugins.owned-delete-preview plugins.platform-get
+    plugins.platform-list plugins.scope-preview plugins.update-preview plugins.upload-review
+    requests.list-mine requests.pending requests.platform-list
+    setup.check setup.guides setup.read setup.status
+    skills.available skills.delete-preview skills.disable-preview skills.get skills.get-change
+    skills.list skills.list-files
+    themes.list
+    ui.slots
+  `
+    .trim()
+    .split(/\s+/);
+  const restrictedReads = `
+    conversations.device
+    devices.get devices.list devices.list-cloud-credentials devices.list-private-hosts
+    devices.list-project-files devices.list-projects devices.project-candidates
+  `
+    .trim()
+    .split(/\s+/);
+  const ids = ops
+    .all()
+    .filter((op) => op.confirm === "read")
+    .map((op) => op.id)
+    .sort();
+  expect(ids).toEqual([...reads, ...restrictedReads].sort());
+  expect(ids.filter(requiresComputer)).toEqual(restrictedReads);
+  expect(ids.filter(isAutomationDispatch)).toEqual([]);
+});
+
+it.each([
+  "conversations.background-tasks",
+  "conversations.stop-background-task",
+  "automations.create",
+  "automations.update",
+  "automations.resume",
+  "automations.run",
+])("allows %s from none subject to normal authorization and target checks", (id) => {
+  const operation = ops.get(id);
+  if (!operation) throw new Error(id);
+  expect(
+    availability(operation, {
+      deviceDenied: true,
+      role: "admin",
+      isSuperAdmin: false,
+      personPresent: true,
+      agentPrivateToActor: false,
+      setting: "on",
+    }),
+  ).toEqual({ ok: true });
+});
 
 describe("registration", () => {
   it("registers exactly the operations src/platform/ops declares", () => {
@@ -797,6 +977,31 @@ describe("platform", () => {
     expect(o.input.safeParse({ timeZone: "Mars/Olympus" }).success).toBe(false);
     expect(o.input.safeParse({ timeZone: "Asia/Shanghai", extra: 1 }).success).toBe(false);
     expect(o.input.safeParse({}).success).toBe(false);
+  });
+
+  it("platform.me inherits none from the root instead of reporting a provider failure", async () => {
+    const id = await agentOf(env.memId, "private");
+    const root = await inConversation(ctxOf(env.memId, id));
+    const child = await inConversation(ctxOf(env.memId, id));
+    await env.db
+      .updateTable("conversations")
+      .set({ device_policy: "none" })
+      .where("id", "=", root.conversationId)
+      .execute();
+    await env.db
+      .updateTable("conversations")
+      .set({ kind: "subagent", parent_conversation_id: root.conversationId })
+      .where("id", "=", child.conversationId)
+      .execute();
+    for (const ctx of [root, child]) {
+      expect(await run("platform.me", {}, ctx)).toMatchObject({
+        tools: [],
+        sandbox: { enabled: false },
+        unavailableTools: [
+          { tool: "Bash", reason: expect.stringContaining("new chat using a computer") },
+        ],
+      });
+    }
   });
 
   it("platform.me lists the agent's tool keys, its sandbox and no secret", async () => {

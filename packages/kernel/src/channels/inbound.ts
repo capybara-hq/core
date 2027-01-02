@@ -578,6 +578,7 @@ export class ChannelInbound {
   private async agentVisibleToOrg(orgId: string, agentId: string): Promise<boolean> {
     const r = await this.kdb
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .select("id")
       .where("id", "=", agentId)
       .where("org_id", "=", orgId)

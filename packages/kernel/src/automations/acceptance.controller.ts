@@ -56,7 +56,13 @@ export class AcceptanceController {
     @ZBody(AutomationAcceptanceBodyDto) body: z.infer<typeof AutomationAcceptanceBody>,
   ): Promise<AcceptanceRulesView> {
     const p = requireUser(principal);
-    return this.acceptance.setRules(org.orgId, p.account.id, body.rules, patTokenId(p));
+    return this.acceptance.setRules(
+      org.orgId,
+      p.account.id,
+      body.rules,
+      { kind: "web" },
+      patTokenId(p),
+    );
   }
 
   @Post("offers/:id/accept")

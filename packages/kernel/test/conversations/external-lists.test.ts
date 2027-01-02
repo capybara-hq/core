@@ -185,7 +185,11 @@ async function external(text: string, deviceId = device): Promise<string> {
 /** A chat conversation of the owner with the agent, titled `title`. */
 async function chat(title: string): Promise<string> {
   const id = await createConv(owner, orgId, agentId);
-  await db.updateTable("conversations").set({ title }).where("id", "=", id).execute();
+  await db
+    .updateTable("conversations")
+    .set({ title, device_policy: "selected", device_id: device })
+    .where("id", "=", id)
+    .execute();
   return id;
 }
 

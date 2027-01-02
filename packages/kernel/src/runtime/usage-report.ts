@@ -380,11 +380,13 @@ export class UsageReporter {
   }
 
   /** Read the durable usage identity. Missing and unsupported events have no hook payload. */
-  // org-filter: called inside withOrgScope(orgId) after resolveConversationOrg for the usage job
   private async payloadOf(conversationId: string, seq: number): Promise<UsageReportPayload | null> {
     const row = await this.db
       .selectFrom("conversation_events as e")
       .innerJoin("conversations as c", "c.id", "e.conversation_id")
+      .leftJoin("agents as a", (j) =>
+        j.onRef("a.id", "=", "c.agent_id").onRef("a.org_id", "=", "c.org_id"),
+      )
       .leftJoin("runs as r", "r.id", "e.run_id")
       .select([
         "e.payload",
@@ -393,6 +395,7 @@ export class UsageReporter {
         "e.created_at",
         "e.type",
         "c.org_id",
+        "a.is_direct",
         "c.agent_id",
         "c.account_id",
         "c.kind",
@@ -469,7 +472,7 @@ export class UsageReporter {
       ...report,
       purpose: p.purpose ?? "step",
       accountId: row.trigger_account_id ?? row.account_id,
-      ...(row.agent_id !== null && { agentId: row.agent_id }),
+      ...(!row.is_direct && row.agent_id !== null && { agentId: row.agent_id }),
       conversationKind: row.kind === "eval" ? "eval" : "chat",
       runId: row.run_id ?? "",
       ...(parent !== null && {

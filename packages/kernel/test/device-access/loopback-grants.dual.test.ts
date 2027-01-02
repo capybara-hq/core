@@ -169,7 +169,7 @@ beforeAll(async () => {
   conversationId = await createConv(req, orgId, agentId);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
 });
@@ -197,7 +197,7 @@ it("decides a site session on two replicas and retries the action only once", as
   const siteConversation = await createConv(req, orgId, agentId);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId, permission_profile: "request-approval" })
+    .set({ device_policy: "auto", device_id: deviceId, permission_profile: "request-approval" })
     .where("id", "=", siteConversation)
     .execute();
 
@@ -498,7 +498,7 @@ it("keeps Browser ports separate across conversations and replicas after withdra
   const second = await createConv(req, orgId, agentId);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("org_id", "=", orgId)
     .where("id", "in", [first, second])
     .execute();

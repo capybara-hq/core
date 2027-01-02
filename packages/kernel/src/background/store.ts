@@ -6,6 +6,7 @@ import type {
   BackgroundLaunchState,
   BackgroundTasksTable,
 } from "../db/kernel-schema.js";
+import { deviceRoot } from "../devices/conversation-policy.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -396,6 +397,16 @@ export class BackgroundTaskStore {
     return rows.map(toRow);
   }
 
+  async ownsDevice(task: BackgroundTaskRow) {
+    const root = await deviceRoot(this.db.db, task.orgId, task.conversationId);
+    return (
+      !!root &&
+      root.id === task.sandboxConversationId &&
+      root.device_policy !== "none" &&
+      !!task.deviceId &&
+      root.device_id === task.deviceId
+    );
+  }
   /**
    * Every running acknowledged managed task with no live stop claim, oldest first: what the
    * poller checks by exact status.

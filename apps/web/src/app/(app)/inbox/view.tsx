@@ -252,6 +252,7 @@ function Inbox({
   }, [active?.id]);
 
   const labels: Labels = {
+    directChat: t("directChat"),
     skillChange: { share: t("skillChange.kind.share"), version: t("skillChange.kind.version") },
     request: td("label"),
     setup: ts("label"),

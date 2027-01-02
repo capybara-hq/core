@@ -452,7 +452,7 @@ describe("acceptance: public network policies on a real kernel", () => {
     const conv = await createConv(owner, orgOpen, agentOpen);
     await db
       .updateTable("conversations")
-      .set({ device_id: device.deviceId })
+      .set({ device_policy: "auto", device_id: device.deviceId })
       .where("id", "=", conv)
       .execute();
     const enrollment = await withOrgScope(orgOpen, () =>

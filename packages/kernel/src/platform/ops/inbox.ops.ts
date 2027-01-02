@@ -128,11 +128,12 @@ function orgRow(i: InboxItem) {
     case "tool_approval": {
       const a = approvalRow(i.approval);
       const what = a.summary ?? `Call of ${a.name}`;
+      const source = a.agent === null ? "Direct chat" : `agent ${a.agent}`;
       return {
         ...base,
         name: a.name,
         state: a.state,
-        summary: `${what} (agent ${a.agent}). Details: approvals.get.`,
+        summary: `${what} (${source}). Details: approvals.get.`,
         ...(a.next !== undefined && { next: a.next }),
       };
     }

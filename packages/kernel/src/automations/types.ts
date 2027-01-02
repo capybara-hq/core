@@ -118,6 +118,7 @@ export interface Automation {
   effort: string | null;
   /** Null = the default pick for new conversations. */
   deviceId: string | null;
+  noComputer?: boolean;
   deviceGrantRevision: number;
   /** What a question in an unattended run does; null = the org's default. */
   unattendedAsk: AutomationUnattendedAsk | null;

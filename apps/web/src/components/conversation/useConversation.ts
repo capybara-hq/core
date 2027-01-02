@@ -54,6 +54,7 @@ import {
   visibleSuggestion,
 } from "../../lib/stream";
 import { useErrorMessage } from "../../lib/use-error-message";
+import { reconcileMessage, useDirectReadOnlySync } from "./delivery";
 import {
   type ConversationFailure,
   deliveryUnknown,
@@ -61,7 +62,7 @@ import {
   isDraftError,
   type SendAttempt,
   sendFailure,
-} from "./delivery";
+} from "./send-failure";
 import { useDetailReview } from "./use-detail-review";
 
 /** Consecutive reopen attempts after the browser gave up the stream (reset by any open). */
@@ -327,6 +328,7 @@ export function useConversation(
   const [failure, setFailure] = useState<ConversationFailure>();
   const error = failureText(failure, unconfirmedRevision, t("reconfirmMode"));
   const setError = useCallback((e: unknown) => setFailure(errorMessage(e)), [errorMessage]);
+  useDirectReadOnlySync(orgId, conversationId, row.data);
   const loaded = events !== undefined;
   /**
    * The current open has not delivered a new event yet: the first one ends its catch-up. A
@@ -423,18 +425,24 @@ export function useConversation(
       }
       const before = qc.getQueryData<Conversation>(queryKey);
       if (disposed || !before) return;
-      if (before.kind !== "external" && (titleChecked || before.title !== null)) return;
+      if (
+        before.entry !== "direct" &&
+        before.kind !== "external" &&
+        (titleChecked || before.title !== null)
+      )
+        return;
       titleChecked = true;
       await qc.refetchQueries({ queryKey, exact: true });
       const after = qc.getQueryData<Conversation>(queryKey);
+      if (disposed || !after) return;
+      // A whole off/on cycle can pass during a disconnect without a queue event.
+      if (after.entry === "direct") invalidate(c.queue());
       if (
-        !disposed &&
-        after &&
-        (!!after.localStartReview !== !!before.localStartReview ||
-          after.localTurn?.state !== before.localTurn?.state ||
-          after.localReadOnly !== before.localReadOnly ||
-          after.title !== before.title ||
-          after.external?.state !== before.external?.state)
+        !!after.localStartReview !== !!before.localStartReview ||
+        after.localTurn?.state !== before.localTurn?.state ||
+        after.localReadOnly !== before.localReadOnly ||
+        after.title !== before.title ||
+        after.external?.state !== before.external?.state
       ) {
         invalidate(groups);
       }
@@ -540,29 +548,18 @@ export function useConversation(
   const unresolved = useRef(new Set<string>());
   const sendMutation = useAppMutation({
     fn: async ({ m, checking, again }: SendAttempt) => {
-      const logged = () =>
-        qc
-          .getQueryData<EventWindow>(keys.org(orgId).conversation(conversationId).events())
-          ?.events.findLast(
-            (entry) =>
-              (entry.type === "user_message" || entry.type === "external_user_message") &&
-              entry.payload.clientMessageId === m.clientMessageId,
-          );
-      const reconcile = async () => {
-        const receipt = logged();
-        if (receipt) return receipt;
-        // Preserve the send error if the connection is still down. The stream may
-        // confirm acceptance even when the read fails.
-        await catchUpEvents(qc, orgId, conversationId, (e) =>
+      const reconcile = () =>
+        reconcileMessage(qc, orgId, conversationId, m.clientMessageId, (e) =>
           refreshForEvent(qc, orgId, conversationId, e),
-        ).catch(() => undefined);
-        return logged();
-      };
+        );
       if (again || unresolved.current.has(m.clientMessageId)) {
         checking?.();
         const previous = await reconcile();
         if (previous) return previous;
       }
+      // A reconnect can make the conversation read-only during receipt reconciliation.
+      if (qc.getQueryData<Conversation>(rowQ.queryKey)?.directReadOnly)
+        throw new ApiClientError(409, "conversation.direct_disabled", "Direct chat is disabled.");
       let event: ConversationEvent;
       try {
         ({ event } = await postMessage(orgId, conversationId, m));
@@ -609,7 +606,7 @@ export function useConversation(
       } catch (e) {
         // A transport failure gives no evidence that the kernel refused the message.
         // Keep the original submission apart from subsequent edits.
-        const unconfirmed = deliveryUnknown(e);
+        const unconfirmed = deliveryUnknown(e, source === "pending");
         const inline = source === "pending" || (m.retryOf === undefined && unconfirmed);
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);

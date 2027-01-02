@@ -5,6 +5,7 @@ import {
   requireUser,
   SessionOnly,
 } from "../identity/principal.js";
+import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
 import { type OrgReadiness, ReadinessService } from "./readiness.service.js";
 
@@ -21,15 +22,27 @@ const viewerOf = (p: Principal): string | null => (p.kind === "user" ? p.account
  */
 @Controller("api/v1/orgs/:orgId/readiness")
 export class ReadinessController {
-  constructor(@Inject(ReadinessService) private readonly readiness: ReadinessService) {}
+  constructor(
+    @Inject(ReadinessService) private readonly readiness: ReadinessService,
+    @Inject(KernelConfigService) private readonly config: KernelConfigService,
+  ) {}
 
   @Get()
   @OrgAction("org.read")
-  get(
+  async get(
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
   ): Promise<OrgReadiness> {
-    return this.readiness.get(org.orgId, viewerOf(principal));
+    const state = await this.readiness.get(org.orgId, viewerOf(principal));
+    if (principal.kind !== "user" || principal.via !== "session") return state;
+    if (this.config.get().directChat) return { ...state, directChat: "enabled" };
+    // Keep a route to one's history if the legacy setup gate would otherwise redirect it.
+    if (
+      (state.agents === 0 || state.modelProvider !== "ready") &&
+      (await this.readiness.hasDirectHistory(org.orgId, principal.account.id))
+    )
+      return { ...state, directChat: "history" };
+    return state;
   }
 
   @Post("dismiss")

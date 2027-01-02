@@ -124,6 +124,6 @@ export function rowOf(item: InboxItem, labels: Labels, locale: string): InboxRow
   return {
     title: toolLabelText(approvalToolLabel(item.approval, locale)),
     trailing: null,
-    description: item.approval.agent.name,
+    description: item.approval.agent?.name ?? labels.directChat,
   };
 }

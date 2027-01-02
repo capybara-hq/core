@@ -59,15 +59,12 @@ export async function requestService(
   assertCallOwner(call);
   const scope = callScopeOf(call) ?? attachCallScope(call);
   const browser = caller.extension === "browser" && service === "browser";
-  const identity = browser ? liveCallIdentity(call) : undefined;
+  const identity = liveCallIdentity(call);
   // Browser's daemon acts on the live tool call only; a panel request is a viewer scope (5.1e
   // PR 3b'), never a call object's claim of ownership.
-  if (browser && !identity) throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
+  if (!identity) throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
   const ifRunning = req.ifRunning === true || scope.watch === true || identity?.watch === true;
-  const root =
-    identity?.rootConversationId ??
-    scope.facts?.rootConversationId ??
-    (await host.rootOf(call.conversationId));
+  const root = identity.rootConversationId;
   const use = await host.callUse(call, root, scope, ifRunning);
   // from here the service may act: a timeout of this call never says nothing was sent
   scope.reached = true;
@@ -80,21 +77,22 @@ export async function requestService(
       call.signal,
       {
         ifRunning,
-        ...(identity && {
-          browser: {
-            orgId: use.orgId,
-            deviceId: use.deviceId,
-            conversationId: use.holderConversationId,
-            accountId: call.accountId,
-            caller,
-            attended: identity.attended === true,
-            activity: true,
-            trusted: () =>
-              use.orgId === call.orgId &&
-              use.holderConversationId === call.conversationId &&
-              liveCallIdentity(call) === identity,
-          },
-        }),
+        ...(browser &&
+          identity && {
+            browser: {
+              orgId: use.orgId,
+              deviceId: use.deviceId,
+              conversationId: use.holderConversationId,
+              accountId: call.accountId,
+              caller,
+              attended: identity.attended === true,
+              activity: true,
+              trusted: () =>
+                use.orgId === call.orgId &&
+                use.holderConversationId === call.conversationId &&
+                liveCallIdentity(call) === identity,
+            },
+          }),
       },
     );
   } catch (e) {

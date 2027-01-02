@@ -144,12 +144,16 @@ export interface UpdateTaskInput {
   coalesceSeconds?: number | null;
 }
 
+/** Only server entry points choose the caller. Grant approval remains a separate check. */
+export type AutomationCaller = { kind: "web" } | { kind: "conversation"; conversationId: string };
+
 /**
  * Where a grant write comes from: `session` only for a person in a signed-in web session (not a
  * personal access token, the Platform tool or the automation tools). Network domains are approved
  * only there (network ask-to-allow spec §8.1): an agent must never pre-approve a domain for itself.
  */
 export type GrantWriteSource = {
+  caller: AutomationCaller;
   approvedBy: "session" | "personal-confirmation" | "none";
 };
 

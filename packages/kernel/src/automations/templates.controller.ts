@@ -70,7 +70,7 @@ export class AutomationTemplatesController {
       task: await this.templates.activate(
         org.orgId,
         p.account.id,
-        { approvedBy: p.via === "session" ? "session" : "none" },
+        { caller: { kind: "web" }, approvedBy: p.via === "session" ? "session" : "none" },
         body,
       ),
     };
@@ -111,6 +111,7 @@ export class AutomationTemplateUpdateController {
     const p = requireUser(principal);
     return {
       task: await this.templates.applyUpdate(org.orgId, p.account.id, params.id, body, {
+        caller: { kind: "web" },
         approvedBy: p.via === "session" ? "session" : "none",
       }),
     };

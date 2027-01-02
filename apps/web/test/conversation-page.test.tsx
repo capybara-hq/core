@@ -15,8 +15,10 @@ import zh from "../messages/zh.json";
 import ChatPage from "../src/app/(app)/chat/[conversationId]/page";
 import { useMessageRecovery } from "../src/components/conversation/conversation-view/useMessageRecovery";
 import { navigateBrowser } from "../src/lib/browser";
+import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
+import { broadcastSession } from "../src/lib/session-sync";
 import * as uploads from "../src/lib/uploads";
 import { bodyOf, type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { draftText, pressComposer, sendComposer, typeComposer } from "./support/composer";
@@ -437,6 +439,221 @@ describe("the conversation page (ConversationPage)", () => {
       );
     },
   );
+
+  it.each(["en", "zh"] as const)(
+    "keeps direct history, Stop and the unsent draft through rollback (%s)",
+    async (locale) => {
+      const labels = locale === "en" ? en.chat : zh.chat;
+      const direct = CONV("c1", { entry: "direct", agentId: null, title: "History" });
+      let locked = false;
+      const row = () => ({ ...direct.conversation, ...(locked && { directReadOnly: true }) });
+      const calls = api({
+        [`GET ${BASE}`]: () => json(200, { conversation: row() }),
+        [`GET ${BASE}/events`]: () =>
+          json(200, { events: [userMsg(1, "original text"), runStarted(2)] }),
+        [`GET ${BASE}/queue`]: () =>
+          json(200, {
+            items: [{ id: "q", text: "saved in queue", files: [], clientMessageId: "queued" }],
+            paused: true,
+            pauseReason: "direct_disabled",
+          }),
+        [`POST ${BASE}/abort`]: () => json(202, { runId: "r1" }),
+      });
+      const { client } = await renderChat(locale);
+      typeComposer("still typing");
+      const toggle = async (off: boolean) => {
+        locked = off;
+        await act(async () => {
+          await client.invalidateQueries({ queryKey: keys.org("o1").conversation("c1").row() });
+        });
+      };
+      await toggle(true);
+      expect(await screen.findByText(labels.directReadOnly)).toBeTruthy();
+      expect(screen.getByText("original text")).toBeTruthy();
+      expect(screen.getByText("saved in queue")).toBeTruthy();
+      const resume = locale === "en" ? "Continue sending" : "继续发送";
+      expect(screen.queryByRole("button", { name: resume })).toBeNull();
+      expect(
+        screen.queryByLabelText(labels.inputLabel, { selector: "[contenteditable]" }),
+      ).toBeNull();
+      await userEvent.setup().click(screen.getByRole("button", { name: labels.stop }));
+      expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+      await toggle(false);
+      expect(await screen.findByRole("button", { name: resume })).toBeTruthy();
+      expect(draftText()).toBe("still typing");
+      clearDirectDrafts();
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+      expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(0);
+    },
+  );
+
+  it("keeps a held direct queue separate from an unconfirmed retry across rollback", async () => {
+    let locked = false;
+    let check: Promise<Response> | undefined;
+    let original: string | undefined;
+    const calls = api({
+      [`GET ${BASE}`]: () =>
+        json(200, CONV("c1", { entry: "direct", agentId: null, directReadOnly: locked })),
+      [`GET ${BASE}/events`]: (c) =>
+        (c.url.includes("after=1") && check) || json(200, { events: [userMsg(1, "first")] }),
+      [`GET ${BASE}/queue`]: () =>
+        json(200, {
+          items: [{ id: "q", text: "held", files: [], clientMessageId: "queued" }],
+          paused: true,
+          pauseReason: "direct_disabled",
+        }),
+      [`POST ${BASE}/messages`]: (c) => {
+        const { clientMessageId } = bodyOf(c) as { clientMessageId: string };
+        if (!original) {
+          original = clientMessageId;
+          return json(503, { error: { code: "upstream_unavailable", message: "Lost" } });
+        }
+        return json(200, { event: userMsg(2, "unsure", { clientMessageId }) });
+      },
+    });
+    const first = await renderChat();
+    sendComposer("unsure");
+    typeComposer("newer draft");
+    await screen.findByText(en.chat.deliveryUnknown);
+    first.unmount();
+    locked = true;
+    const { client } = await renderChat();
+    const toggle = async (off: boolean) => {
+      locked = off;
+      await act(async () => {
+        await client.invalidateQueries({ queryKey: keys.org("o1").conversation("c1").row() });
+      });
+    };
+    const expectHeld = async () => {
+      await screen.findByText(en.chat.directReadOnly);
+      await screen.findByText(en.chat.deliveryUnknown);
+      expect(screen.getByText("held")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Continue sending" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+      expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(0);
+    };
+    await expectHeld();
+    await toggle(false);
+    expect(await screen.findByRole("button", { name: "Continue sending" })).toBeTruthy();
+    expect(draftText()).toBe("newer draft");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+
+    // The switch can turn off while the explicit retry is still checking the receipt.
+    let complete!: (r: Response) => void;
+    check = new Promise((resolve) => {
+      complete = resolve;
+    });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(en.chat.deliveryChecking);
+    await toggle(true);
+    await act(async () => complete(json(200, { events: [] })));
+    await expectHeld();
+    check = undefined;
+    await toggle(false);
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+    const writes = posts(calls, `${BASE}/messages`).map(bodyOf);
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(writes[1]).toMatchObject({ clientMessageId: original, text: "unsure" });
+    expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(0);
+    expect(draftText()).toBe("newer draft");
+    clearDirectDrafts();
+  });
+
+  it("refreshes a held direct queue and sidebar on silent reconnects and a refused resume", async () => {
+    let locked = false;
+    let held = false;
+    let reads = 0;
+    const calls = api({
+      [`GET ${BASE}`]: () =>
+        json(
+          200,
+          CONV("c1", {
+            entry: "direct",
+            agentId: null,
+            title: "History",
+            ...(locked && { directReadOnly: true }),
+          }),
+        ),
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hello")] }),
+      [`GET ${BASE}/queue`]: () => {
+        reads++;
+        return json(200, {
+          items: [{ id: "q", text: "held", files: [], clientMessageId: "queued" }],
+          paused: held,
+          ...(held && { pauseReason: "direct_disabled" }),
+        });
+      },
+      [`POST ${BASE}/queue/resume`]: () => {
+        locked = true;
+        return json(409, { error: { code: "conversation.direct_disabled", message: "disabled" } });
+      },
+    });
+    const { client } = await renderChat();
+    const groups = sidebarRefreshes();
+    const reconnect = async () => {
+      const n = FakeEventSource.instances.length;
+      act(() => FakeEventSource.instances.at(-1)?.giveUp());
+      await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(n + 1));
+      act(() => FakeEventSource.instances.at(-1)?.emit("open"));
+      await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    };
+    await screen.findByText("held");
+    await reconnect();
+    expect(groups()).toBe(0);
+    locked = held = true;
+    await reconnect();
+    expect(await screen.findByText(en.chat.directReadOnly)).toBeTruthy();
+    expect(groups()).toBe(1);
+    locked = false;
+    await reconnect();
+    const resume = await screen.findByRole("button", { name: "Continue sending" });
+    expect(input()).toBeTruthy();
+    expect(groups()).toBe(2);
+    expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(0);
+    const before = reads;
+    await userEvent.setup().click(resume);
+    expect(await screen.findByText(en.chat.directReadOnly)).toBeTruthy();
+    expect(reads).toBeGreaterThan(before);
+    const afterRefusal = groups();
+    locked = false;
+    await reconnect();
+    expect(await screen.findByRole("button", { name: "Continue sending" })).toBeTruthy();
+    expect(groups()).toBeGreaterThan(afterRefusal);
+    expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(1);
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
+  it("restores only the owner's unsent direct draft after a reload and clears it on sign-out", async () => {
+    const direct = CONV("c1", { entry: "direct", agentId: null, title: "History" });
+    let locked = false;
+    const calls = api({
+      [`GET ${BASE}`]: () =>
+        json(200, { conversation: { ...direct.conversation, directReadOnly: locked } }),
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hello")] }),
+    });
+    const key = directDraftKey("a1", "o1", "c1");
+    const chat = await renderChat();
+    typeComposer("across reloads");
+    chat.unmount();
+    broadcastSession("org-switched");
+    expect(readDirectDraft(directDraftKey("a2", "o1", "c1"))).toEqual([]);
+    expect(readDirectDraft(directDraftKey("a1", "o2", "c1"))).toEqual([]);
+    locked = true;
+    const suspended = await renderChat();
+    expect(await screen.findByText(en.chat.directReadOnly)).toBeTruthy();
+    expect(readDirectDraft(key)).toEqual(["across reloads"]);
+    suspended.unmount();
+    locked = false;
+    await renderChat();
+    expect(draftText()).toBe("across reloads");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+    broadcastSession("signed-out");
+    expect(readDirectDraft(key)).toEqual([]);
+  });
 
   it("a stop whose request fails says so inline, once, and logs the browser's reason (AC5)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -3395,6 +3612,74 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       }
     },
   );
+  it("sends immediately after Stop without flashing a short wait or repeating the write", async () => {
+    let stopping = false;
+    let sent = false;
+    const calls = apiExternal("running", log.slice(0, 1), {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            ...(stopping && { localStop: "online" }),
+            ...(sent && stopping && { localSendWaits: [{ messageId: "u2", remainingMs: null }] }),
+          },
+        }),
+      [`POST ${BASE}/abort`]: () => {
+        stopping = true;
+        return json(202, { runId: null });
+      },
+      [`POST ${BASE}/messages`]: (c) => {
+        sent = true;
+        const { clientMessageId } = bodyOf(c) as { clientMessageId: string };
+        return json(200, {
+          event: {
+            ...followUp,
+            payload: { ...followUp.payload, clientMessageId },
+            createdAt: new Date().toISOString(),
+          },
+        });
+      },
+    });
+    const { container } = await renderChat("zh");
+    const stop = await screen.findByRole("button", { name: zh.chat.stop });
+    const flashes: string[] = [];
+    const watch = new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          if (/等待上一轮停止|等待电脑上线/.test(node.textContent ?? ""))
+            flashes.push(node.textContent ?? "");
+    });
+    watch.observe(container, { childList: true, subtree: true });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+    const refresh = () =>
+      FakeEventSource.instances.at(-1)?.emit("changed", { what: "external_state" });
+    try {
+      act(() => {
+        stop.click();
+        stop.click();
+      });
+      await tick(10);
+      expect(screen.getByText(zh.chat.external.send.stopOnline)).toBeTruthy();
+      sendComposer("Next", input(zh));
+      await tick(10);
+      act(refresh);
+      await tick(500);
+      expect(screen.getByText("Next")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: zh.chat.external.send.cancel })).toBeNull();
+      stopping = false;
+      act(refresh);
+      await tick(2000);
+      expect(flashes).toEqual([]);
+      expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+      expect(screen.getAllByText("Next")).toHaveLength(1);
+    } finally {
+      watch.disconnect();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps cancellation without an offline flash between a stop reply and the next claim", async () => {
     apiExternal("running", [...log.slice(0, 1), followUp], {
       [`GET ${BASE}`]: () =>

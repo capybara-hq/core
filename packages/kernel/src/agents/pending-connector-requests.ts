@@ -114,6 +114,7 @@ export class PendingConnectorRequests {
     const t = this.kdb.db;
     const agent = await t
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .select("current_version")
       .where("id", "=", a.agentId)
       .where("org_id", "=", a.orgId)

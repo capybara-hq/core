@@ -20,7 +20,7 @@ export const approvalRow = (a: ApprovalView) => ({
   name: a.toolKey,
   state: a.status,
   summary: a.summary?.en ?? null,
-  agent: a.agent.name,
+  agent: a.agent?.name ?? null,
   expiresAt: a.expiresAt,
   ...(a.status === "pending" && { next: DECIDE_ON_WEB }),
 });

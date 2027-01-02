@@ -12,6 +12,7 @@ import { useTranslations } from "next-intl";
 import type { ReactNode, RefObject } from "react";
 import type { Agent } from "../../../lib/agents";
 import type { Conversation } from "../../../lib/conversations";
+import { directDraftKey } from "../../../lib/direct-draft";
 import { canEditAgent } from "../../../lib/org-settings";
 import type { composerWait } from "../../../lib/timeline";
 import { FormError } from "../../form-error";
@@ -23,6 +24,11 @@ import type { useComposerUsage } from "../useComposerUsage";
 import type { SendResult, useConversation } from "../useConversation";
 import { cloudSelection, type useRecordedSelection, type useSelection } from "../useSelection";
 import type { RightAreaSlot } from "./types";
+
+function ownerDraftKey(conversation: Conversation | undefined, accountId: string, orgId: string) {
+  if (conversation?.entry !== "direct" || conversation.accountId !== accountId) return undefined;
+  return directDraftKey(accountId, orgId, conversation.id);
+}
 
 export function ConversationComposer({
   orgId,
@@ -121,7 +127,13 @@ export function ConversationComposer({
   return (
     <Stack gap={8}>
       {error !== undefined && <FormError message={error} />}
-      {permissionNotice}
+      {conversation?.directReadOnly ? (
+        <Text variant="prose" tone="muted">
+          {t("directReadOnly")}
+        </Text>
+      ) : (
+        permissionNotice
+      )}
       <StopNotice
         conversation={conversation}
         uncertain={uncertain}
@@ -133,7 +145,9 @@ export function ConversationComposer({
       <ComposerBar
         orgId={orgId}
         initialDraft={nextDraft}
-        sendDisabled={sendDisabled}
+        suspended={conversation?.directReadOnly}
+        draftStorageKey={ownerDraftKey(conversation, session.me.account.id, orgId)}
+        sendDisabled={sendDisabled || conversation?.directReadOnly === true}
         agentId={conversation?.agentId ?? undefined}
         {...(agent !== undefined && canEditAgent(session.me, agent)
           ? { skillsHref: `/agents/${encodeURIComponent(agent.id)}?s=skills` }
@@ -222,7 +236,9 @@ function StopNotice({
   if (stopping) notice = t("stopRequested");
   if (status && stopping)
     notice = status === "offline" ? t("external.send.stopOffline") : t("external.send.stopOnline");
-  const showButton = !active && (uncertain || (status && (stopping || stopNotice)));
+  const showButton = conversation?.directReadOnly
+    ? active
+    : !active && (uncertain || (status && (stopping || stopNotice)));
   return (
     <>
       {notice && (

@@ -1,5 +1,7 @@
 import { sql } from "kysely";
+import { directDisabled } from "../../agents/direct.js";
 import { LOCAL_SERVICE } from "../../device-access/host-decisions.js";
+import { deviceRoot } from "../../devices/conversation-policy.js";
 import { ApiError } from "../../errors.js";
 import { loadPeople, type PersonRef } from "../../identity/account-avatar.js";
 import { rootConversationOf } from "../../runtime/subagents/child.js";
@@ -15,7 +17,7 @@ import { pageClock } from "../external/page-clock.js";
 import { visibleWaits } from "../external/service/send-window.js";
 import { deviceOffline } from "../external/service/stop-recovery.js";
 import { conversationTree } from "../tree.js";
-import { toTargetView, toUsage, usageSums, viewColumns } from "./sql-helpers.js";
+import { conversationView, toUsage, usageSums, viewColumns } from "./sql-helpers.js";
 import {
   type ConversationsHost,
   type ConversationView,
@@ -86,12 +88,18 @@ async function readableConversation(
     .executeTakeFirst();
   if (!row) return readableExternal(host, orgId, conversationId, viewerAccountId);
   try {
-    await host.agents.get(orgId, agentIdOf(row), viewerAccountId);
+    await host.agents.forConversation(orgId, agentIdOf(row), viewerAccountId);
   } catch (e) {
     if (e instanceof ApiError && e.code === "agent.not_found") throw notFound();
     throw e;
   }
   return row;
+}
+
+async function inheritedPolicy(host: ConversationsHost, orgId: string, conversationId: string) {
+  const root = await deviceRoot(host.db.db, orgId, conversationId);
+  if (!root) throw notFound();
+  return root.device_policy;
 }
 
 export async function getConversation(
@@ -102,7 +110,9 @@ export async function getConversation(
   interactive = false,
 ): Promise<ConversationView> {
   const row = await readableConversation(host, orgId, conversationId, viewerAccountId);
-  const view = await toTargetView(host.targetIcons, row);
+  const view = await conversationView(host, row);
+  if (row.parent_conversation_id)
+    view.devicePolicy = await inheritedPolicy(host, orgId, conversationId);
   const choices = row.external?.options;
   if (view.external && choices) {
     if (choices.model !== undefined) view.external.model = choices.model;
@@ -178,7 +188,8 @@ export async function ownedConversation(
   if (row.kind === "subagent") {
     throw new ApiError("conversation.read_only", "A sub-agent's conversation takes no messages");
   }
-  return toTargetView(host.targetIcons, row);
+  // Only the internal write path needs the execution ID.
+  return { ...(await conversationView(host, row)), agentId: row.agent_id };
 }
 
 export async function getWithOwnerTx(
@@ -253,6 +264,7 @@ export async function writableConversation(
   accountId: string,
 ): Promise<ConversationView> {
   const view = await host.owned(orgId, conversationId, accountId);
+  if (view.entry === "direct" && !host.directChatEnabled) throw directDisabled();
   if (view.kind === "external") {
     throw new ApiError(
       "conversation.external_read_only",

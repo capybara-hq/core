@@ -4,6 +4,7 @@ import type {
   PermissionProfileStore,
   PermissionRoot,
 } from "../../conversations/permission-profile-store.js";
+import { assertComputer } from "../../devices/conversation-policy.js";
 import { liveDelegation } from "../../devices/live-delegation.js";
 import { ApiError } from "../../errors.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
@@ -67,6 +68,7 @@ export async function readSubjectFor(
     ctx.holderConversationId,
     ctx.actor.accountId,
   );
+  assertComputer(root);
   return { orgId: ctx.orgId, deviceId: ctx.deviceId, rootConversationId: root.id };
 }
 
@@ -76,6 +78,7 @@ export async function readWorkingRootFor(
   input: { orgId: string; deviceId: string; conversationId: string },
 ): Promise<string> {
   const root = await profiles.readRoot(input.orgId, input.conversationId);
+  assertComputer(root);
   return (
     await rules.workingPlace({
       orgId: input.orgId,
@@ -329,6 +332,7 @@ export async function readAuthoritySnapshot(
     ctx.holderConversationId,
     ctx.actor.accountId,
   );
+  assertComputer(initial);
   await host.facts.view(ctx.orgId, ctx.actor.accountId, initial);
   const subject = {
     orgId: ctx.orgId,
@@ -349,6 +353,7 @@ export async function readAuthoritySnapshot(
     ctx.holderConversationId,
     ctx.actor.accountId,
   );
+  assertComputer(root);
   const view = await host.facts.view(ctx.orgId, ctx.actor.accountId, root);
   if (view.deviceId !== ctx.deviceId)
     throw new ApiError("device.not_found", "The conversation is not bound to this device");

@@ -228,7 +228,10 @@ export function useConversationActions(opts: {
   // Where compaction is possible: an eval conversation never renders this page (the kernel answers
   // 404; the trajectory viewer shows it), and a sub-agent's is refused (conversation.read_only).
   const canCompact =
-    isRoot && conv.conversation?.kind === "chat" && conv.conversation.accountId === accountId;
+    isRoot &&
+    conv.conversation?.kind === "chat" &&
+    !conv.conversation.directReadOnly &&
+    conv.conversation.accountId === accountId;
   // Settle with the same promise as the usage panel. A later mutation observer notification
   // would briefly remove the retry button after rejection, losing its keyboard focus.
   const [compactPending, setCompactPending] = useState(false);

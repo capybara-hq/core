@@ -145,6 +145,18 @@ export function orgDetail(
   return out;
 }
 
+// Tool execution, dispatch and policy denials (including title and suggestion jobs)
+// share this write boundary. Resolve the reserved marker in the INSERT itself so a
+// normal Bot keeps its audit identity without an extra round trip per tool call.
+function auditDetail({ orgId, detail }: AuditEventInput) {
+  const json = JSON.stringify(detail ?? {});
+  const agentId = detail?.agentId;
+  if (orgId === undefined || typeof agentId !== "string") return json;
+  return sql<string>`${json}::jsonb - CASE WHEN EXISTS(
+    SELECT 1 FROM capybara.agents WHERE org_id=${orgId} AND id=${agentId} AND is_direct
+  ) THEN ARRAY['agentId','agentVersion'] ELSE ARRAY[]::text[] END`;
+}
+
 /**
  * Inserts one audit row as given (no fan-out); returns its id. A deployment row (no org) is written
  * in the platform scope. An org's row is written in the caller's scope (`caller`: every event an
@@ -166,7 +178,7 @@ async function insertRow(
       org_id: e.orgId ?? null,
       action: e.action,
       target: e.target ?? null,
-      detail: JSON.stringify(e.detail ?? {}),
+      detail: auditDetail(e),
     })
     .returning("id");
   const orgId = e.orgId;

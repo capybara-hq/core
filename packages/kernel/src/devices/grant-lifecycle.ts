@@ -433,7 +433,23 @@ export async function confirmTree(db: Db, k: TreeKey, revision: number) {
   return true;
 }
 export async function stopTreeBinding(db: Db, outbox: Owed, k: TreeKey, reason: string) {
-  const b = await tree(db, k).executeTakeFirst();
+  // Status transitions are strictly one-way into stopping/stopped, so exclude
+  // already stopping or stopped rows before FOR UPDATE. This avoids locking a
+  // stopping binding before triggers on launches/decisions take the restart
+  // cursor, which would invert settleRestartWork's lock order.
+  const b = await db
+    .selectFrom("device_work_bindings")
+    .selectAll()
+    .where("org_id", "=", k.orgId)
+    .where("device_id", "=", k.deviceId)
+    .where("account_id", "=", k.accountId)
+    .where("conversation_id", "=", k.conversationId)
+    .where("service", "=", k.service)
+    .where("placement_id", "=", k.placementId)
+    .where("tree_id", "=", k.treeId)
+    .where("status", "not in", ["stopping", "stopped"])
+    .forUpdate()
+    .executeTakeFirst();
   if (b) await stopBinding(db, outbox, b, reason);
 }
 export async function stopBinding(db: Db, outbox: Owed, b: Binding, reason: string) {

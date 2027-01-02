@@ -327,6 +327,7 @@ export class AdminAgents {
   private rows() {
     return this.db
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .innerJoin("orgs", "orgs.id", "agents.org_id")
       .innerJoin("accounts", "accounts.id", "agents.owner_account_id")
       .innerJoin("agent_versions", (j) =>

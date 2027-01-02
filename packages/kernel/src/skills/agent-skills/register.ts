@@ -297,6 +297,7 @@ async function assertNoUsedOrgSkillNamed(
 ): Promise<void> {
   const def = await db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .innerJoin("agent_versions", (j) =>
       j
         .onRef("agent_versions.agent_id", "=", "agents.id")

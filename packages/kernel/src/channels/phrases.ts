@@ -80,6 +80,7 @@ export const CHANNEL_PHRASES = {
     en: "That action isn't valid here. Please handle it on the web.",
   },
   /** 审批卡片的标题与随附文本。 */
+  directChat: { zh: "直接聊", en: "Direct chat" },
   approvalTitle: { zh: "需要你的批准", en: "Approval required" },
   deviceApprovalOnWeb: {
     zh: "在 {product} 中确认设备权限",
