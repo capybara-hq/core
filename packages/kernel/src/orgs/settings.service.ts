@@ -1,6 +1,7 @@
 import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import { ModuleRef } from "@nestjs/core";
 import { readPlatformAttribution } from "../attribution/platform-attribution.js";
+import { authorizeAcceptance, setsAutomaticDefault } from "../automations/computer-policy.js";
 import type { DeviceProviderSelection } from "../devices/device-provider-selection.js";
 import { ApiError } from "../errors.js";
 import { blobUnreferenced } from "../files/blob-references.js";
@@ -405,16 +406,35 @@ export class OrgSettingsService {
 
   /** HTTP and Platform return the policy from the same transaction as the edit. */
   async updateAndView(
-    ...args: Parameters<OrgSettingsService["update"]>
+    orgId: string,
+    patch: OrgSettingsPatch,
+    actor: string,
+    token?: string,
+    agent?: { conversationId: string; auditDetail: Record<string, unknown> },
+    opts?: { onlyNarrows?: boolean },
   ): Promise<OrgSettingsResponse> {
-    const [orgId, patch, actor, token, detail, opts] = args;
     await this.check(patch);
     await this.assertDeviceProviderOn(orgId, patch);
     return withOrderedLocks(
       () => this.lockFor(orgId, patch, actor, true),
       () =>
         this.txHost.run(async () => {
-          await this.updateIn(orgId, patch, actor, token, detail, opts);
+          if (agent && setsAutomaticDefault(patch)) {
+            await authorizeAcceptance(
+              this.db.db,
+              orgId,
+              { kind: "conversation", conversationId: agent.conversationId },
+              [{ mode: patch.automations?.directedDefault }],
+            );
+          }
+          await this.updateIn(
+            orgId,
+            patch,
+            actor,
+            token,
+            agent?.auditDetail,
+            agent ? { onlyNarrows: true } : opts,
+          );
           return this.viewLocked(orgId, null);
         }),
     );

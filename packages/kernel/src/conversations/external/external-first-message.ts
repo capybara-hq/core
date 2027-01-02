@@ -11,6 +11,8 @@ import type { LocationRef } from "../conversation-locations.js";
 
 /** A first message that starts an external conversation (`POST …/conversations/first-message`). */
 export interface ExternalFirstMessage {
+  devicePolicy?: "selected" | "auto" | "none";
+  timeZone?: string;
   locationRef?: LocationRef;
   projectBinding?: string;
   confirmedLaunch?: { deviceId: string; agent: string; mode: string; root: string };
@@ -29,7 +31,7 @@ export interface ExternalFirstMessage {
 
 /** A sidebar retry must repeat the original location and choices, even if the device is gone. */
 export function externalRequestHash(req: ExternalFirstMessage) {
-  return req.locationRef || req.projectBinding ? permissionScopeHash(req) : null;
+  return permissionScopeHash(req);
 }
 
 /**

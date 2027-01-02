@@ -136,7 +136,7 @@ export async function managedUseOn<T>(
   const db = kernelDb(raw as Kysely<any>);
   await db
     .updateTable("conversations")
-    .set({ device_id: use.deviceId })
+    .set({ device_policy: "auto", device_id: use.deviceId })
     .where("id", "=", use.holderConversationId)
     .where("device_id", "is", null)
     .execute();

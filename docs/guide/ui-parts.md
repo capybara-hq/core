@@ -262,7 +262,7 @@ A menu, submenu, popover or the composer's menus.
 
 - Version: 1
 - States: none
-- Owner: `packages/design/src/overlays/menus.tsx`, `packages/design/src/conversation/menu.tsx`
+- Owner: `packages/design/src/overlays/menus.tsx`, `packages/design/src/conversation/menu.tsx`, `packages/design/src/workspace/overlays.tsx`
 - Selector: `[data-cap-part~="menu"]`
 
 ## `segmented`

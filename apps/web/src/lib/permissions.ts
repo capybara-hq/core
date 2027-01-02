@@ -91,17 +91,23 @@ export const setConversationPermissions = (
     ...(signal ? { signal } : {}),
   });
 
+type PermissionPreviewResponse =
+  | (PermissionPreview & { devicePolicy: "selected" })
+  | { devicePolicy: "none"; allowedProfiles: PermissionProfile[] };
+
 /** Metadata only: this endpoint never provisions or probes the selected device. */
-export const getPermissionPreview = (
+export const getPermissionPreview = async (
   orgId: string,
   deviceId: string,
   project?: string,
   signal?: AbortSignal,
-) => {
+): Promise<PermissionPreview> => {
   const query = new URLSearchParams({ deviceId });
   if (project !== undefined) query.set("project", project);
-  return apiFetch<PermissionPreview>(
+  const preview = await apiFetch<PermissionPreviewResponse>(
     `/api/v1/orgs/${encodeURIComponent(orgId)}/conversation-permission-preview?${query}`,
     { ...(signal ? { signal } : {}) },
   );
+  if (preview.devicePolicy === "none") throw new Error("Expected a device permission preview");
+  return preview;
 };

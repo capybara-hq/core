@@ -495,7 +495,7 @@ describe("devices: the run's own device", () => {
     const childConv = await createConv(owner, orgId, agentId);
     await db
       .updateTable("conversations")
-      .set({ device_id: made.device.id })
+      .set({ device_policy: "auto", device_id: made.device.id })
       .where("id", "=", rootConv)
       .execute();
     await db
@@ -641,4 +641,26 @@ describe("skills.get-change", () => {
     );
     expect(op("skills.get-change").confirm).toBe("read");
   });
+});
+
+it("lists invocable skills for the current none conversation only", async () => {
+  const agentId = await agentOf(ownerId, "private");
+  const ctx = { ...ctxOf(ownerId), agentId };
+  await db
+    .insertInto("conversations")
+    .values({
+      id: ctx.conversationId,
+      org_id: orgId,
+      account_id: ownerId,
+      agent_id: agentId,
+      source: "web",
+      device_policy: "none",
+    })
+    .execute();
+  await expect(
+    run("agents.invocable-skills", { agentId, conversationId: ctx.conversationId }, ctx),
+  ).resolves.toHaveProperty("items");
+  await expect(
+    run("agents.invocable-skills", { agentId, conversationId: randomUUID() }, ctx),
+  ).rejects.toThrow(/computer/);
 });

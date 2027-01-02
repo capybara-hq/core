@@ -4,6 +4,7 @@ import { readMessageContext } from "../../conversations/message-context.js";
 import { ApiError } from "../../errors.js";
 import { audit } from "../../identity/audit.js";
 import type { OrgRole } from "../../orgs/roles.js";
+import { authorizeAutomationWrite } from "../computer-policy.js";
 import { type EffectiveAutomationSettings, readAutomationSettings } from "../effective-settings.js";
 import { acceptanceFixed, automationDisabled, runNowUnsupported } from "../errors.js";
 import { oweAutomationFire, oweAutomationSettleUnfired } from "../job-ids.js";
@@ -23,6 +24,7 @@ import {
   withZone,
 } from "./helpers.js";
 import type { AutomationsHost } from "./host.js";
+import type { AutomationCaller } from "./types.js";
 import {
   type AutomationActor,
   type CreateTaskInput,
@@ -97,6 +99,14 @@ export async function createTask(
   const t = host.db;
   const settings = await readAutomationSettings(t, host.config, orgId);
   await assertCreateLimits(host, orgId, accountId, settings);
+  const noComputer = await authorizeAutomationWrite(
+    t,
+    orgId,
+    accountId,
+    source.caller,
+    undefined,
+    input,
+  );
 
   const name = requiredText(input.name, "name", NAME_MAX);
   const prompt = requiredText(input.prompt, "prompt", PROMPT_MAX);
@@ -140,6 +150,7 @@ export async function createTask(
     trigger,
     ...target,
     ...pick,
+    ...(noComputer && { noComputer: true as const }),
     unattendedAsk: input.unattendedAsk ?? null,
     coalesceSeconds: input.coalesceSeconds ?? null,
     ...(input.fromTemplate !== undefined && {
@@ -299,10 +310,12 @@ export async function updateTask(
   accountId: string,
   id: string,
   patch: UpdateTaskInput,
+  caller: AutomationCaller,
 ): Promise<Automation> {
   const { role } = await host.orgLock.lockAndAuthorize(orgId, accountId, "automations.use");
   const t = host.db;
   const task = await host.lockOwn(orgId, accountId, role, id);
+  await authorizeAutomationWrite(t, orgId, accountId, caller, task, patch);
   assertAcceptanceEditable(task, patch);
   const settings = await readAutomationSettings(t, host.config, orgId);
   const now = new Date();
@@ -411,8 +424,10 @@ export async function resumeTask(
   orgId: string,
   actor: AutomationActor,
   id: string,
+  caller: AutomationCaller,
 ): Promise<Automation> {
   const { task, byAdmin } = await host.lockManaged(orgId, actor.accountId, id, "automations.use");
+  await authorizeAutomationWrite(host.db, orgId, task.accountId, caller, task);
   if (task.status === "active") return task;
   await host.requireDelegation(orgId, task);
   if (task.status === "ended") throw new ApiError("conflict", "This automation has ended");
@@ -483,12 +498,13 @@ export async function runTaskNow(
   orgId: string,
   accountId: string,
   id: string,
-  opts: { trial: boolean },
+  opts: { trial: boolean; caller: AutomationCaller },
 ): Promise<TaskRun> {
   const { role } = await host.orgLock.lockAndAuthorize(orgId, accountId, "automations.use");
   const t = host.db;
   const task = await host.lockOwn(orgId, accountId, role, id);
   if (task.status === "ended") throw new ApiError("conflict", "This automation has ended");
+  const noComputer = await authorizeAutomationWrite(t, orgId, accountId, opts.caller, task);
   if (task.trigger.kind === "event") throw runNowUnsupported();
   if (task.status === "paused") await host.requireDelegation(orgId, task);
   const settings = await readAutomationSettings(t, host.config, orgId);
@@ -500,6 +516,7 @@ export async function runTaskNow(
     scheduledFor: new Date(),
     trial: opts.trial,
     manual: true,
+    noComputer,
   });
   if (!run) throw new ApiError("conflict", "The task is being run; retry");
   await audit(t, {

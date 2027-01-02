@@ -84,7 +84,7 @@ export async function startManualCompactionIn(
 // row lock
 export async function startIdleCompactionTxIn(
   db: KernelSchemaDb,
-  deps: CompactionDeps,
+  deps: CompactionDeps & { config: KernelConfigService },
   conversationId: string,
   armedSeq: number,
   mode: IdleMode,
@@ -100,11 +100,12 @@ export async function startIdleCompactionTxIn(
   if (await isIdleCompactionBlocked(db, conversationId, armedSeq, conv.consumed_seq)) return null;
   const agent = await db
     .selectFrom("agents")
-    .select(["current_version", "deleted_at"])
+    .select(["current_version", "deleted_at", "is_direct"])
     .where("id", "=", conv.agent_id)
     .where("org_id", "=", conv.org_id)
     .executeTakeFirst();
-  if (!agent || agent.deleted_at !== null) return null;
+  if (!agent || agent.deleted_at !== null || (agent.is_direct && !deps.config.get().directChat))
+    return null;
   // the run runs as the owner: only while they can still use the conversation (ensureRunIn's rule)
   if (!(await authorCanSend(db, conversationId, conv.account_id))) return null;
   const jobId = await jobIdFor(db, conversationId, Number(conv.consumed_seq));

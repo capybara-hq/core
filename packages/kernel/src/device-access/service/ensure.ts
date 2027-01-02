@@ -135,13 +135,10 @@ function prepareEnsureInput(
       `plugin ${caller.extension}: ctx.deviceAccess.ensureService needs the tool call context the kernel passed to the handler`,
     );
   const browser = providerSpec.name === BROWSER_SERVICE;
-  const identity = browser ? liveCallIdentity(call) : undefined;
-  if (
-    browser &&
-    (!identity || identity.watch || identity.rootConversationId !== facts.rootConversationId)
-  )
+  const identity = liveCallIdentity(call);
+  if (!identity || identity.watch || identity.rootConversationId !== facts.rootConversationId)
     throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
-  return { name, providerSpec, scope, facts, identity };
+  return { name, providerSpec, scope, facts, identity: browser ? identity : undefined };
 }
 
 type EnsureRunner = (

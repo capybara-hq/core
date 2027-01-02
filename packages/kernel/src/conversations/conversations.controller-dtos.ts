@@ -215,14 +215,15 @@ export const NOT_EXTERNAL_FIELDS = [
  * `POST /conversations`: `message` creates the conversation with its first message (create on
  * first send; `clientMessageId` is required and makes a retry return the same conversation).
  * Without it the conversation is created empty (API clients; the web never does).
- * `deviceId` binds it to one of the caller's devices; without it the caller's default
- * device (environments spec §4.1 item 1). `project` binds it to one of that device's projects
+ * `deviceId` binds it to one of the caller's devices; omitting both fields keeps automatic device selection.
+ * `project` binds it to one of that device's projects
  * (project root design §4.3; the device's owner only, refused when the device's current mode
  * cannot read it); without it the conversation runs in free mode.
  */
 export const CreateBody = z
   .object({
     agentId: z.string().min(1).max(100),
+    devicePolicy: z.enum(["auto", "none", "selected"]).optional(),
     deviceId: z.string().min(1).max(100).optional(),
     project: z
       .string()

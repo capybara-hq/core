@@ -169,7 +169,7 @@ async function device(orgId: string, name: string) {
 async function bind(id: string, deviceId: string, path: string | null, name = "repo") {
   // Historical snapshots can differ from today's registered paths. Production bindings are immutable.
   await sql`UPDATE capybara.conversations
-    SET device_id = ${deviceId}, project_name = ${path ? name : null}, project_path = ${path}
+    SET device_policy = 'auto',device_id = ${deviceId}, project_name = ${path ? name : null}, project_path = ${path}
     WHERE id = ${id}`.execute(db);
 }
 

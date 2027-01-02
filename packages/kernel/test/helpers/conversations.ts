@@ -126,6 +126,8 @@ export function conversationsFor(
   const refuse = (what: string) => () => {
     throw new Error(`${what} is not available in this test`);
   };
+  // Tests that only expire a conversation need no agent lookup.
+  const get: AgentLookup["get"] = (...args) => d.agents.get(...args);
   const invoker = d.invoker;
   return new ConversationsService(
     {
@@ -136,10 +138,11 @@ export function conversationsFor(
     },
     h.db,
     d.eventLog,
-    d.agents,
+    { lockAndAuthorize: refuse("organization lock"), precheck: refuse("membership") },
+    { get, forConversation: get },
     { isAccessible: async () => true },
     d.runs ?? noRuns,
-    { resolve: refuse("providers") },
+    { resolve: refuse("providers"), list: refuse("providers") },
     { readResources: refuse("readResources") },
     {
       attachForMessage: d.bindFiles ?? refuse("bindFiles"),
@@ -173,6 +176,7 @@ export function conversationsFor(
     { resolveKernelItems: async () => {} },
     { resolve: async () => [] },
     { scope: refuse("location scope"), validatePick: refuse("location validation") },
+    { get: () => ({ directChat: false }) },
   );
 }
 

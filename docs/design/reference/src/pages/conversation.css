@@ -462,6 +462,12 @@ kbd {
 [data-theme="light"] .lake {
   background-image: url(/design/styles/lake/afterglow.png);
 }
+.lake.direct {
+  background: url(./lake/amber.webp) center / cover;
+}
+[data-theme="light"] .lake.direct {
+  background-image: url(./lake/afterglow.webp);
+}
 .rr {
   display: flex;
   align-items: center;
@@ -702,4 +708,88 @@ kbd {
 }
 [data-theme="light"] .u {
   background: #f0efeb;
+}
+
+/* Direct chat and device connection states. */
+.sent {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--t3);
+}
+.sent .lk {
+  color: var(--t2);
+}
+.tip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 4px 4px 4px 14px;
+  border-radius: 10px;
+  background: var(--cb-panel);
+  border: 1px solid var(--cb-line-soft);
+}
+.tip > .i {
+  color: var(--cb-warn);
+}
+.stp > div {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 34px;
+}
+.stp .st {
+  width: 16px;
+  display: grid;
+  place-items: center;
+  color: var(--t3);
+}
+.why {
+  font-size: 12px;
+  line-height: 19px;
+  color: var(--t2);
+}
+.why code {
+  font: 12px var(--mono);
+  color: var(--t1);
+}
+.why .lk {
+  margin-left: 8px;
+}
+.card .why {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--t2);
+}
+.card .why svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--cb-warn);
+}
+.card .why.solo {
+  margin-top: 0;
+}
+.btn.out {
+  border: 1px solid var(--cb-line);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.q input {
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border-radius: 7px;
+  border: 1px solid var(--cb-line);
+  background: var(--cb-panel);
+  color: var(--t1);
+  outline: 0;
 }

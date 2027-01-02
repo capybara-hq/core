@@ -1,3 +1,4 @@
+import { directChatSql } from "../agents/direct.js";
 import { agentIdOf } from "../conversations/conversation-agent.js";
 import { resolveConversationOrg } from "../conversations/job-org.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
@@ -241,7 +242,7 @@ async function resolveConversation(
 
   const rootRow = await db
     .selectFrom("conversations")
-    .select(["agent_id", "title"])
+    .select(["agent_id", "title", directChatSql.as("is_direct")])
     .where("id", "=", rootId)
     .where("org_id", "=", orgId)
     .executeTakeFirstOrThrow();
@@ -256,7 +257,9 @@ async function resolveConversation(
     category: trigger.category,
     path,
     threadId: rootId,
-    title: await agentName(db, orgId, agentIdOf(rootRow)),
+    title: rootRow.is_direct
+      ? { zh: "直接聊", en: "Direct chat" }
+      : await agentName(db, orgId, agentIdOf(rootRow)),
     conversationTitle: rootRow.title,
     text: trigger.text,
   };
@@ -365,6 +368,7 @@ async function agentName(db: KernelSchemaDb, orgId: string, agentId: string): Pr
     )
     .select("agent_versions.definition")
     .where("agents.id", "=", agentId)
+    .where("agents.is_direct", "=", false)
     .where("agents.org_id", "=", orgId)
     .executeTakeFirst();
   const name = (row?.definition as { name?: unknown } | null | undefined)?.name;

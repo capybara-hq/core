@@ -21,6 +21,7 @@ import { writeAuditEvent } from "../audit/full-access.js";
 import { unattendedRunOf } from "../automations/unattended.js";
 import { DeviceAccess } from "../devices/access.js";
 import { ConversationDevices } from "../devices/conversation-devices.js";
+import { deviceRoot } from "../devices/conversation-policy.js";
 import { ApiError } from "../errors.js";
 import { isExtensionEnabled } from "../extensions/enabled.js";
 import { DEVICE_ACCESS_NOT_OWNER_TEXT } from "../extensions/isolated/codecs/device-access.js";
@@ -609,14 +610,8 @@ export class DeviceAccessService {
     scope: CallScope,
     ifRunning = false,
   ): Promise<SandboxUseContext> {
-    const conv = await this.db
-      .selectFrom("conversations")
-      .select(["account_id", "device_id"])
-      .where("id", "=", rootConversationId)
-      .where("org_id", "=", call.orgId)
-      .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    if (conv === undefined)
+    const conv = await deviceRoot(this.db, call.orgId, call.conversationId);
+    if (!conv || conv.id !== rootConversationId || conv.device_policy === "none")
       throw new DeviceAccessError("no_device", "The conversation has no device to run in.");
     // the trigger account must own the conversation itself, not only by the call's word
     if (conv.account_id !== call.accountId)
@@ -673,16 +668,11 @@ export class DeviceAccessService {
         "capability_missing",
         `The extension ${caller.extension} is not enabled in the conversation's organization.`,
       );
-    const rootConversationId = await this.rootOf(scope.conversationId);
-    const root = await this.db
-      .selectFrom("conversations")
-      .select(["account_id", "device_id"])
-      .where("id", "=", rootConversationId)
-      .where("org_id", "=", conv.org_id)
-      .executeTakeFirst();
+    const root = await deviceRoot(this.db, conv.org_id, scope.conversationId);
     if (root === undefined || root.account_id !== scope.accountId)
       throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
-    if (root.device_id === null)
+    const rootConversationId = root.id;
+    if (root.device_policy === "none" || root.device_id === null)
       throw new DeviceAccessError("no_device", "The conversation has no device yet.");
     let usable: { id: string; provider: string };
     try {

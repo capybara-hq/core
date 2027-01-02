@@ -212,6 +212,7 @@ export async function checkOwner(
   // key check (FOR KEY SHARE) of a transaction already holding the conversation row locked later
   let q = db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .select(["owner_account_id", "deleted_at"])
     .where("id", "=", agentId)
     .where("org_id", "=", orgId);
@@ -222,6 +223,7 @@ export async function checkOwner(
   // As AgentsService: an agent the actor cannot see -> 404, visible but not owned -> 403
   const visible = await db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .select("id")
     .where("id", "=", agentId)
     .where("org_id", "=", orgId)

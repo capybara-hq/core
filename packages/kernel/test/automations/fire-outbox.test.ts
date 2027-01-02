@@ -99,7 +99,9 @@ beforeEach(() => {
 const scanner = () => k.app.get(AutomationScanJob);
 const runNow = (taskId: string) =>
   withOrgScope(orgId, () =>
-    k.app.get(AutomationsService).runNow(orgId, ownerId, taskId, { trial: false }),
+    k.app
+      .get(AutomationsService)
+      .runNow(orgId, ownerId, taskId, { caller: { kind: "web" }, trial: false }),
   );
 
 /** A task every 5 minutes in UTC, due at the latest tick. */

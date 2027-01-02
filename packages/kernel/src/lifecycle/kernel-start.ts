@@ -297,6 +297,8 @@ async function loadExtensionsForStart(ctx: KernelStartContext): Promise<void> {
 async function startRolesAndWatchers(ctx: KernelStartContext): Promise<void> {
   const { options: opts, worker, gateway } = ctx;
   // the extension queue workers the load defined start only now
+  await worker?.prepareQueues();
+  ctx.checkpoint();
   ctx.host.assertStorageReady();
   ctx.profile.assertFresh();
   ctx.shutdown.openStartupGate();

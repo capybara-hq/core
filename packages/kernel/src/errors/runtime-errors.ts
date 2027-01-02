@@ -49,6 +49,7 @@ export const RUNTIME_ERROR_CODES = {
   "conversation.queue_full": 409,
   "conversation.queue_item_not_found": 404,
   /** A sub-agent's conversation takes no messages from people (sub-agents spec §6.1). */
+  "conversation.direct_disabled": 409,
   "conversation.read_only": 409,
   /**
    * The conversation is with a local agent (an external conversation, local agents spec Part 2): it

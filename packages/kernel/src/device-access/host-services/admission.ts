@@ -5,6 +5,7 @@ import {
   type SandboxHandle,
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
+import { deviceRoot } from "../../devices/conversation-policy.js";
 import { ApiError } from "../../errors.js";
 import { isExtensionEnabled } from "../../extensions/enabled.js";
 import { runOutsideTransaction } from "../../infra/database/transaction-host.js";
@@ -127,16 +128,14 @@ export async function admitCall(
     const original = hostCall(call, caller.extension);
     if (!original || original.accountId !== original.ownerAccountId)
       throw new DeviceAccessError("not_owner", HOST_NOT_OWNER_TEXT);
-    const root = original.rootConversationId;
-    const conv = await host.db
-      .selectFrom("conversations")
-      .select(["account_id"])
-      .where("id", "=", root)
-      .where("org_id", "=", r.orgId)
-      .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    if (conv === undefined)
-      throw new DeviceAccessError("no_device", "The conversation does not exist.");
+    const conv = await deviceRoot(host.db, r.orgId, original.conversationId);
+    if (
+      !conv ||
+      conv.id !== original.rootConversationId ||
+      conv.device_policy === "none" ||
+      (conv.device_policy === "selected" && conv.device_id !== r.deviceId)
+    )
+      throw new DeviceAccessError("no_device", "The conversation cannot use this computer.");
     // the owner of the conversation itself, not only by the call's word
     if (conv.account_id !== r.accountId)
       throw new DeviceAccessError("not_owner", HOST_NOT_OWNER_TEXT);

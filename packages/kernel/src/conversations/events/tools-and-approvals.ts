@@ -96,6 +96,12 @@ export function createToolResultEvent<V extends z.ZodType>(toolViewSchema: V) {
       toolKey: z.string(),
       content: z.string(),
       isError: z.boolean(),
+      deviceRefusal: z
+        .object({
+          reason: z.literal("device_policy_none"),
+          action: z.literal("start_new_chat_with_device"),
+        })
+        .optional(),
       /** Recovery after dispatch with no confirmed command outcome. */
       recovery: z.literal("uncertain").optional(),
       outputId: z.string().optional(),

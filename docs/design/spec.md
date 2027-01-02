@@ -5277,8 +5277,9 @@ For desktop React comparisons, hover the first visible control of each reference
 on both pages and compare again. Hide tooltip overlays on both sides during hover comparisons
 because the component visual tests cover tooltips.
 Include actions revealed on hover. Skip hover on touch screens. On the React page, follow Tab
-through the visible controls and check the design focus ring (§2.5). The catalog root applies
-the V2 background, kerning and numeral settings and signals hydration. Wait for that signal
+through the visible controls and check the design focus ring (§2.5). The catalog wraps a transparent, viewport-sized
+`<section data-ref-block>` in a `<main>` with the `--cb-sidebar` background. The section applies
+V2 kerning and numeral settings and contains the hydration marker. Wait for that signal
 before measuring. Console errors fail the comparison. With reduced motion enabled, check for
 running infinite animations before screenshot capture can cancel them.
 

@@ -243,7 +243,7 @@ async function fixture(opts: { project?: string } = {}) {
   const { workspace, deviceGrant } = await enrollManagedOwner(db, orgId, deviceId, owner.id);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId, permission_profile: "request-approval" })
+    .set({ device_policy: "auto", device_id: deviceId, permission_profile: "request-approval" })
     .where("id", "=", conversationId)
     .execute();
   if (opts.project) {

@@ -14,6 +14,11 @@ import {
   bst,
   bln,
   logo,
+  computer,
+  direct,
+  member,
+  organization,
+  localTool,
 } from "./shared.js";
 import { PG, pgt, pright, tabsOf, tab } from "./workspace.js";
 // Sidebar
@@ -22,37 +27,64 @@ const acts = (v, bot) =>
 const row = (v) => {
   if (S.gone[v]) return "";
   const s = SES[v],
-    st = s.st?.();
-  return `<div data-part="conversation-row" class="row sub ${S.view === v ? "on" : ""} ${st === "run" || st === "wait" ? "live" : ""} ${s.un ? "un" : ""}" role="button" tabindex="0" data-a="go:${v}">${s.g ? g(s.g, st === "run" || st === "wait" || s.un) : i(s.i)}<span data-part="label" class="lbl cut">${s.t}</span><span class="end"><span class="rest">${st ? mark(st) : s.time}</span>${acts(v)}</span></div>`;
+    offline = S.direct && S.off && s.g && s.st,
+    st = offline ? "" : s.st?.();
+  return `<div data-part="conversation-row" class="row sub ${S.view === v ? "on" : ""} ${st === "run" || st === "wait" ? "live" : ""} ${s.un ? "un" : ""}" role="button" tabindex="0" data-a="go:${v}">${s.g ? g(s.g, st === "run" || st === "wait" || s.un) : i(s.i)}<span data-part="label" class="lbl cut">${s.t}</span><span class="end"><span class="rest">${offline ? `<span data-part="offline" class="t3" title="电脑离线" aria-label="电脑离线">${i("laptop", "s")}</span>` : st ? mark(st) : s.time}</span>${acts(v)}</span></div>`;
 };
 const folder = (ic, n, v) =>
   `<div data-part="group-label" class="row fo" role="button" tabindex="0" data-a="new:${v}">${i(ic)}<span data-part="label" class="lbl cut">${n}</span><span class="end"><span class="acts">${ib("ellipsis", "menu:proj:" + v, "更多")}${ib("plus", "new:" + v, "新会话", "x1")}</span></span></div>`;
 const bot = (k) => {
   const b = BOT[k],
     o = S.open[k],
-    n = k === "xiaoli" ? 5 : 0,
+    n = k === "xiaoli" ? (S.direct ? 1 : 5) : 0,
     st = bst(k);
-  return `<div data-part="agent-row" class="bot ${S.view === k ? "on" : ""} ${o ? "open" : ""}" role="button" tabindex="0" data-a="go:${k}" aria-label="${b.n}，${bln(k)}">${av(b.a, 38)}<div style="min-width:0"><div data-part="agent-name" class="nm cut">${b.n}</div><div data-part="agent-summary" class="ln cut ${st ? "hot" : ""}">${bln(k)}</div></div><div class="end"><span><span class="rest">${st && !(o && st === "run") ? mark(st) : st ? "" : (b.t ?? "")}</span>${acts(k, 1)}</span>${n ? `<button data-part="agent-toggle" class="cnt" data-a="fold:${k}" aria-expanded="${!!o}" aria-label="${n} 个会话">${n}${i("chevron-right")}</button>` : "<span></span>"}</div></div>${n ? `<div class="tree ${o ? "open" : ""}"><div><div data-part="conversation-row" class="row sub ${S.view === k ? "live" : ""}" role="button" tabindex="0" data-a="go:${k}">${i("house")}<span data-part="label" class="lbl cut">主对话</span></div>${row("limits")}${row("codex")}${row("docs")}<div data-part="conversation-row" class="row sub" role="button" tabindex="0" data-a="go:${k}">${i("send")}<span data-part="label" class="lbl cut">提测给阿叶</span><span class="end">${mark(S.ti)}</span></div></div></div>` : ""}`;
+  return `<div data-part="agent-row" class="bot ${S.view === k ? "on" : ""} ${o ? "open" : ""}" role="button" tabindex="0" data-a="${S.direct ? "newin" : "go"}:${k}" aria-label="${b.n}，${bln(k)}">${av(b.a, 38)}<div style="min-width:0"><div data-part="agent-name" class="nm cut">${b.n}</div><div data-part="agent-summary" class="ln cut ${st ? "hot" : ""}">${bln(k)}</div></div><div class="end"><span><span class="rest">${st && !(o && st === "run") ? mark(st) : st ? "" : (b.t ?? "")}</span>${acts(k, 1)}</span>${n ? `<button data-part="agent-toggle" class="cnt" data-a="fold:${k}" aria-expanded="${!!o}" aria-label="${n} 个会话">${n}${i("chevron-right")}</button>` : "<span></span>"}</div></div>${n ? `<div class="tree ${o ? "open" : ""}"><div>${S.direct ? row("limits") : `<div data-part="conversation-row" class="row sub ${S.view === k ? "live" : ""}" role="button" tabindex="0" data-a="go:${k}">${i("house")}<span data-part="label" class="lbl cut">主对话</span></div>${row("limits")}${row("codex")}${row("docs")}<div data-part="conversation-row" class="row sub" role="button" tabindex="0" data-a="go:${k}">${i("send")}<span data-part="label" class="lbl cut">提测给阿叶</span><span class="end">${mark(S.ti)}</span></div>`}</div></div>` : ""}`;
 };
 const nav = (ic, n, a, e = "") =>
   `<div data-part="nav-item" class="row nav ${S.view === a ? "on" : ""}" role="button" tabindex="0" data-a="go:${a}">${i(ic)}<span data-part="label" class="lbl">${n}</span><span class="end">${e}</span></div>`;
 const side = () => {
   const w = S.empty ? [] : waits();
-  return `<aside data-part="sidebar" class="side"><div data-part="brand-row" class="top"><button data-part="organization" class="org" data-a="menu:org"><svg class="logo" viewBox="0 0 14 10" shape-rendering="crispEdges"><path d="${logo}"/></svg>示例组织${i("chevron-down", "s")}</button><span class="sp"></span>${ib("search", "dlg:search", "搜索 ⌘K")}${ib("panel-left", "side", "收起侧栏")}</div>
-${nav("square-pen", "新会话", "new", "⌘N")}${nav("layout-dashboard", "总览", "over", w.length ? `<span data-part="nav-count" class="num">${w.length}</span>` : "")}${nav("layers", "产物", "art")}${nav("clock-3", "自动化", "auto")}${nav("blocks", "插件", "plug")}
+  return `<aside data-part="sidebar" class="side"><div data-part="brand-row" class="top"><button data-part="organization" class="org" data-a="menu:org"><svg class="logo" viewBox="0 0 14 10" shape-rendering="crispEdges"><path d="${logo}"/></svg>${organization}${i("chevron-down", "s")}</button><span class="sp"></span>${ib("search", "dlg:search", "搜索 ⌘K")}${ib("panel-left", "side", "收起侧栏")}</div>
+${nav("square-pen", "新会话", "new", S.direct ? "" : "⌘N")}${nav(S.direct ? "inbox" : "layout-dashboard", S.direct ? "收件箱" : "总览", "over", w.length ? `<span data-part="nav-count" class="num">${w.length}</span>` : "")}${S.direct ? "" : nav("layers", "产物", "art")}${nav("clock-3", "自动化", "auto")}${nav("blocks", "插件", "plug")}
 <div data-part="sidebar-scroll" class="scroll">${S.pins.length ? `<div data-part="convlist-section-label" class="sec">置顶 <i>${S.pins.length}</i></div>${S.pins.map((k) => (BOT[k] ? bot(k) : row(k))).join("")}` : ""}<div data-part="convlist-section-label" class="sec">Bot ${S.empty ? "" : `<i>${Object.keys(BOT).length}</i>`}<span class="sp"></span><span class="acts">${ib("plus", "open:botf:new", "新建 Bot")}</span></div>${S.empty ? `<div data-part="agent-row" class="bot" role="button" tabindex="0" data-a="open:botf:new"><span class="slot">${i("plus")}</span><div><div data-part="agent-name" class="nm">新建 Bot</div><div data-part="agent-summary" class="ln">常驻的帮手，会记得你</div></div></div>` : Object.keys(BOT).map(bot).join("")}
-<div data-part="convlist-section-label" class="sec">会话 ${S.empty ? "" : `<i>${["note", "build", "flag", "slow", "icon", ...S.chats].filter((k) => !S.gone[k]).length}</i>`}<span class="sp"></span><span class="acts">${ib("plus", "new:", "新会话")}</span></div>${S.empty ? `<p class="t3" style="padding:4px 16px">聊过的会出现在这里</p>` : `${folder("folder-dashed", "直接聊", "direct")}${S.chats.map(row).join("")}${row("note")}${folder("folder-git-2", "pay-core", "pay-core")}${row("build")}${row("flag")}${folder("folder-git-2", "pay-web", "pay-web")}${row("slow")}${row("icon")}`}</div>
+<div data-part="convlist-section-label" class="sec">会话 ${S.empty ? "" : `<i>${[...(S.direct ? ["codex"] : []), "note", "build", "flag", "slow", "icon", ...S.chats].filter((k) => !S.gone[k]).length}</i>`}<span class="sp"></span><span class="acts">${ib("plus", "new:", "新会话")}</span></div>${S.empty ? `<p data-part="empty" class="t3" style="padding:4px 16px">聊过的会出现在这里</p>` : `${folder("folder-dashed", "直接聊", "direct")}${S.chats.map(row).join("")}${row("note")}${folder("folder-git-2", "pay-core", "pay-core")}${S.direct ? row("codex") : ""}${row("build")}${row("flag")}${folder("folder-git-2", "pay-web", "pay-web")}${row("slow")}${row("icon")}${S.direct ? `<div data-part="group-label" class="row fo" role="button" tabindex="0" data-a="open:arch">${i("archive")}<span data-part="label" class="lbl">已归档</span><span class="end"><span data-part="archive-count" class="rest">${direct.archived.length - (S.un ?? []).length + Object.values(S.gone).filter(Boolean).length}</span></span></div>` : ""}`}</div>
 ${w.length && !w.some((x) => x[0] === S.view && w.length === 1) ? `<button data-part="pending" class="ask" data-a="go:${w[0][0]}">${dot}<b>${w.length} 件等你</b><span class="t3 cut">${w[0][1]}</span><span class="sp"></span><span class="t3">${i("chevron-right", "s")}</span></button>` : ""}
-<div data-part="account" class="foot"><button data-part="organization" class="org" data-a="menu:me" style="font-weight:400"><span class="me" style="margin-left:-3px">小</span>小舟</button><span class="sp"></span>${ib("monitor-smartphone", "menu:dev", "电脑")}${ib("settings", "open:set:look", "设置")}</div></aside>`;
+<div data-part="account" class="foot"><button data-part="organization" class="org" data-a="menu:me" style="font-weight:400"><span class="me" style="margin-left:-3px">${member[0]}</span>${member}</button><span class="sp"></span>${ib("monitor-smartphone", "menu:dev", "电脑")}${ib("settings", "open:set:look", "设置")}</div></aside>`;
 };
 // Composer
+const queueRow = (t, n) => {
+  if (S.direct && S.qe === n)
+    return `<div data-part="queue-row" class="qed"><em>${n + 1}</em><input data-part="input" class="sp" aria-label="改这条" value="${t}">${ib("check", "qsave:" + n, "保存")}${ib("x", "qcancel", "不改了")}</div>`;
+  return `<div data-part="queue-row"><em>${n + 1}</em><span data-part="label" class="cut sp">${t}</span>${ib("corner-down-left", "now:" + n, "现在就说")}${ib("pencil", "edit:" + n, "改一下")}${ib("x", "unq:" + n, S.direct ? "取回" : "不发了")}</div>`;
+};
+const modelChip = (tool, locked) => {
+  if (S.nomodel) return `<span data-part="chip" class="chip t3">没有模型</span>`;
+  return `<button data-part="chip" class="chip" ${locked ? "disabled" : 'data-a="menu:model"'}>${tool ? g(tool, 1) : ""}<span class="cut" style="color:var(--t1)">${tool === "codex" ? "6.3 Astra" : S.model}</span><span class="t3 hide">${S.effort}</span>${locked ? "" : i("chevron-down", "s")}</button>`;
+};
+const extras = (s) => {
+  if (s?.p)
+    return `<button data-part="chip" class="chip" data-a="menu:dev">${i("laptop", "s")}<span class="hide">${computer}</span></button><button data-part="chip" class="chip">${i("folder-git-2", "s")}${s.p}</button>${S.direct ? "" : `<button data-part="chip" class="chip hide">${i("git-branch", "s")}${s.b ?? "main"}</button>`}`;
+  return `<button data-part="chip" class="chip" data-a="menu:dev">${i(S.direct ? "circle-dashed" : "laptop", "s")}${S.direct ? "不用电脑" : "用 " + computer}</button><button data-part="chip" class="chip hide" data-a="menu:plug">${i("plug", "s")}${S.direct ? "Slack、GitHub" : "群聊、代码库"}</button>`;
+};
+const stopIcon =
+  '<svg width="10" height="10"><rect width="10" height="10" rx="2" fill="currentColor"/></svg>';
 const comp = (o = {}) => {
   const v = S.view,
     d = S.drafts[v] ?? "",
     s = SES[v],
-    q = v === "xiaoli" ? S.queue : [],
+    q = v === "xiaoli" || (S.direct && v === S.qv) ? S.queue : [],
+    tool = s?.g || (o.home && localTool()),
     stop = o.run && !d;
-  return `<div class="dock"><div class="col">${q.length ? `<div class="q">${q.map((t, n) => `<div><em>${n + 1}</em><span class="cut sp">${t}</span>${ib("corner-down-left", "now:" + n, "现在就说")}${ib("pencil", "edit:" + n, "改一下")}${ib("x", "unq:" + n, "不发了")}</div>`).join("")}</div>` : ""}${S.off && s?.p ? `<div class="q"><div>${i("laptop", "s")}<span class="cut sp">MacBook Pro 离线。现在发的先留着，上线就送到</span><button data-part="button" class="btn" data-a="menu:dev">换台电脑</button></div></div>` : ""}<div data-part="composer" class="comp"><div data-part="composer-field" class="field"><textarea data-part="composer-input" aria-label="消息" placeholder="${o.ph ?? "继续说…"}">${d}</textarea><div data-part="composer-bar" class="ctl">${ib("plus", "menu:add", "添加")}<button data-part="chip" class="chip" data-a="menu:mode" title="权限">${i("shield", "s")}<span class="hide">${S.mode}</span></button><span class="sp"></span><button data-part="chip" class="chip" data-a="menu:model">${s?.g ? g(s.g, 1) : ""}<span class="cut" style="color:var(--t1)">${s?.g === "codex" ? "6.3 Astra" : S.model}</span><span class="t3 hide">${S.effort}</span>${i("chevron-down", "s")}</button><button data-part="send" class="send ${d || stop ? "go" : ""}" data-a="${stop ? "stop" : "send"}" aria-label="${stop ? "停止" : "发送"}">${stop ? `<svg width="10" height="10"><rect width="10" height="10" rx="2" fill="currentColor"/></svg>` : i("arrow-up")}</button></div></div><div data-part="composer-extras" class="strip">${o.strip ?? (s?.p ? `<button data-part="chip" class="chip" data-a="menu:dev">${i("laptop", "s")}<span class="hide">MacBook Pro</span></button><button data-part="chip" class="chip">${i("folder-git-2", "s")}${s.p}</button><button data-part="chip" class="chip hide">${i("git-branch", "s")}${s.b ?? "main"}</button>` : `<button data-part="chip" class="chip" data-a="menu:dev">${i("laptop", "s")}用 MacBook Pro</button><button data-part="chip" class="chip hide" data-a="menu:plug">${i("plug", "s")}群聊、代码库</button>`)}<span class="sp"></span>${o.home ? "" : `<span style="display:flex;gap:6px;align-items:center" title="上下文">${ring(38)}38%</span>`}</div></div></div></div>`;
+  const queue = q.length
+    ? `<div data-part="queue" class="q">${q.map(queueRow).join("")}</div>`
+    : "";
+  const offline =
+    S.off && s?.p
+      ? `<div data-part="offline-notice" class="q"><div>${i("laptop", "s")}<span class="cut sp">${computer} 离线${S.direct ? "，消息最多等 10 分钟" : "。现在发的先留着，上线就送到"}</span>${S.direct ? "" : `<button data-part="button" class="btn" data-a="menu:dev">换台电脑</button>`}</div></div>`
+      : "";
+  const bar = `<div data-part="composer-bar" class="ctl">${S.direct && tool ? "" : ib("plus", "menu:add", "添加")}<button data-part="chip" class="chip" data-a="menu:mode" title="权限">${i("shield", "s")}<span class="hide">${S.mode}</span></button><span class="sp"></span>${modelChip(tool, S.direct && s?.g)}${S.direct && o.run && d ? `<button data-part="icon-button" class="ib" data-a="stop" aria-label="停止" title="停止">${stopIcon}</button>` : ""}<button data-part="send" class="send ${d || stop ? "go" : ""}" data-a="${stop ? "stop" : "send"}" aria-label="${stop ? "停止" : "发送"}">${stop ? stopIcon : i("arrow-up")}</button></div>`;
+  const hideContext = o.home || (S.direct && (s?.g === "cc" || o.run || o.nx));
+  return `<div class="dock"><div class="col">${queue}${offline}<div data-part="composer" class="comp"><div data-part="composer-field" class="field"><textarea data-part="composer-input" aria-label="消息" placeholder="${o.ph ?? "继续说…"}">${d}</textarea>${bar}</div><div data-part="composer-extras" class="strip">${o.strip ?? extras(s)}<span class="sp"></span>${hideContext ? "" : `<span data-part="context" style="display:flex;gap:6px;align-items:center" title="上下文">${ring(38)}38%</span>`}</div></div></div></div>`;
 };
 // Conversation
 const P = (t) => `<p data-part="prose" class="p">${t.replace(/`(.+?)`/g, "<code>$1</code>")}</p>`,
@@ -60,7 +92,7 @@ const P = (t) => `<p data-part="prose" class="p">${t.replace(/`(.+?)`/g, "<code>
 const tool = (k, t, m, steps) =>
   `<button data-part="tool-row" class="tool" data-a="tool:${k}" aria-expanded="${!!S.tools[k]}">${i("chevron-right", "s")}<span class="cut">${t}</span><span class="hide">· ${m}</span></button>${S.tools[k] ? `<div class="steps">${steps.map(([a, b, c]) => `<div>${i(a, "s")}<code class="cut">${b}</code><span class="hide">${c}</span></div>`).join("")}</div>` : ""}`;
 const ma = (t) =>
-  `<div class="ma">${ib("copy", "toast:已复制", "复制")}${ib("git-branch", "toast:会从这里开一段新对话", "从这里另开")}<span style="margin-left:4px">${t}</span></div>`;
+  `<div class="ma">${ib("copy", "toast:已复制", "复制")}${S.direct ? "" : ib("git-branch", "toast:会从这里开一段新对话", "从这里另开")}<span style="margin-left:4px">${t}</span></div>`;
 const status = (s, t) =>
   `<div data-part="status" class="status">${s === "wait" ? dot : wave}${t}</div>`;
 const wr = (st, t, who, tm, v) =>
@@ -72,6 +104,26 @@ const TI = () =>
     : S.ti === "done"
       ? P("已发给阿叶，也在群聊#pay-release 说了一声。有结论我告诉你。")
       : "";
+const askCard = () => {
+  const lost = S.ask === "lost";
+  const body = lost ? "" : `<pre data-part="code-block">~/code/${SES.codex.p}/reports</pre>`;
+  const note = lost
+    ? "改动太长，没有收全，不能允许。拒绝后可以让它分几次改。"
+    : "Codex 没给出改动内容，所以只能允许这一次。";
+  const allow = lost
+    ? ""
+    : `<button data-part="button" class="btn pri" data-a="allow">允许一次 <kbd class="hide">⌘↵</kbd></button>`;
+  return `<div data-part="inline-card" class="card"><div class="hd">${g("codex", 1)}<b data-part="card-title" class="sp cut">${lost ? "想修改一批文件" : "想修改文件"}</b></div><div class="bd">${body}<div data-part="approval-note" class="why${lost ? " solo" : ""}">${i("triangle-alert", "s")}<span>${note}</span></div></div><div class="ft"><span data-part="command-location" class="t3 cut">${computer} · ${SES.codex.p}</span><span class="sp"></span><button data-part="button" class="btn" data-a="deny">拒绝 <kbd class="hide">Esc</kbd></button>${allow}</div></div>`;
+};
+const codexToolLabel = () => {
+  if (S.code === "run") {
+    if (S.ask) return "正在修改文件";
+    return S.direct ? "正在运行命令" : "正在运行测试，清空测试库";
+  }
+  if (S.code === "no") return S.ask ? "没有修改：你拒绝了" : "没有运行：你拒绝了这条命令";
+  if (S.ask) return "修改了文件";
+  return S.direct ? "运行了命令" : "运行了测试，42 项通过";
+};
 const V = {
   xiaoli() {
     const allDone = S.code === "done";
@@ -107,12 +159,23 @@ const V = {
     const A1 =
         "pnpm --filter pay-core test -- refund/service.test.ts \\\n  refund/retry.test.ts --reporter=dot \\",
       A2 =
-        "  --env DATABASE_URL=postgres://db.invalid/pay_test \\\n  --env REFUND_TIMEOUT_MS=3000 --env REFUND_RETRY=5 \\\n  --coverage --coverage.include='src/refund/**' \\\n  --coverage.thresholds.lines=90 \\\n  --outputFile=reports/refund.xml \\",
+        "  --env DATABASE_URL=postgres://" +
+        (S.direct ? direct.database : "db.invalid") +
+        "/pay_test \\\n  --env REFUND_TIMEOUT_MS=3000 --env REFUND_RETRY=5 \\\n  --coverage --coverage.include='src/refund/**' \\\n  --coverage.thresholds.lines=90 \\\n  --outputFile=reports/refund.xml \\",
       A3 = "  && node scripts/reset-test-db.mjs --db pay_test";
     const w = S.code === "wait";
+    const commandCard = () =>
+      `<div data-part="inline-card" class="card"><div class="hd">${g("codex", 1)}<b data-part="card-title" class="sp cut">想运行一条命令</b>${S.direct ? "" : `<span class="risk">${i("triangle-alert", "s")}会清空测试库</span>`}</div><div class="bd"><pre data-part="code-block">${A1}${S.full ? "\n" + A2 : `<button data-part="code-expand" class="fold-l" data-a="full">中间还有 5 行</button>`}${S.full ? "\n" : ""}${A3}</pre></div><div class="ft"><span data-part="command-location" class="t3 cut ${S.direct ? "" : "hide"}">${computer} · ${SES.codex.p}</span><span class="sp"></span><button data-part="button" class="btn" data-a="deny">拒绝 <kbd class="hide">Esc</kbd></button>${S.full ? `<button data-part="button" class="btn pri" data-a="allow">允许一次 <kbd class="hide">⌘↵</kbd></button>` : `<button data-part="button" class="btn pri" data-a="full">看完整命令</button>`}</div></div>`;
+    const approval = (() => {
+      if (w) return S.ask ? askCard() : commandCard();
+      return tool("c2", codexToolLabel(), S.code === "run" ? "你刚才允许的" : "51 秒", [
+        ["terminal", "pnpm --filter pay-core test", "42 项"],
+        ["terminal", "node scripts/reset-test-db.mjs", "测试库"],
+      ]);
+    })();
     return [
       U("给退款接口加幂等：同一个退款单只成功一次，超时重试返回第一次的结果。加测试。") +
-        tool("c1", "读了 6 个文件，改了 3 个", "2 分 31 秒", [
+        tool("c1", S.direct ? "做了 9 步" : "读了 6 个文件，改了 3 个", "2 分 31 秒", [
           ["file-text", "refund/service.ts", "读"],
           ["file-pen", "refund/service.ts", "+48 −12"],
           ["file-pen", "refund/idempotency.ts", "新建"],
@@ -121,23 +184,12 @@ const V = {
         P(
           "改好了：退款前先写一条幂等记录，写不进去就说明退过，直接返回上次的结果。接下来跑测试。",
         ) +
-        (w
-          ? `<div data-part="inline-card" class="card"><div class="hd">${g("codex", 1)}<b data-part="card-title" class="sp cut">想运行一条命令</b><span class="risk">${i("triangle-alert", "s")}会清空测试库</span></div><div class="bd"><pre data-part="code-block">${A1}${S.full ? "\n" + A2 : `<button data-part="code-expand" class="fold-l" data-a="full">中间还有 5 行</button>`}${S.full ? "\n" : ""}${A3}</pre></div><div class="ft"><span class="t3 cut hide">MacBook Pro · pay-core</span><span class="sp"></span><button data-part="button" class="btn" data-a="deny">拒绝 <kbd class="hide">Esc</kbd></button>${S.full ? `<button data-part="button" class="btn pri" data-a="allow">允许一次 <kbd class="hide">⌘↵</kbd></button>` : `<button data-part="button" class="btn pri" data-a="full">看完整命令</button>`}</div></div>`
-          : tool(
-              "c2",
-              S.code === "run"
-                ? "正在运行测试，清空测试库"
-                : S.code === "no"
-                  ? "没有运行：你拒绝了这条命令"
-                  : "运行了测试，42 项通过",
-              S.code === "run" ? "你刚才允许的" : "51 秒",
-              [
-                ["terminal", "pnpm --filter pay-core test", "42 项"],
-                ["terminal", "node scripts/reset-test-db.mjs", "测试库"],
-              ],
-            )) +
+        approval +
         (S.code === "done"
-          ? P("全部通过。改动在 `feat/refund-idem`，还没合并，等小栗提测。")
+          ? P(
+              "全部通过。改动在 `feat/refund-idem`，" +
+                (S.direct ? "还没合并。" : "还没合并，等小栗提测。"),
+            )
           : S.code === "no"
             ? P("好，不跑。要我只跑测试、不清测试库吗？")
             : "") +
@@ -145,14 +197,17 @@ const V = {
       w
         ? status("wait", "等你决定")
         : S.code === "run"
-          ? status("run", "正在跑测试 · 12 秒")
+          ? status("run", S.direct ? "正在运行 · 12 秒" : "正在跑测试 · 12 秒")
           : ma("刚刚 · 改了 3 个文件"),
       {
+        nx: S.direct && w,
         run: S.code === "run",
         ph: w
           ? "等你决定，也可以直接说怎么改"
           : S.code === "run"
-            ? "再说一句，会排到下一轮"
+            ? S.direct
+              ? "补充一句，能插进这一轮就插，不能就排到下一轮"
+              : "再说一句，会排到下一轮"
             : "继续说…",
       },
     ];
@@ -181,16 +236,28 @@ const V = {
     ];
   },
 };
+const offlineStatus = () => {
+  if (!S.direct)
+    return `<div data-part="status" class="status">${i("laptop", "s")}等 ${computer} 上线后接着做</div>`;
+  return `<div data-part="status" class="status">${i("laptop", "s")}联系不上 ${computer}，暂时不知道它做到哪了</div><div data-part="bubble" class="u" style="margin-top:20px">顺便看看图片有没有压缩。</div><div data-part="delivery-status" class="sent">等电脑上线 · 还能等 8 分钟<button data-part="link" class="lk" data-a="toast:已撤回">撤回</button></div>`;
+};
 const generic = (v) => {
-  const s = SES[v];
+  const s = SES[v],
+    running = s.st?.() === "run";
+  const steps = s.k
+    ? tool("k", "在 Slack 找到 2 条讨论", "3 秒", [["message-square", "#pay-release", "2 条"]])
+    : "";
+  const newChat =
+    S.np && v === "n2"
+      ? `<div><button data-part="button" class="btn out" data-a="newpc">${i("laptop", "s")}用电脑新开一段</button></div>`
+      : "";
   return [
-    (s.m ? U(s.m[0]) + P(s.m[1]) : "") + (S.extra[v] ?? ""),
-    s.st?.() === "run"
-      ? S.off
-        ? `<div data-part="status" class="status">${i("laptop", "s")}等 MacBook Pro 上线后接着做</div>`
-        : status("run", "正在处理")
-      : ma(s.time ?? "刚刚"),
-    { run: s.st?.() === "run" && !S.off },
+    (s.m ? U(s.m[0]) + steps + P(s.m[1]) + newChat : "") + (S.extra[v] ?? ""),
+    running ? (S.off ? offlineStatus() : status("run", "正在处理")) : ma(s.time ?? "刚刚"),
+    {
+      run: running && (!S.off || S.direct),
+      ph: S.direct && running && !S.off ? "再说一句，会排到下一轮" : "继续说…",
+    },
   ];
 };
 const info = (k) => {
@@ -213,7 +280,7 @@ const info = (k) => {
     S.tab === "任务"
       ? x
         ? sec("等你", ["wait"], "") +
-          sec("在做", ["run"], "MacBook Pro") +
+          sec("在做", ["run"], computer) +
           sec("排队", ["queue"], "测试通过后") +
           sec("今天完成", ["done"], "刚刚") +
           `<div data-part="section-title" class="h2">昨天</div>${r("done", "查清重复退款的 3 笔", "16:20", "limits")}`
@@ -231,9 +298,14 @@ const info = (k) => {
             .join("")}`;
   return `<aside data-part="right-panel" class="info"><div class="who">${av(b.a, 64)}<b>${b.n}</b><span>${bst(k) ? mark(bst(k)) : ""}${bln(k)}</span><span>${b.role}</span></div><div data-part="segmented" class="seg">${["任务", "记忆", "文件"].map((t) => `<button data-part="segment" class="${S.tab === t ? "on" : ""}" data-a="tab:${t}">${t}</button>`).join("")}</div>${body}</aside>`;
 };
+const modelNotice = () => {
+  if (!S.nomodel) return "";
+  const memberOnly = S.nomodel === 2;
+  return `<div class="col"><div data-part="model-notice" class="tip">${i("triangle-alert", "s")}<span class="sp">组织还没有可用的模型，${memberOnly ? "请联系管理员" + direct.admin : "暂时发不出去"}</span>${memberOnly ? "" : `<button data-part="button" class="btn" data-a="open:set:models">去添加</button>`}</div></div>`;
+};
 const home = () => {
   const none = S.dev === "不用电脑";
-  return `${S.on.lake ? `<div data-part="lake" class="lake"></div>` : ""}<div data-part="greeting" class="home"><h1 data-part="heading">晚上好，小舟</h1>${comp({ home: 1, ph: S.who === "直接聊" ? "想做什么？" : `交给${S.who}…`, strip: `<button data-part="chip" class="chip" data-a="menu:who">${S.who === "直接聊" ? i("message-square", "s") : av(Object.values(BOT).find((b) => b.n === S.who).a, 14)}${S.who}</button><button data-part="chip" class="chip" data-a="menu:where">${i(none ? "circle-dashed" : "laptop", "s")}${S.dev}</button>${none ? "" : `<button data-part="chip" class="chip">${i("folder-git-2", "s")}${S.proj ?? "pay-core"}</button>`}` })}<div class="col"><div class="rec">${
+  return `${S.on.lake ? `<div data-part="lake" class="lake${S.direct ? " direct" : ""}"></div>` : ""}<div data-part="greeting" class="home"><h1 data-part="heading">晚上好，${member}</h1>${comp({ home: 1, ph: S.who === "直接聊" ? "想做什么？" : `交给${S.direct && /^[A-Z]/.test(S.who) ? " " : ""}${S.who}…`, strip: `<button data-part="chip" class="chip" data-a="menu:who">${S.who === "直接聊" ? i("message-square", "s") : localTool() ? g(localTool(), 1) : av(Object.values(BOT).find((b) => b.n === S.who).a, 14)}${S.who}</button><button data-part="chip" class="chip" data-a="menu:where">${i(none ? "circle-dashed" : "laptop", "s")}${S.dev}</button>${none ? "" : `<button data-part="chip" class="chip"${S.direct ? ' data-a="menu:pj"' : ""}>${i("folder-git-2", "s")}${S.proj ?? "pay-core"}</button>`}` })}${modelNotice()}<div class="col"><div class="rec">${
     S.empty
       ? ""
       : `<div data-part="section-title" class="h2">接着上次</div>${["codex", "icon", "build"]

@@ -121,6 +121,7 @@ async function appendAllowlistedAgents(
   if (agents.length === 0) return;
   const rows = await db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .innerJoin("agent_versions", (j) =>
       j
         .onRef("agent_versions.agent_id", "=", "agents.id")

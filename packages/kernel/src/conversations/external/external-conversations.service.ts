@@ -33,6 +33,7 @@ import { InvalidationHints } from "../../invalidation/invalidation-hints.js";
 import { InvalidationHintsModule } from "../../invalidation/invalidation-hints.module.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
+import { OrgLock, OrgLockModule } from "../../orgs/org-lock.js";
 import {
   accountAuthority,
   conversationTargetAuthority,
@@ -147,6 +148,7 @@ export {
 export class ExternalConversationsService {
   constructor(
     @Inject(TargetIcons) private readonly targetIcons: Pick<TargetIcons, "resolve">,
+    @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(EventLog)
@@ -206,14 +208,7 @@ export class ExternalConversationsService {
 
   // ---- the person's writes ----
 
-  /**
-   * Creates an external conversation with its first message: the target must be listed by its
-   * provider serving the org now (`conversation.target_unavailable`), and the device is one the
-   * target lists. The project binds as for a chat conversation. Writes the row (`kind = 'external'`,
-   * the title from the prompt), the `external_user_message` (deliverySeq 1) and the owed `start`
-   * in one transaction; a retry with the same `clientMessageId` answers with the conversation it
-   * created (`created: false`).
-   */
+  /** Validate a target, then commit its first turn and delivery together. */
   async createWithMessage(
     orgId: string,
     accountId: string,
@@ -248,6 +243,7 @@ export class ExternalConversationsService {
     req: ExternalFirstMessage,
     option?: TargetOption,
   ): Promise<ConversationEvent | undefined> {
+    await this.orgLock.lockAndAuthorize(conv.orgId, conv.accountId, "agents.use");
     return createConversationTx(
       {
         db: this.db,
@@ -765,6 +761,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(
  */
 @Module({
   imports: [
+    OrgLockModule,
     InvalidationHintsModule,
     ConversationLocationsModule,
     ExtensionsModule,

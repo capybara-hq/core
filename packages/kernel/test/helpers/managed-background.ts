@@ -398,6 +398,7 @@ export async function managedTaskFixture(opts: {
   await db
     .updateTable("conversations")
     .set({
+      device_policy: "selected",
       device_id: deviceId,
       ...(machine && { permission_profile: "request-approval" as const }),
     })

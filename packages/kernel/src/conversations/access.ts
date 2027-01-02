@@ -1,6 +1,6 @@
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { type Expression, type ExpressionBuilder, type SqlBool, sql } from "kysely";
-import { visibleTo } from "../agents/agent-lookup.js";
+import { conversationVisibleTo } from "../agents/agent-lookup.js";
 import type { KernelDatabase } from "../db/kernel-schema.js";
 import { ExtensionPointServing, ExtensionPointServingModule } from "../extensions/point-serving.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -51,7 +51,7 @@ export const parentReachable =
           .where("p.kind", "=", "chat")
           .where("p.deleted_at", "is", null)
           .where("agents.deleted_at", "is", null)
-          .where(visibleTo(viewerAccountId)),
+          .where(conversationVisibleTo(viewerAccountId)),
       ),
     ]);
 
@@ -60,7 +60,7 @@ export const parentReachable =
  * org is the caller's condition): the conversation belongs to the viewer and is not deleted, it is
  * a chat or sub-agent conversation whose tree root is reachable ({@link parentReachable}), the
  * viewer's account is active, and its agent is not deleted and still visible to the viewer
- * (`visibleTo` includes "the org is not deleted, the viewer is still a member"). An external
+ * (`conversationVisibleTo` includes "the org is not deleted, the viewer is still a member"). An external
  * conversation is not admitted here (it needs its target's serving check). The viewer may be a
  * column of the outer query: the share liveness check (`shares/liveness.ts`) asks it of each
  * share's creator (`sql.ref("file_shares.created_by")`) in the same query.
@@ -87,7 +87,7 @@ export const accessibleTo =
           .whereRef("agents.id", "=", "conversations.agent_id")
           .whereRef("agents.org_id", "=", "conversations.org_id")
           .where("agents.deleted_at", "is", null)
-          .where(visibleTo(viewer)),
+          .where(conversationVisibleTo(viewer)),
       ),
     ]);
 

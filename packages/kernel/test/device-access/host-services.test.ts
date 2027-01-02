@@ -321,7 +321,7 @@ async function conversationOn(member: Member, deviceId: string) {
   const conversationId = await createConv(member.req, orgId, agentId);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
   return { agentId, conversationId };
@@ -1941,6 +1941,18 @@ describe("host device services", () => {
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
   });
 
+  it("refuses a consented host service for a computer-free tool call", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const agentId = await createAgent(me.req, orgId);
+    const conversationId = await createConv(me.req, orgId, agentId, "none");
+    const at = { call: callIn({ agentId, conversationId }, me.accountId), deviceId };
+    await expect(access.ensureHostService(CALLER, at, echoHostServiceSpec())).rejects.toMatchObject(
+      { code: "no_device" },
+    );
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
   it("refuses unscoped host requests from an unattended automation", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);

@@ -215,7 +215,7 @@ const dailyTask = (accountId: string, name = "Digest"): Promise<Automation> =>
     svc().create(
       orgId,
       accountId,
-      { approvedBy: "session" },
+      { caller: { kind: "web" }, approvedBy: "session" },
       {
         agentId,
         name,
@@ -803,4 +803,47 @@ describe("automation tools (spec §11)", () => {
       'on the cron schedule "0 8,20 * * *" (UTC)',
     );
   });
+});
+
+it("AutomationCreate inherits none from its trusted root", async () => {
+  const conv = await createConv(alice, orgId, agentId, "none");
+  await runTool(
+    "AutomationCreate",
+    { name: "Morning", prompt: "Remind me", cron: "0 9 * * *", mode: "new" },
+    callCtx(aliceId, conv),
+  );
+  expect(await tasksOf(aliceId)).toMatchObject([{ noComputer: true, deviceId: null }]);
+});
+
+it("AutomationUpdate refuses changes and new grants before asking from none", async () => {
+  const t = await dailyTask(aliceId);
+  const conv = await createConv(alice, orgId, agentId, "none");
+  const input = { id: t.id, prompt: "Changed", approvedTools: ["Bash"] };
+  await postMessage(alice, orgId, conv, `tool:AutomationUpdate:${JSON.stringify(input)}`);
+  const events = await waitFor(async () => {
+    const all = await eventsOf(db, conv);
+    return ofType(all, "approval_requested").length || ofType(all, "tool_result").length
+      ? all
+      : undefined;
+  });
+  expect(ofType(events, "approval_requested")).toHaveLength(0);
+  expect(ofType(events, "tool_result")[0]?.payload.deviceRefusal?.reason).toBe(
+    "device_policy_none",
+  );
+  await expect(runTool("AutomationUpdate", input, callCtx(aliceId, conv))).rejects.toThrow(
+    /computer/,
+  );
+  expect((await store.getTask(db, orgId, t.id))?.prompt).toBe(t.prompt);
+  expect(await grantsOf(t.id)).toEqual(["CurrentTime"]);
+});
+
+it("AutomationUpdate allows a pure revocation but refuses a replacement grant from none", async () => {
+  const task = await dailyTask(aliceId);
+  const conv = await createConv(alice, orgId, agentId, "none");
+  const replace = (approvedTools: string[]) =>
+    runTool("AutomationUpdate", { id: task.id, approvedTools }, callCtx(aliceId, conv));
+  await expect(replace(["Bash"])).rejects.toThrow(/computer/);
+  expect(await grantsOf(task.id)).toEqual(["CurrentTime"]);
+  await replace([]);
+  expect(await grantsOf(task.id)).toEqual([]);
 });

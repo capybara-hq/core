@@ -401,7 +401,7 @@ export class AutomationTemplatesService {
         coalesceSeconds: t.coalesceSeconds,
         unattendedAsk: t.unattendedAsk,
       };
-      await this.automations.update(orgId, accountId, id, patch);
+      await this.automations.update(orgId, accountId, id, patch, source.caller);
       for (const key of diff.grantsRemoved) {
         await this.automations.removeGrant(orgId, accountId, id, key);
       }

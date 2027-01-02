@@ -91,7 +91,9 @@ export class AutomationUpdates {
     source: GrantWriteSource,
   ): Promise<Automation> {
     const updated =
-      Object.keys(patch).length > 0 ? await svc.update(orgId, accountId, task.id, patch) : task;
+      Object.keys(patch).length > 0
+        ? await svc.update(orgId, accountId, task.id, patch, source.caller)
+        : task;
     if (approvedTools !== undefined) {
       const next = uniqueSorted(approvedTools);
       const held = (await this.store.listGrants(this.db.db, task.id)).map((g) => g.toolKey);

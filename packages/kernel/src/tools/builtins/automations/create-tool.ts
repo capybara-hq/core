@@ -184,7 +184,10 @@ export function createAutomationTool(rt: AutomationRuntime): BuiltinTool {
           svc.create(
             ctx.orgId,
             ctx.accountId,
-            { approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none" },
+            {
+              caller: { kind: "conversation", conversationId: ctx.conversationId },
+              approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none",
+            },
             {
               agentId: p.agentId,
               name: input.name,

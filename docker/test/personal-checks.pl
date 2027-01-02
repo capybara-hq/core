@@ -12,6 +12,7 @@ check_model($m,$id);
 is($m->{services}{postgres}{configs}[0]{mode},'0444','the postgres user can read its local authentication file');
 is($m->{services}{'seaweedfs-s3'}{secrets}[0]{mode},'0444','the seaweed user can read its identities');
 for my $change (
+ sub {$_[0]{services}{api}{environment}{CAPYBARA_DIRECT_CHAT}='TRUE'},
  sub {delete $_[0]{services}{'store-api-control'}},
  sub {$_[0]{services}{'store-worker-standard'}{command}[0]='foreign'},
  sub {$_[0]{services}{'store-gateway-control'}{volumes}[0]{read_only}=0},
@@ -68,6 +69,7 @@ for my $name (qw(api worker gateway init ipc-init)) {
  ok(eval {check_container($m,$name,$kernel,$base);1},"accepts $name with inherited plugin volume");
  next unless $name eq 'api';
  for my $change (
+  sub {s/^CAPYBARA_DIRECT_CHAT=false$/CAPYBARA_DIRECT_CHAT=true/ for @{$_[0]{Config}{Env}}},
   sub {pop @{$_[0]{Mounts}}},
   sub {push @{$_[0]{Mounts}}, $_[0]{Mounts}[-1]},
   sub {delete $_[1]{Config}{Volumes}{$plugins}},

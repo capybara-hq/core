@@ -11,7 +11,7 @@ const lucide = dirname(require.resolve("lucide-static/package.json"));
 
 // Some reference icons have no design component yet. Use the pinned Lucide source for
 // all of them, with the same file names and grid as packages/design/scripts/gen-icons.mjs.
-const names = `bell square-pen layout-dashboard layers clock-3 blocks search panel-left panel-right
+const names = `bell inbox square-pen layout-dashboard layers clock-3 blocks search panel-left panel-right
 chevron-right chevron-down plus ellipsis folder folder-git-2 settings monitor-smartphone arrow-up
 pin archive check x git-branch plug shield terminal file-pen file-text house corner-down-left
 pencil pause trash-2 folder-input external-link sun moon laptop message-square copy eye brain

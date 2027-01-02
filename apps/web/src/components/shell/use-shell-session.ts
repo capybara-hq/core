@@ -3,11 +3,12 @@
 import { useToast } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useCallback, useMemo, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { ApiClientError } from "../../lib/api";
 import { loginPathFor } from "../../lib/auth-sources";
 import { navigateBrowser } from "../../lib/browser";
+import { clearDirectDrafts } from "../../lib/direct-draft";
 import { useAppMutation } from "../../lib/query/mutation";
 import { markSigningOut, resetSession } from "../../lib/query/workspace";
 import { HOME_PATH } from "../../lib/routes";
@@ -37,6 +38,8 @@ export function useShellSession({
   const toast = useToast();
   const forgetPush = useForgetPushRegistration();
   const orgId = currentOrg?.orgId ?? null;
+  // A fresh session (including SSO) identifies whose drafts survive an expired login.
+  useEffect(() => clearDirectDrafts(me.account.id), [me.account.id]);
 
   const [creatingOrg, setCreatingOrg] = useState(false);
   const [leavingOrg, setLeavingOrg] = useState(false);

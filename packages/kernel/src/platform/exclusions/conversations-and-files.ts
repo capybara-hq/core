@@ -3,6 +3,11 @@ import type { Exclusion } from "./types.js";
 /** Conversation, agent, file, share, device sign-in, eval, runtime, and skill route exclusions. */
 export const CONVERSATIONS_AND_FILES_EXCLUSIONS: readonly Exclusion[] = [
   {
+    route: "GET /api/v1/orgs/:orgId/direct-chat",
+    category: "human-only",
+    reason: "Personal first-message model and connector picker for an interactive session.",
+  },
+  {
     route: "POST /api/v1/orgs/:orgId/conversations/:id/read-position",
     category: "human-only",
     reason: "Only the interactive owner's UI can report seeing a reply.",

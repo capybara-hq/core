@@ -447,6 +447,12 @@ function httpOrigin() {
 }
 
 export const KernelConfigSchema = z.strictObject({
+  directChat: platformOnly(z.boolean().default(false)).meta(
+    meta({
+      description:
+        "Enable the direct chat workspace and execution only after every old API, worker, gateway and web replica has drained (see the upgrade guide).",
+    }),
+  ),
   platform: z
     .strictObject({
       name: z

@@ -28,16 +28,17 @@ export const sameSelection = (a: Selection, b: Selection): boolean =>
  * model" (null); a model change without `effort` resets the effort.
  */
 export function planSelection(
-  agentModel: ModelRef,
+  agentModel: ModelRef | null,
   current: Selection,
   pick: { model?: ModelRef | undefined; effort?: string | undefined },
 ): Selection | null {
   if (pick.model === undefined && pick.effort === undefined) return null;
   let model = current.model;
   if (pick.model !== undefined) {
-    model = sameModel(pick.model, agentModel)
-      ? null
-      : { provider: pick.model.provider, model: pick.model.model };
+    model =
+      agentModel && sameModel(pick.model, agentModel)
+        ? null
+        : { provider: pick.model.provider, model: pick.model.model };
   }
   const modelChanged = !sameSelection(
     { model, effort: null },

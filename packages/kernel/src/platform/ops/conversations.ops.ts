@@ -37,6 +37,7 @@ const row = (c: ConversationListRow) => ({
   name: c.title ?? "Untitled",
   kind: c.kind,
   state: c.activity ?? (c.archivedAt === null ? "idle" : "archived"),
+  entry: c.entry,
   agentId: c.agentId,
   agent: c.agent,
   target:
@@ -118,6 +119,7 @@ export class ConversationsOperations implements OnModuleInit {
           q: true,
           state: true,
           archived: true,
+          entry: true,
           agentId: true,
           target: true,
           deviceId: true,
@@ -138,6 +140,7 @@ export class ConversationsOperations implements OnModuleInit {
               limit: PAGE,
               total: input.after === undefined,
               ...(input.after !== undefined && { after: input.after }),
+              ...(input.entry && { entry: input.entry }),
               ...(input.agentId !== undefined && { agentId: input.agentId }),
               ...(input.locationKey !== undefined && { locationKey: input.locationKey }),
               ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),

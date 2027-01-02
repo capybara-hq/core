@@ -120,6 +120,7 @@ export class TrajectoryService {
     if (!TrajectoryService.isMember(role)) return false;
     const agent = await this.db
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .select("owner_account_id")
       .where("id", "=", agentId)
       .where("org_id", "=", orgId)
@@ -172,6 +173,7 @@ export class TrajectoryService {
     let matching = this.db
       .selectFrom("conversations as c")
       .innerJoin("agents as a", "a.id", "c.agent_id")
+      .where("a.is_direct", "=", false)
       .innerJoin("agent_versions as v", (j) =>
         j.onRef("v.agent_id", "=", "a.id").onRef("v.version", "=", "a.current_version"),
       )
