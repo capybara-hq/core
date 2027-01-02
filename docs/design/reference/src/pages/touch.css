@@ -2,6 +2,10 @@
 /* Transparent hit regions only. Keep visual boxes on the approved grid. The hit span
    owns the click even when its edge is inside the visible button at a shared boundary. */
 @media (max-width: 760px) {
+  /* Match the mobile input minimum in base.css so iOS does not zoom on focus. */
+  #app :is(input, textarea, select, [contenteditable]:not([contenteditable="false"])) {
+    font-size: 16px;
+  }
   :is(.bar,.top,.foot,.ctl,.strip,.ft,.sets nav) button,
   .side .acts button, .cnt, .ask, .tool, .fold-l, .sw, .selb {
     position: relative;
