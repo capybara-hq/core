@@ -844,6 +844,20 @@
   white-space: nowrap;
 }
 
+.cb-ws-handoff {
+  position: relative;
+  align-self: flex-end;
+  margin-top: -20px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .cb-ws-handoff:not([data-variant]):not(:focus-visible):not(:hover) {
+    opacity: 0;
+  }
+  .cb-ws-u:hover + .cb-ws-handoff:not([data-variant]) {
+    opacity: 1;
+  }
+}
+
 .cb-ws-btn:hover {
   background: var(--cb-hover);
   color: var(--cb-ink);
@@ -1067,6 +1081,9 @@
 }
 
 .cb-ws-tip {
+  overflow-wrap: anywhere;
+  max-height: 25dvh;
+  overflow-y: auto;
   display: flex;
   align-items: center;
   gap: 8px;

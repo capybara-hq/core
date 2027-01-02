@@ -19,6 +19,7 @@ import { drawerRecentQuery } from "../../lib/query/shell";
 import { newConversationPath } from "../../lib/routes";
 import { useSession } from "../shell/session";
 import { item } from "./DirectFrame";
+import { useComputer } from "./use-computer";
 import { useDirectFirst } from "./use-direct-first";
 import { useDirectOptions } from "./use-direct-options";
 
@@ -47,7 +48,8 @@ export function DirectHome({ orgId, id }: { orgId: string; id: string }) {
   const zone = useTimeZone();
   const { me } = useSession();
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const options = useDirectOptions(orgId);
+  const computer = useComputer(orgId);
+  const options = useDirectOptions(orgId, undefined, computer);
   const first = useDirectFirst(orgId, id, options);
   const recent = useQuery(drawerRecentQuery(orgId));
   const agents = useQuery(agentsQuery(orgId));
@@ -93,12 +95,13 @@ export function DirectHome({ orgId, id }: { orgId: string; id: string }) {
   return (
     <WorkspaceHome
       greeting={useGreeting()}
+      extraNotice={computer.extraNotice}
       recentTitle={t("ws.section.recent")}
       recentItems={recentItems}
       onboardingCards={
         recentItems?.length === 0 && agents.data?.agents.length === 0 ? cards : undefined
       }
-      modelNotice={first.notice ?? options.notice ?? retry}
+      modelNotice={first.notice ?? options.notice ?? computer.notice ?? retry}
       composer={{
         ...options.controls,
         ...first.editor,
@@ -106,7 +109,7 @@ export function DirectHome({ orgId, id }: { orgId: string; id: string }) {
         placeholder: t("ws.composer.homePlaceholder"),
         extras: [
           { id: "who", icon: "channel", label: t("ws.directChat"), menuItems: [...who, other] },
-          { id: "where", icon: "monitor-smartphone", label: t("ws.computer.none") },
+          computer.chip,
           ...options.extras,
         ],
       }}

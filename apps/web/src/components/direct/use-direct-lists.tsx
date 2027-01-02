@@ -267,6 +267,7 @@ export function useDirectLists(orgId: string, all: SidebarConversations, actions
     dialog,
     sidebar: {
       ...bots,
+      emptyBotSummary: t("ws.onboarding.botDesc"),
       groups,
       afterGroups,
       sessionCount: archived ? all.archived.count : total,

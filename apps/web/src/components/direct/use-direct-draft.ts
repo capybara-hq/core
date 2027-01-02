@@ -9,17 +9,20 @@ import {
 } from "../../lib/direct-draft";
 import { useSession } from "../shell/session";
 
+export function firstDraftKey(account: string, orgId: string, id: string) {
+  return directDraftPrefix + JSON.stringify([account, orgId, "new", id]);
+}
+
 export function useDirectDraft(orgId: string, id: string, first = false) {
   const account = useSession().me.account.id;
-  const key = first
-    ? directDraftPrefix + JSON.stringify([account, orgId, "new", id])
-    : directDraftKey(account, orgId, id);
+  const key = first ? firstDraftKey(account, orgId, id) : directDraftKey(account, orgId, id);
   const [text, setText] = useState("");
   const current = useRef("");
   const target = useRef(key);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
+    target.current = key;
     const parts = readDirectDraft(key);
     const initial = parts.map((s) => (typeof s === "string" ? s : `@${s.label}`)).join("");
     current.current = initial;

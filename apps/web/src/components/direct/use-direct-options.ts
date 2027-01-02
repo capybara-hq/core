@@ -1,5 +1,6 @@
 "use client";
 
+import type { PickerProps } from "@capybara-hq/design";
 import {
   useDesignT,
   type WorkspaceComposerProps,
@@ -11,6 +12,7 @@ import { useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import type { Effort } from "../../lib/agents";
 import type { Conversation, MessageInput, ModelRef } from "../../lib/conversations";
+import type { PermissionSelection } from "../../lib/permissions";
 import { type PermissionProfile, setConversationPermissions } from "../../lib/permissions";
 import { modelsQuery } from "../../lib/query/conversation";
 import { directPreviewQuery, directQuery } from "../../lib/query/direct";
@@ -107,12 +109,35 @@ function useDirectModel(orgId: string, defaultModel: ModelRef | null, row?: Conv
   return { models, model, found, pick };
 }
 
-export function useDirectOptions(orgId: string, row?: Conversation) {
+type Placement = {
+  deviceId?: string | undefined;
+  blocked?: boolean;
+  picker?: PickerProps | undefined;
+  selection?: PermissionSelection | null;
+};
+function deviceMode(picker: PickerProps) {
+  return {
+    modeLabel: picker.value,
+    modeMenu: picker.locked
+      ? []
+      : picker.groups.flatMap((g) =>
+          g.items
+            .filter((i) => !i.disabled)
+            .map((i) => item(i.id, i.label, () => picker.onPick(i.id), i.checked)),
+        ),
+  };
+}
+
+export function useDirectOptions(orgId: string, row?: Conversation, placement: Placement = {}) {
   const t = useDesignT();
   const labels = useTranslations();
   const router = useRouter();
   const explain = useErrorMessage();
-  const direct = useQuery(directQuery(orgId));
+  const direct = useQuery({
+    ...directQuery(orgId),
+    refetchOnReconnect: "always",
+    refetchOnWindowFocus: "always",
+  });
   const state = direct.data;
   const mode = useDirectMode(orgId, row);
   const { model, models, found, pick } = useDirectModel(orgId, state?.model ?? null, row);
@@ -127,8 +152,24 @@ export function useDirectOptions(orgId: string, row?: Conversation) {
   let notice: WorkspaceModelNotice | undefined;
   if (failed) notice = { message: labels("direct.loadFailed"), ...retry };
   else if (loading) notice = { message: labels("common.loading") };
-  else if (!state?.available) notice = { message: t("ws.noModel.admin"), ...retry };
-  else if (!found || mode.stale) notice = { message: labels("direct.changed"), ...retry };
+  else if (!state?.enabled) notice = { message: labels("direct.changed"), ...retry };
+  else if (!state.available) {
+    const href = state.repair;
+    if (href === "/admin/capabilities/models" || href === "/capabilities/models")
+      notice = {
+        message: t("ws.noModel.admin"),
+        actionLabel: t("ws.noModel.adminAction"),
+        onAction: () => router.push(href),
+      };
+    else if (state.reason === "no_owner") notice = { message: labels("direct.noOwner") };
+    else
+      notice = {
+        message:
+          href === "contact_org_admin"
+            ? labels("direct.contactOrg")
+            : labels("direct.contactPlatform"),
+      };
+  } else if (!found || mode.stale) notice = { message: labels("direct.changed"), ...retry };
   else if (mode.write.error) notice = { message: explain(mode.write.error), ...retry };
   const connectors =
     state?.connectors.filter(
@@ -144,12 +185,14 @@ export function useDirectOptions(orgId: string, row?: Conversation) {
   return {
     notice,
     providers: models.data?.providers,
-    profile: mode.profile,
+    deviceId: placement.deviceId,
+    permission: placement.deviceId ? placement.selection : { profile: mode.profile },
     pick,
-    blocked: !!notice || !mode.profile || mode.write.isPending,
+    blocked: !!placement.blocked || !!notice || !mode.profile || mode.write.isPending,
     controls: {
       modeLabel: mode.modeLabel,
       modeMenu: mode.modeMenu,
+      ...(placement.picker && deviceMode(placement.picker)),
       model,
       noModel: !state?.model || !model?.menuItems?.length,
     },

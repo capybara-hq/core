@@ -9,26 +9,75 @@ import {
   WorkspaceThread,
   type WorkspaceThreadEntry,
 } from "@capybara-hq/design";
+import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { findModel } from "../../lib/agents";
+import { deviceName } from "../../lib/devices";
+import { readDirectDraft, saveDirectDraft } from "../../lib/direct-draft";
+import { devicesQuery } from "../../lib/query/devices";
 import type { TimelineEntry } from "../../lib/timeline";
 import { ApprovalCard } from "../ApprovalCard";
 import { ConnectCard } from "../ConnectCard";
+import { newClientMessageId } from "../conversation/ComposerBar";
 import { useConversationTimeline } from "../conversation/conversation-view/useConversationTimeline";
 import { LeftoverBubbles } from "../conversation/PendingBubbles";
+import { useConversationPermission } from "../conversation/PermissionPicker";
 import { useComposerUsage } from "../conversation/useComposerUsage";
 import { type ConversationState, useConversation } from "../conversation/useConversation";
 import { QuestionCard } from "../QuestionCard";
 import { useSession } from "../shell/session";
+import { firstDraftKey } from "./use-direct-draft";
 import { useDirectOptions } from "./use-direct-options";
 import { useDirectReply } from "./use-direct-reply";
 
 type Timeline = ReturnType<typeof useConversationTimeline>;
-type Context = { orgId: string; id: string; timeline: Timeline; details(): void };
+type Context = {
+  orgId: string;
+  id: string;
+  timeline: Timeline;
+  conv: ConversationState;
+  details(): void;
+};
 
-function useEntries({ orgId, id, timeline, details }: Context) {
+function refusalMessages(events: ConversationState["events"]) {
+  const refused = new Set<number>();
+  let last: number | undefined;
+  for (const event of events) {
+    if (event.type === "user_message") last = event.seq;
+    if (event.type === "run_finished") last = undefined;
+    if (
+      last !== undefined &&
+      event.type === "tool_result" &&
+      event.payload.deviceRefusal?.action === "start_new_chat_with_device"
+    )
+      refused.add(last);
+  }
+  return refused;
+}
+function useEntries({ orgId, id, timeline, details, conv }: Context) {
+  const account = useSession().me.account.id;
+  const router = useRouter();
+  const refused = refusalMessages(conv.events);
+  function handoff(e: Extract<TimelineEntry, { kind: "user" }>) {
+    const next = newClientMessageId();
+    const draftKey = firstDraftKey(account, orgId, next);
+    const text = visibleMessage(e);
+    const refs =
+      e.segments ||
+      e.files.length ||
+      e.attachments.length ||
+      e.conversationRefs?.length ||
+      e.projectFiles?.length ||
+      e.skill;
+    saveDirectDraft(draftKey, [text]);
+    if (readDirectDraft(draftKey)[0] !== text) {
+      toast.error(labels("direct.storage"));
+      return;
+    }
+    router.push(`/?new=${encodeURIComponent(next)}&computer=1${refs ? "&references=1" : ""}`);
+  }
   const [expanded, setExpanded] = useState<string[]>([]);
   const t = useDesignT();
   const labels = useTranslations();
@@ -51,7 +100,18 @@ function useEntries({ orgId, id, timeline, details }: Context) {
     const card = { id: key, kind: "action" as const };
     switch (e.kind) {
       case "user":
-        return [{ id: key, kind: "user", text: visibleMessage(e) }];
+        return [
+          {
+            id: key,
+            kind: "user",
+            text: visibleMessage(e),
+            needsComputer: refused.has(e.seq),
+            onComputer:
+              conv.conversation?.devicePolicy === "none" && e.authorAccountId === account
+                ? () => handoff(e)
+                : undefined,
+          },
+        ];
       case "prose":
         return [
           {
@@ -142,7 +202,18 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
   const router = useRouter();
   const accountId = session.me.account.id;
   const conv = useConversation(orgId, id, accountId);
-  const options = useDirectOptions(orgId, conv.conversation);
+  const deviceId = conv.conversation?.deviceId;
+  const devices = useQuery({ ...devicesQuery(orgId), enabled: !!deviceId });
+  const device = devices.data?.items.find((d) => d.id === deviceId && d.ownerKind === "personal");
+  const deviceLabel = device && deviceName(device, labels("devices.personal"));
+  const placement = useConversationPermission({
+    orgId,
+    conversationId: id,
+    row: deviceId ? conv.conversation : undefined,
+    events: conv.events,
+    deviceLabel,
+  });
+  const options = useDirectOptions(orgId, conv.conversation, { picker: placement.picker });
   const reply = useDirectReply(orgId, id, conv, options);
   const timeline = useConversationTimeline({
     orgId,
@@ -164,14 +235,14 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
     onCompact: undefined,
   });
   const details = () => router.push(`/chat/${encodeURIComponent(id)}?classic=1`);
-  const entries = useEntries({ orgId, id, timeline, details });
+  const entries = useEntries({ orgId, id, timeline, details, conv });
   const extras = [
     {
       id: "computer",
       label:
         conv.conversation?.devicePolicy === "none"
           ? t("ws.computer.none")
-          : labels("direct.computer"),
+          : (deviceLabel ?? labels("direct.computer")),
     },
     ...options.extras,
     { id: "details", label: labels("direct.details"), onClick: details },
@@ -183,7 +254,15 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
       follow
       above={<History conv={conv} />}
       below={
-        <LeftoverBubbles orgId={orgId} conversationId={id} readOnly={false} events={conv.events} />
+        <>
+          {placement.notice}
+          <LeftoverBubbles
+            orgId={orgId}
+            conversationId={id}
+            readOnly={false}
+            events={conv.events}
+          />
+        </>
       }
       status={
         timeline.active

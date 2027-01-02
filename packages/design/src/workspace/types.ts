@@ -97,6 +97,7 @@ export interface WorkspaceSidebarProps {
   afterBots?: ReactNode;
   afterGroups?: ReactNode;
   botsEmpty?: boolean | undefined;
+  emptyBotSummary?: string;
   onCreateBot?: (() => void) | undefined;
   sessionCount?: number | undefined;
   groups: WorkspaceConversationGroup[];
@@ -180,6 +181,7 @@ export interface WorkspaceModelNotice {
 }
 
 export interface WorkspaceHomeProps {
+  extraNotice?: WorkspaceModelNotice | undefined;
   greeting: string;
   showLake?: boolean | undefined;
   composer: WorkspaceComposerProps;
@@ -214,6 +216,8 @@ export interface WorkspaceThreadAction {
 }
 
 export interface WorkspaceThreadEntry {
+  needsComputer?: boolean;
+  onComputer?: (() => void) | undefined;
   content?: ReactNode;
   replyRef?: React.RefCallback<HTMLElement> | undefined;
   footerTime?: string | undefined;

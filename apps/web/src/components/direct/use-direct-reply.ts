@@ -80,7 +80,7 @@ export function useDirectReply(
       actionLabel: labels("common.retry"),
       onAction: () => void post(pending),
     };
-  else if (conv.error) notice = { message: conv.error };
+  else if (conv.error && !options.notice) notice = { message: conv.error };
   return {
     notice,
     editor: {

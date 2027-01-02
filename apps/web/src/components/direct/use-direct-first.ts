@@ -90,8 +90,9 @@ export function useDirectFirst(
     if (lock.current || pending || !text.trim() || options.blocked) return;
     const body = JSON.stringify({
       direct: true,
-      devicePolicy: "none",
-      permission: { profile: options.profile },
+      devicePolicy: options.deviceId ? "selected" : "none",
+      deviceId: options.deviceId,
+      permission: options.permission,
       message: messageBody({ text, clientMessageId: newClientMessageId(), ...options.pick }),
     });
     try {
@@ -113,7 +114,7 @@ export function useDirectFirst(
       actionLabel: t("common.retry"),
       onAction: () => void deliver(pending),
     };
-  else if (error) notice = { message: error };
+  else if (error && !options.notice) notice = { message: error };
   return {
     notice,
     editor: {

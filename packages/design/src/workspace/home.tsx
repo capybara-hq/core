@@ -18,6 +18,7 @@ export function WorkspaceHome({
   showLake = true,
   composer,
   modelNotice,
+  extraNotice,
   recentTitle,
   recentItems,
   onboardingCards,
@@ -29,6 +30,7 @@ export function WorkspaceHome({
         <h1 data-part="heading">{greeting}</h1>
         <WorkspaceComposer {...composer} />
         {modelNotice ? <WorkspaceNotice modelNotice={modelNotice} /> : null}
+        {extraNotice && <WorkspaceNotice modelNotice={extraNotice} />}
         <div className="cb-ws-col">
           <div className="cb-ws-rec">
             {recentItems && recentItems.length > 0 ? (

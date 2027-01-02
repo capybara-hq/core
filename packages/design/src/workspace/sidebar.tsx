@@ -386,6 +386,7 @@ export function WorkspaceSidebar({
   afterGroups,
   botsEmpty,
   onCreateBot,
+  emptyBotSummary,
   sessionCount,
   groups,
   sessionsEmpty,
@@ -488,7 +489,7 @@ export function WorkspaceSidebar({
                 {t("ws.bot.new")}
               </div>
               <div data-part="agent-summary" className="cb-ws-bot-ln">
-                {t("ws.bot.emptySummary")}
+                {emptyBotSummary ?? t("ws.bot.emptySummary")}
               </div>
             </div>
           </div>

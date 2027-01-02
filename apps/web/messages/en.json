@@ -23,7 +23,14 @@
     "unknown": "Delivery unconfirmed. Retry “{text}” with the original message ID.",
     "computer": "Computer",
     "stopped": "Stopped",
-    "runError": "The reply failed. Open details to check the error and retry."
+    "runError": "The reply failed. Open details to check the error and retry.",
+    "contactPlatform": "No model is available. Contact a super admin to enable one.",
+    "contactOrg": "No model is available. Contact an organization admin to set one up.",
+    "noOwner": "Direct chat needs an organization owner. Contact a super admin.",
+    "chooseComputer": "Choose a computer",
+    "selectFirst": "Choose your computer for this new chat. The original chat stays unchanged.",
+    "reattach": "Only the visible text was copied. Reattach files and references before sending.",
+    "unavailableComputer": "That computer is unavailable. Choose another computer or check the connection."
   },
   "owner": {
     "identity": "You own {device}",

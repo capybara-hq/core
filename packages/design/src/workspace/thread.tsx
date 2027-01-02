@@ -39,12 +39,29 @@ function InlineProse({
 }
 
 function ThreadEntryItem({ entry }: { entry: WorkspaceThreadEntry }) {
+  const t = useDesignT();
   if (entry.content) return <>{entry.content}</>;
   if (entry.kind === "user") {
     return (
-      <div data-part="bubble" className="cb-ws-u">
-        <span className="cb-ws-msg-text">{entry.text ?? ""}</span>
-      </div>
+      <>
+        <div data-part="bubble" className="cb-ws-u">
+          <span className="cb-ws-msg-text">{entry.text ?? ""}</span>
+        </div>
+        {entry.onComputer && (
+          <button
+            type="button"
+            data-part="handoff"
+            className="cb-ws-btn cb-ws-handoff"
+            data-variant={entry.needsComputer ? "outline" : undefined}
+            onKeyDownCapture={guardActivation}
+            onClick={entry.onComputer}
+          >
+            <WorkspaceIcon name="monitor-smartphone" size={14} />
+            {t("ws.thread.newWithComputer")}
+            <HitArea />
+          </button>
+        )}
+      </>
     );
   }
   if (entry.kind === "assistant") {
