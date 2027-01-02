@@ -1778,6 +1778,12 @@
   border-radius: 14px;
   --cb-layout-bubble-clamp: 176px;
 }
+/* Leave room for the first and last glyphs' antialiasing inside
+   the eight-line clamp without changing the wrap width. */
+.cb-conv-page[data-workspace] .cb-bubble-body[data-expanded="false"] {
+  padding-inline: 2px;
+  margin-inline: -2px;
+}
 .cb-conv-page[data-workspace] .cb-user-msg:not([data-interjection]) .cb-bubble {
   background: var(--cb-bubble-user);
 }
