@@ -1,5 +1,92 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.287
+
+### Patch Changes
+
+- b9fe899: Wrap resource identifiers and extension usage details on narrow screens and restore keyboard focus after clearing audit filters.
+- 6d97a25: Restore keyboard focus to the save button after a failed password change when the browser dropped focus during the request.
+- 7b0cb2f: Name the organization audit log in its access notice for guests and members.
+- 1632fad: Report an unknown outcome promptly when a device reply arrives after dispatch permission changes. This avoids waiting for the full request timeout during service cleanup.
+- 80ba03b: Keep keyboard focus in the filter sheet or tool search when clearing platform connector filters. Show fallback tool names once on narrow screens.
+- 8794572: Respect the system color scheme on direct visits to client-rendered error pages when no theme has been chosen.
+- d13b0bb: Use singular English labels for one unsaved change or one error in form action rows.
+- d98038e: Show full agent names in evaluation sets and wrap long endpoint URLs in connector details.
+- 81da301: Name directory sync in its access message and wrap compact list errors beside the retry button.
+- 3f54f5d: Wrap linked extension names, approval details and skill settings on compact screens. Name the requested capability in access messages.
+- 360a5dc: Keep file details and conversation references readable in narrow library panes.
+- d2ba952: Keep the new conversation subtitle clear of the lake mascot and give longer file origin filters room on compact screens.
+- 080ad96: Keep English template owner counts visible on narrow screens, distinguish filtered lists from empty catalogs, and explain which plugin actions require an organization admin.
+- bee30fd: Allow organization limits and their units to wrap in the platform console.
+- 1ac7f61: Wrap long organization and identity names on public cards and give the shared-file retry action space from the screen edge.
+  Show future expiration times as upcoming in date tooltips.
+- 1f82353: Give long agent names more room on narrow screens and wrap template details for members.
+- bd06e8e: Keep selected tabs visible when reopening a detail link or narrowing a window.
+- ad3e0c7: Identify standard accounts in the platform account list and keep audit target search hints readable on narrow screens.
+- 1f6def4: Return keyboard focus to the file search button when closing compact search.
+- 7306895: Keep service names and setup details readable alongside compact actions and status labels.
+- 43bdbe1: Return keyboard focus to the originating settings field when a focused draft action row disappears.
+  Keep the Save button focused for a keyboard retry when a settings update fails.
+- 334b6e4: Reserve separate hit areas around switch tracks for touch and mouse users, including switches in plugin panels.
+- cbed7e9: Keep grouped options reachable when a landscape keyboard leaves a single row, track changes to opposite safe edges, and wrap long sign-in labels on narrow screens.
+- 6f2c878: Keep nested trace names readable next to approval status and elapsed time on narrow screens.
+  Wrap trace details so token counts, parameters and tool names remain readable.
+- e3c6f58: Keep a focused field and its new validation error visible together near form action bars.
+- e8296aa: Show complete instructions when an authorization link belongs to a different account with no available name.
+- acc7e4b: Keep the active detail accessible when a narrower window hides the selected list row.
+- fecc4fe: Mount the dedicated isolation Engine's socket subdirectory read-only (`CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR`) and preserve it across systemd restarts (`RuntimeDirectoryPreserve=yes`) so `extension-engine-guard` recovers automatically without restarting after a dedicated Engine restart (#2410). Verify the Engine socket directory ownership/permissions at guard startup, re-verify socket type, root UID, GID and permissions before every Engine connection, log single-transition disconnect/reconnect events on explicit connection failures, and extend `@capybara-hq/testing` production-engine path guards to `CAPYBARA_EXTENSION_ENGINE_SOCKET_DIR`.
+- 558ba70: Keep paged lists in sync with the address after Back and restore keyboard focus when clearing list filters.
+- 19bb7e9: Wait up to ten minutes for an offline computer when sending a follow-up in a local
+  conversation. Let the owner cancel individual waiting messages from any signed-in device.
+  Retry a follow-up with exponential backoff only when a closed device receipt confirms
+  it was not executed. Refresh delivery results when the event stream is disconnected.
+  
+  Show local stops beside their own messages when the turn ID is present. Without a turn ID,
+  keep the stop in log order and mark running tools as cancelled. Do not suggest resending.
+  Keep later tools in place when an earlier stop arrives late. Stop their timers and mark
+  the affected blocks as stopped if the conversation goes idle or ends before the tools finish.
+  Stop a running local turn before delivering queued messages, even when the send worker
+  has yet to pick them up. If startup fails, report waiting messages as undelivered.
+  Give the previous process tree a brief chance to finish closing before sending a queued
+  follow-up after a stop. Recheck a closing service for up to one second without spending
+  delivery attempts.
+  Retry a pending stop on reconnect and show its status to the owner. A stop reply can
+  release messages without reporting that the previous turn stopped. Apply migration 0327 and upgrade workers first.
+  
+  During a rolling update, older workers still follow their original delivery and retry policy.
+  Stop-before-send ordering and offline deadlines are only guaranteed after all workers have
+  upgraded. Older replicas reject org erasure batches against the new schema. Resume erasure
+  with upgraded replicas. Refresh older browser tabs to see
+  waiting messages and their results.
+- a150c7a: Preserve reported local task status when no process observation is available. Use current turn
+  and connection evidence to update the display. Distinguish completed, failed and stopped tasks
+  from unknown status, stop stale timers, and keep history readable without device actions after
+  sign-out or device deletion.
+- 302b411: Let admins clear marketplace filters from empty results and return keyboard focus to search on both marketplace tabs.
+- 039fe26: Keep the page header as the primary configuration action on model service detail pages.
+- 585a48a: Show the full organization slug when editing limits or managing internal endpoints.
+- 976e769: Wrap long rejection reasons in pending messages so retry and dismissal stay reachable.
+- ab462be: Keep the active type and Show all link visible on the platform inbox list, including when no items match.
+- 74c5026: Restore keyboard focus when clearing plugin searches and let admins reset extension inventory filters. Show the full plugin identifier alongside the version during permission review.
+- b2d058b: Distinguish unknown local turn status and unconfirmed activity results in conversation history.
+- 909009c: Return focus to the tapped dialog opener when WebKit leaves focus on the main landmark.
+- c2239c4: Show automation switch guidance without repeating its label and associate Git push restrictions with the repository list.
+- b24c2d8: Restore focus to the tapped button after an overlay closes in browsers that leave focus on the page body.
+- b24c2d8: Keep the touch search frame compact and align wide Select menus with their triggers through rotation and keyboard dismissal. Show a horizontally scrollable row of matches below the field when the landscape keyboard leaves room for two touch rows. Recalculate menu clearance when safe area insets settle after rotation.
+- 50b7c6c: Show platform requirements and defaults at the start of skill descriptions so they remain readable on narrow cards.
+- 9b3c2dd: Identify the requested organization settings page in access notices for guests and members.
+- c7f511f: Wrap long detail text and return focus to the originating list row after closing a stacked item.
+- 7982ac3: Personal storage: when the database answers slowly just before a multipart upload starts, the upload now checks its permission again for up to five seconds instead of failing. Nothing is sent until a check answers in time, and a refusal or a policy change still stops the upload at once.
+- f74f491: Keep ownership filters when returning to platform skills, themes and template lists.
+- 16db0f7: Wrap tool names above their policy controls in narrow lists so the full name is visible on touch screens.
+- 7a15ef3: Open extension counter observations to read complete values and size wrapped fact labels to their content.
+- Updated dependencies [1632fad]
+- Updated dependencies [fecc4fe]
+- Updated dependencies [19bb7e9]
+- Updated dependencies [a150c7a]
+- Updated dependencies [7982ac3]
+  - @capybara-hq/kernel@0.1.0-rc.247
+
 ## 0.1.0-rc.286
 
 ### Patch Changes

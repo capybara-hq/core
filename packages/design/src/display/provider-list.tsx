@@ -29,7 +29,7 @@ export type ProviderRow = {
   title: string;
   /** The name links here (the provider's extension page). */
   href?: string;
-  /** The facts the page knows about this provider, joined with " · " on one line. */
+  /** The facts the page knows about this provider, joined with " · ". */
   meta?: ProviderMetaPart[];
   /**
    * Only what the switch cannot say (spec §6.33a): nothing while a switch row is on and serving;
@@ -50,9 +50,9 @@ export type ProviderListProps = {
 };
 
 /**
- * The providers of a capability page (spec §6.33a): one row per provider, every row the same line,
+ * The providers of a capability page (spec §6.33a): one row per provider,
  * drawn with the flush `ItemList`'s plain row (§6.33) in a fixed slot order: the mark, the name
- * over one meta line, the state word, at most two dense actions, then the switch in a column of its
+ * over its facts, the state word, at most two dense actions, then the switch in a column of its
  * own (a row without one keeps the column empty when another row has a switch, so actions and
  * switches line up). Below 600 the state word moves under the name and the actions fold into the
  * row's ⋯ (an ActionSheet) when the row has a switch or more than one action.

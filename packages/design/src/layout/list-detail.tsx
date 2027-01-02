@@ -40,6 +40,77 @@ export type ListDetailProps = {
  */
 export const LIST_DETAIL_FITS = [580, 680] as const;
 
+// CSS can move the open detail into a single pane without a React state change.
+function watchDetailLayout(
+  list: HTMLElement,
+  detail: Element,
+  opener: React.RefObject<HTMLButtonElement | null>,
+) {
+  let stacked = false;
+  const update = () => {
+    const hidden = getComputedStyle(list).display === "none";
+    if (hidden === stacked) return;
+    stacked = hidden;
+    const row = opener.current;
+    if (!hidden || !row || !list.contains(row)) return;
+    const active = document.activeElement;
+    if (active === row || active === document.body || active?.matches('main[tabindex="-1"]')) {
+      detail.querySelector<HTMLElement>('[data-part="list-detail-head"] h2')?.focus();
+    }
+  };
+  update();
+  if (typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(update);
+  observer.observe(list);
+  // An explicit jump to main while both panes are visible supersedes the selection.
+  const main = list.closest("main");
+  const release = () => {
+    if (getComputedStyle(list).display !== "none") opener.current = null;
+  };
+  main?.addEventListener("focus", release);
+  return () => {
+    observer.disconnect();
+    main?.removeEventListener("focus", release);
+  };
+}
+
+// A stacked detail hides its triggering row. Keep the two-pane layout's native focus.
+function useDetailFocus(open: boolean, pane: React.RefObject<HTMLDivElement | null>) {
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const scrolled = useRef(0);
+  useEffect(() => {
+    const list = pane.current;
+    if (!open && list) list.scrollTop = scrolled.current;
+    const row = opener.current;
+    if (!list) return;
+    const detail = list.nextElementSibling;
+    if (!detail) return;
+    if (open) return watchDetailLayout(list, detail, opener);
+    if (!row) return;
+    const active = document.activeElement;
+    const page = active === document.body || active?.matches('main[tabindex="-1"]');
+    opener.current = null;
+    if (
+      list.contains(row) &&
+      getComputedStyle(detail).display === "none" &&
+      (page || detail.contains(active))
+    ) {
+      row.focus({ preventScroll: true });
+      const bounds = list.getBoundingClientRect();
+      const rect = row.getBoundingClientRect();
+      if (rect.top < bounds.top || rect.bottom > bounds.bottom)
+        row.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, pane]);
+  const rememberRow = (event: React.MouseEvent<HTMLDivElement>) => {
+    scrolled.current = event.currentTarget.scrollTop;
+    if (event.target instanceof Element) {
+      opener.current = event.target.closest<HTMLButtonElement>('button[data-part="list-row"]');
+    }
+  };
+  return { rememberRow, scrolled };
+}
+
 /**
  * The one behavior of a list-detail region (spec §6.47): two panes while the region's own width
  * (a container query on the region, so the sidebar, a rail and a second viewport segment count)
@@ -67,7 +138,7 @@ export function ListDetail({
   const segments = useViewportSegments();
   const open = detail !== null;
   const listPane = useRef<HTMLDivElement>(null);
-  const scrolled = useRef(0);
+  const { rememberRow, scrolled } = useDetailFocus(open, listPane);
 
   // Inside an AppShell an open item is a pushed page: the floating row's back closes it.
   const back = useRef(onBack);
@@ -96,11 +167,6 @@ export function ListDetail({
     };
   }, [segments, hasFooter]);
 
-  // The list keeps its scroll position while an item covers it (it is display: none then).
-  useEffect(() => {
-    if (!open && listPane.current) listPane.current.scrollTop = scrolled.current;
-  }, [open]);
-
   return (
     <div className="cb-ld" data-part="list-detail-frame">
       <section
@@ -121,8 +187,10 @@ export function ListDetail({
           ref={listPane}
           className="cb-listdetail-list"
           data-part="list-pane"
+          onClickCapture={rememberRow}
           onScroll={(e) => {
-            if (!open) scrolled.current = e.currentTarget.scrollTop;
+            if (!open || e.currentTarget.getClientRects().length)
+              scrolled.current = e.currentTarget.scrollTop;
           }}
         >
           {list}
@@ -324,7 +392,11 @@ export function ListDetailItem({
       >
         {title !== undefined || status ? (
           <div className="cb-ld-item-head" data-part="list-detail-head">
-            {title !== undefined ? <h2 className="cb-ld-item-title">{title}</h2> : null}
+            {title !== undefined ? (
+              <h2 className="cb-ld-item-title" tabIndex={-1}>
+                {title}
+              </h2>
+            ) : null}
             {status}
           </div>
         ) : null}
@@ -337,6 +409,7 @@ export function ListDetailItem({
             {facts.length > 0 ? (
               <KeyValue
                 variant="facts"
+                wrap
                 rows={facts.map((f) => ({
                   k: f.label,
                   v: f.value,

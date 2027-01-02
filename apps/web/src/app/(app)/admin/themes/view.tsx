@@ -46,6 +46,7 @@ function AdminThemes() {
   return (
     <ListPage header={header}>
       <ComponentsTable
+        hasComponents={list.kind === "ready" && list.data.components.length > 0}
         kind="theme"
         rows={tabs.rows}
         platformDefault={platformDefault}

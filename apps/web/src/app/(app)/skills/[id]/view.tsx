@@ -263,6 +263,7 @@ function Facts({ orgId, skill }: { orgId: string; skill: SkillDetail }) {
   return (
     <Stack gap={12}>
       <KeyValue
+        wrap
         keyWidth="10ch"
         rows={[
           {

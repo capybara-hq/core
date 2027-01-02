@@ -55,3 +55,12 @@ test("the mobile sizes pass", async ({ page }) => {
   expect((await findSmallTargets(page)).out).toEqual([]);
   expect(await findTallPadding(page)).toEqual([]);
 });
+
+test("a bare switch track falls short for both touch and mouse", async ({ page }) => {
+  await page.setContent(
+    fixture('<button role="switch" class="cb-switch" style="width:32px;height:20px"></button>'),
+  );
+  for (const size of [44, 24]) {
+    expect((await findSmallTargets(page, undefined, size)).out).toHaveLength(1);
+  }
+});

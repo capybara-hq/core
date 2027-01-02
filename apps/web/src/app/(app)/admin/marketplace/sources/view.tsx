@@ -25,6 +25,7 @@ import {
   useProblem,
 } from "../../../../../components/MarketplaceSourceDialog";
 import { NoAccess } from "../../../../../components/NoAccess";
+import { restoreFilterFocus } from "../../../../../components/paged-table";
 import {
   type Marketplace,
   marketplaceErrorKind,
@@ -122,7 +123,10 @@ function Sources({ data, head }: { data: SourceList; head: PageHeaderProps }) {
                 action: {
                   label: t("clearSearch"),
                   variant: "default" as const,
-                  onSelect: () => setQ(""),
+                  onSelect: () => {
+                    restoreFilterFocus(t("search"));
+                    setQ("");
+                  },
                 },
               },
             }
