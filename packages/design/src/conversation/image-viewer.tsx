@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { overlayKeys } from "../controls/activation";
 import { IconButton } from "../controls/button";
 import { isSafeAttachmentHref } from "../display/attachments";
 import { Icon } from "../icons/icon";
@@ -80,6 +81,7 @@ export function ImageViewer({
   /** The body's zoom shortcuts; they ride on the content so they work wherever focus is inside. */
   const keysRef = useRef<((e: KeyboardEvent<HTMLElement>) => void) | null>(null);
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    overlayKeys.onKeyDown(e);
     keysRef.current?.(e);
     if (total < 2 || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "ArrowRight") {
@@ -94,6 +96,7 @@ export function ImageViewer({
     <RD.Root open={open} onOpenChange={onOpenChange}>
       <RD.Portal>
         <RD.Content
+          {...overlayKeys}
           className="cb-viewer"
           data-part="image-viewer"
           aria-describedby={undefined}

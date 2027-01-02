@@ -1,4 +1,5 @@
 import { type JSX, type RefObject, useId } from "react";
+import { movedOverList } from "../../controls/active-option";
 import { Badge } from "../../display/basic";
 import { ObjectMark } from "../../display/object-mark";
 import { SkeletonBox, SkeletonText } from "../../display/skeleton";
@@ -62,8 +63,8 @@ function Row({
       {...(item.description ? { "data-described": "true" } : {})}
       // the composer keeps the focus (and its caret) through a click
       onMouseDown={(e) => e.preventDefault()}
-      onMouseMove={() => {
-        if (!active && !item.disabled) controller.hover(row.key);
+      onMouseMove={(e) => {
+        if (movedOverList(e) && !active && !item.disabled) controller.hover(row.key);
       }}
       onClick={() => controller.pick(item)}
     >

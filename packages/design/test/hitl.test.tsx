@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -129,6 +129,17 @@ describe("ApprovalBlock (§6.16.11)", () => {
     expect(onDeny).toHaveBeenCalledWith("太危险");
   });
 
+  it("reserves IME and repeat in the denial reason", async () => {
+    const onDeny = vi.fn();
+    wrap(<ApprovalBlock {...pending({ onDeny })} />);
+    await userEvent.click(screen.getByRole("button", { name: "拒绝…" }));
+    const field = screen.getByRole("textbox");
+    for (const init of [{ keyCode: 229 }, { isComposing: true }, { repeat: true }])
+      fireEvent.keyDown(field, { key: "Enter", ...init });
+    expect(onDeny).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(onDeny).toHaveBeenCalledOnce();
+  });
   it("Deny with an empty reason passes none; Cancel goes back", async () => {
     const onDeny = vi.fn();
     wrap(<ApprovalBlock {...pending({ onDeny })} />);
@@ -536,7 +547,11 @@ describe("QuestionBlock (§6.16.12)", () => {
     expect(container.querySelector('[data-part="question-title"]')?.textContent).toBe(
       "保留哪一个类别？",
     );
-    await userEvent.click(screen.getByRole("radio", { name: "办公租金" }));
+    const option = screen.getByRole("radio", { name: "办公租金" });
+    for (const init of [{ keyCode: 229 }, { isComposing: true }, { repeat: true }])
+      fireEvent.keyDown(option, { key: "Enter", ...init });
+    expect(option.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(option);
     expect(
       container.querySelector('[data-part="option"][aria-checked="true"]')?.textContent,
     ).toContain("办公租金");
@@ -789,6 +804,12 @@ describe("QueuedMessage (§6.16.14)", () => {
     );
     const box = screen.getByRole("textbox", { name: "编辑排队消息" });
     expect((box as HTMLTextAreaElement).value).toBe("顺便把 PDF 也重新生成");
+    for (const init of [{ keyCode: 229 }, { isComposing: true }, { repeat: true }]) {
+      fireEvent.keyDown(box, { key: "Escape", ...init });
+      fireEvent.keyDown(box, { key: "Enter", metaKey: true, ...init });
+    }
+    expect(onCancelEdit).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
     await userEvent.type(box, "一下");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     expect(onSave).toHaveBeenCalledWith("顺便把 PDF 也重新生成一下");

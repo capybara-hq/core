@@ -10,6 +10,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { overlayKeys } from "../controls/activation";
+import { movedOverList } from "../controls/active-option";
 import { Input } from "../controls/inputs";
 import { Avatar, type AvatarValue } from "../display/avatar";
 import { SkeletonBox, SkeletonText } from "../display/skeleton";
@@ -226,6 +228,7 @@ export function AgentRow({
       <RP.Anchor asChild>{row(<RP.Trigger asChild>{moreChip}</RP.Trigger>)}</RP.Anchor>
       <RP.Portal>
         <RP.Content
+          {...overlayKeys}
           className="cb-popover cb-agent-panel"
           data-part="agent-panel-pop"
           aria-label={t("agents.panel")}
@@ -353,8 +356,6 @@ export function AgentPanel({
   }, [activeId]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    // An IME is composing (pinyin): its Enter and arrows belong to the IME, not the list.
-    if (e.nativeEvent.isComposing) return;
     if (
       e.key === "ArrowDown" ||
       e.key === "ArrowUp" ||
@@ -441,7 +442,8 @@ export function AgentPanel({
                       data-part="agent-option"
                       data-active={on ? "true" : undefined}
                       data-current={a.id === selected ? "true" : undefined}
-                      onMouseMove={() => {
+                      onMouseMove={(e) => {
+                        if (!movedOverList(e)) return;
                         const i = flat.findIndex((f) => f.id === id);
                         if (i !== current) setActive(i);
                       }}

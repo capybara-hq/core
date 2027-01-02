@@ -8,6 +8,7 @@ import {
   useEffect,
   useRef,
 } from "react";
+import { guardActivation, guardRowActivation, useEscapeKey } from "../controls/activation";
 import { Button, IconButton } from "../controls/button";
 import { Select } from "../controls/select";
 import { Checkbox } from "../controls/toggles";
@@ -163,6 +164,7 @@ export function DataTableHead<T>({
                 <button
                   type="button"
                   className="cb-table-sort"
+                  onKeyDownCapture={guardActivation}
                   onClick={() => sort.onChange(c.key, current?.dir === "asc" ? "desc" : "asc")}
                 >
                   {c.header}
@@ -334,6 +336,7 @@ export function DataTableRow<T>({
           onFocusKey(keyValue);
           revealRowControl(event.currentTarget, event.target);
         }}
+        onKeyDownCapture={guardRowActivation}
         onKeyDown={(e) => onRowKey(e, row, idx)}
         onClick={(e) => onRowClick(e, row)}
       >
@@ -591,16 +594,7 @@ export function useScrollOnPageChange(
 }
 
 export function useEscapeClearSelection(hasSelection: boolean, clearSelection: () => void) {
-  const clearRef = useRef(clearSelection);
-  clearRef.current = clearSelection;
-  useEffect(() => {
-    if (!hasSelection) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) clearRef.current();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [hasSelection]);
+  useEscapeKey(hasSelection, clearSelection);
 }
 
 export function DataTablePanel<T>({

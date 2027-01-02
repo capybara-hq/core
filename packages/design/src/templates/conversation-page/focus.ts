@@ -168,15 +168,4 @@ export function useFullSlotBounds(
   }, [slotFull, slot, fullArea, root]);
 }
 
-/** Registers a document Escape listener while `active` is true. */
-export function useEscapeKey(active: boolean, onEscape: (() => void) | undefined) {
-  useEffect(() => {
-    if (!active || !onEscape) return;
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      // a menu or dialog inside the panel closes first (it handles and prevents its own Esc)
-      if (e.key === "Escape" && !e.defaultPrevented) onEscape();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [active, onEscape]);
-}
+export { useEscapeKey } from "../../controls/activation";
