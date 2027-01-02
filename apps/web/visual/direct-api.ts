@@ -65,7 +65,7 @@ const connectors = ["Slack", "GitHub"].map((name) => ({
 }));
 
 type Body<T> = T extends ConversationEvent ? Pick<T, "type" | "payload"> : never;
-function transcript(needs: boolean, reply?: string) {
+export function transcript(needs: boolean, reply?: string) {
   const [question, answer] = needs ? direct.n2.m : direct.note;
   const events: ConversationEvent[] = [];
   const emit = (body: Body<ConversationEvent>, ago: number) => {

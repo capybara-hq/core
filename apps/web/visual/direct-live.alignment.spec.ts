@@ -219,3 +219,113 @@ for (const width of [1440, 390]) {
     });
   }
 }
+
+test.describe("compact direct controls", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  test("limits long computer menus and the selected label", async ({ page }) => {
+    const { directApi } = await import("./direct-api");
+    const id = "page-direct-first";
+    await directApi(page, id, []);
+    const name = `工作电脑${"资料".repeat(55)}`;
+    await page.route("**/devices", (r) =>
+      r.fulfill({
+        json: {
+          items: Array.from({ length: 32 }, (_, i) => ({
+            id: `pc${i}`,
+            name: i ? `Computer ${i}` : name,
+            provider: { declarations: { owner: true } },
+            available: true,
+            ownerKind: "personal",
+            dialIn: true,
+            online: true,
+          })),
+          providers: [],
+        },
+      }),
+    );
+    await page.goto(`/dev/ui/whole/${id}/live`);
+    await page.getByText("不用电脑", { exact: true }).click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByText("Computer 31")).toBeAttached();
+    const rect = await box(menu);
+    expect.soft(rect.y).toBeGreaterThanOrEqual(0);
+    expect.soft(rect.y + rect.height).toBeLessThanOrEqual(844);
+    expect.soft(await menu.evaluate((el) => getComputedStyle(el).overflowY)).toMatch(/auto|scroll/);
+    await menu.getByText(name).click();
+    const chip = page.locator("[data-part=composer-extras]").getByText(name);
+    await expect(chip).toBeVisible();
+    expect(await chip.evaluate((el) => getComputedStyle(el).textOverflow)).toBe("ellipsis");
+  });
+  test("names the current mode and separates stop and send targets", async ({ page }) => {
+    const { directApi, transcript } = await import("./direct-api");
+    const id = "page-direct-chat";
+    await directApi(page, id, []);
+    await page.route("**/conversations/c1/events*", (r) =>
+      r.fulfill({ json: { events: transcript(false).slice(0, 3), turnsBefore: 0, people: {} } }),
+    );
+    await page.goto(`/dev/ui/whole/${id}/live`);
+    const composer = page.locator("[data-part=composer-bar]");
+    await expect(composer.getByText("自动", { exact: true })).toBeAttached();
+    await expect.soft(composer.locator("button[title=权限]")).toHaveAccessibleName(/自动/);
+    await page.locator("textarea[data-part=composer-input]").fill("继续");
+    const stop = await box(composer.getByRole("button", { name: "停止" }).locator("[data-hit]"));
+    const send = await box(composer.locator("[data-part=send] [data-hit]"));
+    expect(stop.width).toBeGreaterThanOrEqual(44);
+    expect(send.width).toBeGreaterThanOrEqual(44);
+    expect(stop.x + stop.width).toBeLessThanOrEqual(send.x);
+    const model = await box(composer.getByText("Opus 5.6").locator("..").locator("[data-hit]"));
+    expect(model.x + model.width).toBeLessThanOrEqual(stop.x);
+  });
+});
+
+for (const width of [1440, 390]) {
+  for (const theme of THEMES) {
+    test(`direct delivery ${width} ${theme}`, async ({ context, page, baseURL }) => {
+      const { directApi, NOW } = await import("./direct-api");
+      if (!baseURL) throw new Error("Missing catalog URL");
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.clock.install({ time: NOW });
+      await context.addCookies([{ name: "cb-theme", value: theme, url: baseURL }]);
+      for (const surface of ["first", "chat"]) {
+        const id = `page-direct-${surface}`;
+        const errors: string[] = [];
+        await directApi(page, id, errors);
+        let requests = 0;
+        const path = surface === "first" ? "first-message" : "c1/messages";
+        await page.route(`**/conversations/${path}`, (route) => {
+          requests++;
+          if (requests === 1) return route.abort("connectionreset");
+          return route.fulfill({
+            status: 403,
+            json: { error: { code: "forbidden", message: "Denied" } },
+          });
+        });
+        await page.goto(`/dev/ui/whole/${id}/live`);
+        const editor = page.locator("textarea[data-part=composer-input]");
+        const text = "请把退款修复整理成一段发布说明。";
+        await editor.fill(text);
+        await page.locator("[data-part=send]").click();
+        await editor.fill("再加一句给商家的提醒。");
+        for (const state of ["unknown", "refused"]) {
+          const unknown = state === "unknown";
+          await expect(
+            page.getByText(unknown ? "尚未确认送达" : "消息未发送", { exact: true }),
+          ).toBeVisible();
+          await expect(page.getByText(text, { exact: true })).toHaveCount(1);
+          await expect(page.getByText("放回输入框", { exact: true })).toHaveCount(unknown ? 0 : 1);
+          await expect(editor).toHaveValue("再加一句给商家的提醒。");
+          await page.evaluate(() => document.fonts.ready);
+          await page.mouse.move(-1, -1);
+          await test.info().attach(`${id}-${state}-${width}-${theme}-live`, {
+            body: await page.screenshot({ animations: "disabled", caret: "hide" }),
+            contentType: "image/png",
+          });
+          if (unknown) await page.getByRole("button", { name: "重试", exact: true }).click();
+        }
+        expect(requests).toBe(2);
+        expect(errors).toEqual([]);
+        await page.unrouteAll({ behavior: "wait" });
+      }
+    });
+  }
+}

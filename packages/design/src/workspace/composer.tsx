@@ -18,7 +18,7 @@ function ExtrasChip({ chip }: { chip: WorkspaceComposerChip }) {
     return (
       <span data-part="chip" className="cb-ws-chip" data-static="true">
         {chip.icon && <WorkspaceIcon name={chip.icon} size={14} />}
-        {chip.label}
+        {chip.id === "computer" ? <span className="cb-ws-cut">{chip.label}</span> : chip.label}
       </span>
     );
   const button = (
@@ -36,7 +36,11 @@ function ExtrasChip({ chip }: { chip: WorkspaceComposerChip }) {
       ) : null}
       {chip.tool ? <ToolGlyph tool={chip.tool} colored /> : null}
       {chip.icon ? <WorkspaceIcon name={chip.icon} size={14} /> : null}
-      {chip.id === "connectors" ? <span className="cb-ws-cut">{chip.label}</span> : chip.label}
+      {chip.id === "connectors" || chip.id === "where" ? (
+        <span className="cb-ws-cut">{chip.label}</span>
+      ) : (
+        chip.label
+      )}
     </button>
   );
 
@@ -175,6 +179,7 @@ export function WorkspaceComposer({
                     className="cb-ws-chip"
                     disabled={!modeMenu.length}
                     title={t("ws.composer.permission")}
+                    aria-label={`${t("ws.composer.permission")} · ${modeLabel}`}
                     onKeyDownCapture={guardActivation}
                   >
                     <HitArea />

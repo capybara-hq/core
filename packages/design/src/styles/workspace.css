@@ -1104,6 +1104,9 @@
 
 /* Overlays: menu, dialog, palette, toast */
 .cb-ws-menu {
+  max-height: var(--radix-dropdown-menu-content-available-height, 100dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: var(--cb-z-popover);
   min-width: 200px;
   max-width: 280px;
@@ -1582,6 +1585,11 @@
   .cb-ws-ctl .cb-ws-chip:first-child > [data-hit] {
     left: -7px;
     width: 44px;
+  }
+
+  /* Reserve the full left hit extension for Stop, clear of the model picker. */
+  .cb-ws-ctl .cb-ws-ib:has(+ .cb-ws-send) {
+    margin-inline-start: 11px;
   }
 
   .cb-ws-ctl .cb-ws-send > [data-hit] {
