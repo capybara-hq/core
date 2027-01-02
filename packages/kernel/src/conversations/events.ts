@@ -308,7 +308,12 @@ export type ConversationEventBody = z.infer<typeof ConversationEventSchema>;
 export type ConversationEventType = ConversationEventBody["type"];
 
 /** Event persisted in the log. */
-export type ConversationEvent = ConversationEventBody & {
+type ExternalRequestBody = Extract<ConversationEventBody, { type: "external_request" }>;
+type ReadEventBody =
+  | Exclude<ConversationEventBody, ExternalRequestBody>
+  | (ExternalRequestBody & { payload: { localApproval?: true } });
+
+export type ConversationEvent = ReadEventBody & {
   conversationId: string;
   seq: number;
   runId: string | null;

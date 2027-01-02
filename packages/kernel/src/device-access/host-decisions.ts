@@ -6,10 +6,12 @@ import {
   type TargetOption,
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
+import type { RequestPayload } from "../conversations/external/review.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { type DeviceOwner, readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
+import { permittedApprovalOptions } from "./approval-options.js";
 
 export const LOCAL_SERVICE = "local-agents.agents";
 export const closed = () =>
@@ -103,6 +105,7 @@ export async function currentTurn(
   who: LocalOwner,
   treeId: string,
   turnId: string,
+  mode: "read" | "lock" = "lock",
 ) {
   const row = await db
     .selectFrom("device_work_bindings as b")
@@ -132,7 +135,7 @@ export async function currentTurn(
     .where("m.turn_id", "=", turnId)
     .where("m.dispatched_at", "is not", null)
     .where("m.closed_at", "is", null)
-    .forShare()
+    .$if(mode === "lock", (q) => q.forShare())
     .executeTakeFirst();
   const enrollment = await readEnrollment(db, who);
   if (
@@ -197,6 +200,8 @@ export async function decideAnswer(
   requestId: string,
   optionId: string,
   route: "web" | "im",
+  saved?: RequestPayload,
+  digest?: string,
 ) {
   const row = await db
     .selectFrom("device_host_decisions")
@@ -209,17 +214,41 @@ export async function decideAnswer(
     .where("kind", "=", "request")
     .where("closed_at", "is", null)
     .where("decision", "is", null)
-    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
     .forUpdate()
     .executeTakeFirst();
-  if (
-    !row?.tree_id ||
-    !row.turn_id ||
-    row.placement_id !== (await currentTurn(db, who, row.tree_id, row.turn_id))
-  )
-    throw closed();
+  if (!row?.tree_id || !row.turn_id) throw closed();
   const decision = offeredDecision(row.scope as TargetOption[], optionId, route);
+  const negative = decision === "deny" || decision === "cancel";
+  const grant = decision === "allow" || decision === "allow-session";
+  const unavailable = () =>
+    new ApiError(
+      "conversation.allow_unavailable",
+      "Approval expired or changed. Review the request again or decline it.",
+    );
+  try {
+    if (
+      saved &&
+      (saved.treeId !== row.tree_id ||
+        saved.turnId !== row.turn_id ||
+        saved.requestId !== requestId ||
+        offeredDecision(saved.options as TargetOption[], optionId, route) !== decision)
+    )
+      throw closed();
+    if (!negative && row.placement_id !== (await currentTurn(db, who, row.tree_id, row.turn_id)))
+      throw closed();
+    if (grant) {
+      if (!saved) throw closed();
+      const { review, options } = permittedApprovalOptions(saved.review, saved.options);
+      if (!review?.complete || review.digest !== digest || !options.some((o) => o.id === optionId))
+        throw unavailable();
+    }
+  } catch (error) {
+    if (grant && error instanceof ApiError && error.code === "conversation.request_closed")
+      throw unavailable();
+    throw error;
+  }
   const evidence = {
+    ...(grant && { digest, expiresAt: row.expires_at?.getTime() }),
     actor: who.accountId,
     route,
     optionId,
@@ -229,12 +258,18 @@ export async function decideAnswer(
     turnId: row.turn_id,
     placementId: row.placement_id,
   };
-  await db
+  const update = db
     .updateTable("device_host_decisions")
     .set({ decision: JSON.stringify(evidence) })
     .where("org_id", "=", who.orgId)
-    .where("id", "=", row.id)
-    .execute();
+    .where("id", "=", row.id);
+  const written = await (negative
+    ? update
+    : update.where("expires_at", ">", sql<Date>`clock_timestamp()`)
+  )
+    .returning("id")
+    .executeTakeFirst();
+  if (!written) throw grant ? unavailable() : closed();
   await audit(db, {
     orgId: who.orgId,
     actorAccountId: who.accountId,
@@ -350,4 +385,60 @@ export async function recoverMessage(db: KernelSchemaDb, row: RefusedMessage) {
     return "pending";
   if (!relaunch && current.placement_id !== row.placement_id) return "uncertain";
   return { ...prior, relaunch, placementId: current.placement_id };
+}
+
+// A pending stop blocks the whole turn. After settlement, only a request
+// strictly newer than the click may receive an automatic fallback.
+export const fallbackWindow = sql<boolean>`NOT EXISTS (
+    SELECT 1 FROM capybara.local_stop_intents s
+    JOIN capybara.conversation_events input ON input.org_id=s.org_id
+      AND input.conversation_id=s.conversation_id AND input.seq=s.message_seq
+    WHERE s.org_id=device_host_decisions.org_id
+      AND s.conversation_id=device_host_decisions.conversation_id
+      AND s.click_seq IS NOT NULL AND input.payload->>'messageId'=device_host_decisions.turn_id
+      AND (s.pending_enrollment IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM capybara.conversation_events request
+        WHERE request.org_id=s.org_id AND request.conversation_id=s.conversation_id
+          AND request.type='external_request' AND request.seq>s.click_seq
+          AND request.idem_key='external-request:' || device_host_decisions.request_id
+          AND request.payload->>'turnId'=device_host_decisions.turn_id
+          AND request.payload->>'treeId'=device_host_decisions.tree_id
+      ))
+  )`;
+
+export const answerWindow = sql<boolean>`CASE
+  WHEN decision->>'appliedBy' = 'kernel' THEN ${fallbackWindow}
+  ELSE decision->>'decision' IN ('deny','cancel') OR expires_at > clock_timestamp()
+END`;
+
+export function answerOwner(value: unknown) {
+  const evidence = value as {
+    actor?: string;
+    appliedBy?: string;
+    original?: { actor?: string };
+  } | null;
+  return evidence?.appliedBy === "kernel" ? evidence.original?.actor : evidence?.actor;
+}
+
+export type AnswerProof = { digest?: string; expiresAt?: number };
+export function answerProof(decision: unknown, expiry: Date | null): AnswerProof | undefined {
+  const saved = decision as (AnswerProof & { decision?: string }) | null;
+  switch (saved?.decision) {
+    case "deny":
+    case "cancel":
+    case "choice":
+      return {};
+    case "allow":
+    case "allow-session":
+      if (
+        !expiry ||
+        saved.expiresAt !== expiry.getTime() ||
+        typeof saved.digest !== "string" ||
+        !/^[a-f0-9]{64}$/.test(saved.digest)
+      )
+        return;
+      return { digest: saved.digest, expiresAt: saved.expiresAt };
+    default:
+      return;
+  }
 }

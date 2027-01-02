@@ -530,6 +530,7 @@
       "external_fields": "A local agent's conversation takes text only. Remove attachments, references, skills and model changes, then send again.",
       "request_not_found": "This request no longer exists. Reload the conversation.",
       "request_answered": "This request has already been answered.",
+      "allow_unavailable": "This approval has expired or changed. Review the request again. You can still deny or cancel it.",
       "request_closed": "The local agent no longer needs an answer to this request.",
       "connector_unavailable": {
         "default": "A connector in this message can't be used. Remove it and try again.",
@@ -2084,6 +2085,9 @@
         "version_unknown": "The local agent did not report its version. Check the installation on your device.",
         "version_newer": "This agent version is newer than the tested range. Review permission requests carefully.",
         "no_usable_options": "No permission option is available. Check the permission mode before retrying.",
+        "allow_declined": "Approval didn’t arrive in time and was treated as a denial. The agent can ask again.",
+        "allow_expired": "Approval did not arrive in time and did not take effect. If the agent is still waiting, you can stop this turn.",
+        "answer_uncertain": "Could not confirm whether the agent received your answer. If it’s still waiting, stop this turn.",
         "approval_unavailable": "The tool requested approval, but the details were incomplete and there was no option to reject or cancel. You can’t approve this action. Stop this turn or ask the agent to split the action into smaller steps and try again.",
         "approval_in_full_access": "The local agent still asks for approval in full access mode. Review the request before answering.",
         "mode_changed": "The local agent changed permission modes and the session stopped. Confirm the mode before starting a new session.",

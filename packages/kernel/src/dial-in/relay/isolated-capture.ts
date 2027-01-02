@@ -14,7 +14,7 @@ import { currentStore } from "../../infra/database/transaction-host.js";
 import { recordRelayId } from "../../infra/logging/refusal-diagnostics.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
-import { DeviceRequestNotSentError } from "../../sandbox/request-not-sent.js";
+import { DeviceRequestNotSentError, OfflineBeforeEnqueue } from "../../sandbox/request-not-sent.js";
 import { SERVICE_REQUEST_MAX_MS } from "../../sandbox/service-request-budget.js";
 import { isStreamBinding, type StreamBinding } from "../../sandbox/stream-binding.js";
 import { signAdmission } from "../admission-mac.js";
@@ -44,6 +44,7 @@ import {
   ISOLATED_UNARY_CAPTURE_MS,
   isolatedCommand,
   isolatedRefuse,
+  MissingIsolatedRoute,
   ONCE_MARKER_TTL_MS,
   RESULT,
   refused,
@@ -66,7 +67,7 @@ export type FixtureHost = {
 export type CaptureWork =
   | ExpectedWork
   | { op: "service.ensure"; name: string }
-  | { op: "service.request"; timeoutMs: number };
+  | { op: "service.request"; timeoutMs: number; answer?: true };
 
 export type CaptureOperation = Exclude<Operation, { work: unknown }> | "work";
 
@@ -232,6 +233,13 @@ async function pollIsolatedAnswer(opts: {
   }
 }
 
+function offlineAnswer(error: unknown, deviceId: string, work?: CaptureWork) {
+  if (!(error instanceof MissingIsolatedRoute) || work?.op !== "service.request" || !work.answer)
+    return;
+  const cause = new OfflineBeforeEnqueue(deviceId);
+  return new DeviceRequestNotSentError(cause.message, { cause });
+}
+
 export async function captureIsolated(
   host: FixtureHost,
   deviceId: string,
@@ -317,16 +325,27 @@ export async function captureIsolated(
       live();
     }
     await same();
+    let used = false;
+    let attempted = false;
+    let offline: DeviceRequestNotSentError | undefined;
     async function check() {
       try {
         await same();
         if (!isDeepStrictEqual(facts, await read())) refused();
         await same();
-      } catch {
+      } catch (error) {
+        // Rechecks also run after send. Seal the one-shot gateway and
+        // fence any concurrent send before certifying non-delivery.
+        if (!attempted) {
+          offline ??= offlineAnswer(error, deviceId, expectedWork);
+          if (offline) {
+            used = true;
+            throw offline;
+          }
+        }
         refused();
       }
     }
-    let used = false;
     let onceSpent = false;
     let frame = encoded && isolatedFrame(encoded.item);
     let expected: ExpectedEnvelope | undefined = frame && {
@@ -360,7 +379,6 @@ export async function captureIsolated(
       used = true;
       lifetime.follow(signal);
       let run: ReturnType<typeof isolatedCommand> | undefined;
-      let attempted = false;
       let unsubscribe: (() => Promise<void>) | undefined;
       let wake = () => {};
       const notify = () => wake();
@@ -415,6 +433,7 @@ export async function captureIsolated(
           )
             refused();
         }
+        if (offline) throw offline;
         attempted = true;
         const admitted = await run(ENQUEUE, String(host.margin()), String(LIST_TTL_MARGIN_MS));
         if (admitted !== 1) {
@@ -471,6 +490,8 @@ export async function captureIsolated(
       dispose: () => lifetime.abort(),
       /** Whether this capture's one-time approval was spent (consumed, or already used). */
       onceSpent: () => onceSpent,
+      ...(expectedWork?.op === "service.request" &&
+        expectedWork.answer && { offlineBeforeEnqueue: () => offline }),
       lower: body?.op === "lowerCeiling" ? structuredClone(body.args) : undefined,
       ceiling: structuredClone(facts.expected),
       dispatchGeneration: pin.dispatchGeneration,
@@ -479,8 +500,12 @@ export async function captureIsolated(
         return send(JSON.stringify(expected), signal);
       },
     };
-  } catch {
+  } catch (error) {
     lifetime.abort();
+    // Only the initial samples run here. The returned send closure owns
+    // ENQUEUE and reconciles any ambiguous failure against the relay.
+    const offline = offlineAnswer(error, deviceId, expectedWork);
+    if (offline) throw offline;
     refused();
   }
 }

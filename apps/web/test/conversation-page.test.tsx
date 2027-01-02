@@ -4366,6 +4366,53 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await renderChat(locale);
     expect(await screen.findByText(label)).toBeTruthy();
   });
+  it("keeps a confirmed denial on replay of the earlier expiry", async () => {
+    const payload = { noticeId: "expired", requestId: "q" };
+    apiExternal("waiting", [
+      log[0] as never,
+      x(2, "external_notice", { ...payload, code: "allow_declined" }),
+      x(3, "external_notice", { ...payload, code: "allow_expired" }),
+    ]);
+    await renderChat("zh");
+    expect(await screen.findByText(/已按拒绝处理/)).toBeTruthy();
+    expect(screen.getAllByText(/允许没有及时送到/)).toHaveLength(1);
+  });
+  it("does not announce a denial before confirmation", async () => {
+    apiExternal("waiting", [
+      log[0] as never,
+      x(2, "external_notice", {
+        noticeId: "expired",
+        requestId: "q",
+        code: "allow_expired",
+      }),
+    ]);
+    await renderChat("zh");
+    expect(await screen.findByText(/允许没有及时送到/)).toBeTruthy();
+    expect(screen.queryByText(/已按拒绝处理/)).toBeNull();
+  });
+  it.each(["zh", "en"] as const)("explains each answer delivery failure in %s", async (locale) => {
+    apiExternal("waiting", [
+      log[0] as never,
+      x(2, "external_notice", { noticeId: "expired", code: "allow_declined", requestId: "r1" }),
+      x(3, "external_notice", { noticeId: "closed", code: "allow_expired", requestId: "r2" }),
+      x(4, "external_notice", { noticeId: "uncertain", code: "answer_uncertain", requestId: "r3" }),
+    ]);
+    await renderChat(locale);
+    for (const copy of locale === "zh"
+      ? [
+          "已按拒绝处理",
+          "允许没有及时送到，没有生效。如果智能体仍在等待，可以停止本轮。",
+          "无法确认智能体是否收到回答",
+        ]
+      : [
+          "treated as a denial",
+          "Approval did not arrive in time and did not take effect. If the agent is still waiting, you can stop this turn.",
+          "Could not confirm whether the agent received your answer",
+        ]) {
+      expect(await screen.findByText(copy, { exact: false })).toBeTruthy();
+    }
+  });
+
   it.each([
     [
       "en",

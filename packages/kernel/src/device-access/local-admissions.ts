@@ -11,6 +11,8 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { z } from "zod";
 import { EventLog } from "../conversations/event-log.js";
+import { receiptNotice } from "../conversations/external/answer-notice.js";
+import { holdUnsentAnswerTx } from "../conversations/external/service/delivery-local.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
   confirmTree,
@@ -30,6 +32,9 @@ import { type HintPublisher, publishConversationState } from "../invalidation/au
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import {
+  type AnswerProof,
+  answerProof,
+  answerWindow,
   closed,
   closeTreeRequests,
   currentTreeAuthority,
@@ -38,7 +43,7 @@ import {
   type LocalOwner,
   recordUndispatchedSend,
 } from "./host-decisions.js";
-import { lockHostDevice } from "./host-gate.js";
+import { lockHostAuthority, lockHostDevice } from "./host-gate.js";
 import { missing, restarting } from "./host-intents.js";
 import {
   prepareAnswerAction,
@@ -69,7 +74,17 @@ const protocol = z.discriminatedUnion("op", [
     effort: id.optional(),
   }),
   z.strictObject({ op: z.literal("send"), ...turn, interrupt: z.boolean() }),
-  z.strictObject({ op: z.literal("answer"), conversationId: id, requestId: id, optionId: id }),
+  z.strictObject({
+    op: z.literal("answer"),
+    conversationId: id,
+    requestId: id,
+    optionId: id,
+    digest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    expiresAt: z.number().int().positive().optional(),
+  }),
   z.strictObject({ op: z.literal("stop"), conversationId: id }),
   z.strictObject({ op: z.literal("delete"), conversationId: id }),
 ]);
@@ -110,7 +125,14 @@ export function dispatchReceipt(raw?: Uint8Array) {
     .safeParse(reply);
   return refused.success ? refused.data.reason : "uncertain";
 }
-type Prepared = { admission: ServiceAdmission; id: string; bindingId: string; revision: number };
+type Prepared = {
+  dispatchId?: string;
+  proof?: AnswerProof;
+  admission: ServiceAdmission;
+  id: string;
+  bindingId: string;
+  revision: number;
+};
 type Owner = DeviceOwner & { call: ToolCallContext | null };
 type Owed = Pick<OutboxService, "add">;
 
@@ -382,8 +404,13 @@ export class LocalAdmissions {
     let initialMode: string | undefined;
     let action: ServiceAdmission["action"];
     let id: string;
+    let dispatchId: string | undefined;
     if (req.op === "answer") {
-      ({ id, action } = await prepareAnswerAction(this.db, { key, b, req, invocation }, reject));
+      ({ id, action, dispatchId } = await prepareAnswerAction(
+        this.db,
+        { key, b, req, invocation },
+        reject,
+      ));
     } else {
       ({ id, action, initialMode, held } = await prepareMessageAction(
         this.db,
@@ -422,7 +449,19 @@ export class LocalAdmissions {
       target: conversationId,
       detail: { bindingId, initiator, treeId: key.treeId, placementId, revision: b?.revision ?? 1 },
     });
-    const prepared = { id, bindingId, admission, revision: b?.revision ?? 1 };
+    const prepared = {
+      ...(dispatchId && { dispatchId }),
+      ...(req.op === "answer" && {
+        proof: {
+          ...(req.digest && { digest: req.digest }),
+          ...(req.expiresAt && { expiresAt: req.expiresAt }),
+        },
+      }),
+      id,
+      bindingId,
+      admission,
+      revision: b?.revision ?? 1,
+    };
     await bindTitleLaunch(this.db, conv.local_title_candidate, prepared, initialMode);
     // The open conversation can withdraw Cancel as soon as the claim commits,
     // even while the device reply is outstanding.
@@ -434,9 +473,28 @@ export class LocalAdmissions {
   }
   async validate(w: Owner, service: string, placementId: string, p?: Prepared) {
     if (w.call) throw reject();
-    await this.checkPlacement(w, service, placementId);
-    if (!p) return;
+    if (!p) {
+      await this.checkPlacement(w, service, placementId);
+      return;
+    }
     const a = p.admission;
+    // Finish (including tree_gone) holds the conversation exclusively.
+    // Never wait for it while holding the placement or binding.
+    if (
+      !(await this.db
+        .selectFrom("conversations")
+        .select("id")
+        .where("org_id", "=", w.orgId)
+        .where("device_id", "=", w.deviceId)
+        .where("account_id", "=", w.accountId)
+        .where("id", "=", a.conversationId)
+        .where("deleted_at", "is", null)
+        .where("archived_at", "is", null)
+        .forShare()
+        .executeTakeFirst())
+    )
+      throw reject();
+    await this.checkPlacement(w, service, placementId);
     const b = await this.db
       .selectFrom("device_work_bindings as b")
       .selectAll()
@@ -453,20 +511,6 @@ export class LocalAdmissions {
       .forShare()
       .executeTakeFirst();
     if (!b) throw reject();
-    if (
-      !(await this.db
-        .selectFrom("conversations")
-        .select("id")
-        .where("org_id", "=", w.orgId)
-        .where("device_id", "=", w.deviceId)
-        .where("account_id", "=", w.accountId)
-        .where("id", "=", a.conversationId)
-        .where("deleted_at", "is", null)
-        .where("archived_at", "is", null)
-        .forShare()
-        .executeTakeFirst())
-    )
-      throw reject();
     if (
       (b.required_scope as { initiator: string }).initiator === "person" &&
       !(await this.db
@@ -491,68 +535,80 @@ export class LocalAdmissions {
       throw reject();
     const d = await this.db
       .selectFrom("device_host_decisions")
-      .select("id")
+      .select(["id", "expires_at", "decision"])
       .where("org_id", "=", w.orgId)
       .where("id", "=", p.id)
-      .where((eb) =>
-        eb.or([eb("expires_at", "is", null), eb("expires_at", ">", sql<Date>`clock_timestamp()`)]),
+      .where(
+        a.action.kind === "answer"
+          ? answerWindow
+          : sql<boolean>`(expires_at IS NULL OR expires_at>clock_timestamp())`,
       )
       .where("closed_at", "is", null)
       .forShare()
       .executeTakeFirst();
     if (!d) throw closed();
-    if (a.action.kind === "answer") await currentTurn(this.db, a, a.treeId, a.action.turnId);
+    if (a.action.kind === "answer") {
+      const claim = d.decision as { receipt?: string; dispatchId?: string };
+      if (claim?.receipt !== "pending" || claim.dispatchId !== p.dispatchId) throw closed();
+      const expected = answerProof(d.decision, d.expires_at);
+      if (
+        !expected ||
+        expected.digest !== p.proof?.digest ||
+        expected.expiresAt !== p.proof?.expiresAt
+      )
+        throw closed();
+      await currentTurn(this.db, a, a.treeId, a.action.turnId);
+      // The database window was checked before waiting for the live turn locks.
+      if (
+        expected.expiresAt !== undefined &&
+        !(await this.db
+          .selectFrom("device_host_decisions")
+          .select("id")
+          .where("org_id", "=", w.orgId)
+          .where("id", "=", p.id)
+          .where(answerWindow)
+          .executeTakeFirst())
+      )
+        throw closed();
+    }
   }
   @Transactional()
   async finish(p: Prepared, raw?: Uint8Array, unsent = false) {
     const a = p.admission;
     const { orgId, deviceId } = a;
-    await lockHostDevice(this.db, this.authority, { orgId, deviceId });
-    // Release only a proven unsent answer. An ambiguous call keeps its claim forever.
-    if (a.action.kind === "answer" && unsent) {
-      await this.db
-        .updateTable("device_host_decisions")
-        .set({ dispatched_at: null })
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("id", "=", p.id)
-        .where("kind", "=", "request")
-        .where("tree_id", "=", a.treeId)
-        .where("placement_id", "=", a.placementId)
-        .where("request_id", "=", a.action.requestId)
-        .execute();
+    if (a.action.kind === "answer")
+      await lockHostAuthority(this.db, this.authority, { orgId, deviceId });
+    else await lockHostDevice(this.db, this.authority, { orgId, deviceId });
+    // Match the conversation -> decision lock order of mirror and recovery.
+    const conversation = await this.db
+      .selectFrom("conversations")
+      .select("deleted_at")
+      .where("org_id", "=", orgId)
+      .where("id", "=", a.conversationId)
+      .forUpdate()
+      .executeTakeFirst();
+    const outcome = unsent ? "unsent" : dispatchReceipt(raw);
+    if (a.action.kind === "answer") {
+      await this.finishAnswer(p, outcome, conversation?.deleted_at === null);
       return;
     }
-    // Mirror delivery holds the conversation while it locks the binding and
-    // closes message claims. Serialize before taking those locks in reverse.
-    if (a.action.kind !== "answer")
-      await this.db
-        .selectFrom("conversations")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("id", "=", a.conversationId)
-        .forNoKeyUpdate()
-        .executeTakeFirst();
-    const outcome = unsent ? "unsent" : dispatchReceipt(raw);
-    if (a.action.kind !== "answer") {
-      const recorded = await this.db
-        .updateTable("device_host_decisions")
-        .set({
-          decision: JSON.stringify({
-            outcome,
-            ...(a.action.kind === "launch" && { launch: true }),
-          }),
-        })
-        .where("org_id", "=", orgId)
-        .where("id", "=", p.id)
-        .where("tree_id", "=", a.treeId)
-        .where("placement_id", "=", a.placementId)
-        .where("kind", "=", "message")
-        .where("decision", "is", null)
-        .returning("id")
-        .executeTakeFirst();
-      if (!recorded) return;
-    }
+    const recorded = await this.db
+      .updateTable("device_host_decisions")
+      .set({
+        decision: JSON.stringify({
+          outcome,
+          ...(a.action.kind === "launch" && { launch: true }),
+        }),
+      })
+      .where("org_id", "=", orgId)
+      .where("id", "=", p.id)
+      .where("tree_id", "=", a.treeId)
+      .where("placement_id", "=", a.placementId)
+      .where("kind", "=", "message")
+      .where("decision", "is", null)
+      .returning("id")
+      .executeTakeFirst();
+    if (!recorded) return;
     const accepted =
       outcome === "accepted" &&
       (a.action.kind !== "launch" || (await confirmTree(this.db, a, p.revision)));
@@ -568,6 +624,63 @@ export class LocalAdmissions {
         .executeTakeFirst();
       if (outcome === "accepted" && (launch?.death_reported || launch?.stop_acknowledged))
         publishConversationState(this.hints, a.accountId);
+    }
+  }
+  private async finishAnswer(
+    p: Prepared,
+    outcome: ReturnType<typeof dispatchReceipt> | "unsent",
+    visible: boolean,
+  ) {
+    const a = p.admission;
+    if (a.action.kind !== "answer" || !p.dispatchId) return;
+    const { orgId, deviceId, conversationId } = a;
+    const { requestId, optionId } = a.action;
+    // Restart reasons describe a launch refusal. Neither proves that an
+    // answer on an existing tree did not reach its driver.
+    const receipt =
+      outcome === "placement_sealed" || outcome === "reconciliation_pending"
+        ? "uncertain"
+        : outcome;
+    const changed = await this.db
+      .updateTable("device_host_decisions")
+      .set({
+        decision: sql`decision || jsonb_build_object('receipt',${receipt}::text)`,
+        ...(receipt === "unsent" && { dispatched_at: null }),
+      })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("id", "=", p.id)
+      .where("conversation_id", "=", conversationId)
+      .where("kind", "=", "request")
+      .where("tree_id", "=", a.treeId)
+      .where("placement_id", "=", a.placementId)
+      .where("request_id", "=", requestId)
+      .where(sql<string>`decision->>'dispatchId'`, "=", p.dispatchId)
+      .where(sql<string>`decision->>'receipt'`, "=", "pending")
+      .returning(["decision", "closed_at"])
+      .executeTakeFirst();
+    if (!changed) return;
+    if (receipt === "unsent") {
+      // A target can finish after its caller timed out. Owe the retry in
+      // the transaction releasing the claim, even if the caller is gone.
+      await holdUnsentAnswerTx(
+        this.kdb,
+        this.outbox,
+        {
+          orgId,
+          conversationId,
+          requestId,
+          optionId,
+          decisionId: p.id,
+          call: "answer",
+          answerWake: true,
+        },
+        this.events,
+      );
+    } else if (receipt === "tree_gone") {
+      await this.closeUnconfirmed(p, receipt);
+    } else if (visible) {
+      await receiptNotice(this.events, conversationId, requestId, p.id, changed, receipt);
     }
   }
   private async closeUnconfirmed(

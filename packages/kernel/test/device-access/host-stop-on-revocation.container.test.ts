@@ -7,6 +7,7 @@ import {
   DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
   DialInAnswerTimeoutError,
+  externalReviewDigest,
   type MachineConsent,
   parseServiceAdmission,
   type ServiceAdmission,
@@ -71,7 +72,7 @@ import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { deviceLeaseKey, deviceResKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
-import { DialInRelay } from "../../src/dial-in/relay.js";
+import { DialInRelay, deviceOffline } from "../../src/dial-in/relay.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionPointServing } from "../../src/extensions/point-serving.js";
@@ -3402,6 +3403,14 @@ it("retains the answer claim when exact cancellation arrives after the host has 
               turnId: messageId,
               requestId,
               title: "Continue?",
+              review: {
+                complete: true,
+                text: "test action",
+                digest: externalReviewDigest("test action"),
+                missing: [],
+                reason: null,
+                scopes: { yes: "once" },
+              },
               options: [
                 { id: "yes", label: { en: "Yes", zh: "是" }, answer: { decision: "allow" } },
               ],
@@ -3444,7 +3453,7 @@ it("retains the answer claim when exact cancellation arrives after the host has 
     const r = await first({
       method: "POST",
       url: `${url}/${conversationId}/external-requests/${requestId}`,
-      payload: { optionId: "yes" },
+      payload: { optionId: "yes", digest: externalReviewDigest("test action") },
     });
     expect(r.statusCode, r.body).toBe(202);
     expect(r.json()).toMatchObject({ held: false });
@@ -3487,6 +3496,17 @@ it("retains the answer claim when exact cancellation arrives after the host has 
       ),
     );
     expect(attempts).toBe(1);
+    const notices = () =>
+      db
+        .selectFrom("conversation_events")
+        .select("payload")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("type", "=", "external_notice")
+        .where(sql<string>`payload->>'code'`, "=", "answer_uncertain")
+        .execute();
+    await waitFor(async () => (await notices()).length > 0, 5000, "uncertain answer notice");
+    expect(await notices()).toEqual([{ payload: expect.objectContaining({ requestId }) }]);
   } finally {
     dispatch.mockRestore();
     finish.mockRestore();
@@ -3643,6 +3663,14 @@ it("delivers the owner's exact local launch and answer across replicas and fence
               turnId: turn.action.kind === "turn" ? turn.action.messageId : "",
               requestId,
               title: "Continue?",
+              review: {
+                complete: true,
+                text: "test action",
+                digest: externalReviewDigest("test action"),
+                missing: [],
+                reason: null,
+                scopes: { allow: "once" },
+              },
               options: [
                 { id: "allow", label: { en: "Allow", zh: "允许" }, answer: { decision: "allow" } },
               ],
@@ -3663,7 +3691,7 @@ it("delivers the owner's exact local launch and answer across replicas and fence
     via({
       method: "POST",
       url: `${url}/${conversationId}/external-requests/${requestId}`,
-      payload: { optionId: "allow" },
+      payload: { optionId: "allow", digest: externalReviewDigest("test action") },
     });
   const debt = randomUUID();
   await sql`insert into capybara.device_work_bindings
@@ -7181,3 +7209,208 @@ it.each(["dispatch", "receipt"])(
     await waitFor(async () => !(await s.stopState()));
   },
 );
+describe("local answers across offline delivery", () => {
+  it.each(["deny", "cancel", "allow"] as const)(
+    "keeps an offline %s independent of the waiting send and stop",
+    async (decision) => {
+      const s = await stopSession();
+      const { conversationId, firstTurn, messageId } = s;
+      const requestId = randomUUID();
+      const treeId = firstTurn.launch.treeId;
+      const digest = externalReviewDigest("test action");
+      await firstTurn.append([
+        {
+          type: "external_request",
+          payload: {
+            treeId,
+            turnId: messageId,
+            requestId,
+            title: "Continue?",
+            review: {
+              complete: true,
+              text: "test action",
+              digest,
+              missing: [],
+              reason: null,
+              scopes: { allow: "once" },
+            },
+            options: ["allow", "deny", "cancel"].map((id) => ({
+              id,
+              label: { en: id, zh: id },
+              answer: { decision: id },
+            })),
+          },
+        },
+      ]);
+      const receipt = () =>
+        db
+          .selectFrom("device_host_decisions")
+          .select(["id", "dispatched_at", "closed_at"])
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .where("request_id", "=", requestId)
+          .executeTakeFirstOrThrow();
+      const decisionId = (await receipt()).id;
+      // Move both copies together so only the wall-clock check can reject the grant.
+      const expire = () =>
+        sql`UPDATE capybara.device_host_decisions
+        SET expires_at = to_timestamp(1),
+        decision = CASE WHEN decision IS NULL THEN NULL ELSE jsonb_set(decision,'{expiresAt}','1000') END
+        WHERE org_id=${orgId} AND id=${decisionId}`.execute(db);
+      await s.offline();
+      const waiting = await s.send("after approval");
+      await s.waiting();
+      if (decision !== "allow") await expire();
+      const response = await s.second({
+        method: "POST",
+        url: `${s.path}/external-requests/${requestId}`,
+        payload: { optionId: decision, ...(decision === "allow" && { digest }) },
+      });
+      expect(response.statusCode, response.body).toBe(202);
+      await waitFor(
+        async () =>
+          db
+            .selectFrom("outbox")
+            .select("job_id")
+            .where("org_id", "=", orgId)
+            .where("job_id", "like", `ext-answer-${conversationId}-${requestId}-held-%`)
+            .executeTakeFirst(),
+        10000,
+        "durable answer retry while offline",
+      );
+      expect((await receipt()).dispatched_at).toBeNull();
+      expect(await s.delivered(1)).toBe(true);
+      expect((await s.windows()).map((w) => w.message_id)).toEqual([waiting]);
+      expect(await s.results()).toEqual([]);
+      if (decision === "allow") {
+        await expire();
+        await Promise.all([
+          s.click(s.second),
+          withOrgScope(orgId, () =>
+            a.app.get(ExternalConversationsService).deliver(
+              {
+                call: "answer",
+                orgId,
+                conversationId,
+                requestId,
+                decisionId,
+                optionId: decision,
+              },
+              true,
+              AbortSignal.timeout(10000),
+            ),
+          ),
+        ]);
+        await waitFor(async () => (await s.stopState()) === "offline");
+        expect(
+          await db
+            .selectFrom("conversation_events")
+            .select("seq")
+            .where("org_id", "=", orgId)
+            .where("conversation_id", "=", conversationId)
+            .where("type", "=", "external_notice")
+            .where(sql<string>`payload->>'code'`, "=", "allow_expired")
+            .execute(),
+        ).toHaveLength(1);
+      } else {
+        expect(await s.cancel(waiting)).toBe("cancelled");
+      }
+      await s.reconnect();
+      const answers = () => s.received.filter((r) => r.action.kind === "answer");
+      if (decision === "allow") {
+        await waitFor(async () => !(await s.stopState()));
+        expect(s.stopTimes).toHaveLength(1);
+        await waitFor(() => s.delivered(2));
+        expect(s.received[1]?.action).toMatchObject({ kind: "turn", messageId: waiting });
+      } else {
+        await waitFor(async () => answers().length === 1, 10000, "negative answer on reconnect");
+        expect(answers()[0]).toMatchObject({
+          treeId,
+          action: { requestId, decision, turnId: messageId },
+        });
+        expect(s.stopTimes).toHaveLength(0);
+      }
+      await withOrgScope(orgId, () =>
+        a.app
+          .get(ExternalConversationsService)
+          .deliver(
+            { call: "answer", orgId, conversationId, requestId, decisionId, optionId: decision },
+            true,
+            AbortSignal.timeout(10000),
+          ),
+      );
+      expect(answers()).toHaveLength(decision === "allow" ? 0 : 1);
+      expect((await receipt()).dispatched_at === null).toBe(decision === "allow");
+      expect(await s.delivered(2)).toBe(true);
+      expect(await s.windows()).toEqual([]);
+    },
+  );
+});
+
+it("retries a denial after offline preflight and a correlated machine refusal", async () => {
+  const s = await stopSession();
+  const { deviceId, machineId, messageId } = s;
+  const requestId = randomUUID();
+  await s.firstTurn.append([
+    {
+      type: "external_request",
+      payload: {
+        treeId: s.firstTurn.launch.treeId,
+        turnId: messageId,
+        requestId,
+        title: "Continue?",
+        options: [{ id: "no", label: { en: "No", zh: "拒绝" }, answer: { decision: "deny" } }],
+      },
+    },
+  ]);
+  const relay = b.app.get(DialInRelay);
+  const request = relay.request.bind(relay);
+  let calls = 0,
+    received = 0;
+  const connection = vi.spyOn(relay, "connection");
+  const dispatch = vi.spyOn(relay, "request").mockImplementation((id, body, opts) => {
+    if (
+      id === deviceId &&
+      (body as { admission?: ServiceAdmission })?.admission?.action.kind === "answer" &&
+      ++calls === 1
+    )
+      connection.mockRejectedValueOnce(deviceOffline());
+    return request(id, body, opts);
+  });
+  const handle = hostMachine(deviceId, machineId, EXT);
+  s.machine.onRequest(async (raw) => {
+    if ((raw as { admission?: ServiceAdmission })?.admission?.action.kind !== "answer")
+      return handle(raw);
+    if (++received === 1)
+      return { ok: false, error: { kind: "denied", message: "Host permission denied" } };
+    return { ok: true, result: { body: Buffer.from('{"ok":true}').toString("base64") } };
+  });
+  try {
+    const r = await s.second({
+      method: "POST",
+      url: `${s.path}/external-requests/${requestId}`,
+      payload: { optionId: "no" },
+    });
+    expect(r.statusCode, r.body).toBe(202);
+    const decision = await waitFor(
+      async () => {
+        const row = await db
+          .selectFrom("device_host_decisions")
+          .select("decision")
+          .where("org_id", "=", orgId)
+          .where("request_id", "=", requestId)
+          .executeTakeFirst();
+        const value = row?.decision as { receipt?: string };
+        return value?.receipt === "accepted" || value?.receipt === "uncertain" ? value : null;
+      },
+      15000,
+      "final denial receipt",
+    );
+    expect(decision).toMatchObject({ receipt: "accepted", retry: 2 });
+    expect(calls).toBe(3);
+    expect(received).toBe(2);
+  } finally {
+    dispatch.mockRestore();
+    connection.mockRestore();
+  }
+});

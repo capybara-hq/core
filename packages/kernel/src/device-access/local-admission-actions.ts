@@ -8,6 +8,9 @@ import { type Selectable, sql } from "kysely";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import type { TreeKey } from "../devices/grant-lifecycle.js";
 import {
+  answerOwner,
+  answerProof,
+  answerWindow,
   closed,
   currentTurn,
   offeredDecision,
@@ -40,6 +43,8 @@ export interface LocalStartOrSendRequest {
 }
 
 export interface LocalAnswerRequest {
+  digest?: string | undefined;
+  expiresAt?: number | undefined;
   op: "answer";
   conversationId: string;
   requestId: string;
@@ -157,14 +162,18 @@ export async function prepareAnswerAction(
     invocation: HostInvocation | undefined;
   },
   reject: () => Error,
-): Promise<{ id: string; action: ServiceAdmission["action"] }> {
+): Promise<{ id: string; dispatchId: string; action: ServiceAdmission["action"] }> {
   const { key, b, req, invocation } = params;
   const { orgId, accountId, deviceId, conversationId, placementId } = key;
   if (invocation?.call !== "answer" || !invocation.decisionId || !b) throw reject();
   const id = invocation.decisionId;
+  const dispatchId = randomUUID();
   const r = await db
     .updateTable("device_host_decisions")
-    .set({ dispatched_at: sql<Date>`clock_timestamp()` })
+    .set({
+      dispatched_at: sql<Date>`clock_timestamp()`,
+      decision: sql`decision || jsonb_build_object('receipt','pending','dispatchId',${dispatchId}::text)`,
+    })
     .where("org_id", "=", orgId)
     .where("account_id", "=", accountId)
     .where("device_id", "=", deviceId)
@@ -177,26 +186,29 @@ export async function prepareAnswerAction(
     .where("decision", "is not", null)
     .where("closed_at", "is", null)
     .where("dispatched_at", "is", null)
-    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+    .where(answerWindow)
     .returningAll()
     .executeTakeFirst();
   if (!r?.turn_id || (await currentTurn(db, key, key.treeId, r.turn_id)) !== placementId)
     throw closed();
+  const expected = answerProof(r.decision, r.expires_at);
+  if (!expected || req.digest !== expected.digest || req.expiresAt !== expected.expiresAt)
+    throw closed();
   const evidence = r.decision as {
-    actor: string;
     optionId: string;
     decision: string;
     route: "web" | "im";
   };
   const decision = offeredDecision(r.scope as TargetOption[], req.optionId, evidence.route);
   if (
-    evidence.actor !== accountId ||
+    answerOwner(evidence) !== accountId ||
     evidence.optionId !== req.optionId ||
     decision !== evidence.decision
   )
     throw closed();
   return {
     id,
+    dispatchId,
     action: {
       kind: "answer",
       decision,

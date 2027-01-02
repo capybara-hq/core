@@ -1,3 +1,10 @@
+import { DeviceOfflineError } from "@capybara-hq/plugin-sdk";
+
+/** Only the relay connection lookup, before enqueue, can certify this. */
+export class OfflineBeforeEnqueue extends DeviceOfflineError {
+  readonly beforeEnqueue = true;
+}
+
 /** `DeviceRequestNotSentError` lives in the SDK (the dial-in relay throws it to providers). */
 export { DeviceRequestNotSentError, isDeviceRequestNotSent } from "@capybara-hq/plugin-sdk";
 

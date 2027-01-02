@@ -4,6 +4,9 @@ import {
   EXTERNAL_NOTICE_CODES,
   EXTERNAL_OPTION_ID_RE,
   EXTERNAL_TURN_FAILURE_CODES,
+  type ExternalReview,
+  parseExternalReview,
+  type TargetOption,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import { ev } from "./common.js";
@@ -59,7 +62,14 @@ export const externalMessageEvent = ev(
 /** Viewer-only external notice. No model input or DriftReason. */
 export const externalNoticeEvent = ev(
   "external_notice",
-  z.object({ noticeId: externalId, code: z.enum(EXTERNAL_NOTICE_CODES) }).strict(),
+  z.union([
+    z.object({ noticeId: externalId, code: z.enum(EXTERNAL_NOTICE_CODES) }).strict(),
+    z.strictObject({
+      noticeId: externalId,
+      requestId: externalId,
+      code: z.enum(["allow_declined", "allow_expired", "answer_uncertain"]),
+    }),
+  ]),
 );
 
 /**
@@ -79,31 +89,50 @@ export const externalActivityEvent = ev(
 /** A request to the person. Its purpose is for display only. No model input or DriftReason. */
 export const externalRequestEvent = ev(
   "external_request",
-  z.object({
-    treeId: externalId,
-    turnId: externalId,
-    requestId: externalId,
-    purpose: z.enum(["question", "approval"]).optional(),
-    title: externalTitle,
-    detail: externalText.optional(),
-    options: z
-      .array(
-        z.object({
-          id: z.string().regex(EXTERNAL_OPTION_ID_RE),
-          answer: z
-            .strictObject({
-              decision: z.enum(["allow", "allow-session", "deny", "cancel", "choice"]),
-            })
-            .optional(),
-          label: z.object({
-            zh: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
-            en: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
+  z
+    .object({
+      treeId: externalId,
+      turnId: externalId,
+      requestId: externalId,
+      review: z.custom<ExternalReview>().optional(),
+      purpose: z.enum(["question", "approval"]).optional(),
+      title: externalTitle,
+      detail: externalText.optional(),
+      options: z
+        .array(
+          z.object({
+            id: z.string().regex(EXTERNAL_OPTION_ID_RE),
+            answer: z
+              .strictObject({
+                decision: z.enum(["allow", "allow-session", "deny", "cancel", "choice"]),
+              })
+              .optional(),
+            label: z.object({
+              zh: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
+              en: z.string().max(EXTERNAL_EVENT_LIMITS.titleChars),
+            }),
           }),
-        }),
-      )
-      .min(1)
-      .max(EXTERNAL_EVENT_LIMITS.options),
-  }),
+        )
+        .min(1)
+        .max(EXTERNAL_EVENT_LIMITS.options),
+    })
+    .strict()
+    .transform((request, ctx) => {
+      if (request.review === undefined) return request;
+      const { options } = request;
+      if (options.length >= 1 && options.length <= EXTERNAL_EVENT_LIMITS.options) {
+        try {
+          return {
+            ...request,
+            review: parseExternalReview(request.review, options as TargetOption[]),
+          };
+        } catch {
+          // Do not put rejected arguments into validation errors.
+        }
+      }
+      ctx.addIssue({ code: "custom", message: "Invalid external review" });
+      return z.NEVER;
+    }),
 );
 
 /**

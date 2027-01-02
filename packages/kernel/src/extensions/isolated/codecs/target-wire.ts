@@ -61,7 +61,15 @@ const schemas = {
     messageId: id,
   }),
   send: at.extend({ text, messageId: id, interrupt: z.boolean() }),
-  answer: at.extend({ requestId: id, optionId: id }),
+  answer: at.extend({
+    requestId: id,
+    optionId: id,
+    digest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    expiresAt: z.number().int().positive().optional(),
+  }),
   stop: at,
   deleted: at,
 };

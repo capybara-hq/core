@@ -245,7 +245,7 @@ function parseExpectedWork(
 function parseServiceRequestOp(
   method: DeviceHostMethod,
   named: Record<string, unknown>,
-): { op: "service.request"; timeoutMs: number } | undefined {
+): { op: "service.request"; timeoutMs: number; answer?: true } | undefined {
   if (method !== "serviceRequest") return undefined;
   const timeoutMs = named.timeoutMs;
   if (
@@ -256,7 +256,12 @@ function parseServiceRequestOp(
   ) {
     refused();
   }
-  return { op: "service.request", timeoutMs };
+  const admission = named.admission as { action?: { kind?: unknown } } | undefined;
+  return {
+    op: "service.request",
+    timeoutMs,
+    ...(admission?.action?.kind === "answer" && { answer: true as const }),
+  };
 }
 
 function resolveCaptureMs(input: {
@@ -457,6 +462,13 @@ export function isolatedDeviceFacade(
             ...(method === "lowerCeiling" && c.ceiling && { ceiling: c.ceiling }),
           },
     );
+    // The broker preserves notSent but strips its cause. Restore only the
+    // offline diagnosis witnessed by this exact host capture.
+    if (service?.answer)
+      return invoked.catch((error: unknown) => {
+        if (isDeviceRequestNotSent(error)) throw c.offlineBeforeEnqueue?.() ?? error;
+        throw error;
+      });
     if (!work) return invoked;
     // a one-time approval spent without the command running: the owner approves it again
     return invoked.catch((error: unknown) => {

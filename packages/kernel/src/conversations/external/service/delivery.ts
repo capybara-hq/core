@@ -14,7 +14,7 @@ import type { EventLog } from "../../event-log.js";
 import { type ExternalCallJobData, externalCallJob, TARGET_POINT } from "../external-calls.js";
 import {
   classifyLocalMessageError,
-  isLocalAnswerDecisionDeliverable,
+  localAnswerProof,
   localReceipt,
   precheckLocalMessage,
   stoppedTurnFinished,
@@ -50,13 +50,14 @@ export interface DeliveryConversationRow {
 }
 
 export interface DeliveryPlan {
+  proof?: import("../../../device-access/host-decisions.js").AnswerProof;
   conv: DeliveryConversationRow;
   ext: ExternalRef;
   fields: { orgId: string; conversationId: string; call: ExternalCallJobData["call"] };
   cursor: number;
   seq: number;
   message: ExternalUserMessagePayload | undefined;
-  stopGuard?: import("./stop-recovery.js").StopGuard;
+  stopGuard?: import("./stop-recovery.js").StopGuard | undefined;
   localStop: boolean;
   localMessage: string | undefined;
   startedApproved: boolean;
@@ -64,6 +65,7 @@ export interface DeliveryPlan {
 }
 
 export type PreparedDelivery =
+  | { kind: "expired" }
   | { kind: "delay"; delayUntil: number }
   | { kind: "held" }
   | { kind: "done" }
@@ -245,12 +247,17 @@ export async function prepareDelivery(
     if (preflight.kind !== "proceed") return preflight;
     startedApproved = preflight.startedApproved;
   }
+  let proof: DeliveryPlan["proof"];
   if (ext.extension === "local-agents" && d.call === "answer") {
-    if (!(await isLocalAnswerDecisionDeliverable(db, d, conv))) return { kind: "done" };
+    const checked = await localAnswerProof(db, d, conv);
+    if (checked === "expired") return { kind: "expired" };
+    proof = checked;
+    if (!proof) return { kind: "done" };
   }
   return {
     kind: "call",
     plan: {
+      ...(proof && { proof }),
       conv,
       ext,
       fields,
@@ -363,7 +370,7 @@ export async function dispatchTargetCall(
   await callTargetProvider(
     provider,
     who,
-    (a) => {
+    async (a) => {
       switch (d.call) {
         case "start": {
           const m = message as NonNullable<typeof message>;
@@ -391,7 +398,19 @@ export async function dispatchTargetCall(
           });
         }
         case "answer":
+          // Provider and authority resolution may outlive the prepared grant.
+          if (plan.proof?.expiresAt !== undefined) {
+            const live = await localAnswerProof(db, d, conv);
+            if (
+              !live ||
+              live === "expired" ||
+              live.digest !== plan.proof.digest ||
+              live.expiresAt !== plan.proof.expiresAt
+            )
+              return;
+          }
           return provider.impl.answer({
+            ...plan.proof,
             ...a,
             ...at,
             requestId: d.requestId ?? "",
@@ -424,13 +443,12 @@ export async function handleDeliveryError(
   last: boolean,
 ): Promise<void> {
   const { conv, ext, fields, seq, localStop, localMessage, startedApproved, skipped } = plan;
-  if (
-    ext.extension === "local-agents" &&
-    d.call === "answer" &&
-    d.decisionId &&
-    (await deps.holdUnsentAnswer(d))
-  )
+  if (ext.extension === "local-agents" && d.call === "answer") {
+    // Admission reports an actual lost reply in finish. An error here can
+    // also be a duplicate losing the claim. Only settle unclaimed answers.
+    if (d.decisionId) await deps.holdUnsentAnswer(d);
     return;
+  }
   if (localMessage) {
     const action = await classifyLocalMessageError(
       deps.db,

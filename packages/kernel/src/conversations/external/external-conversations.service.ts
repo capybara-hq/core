@@ -43,6 +43,7 @@ import { PermissionAuthorityLock } from "../../sandbox/permission-authority-lock
 import { ConversationLocations, ConversationLocationsModule } from "../conversation-locations.js";
 import { EventLog, EventLogModule } from "../event-log.js";
 import type { ConversationEvent } from "../events.js";
+import { AnswerRecovery } from "./answer-recovery.js";
 import {
   conversationIdOf,
   EXTERNAL_CALLS_QUEUE,
@@ -52,6 +53,7 @@ import {
   ownedExternal,
 } from "./external-calls.js";
 import type { ExternalFirstMessage } from "./external-first-message.js";
+import { openExternalReview } from "./review.js";
 import {
   type CreateConversationInput,
   createConversationTx,
@@ -131,22 +133,12 @@ export {
   projectTargetModes,
 };
 
-/**
- * External conversations (local agents spec Part 2, calls 6, 7, 10a, 11): conversations a person
- * holds with a `conversation-target@1` target (a local agent on their device) instead of an agent.
- * The kernel log mirrors them; the kernel never runs a model on them.
- *
- * Writes owe target calls through the outbox. Start and send advance in delivery order.
- * A local stop runs independently and holds later inputs until it settles.
- * - **Mirror** (`ctx.conversations.appendExternal` / `setExternalState` / `streamExternalText`):
- *   only the providing extension, on its own conversations, in their org.
- *
- * Every target call carries a person handle the kernel issued for the conversation's owner (bound
- * to the conversation's device), revoked when the call settles.
- */
+/** External targets own their conversations. The kernel mirrors events and delivers
+ * ordered writes through the outbox with a device-bound person handle per call. */
 @Injectable()
 export class ExternalConversationsService {
   constructor(
+    @Inject(AnswerRecovery) private readonly answers: AnswerRecovery,
     @Inject(TargetIcons) private readonly targetIcons: Pick<TargetIcons, "resolve">,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(KernelDb) private readonly db: KernelDb,
@@ -182,11 +174,7 @@ export class ExternalConversationsService {
 
   // ---- targets ----
 
-  /**
-   * The targets `accountId` can start an external conversation with: every provider serving the
-   * point in the org, asked within `tools.timeoutMs`; a provider that fails, times out or answers
-   * nothing usable is left out (logged), a target that does not parse too.
-   */
+  /** List usable targets, skipping providers that fail or exceed tools.timeoutMs. */
   async targets(orgId: string, accountId: string): Promise<ConversationTargetItem[]> {
     // the targets route: this request's own person
     const authority = targetRouteAuthority({ accountId, conversationId: null });
@@ -260,19 +248,12 @@ export class ExternalConversationsService {
     );
   }
 
-  /**
-   * The person's external conversation, if `conversationId` is one (null: another kind, or not
-   * theirs: the caller treats it as any conversation).
-   */
+  /** Return only an external conversation belonging to this person. */
   find(orgId: string, conversationId: string, accountId: string): Promise<OwnedExternal | null> {
     return ownedExternal(this.db.db, this.points, orgId, conversationId, accountId);
   }
 
-  /**
-   * A later message (`POST …/messages` on an external conversation): written as an
-   * `external_user_message` with the next `deliverySeq`, `send` owed in the same transaction. A
-   * retry with the same `clientMessageId` answers with the message it wrote and owes nothing.
-   */
+  /** Commit the next delivery with its message. A repeated clientMessageId owes no new call. */
   async send(
     orgId: string,
     conversationId: string,
@@ -304,22 +285,33 @@ export class ExternalConversationsService {
     );
   }
 
-  /**
-   * The person's answer to a target's `external_request`: `external_request_answered` written once
-   * (a second answer -> 409 `conversation.request_answered`; a request the target closed -> 409
-   * `conversation.request_closed`), `answer` owed. An unknown request -> 404
-   * `conversation.request_not_found`; an option it does not offer -> 400.
-   */
+  async openReview(
+    orgId: string,
+    accountId: string,
+    event: Extract<ConversationEvent, { type: "external_request" }>,
+  ) {
+    await openExternalReview(this.db.db, orgId, accountId, event);
+  }
+
   async answer(
     orgId: string,
     conversationId: string,
     principal: Principal,
     requestId: string,
     optionId: string,
+    digest?: string,
   ): Promise<{ event: ConversationEvent; held: boolean }> {
     const accountId = decisionSessionAccountId(principal);
     const ext = await writableExternal(this.db, this.points, orgId, conversationId, accountId);
-    const event = await this.answerIn(orgId, conversationId, accountId, requestId, optionId, "web");
+    const event = await this.answerIn(
+      orgId,
+      conversationId,
+      accountId,
+      requestId,
+      optionId,
+      "web",
+      digest,
+    );
     await this.eventLog.notify(conversationId, event.seq);
     const held =
       ext.extension === "local-agents" &&
@@ -382,6 +374,7 @@ export class ExternalConversationsService {
     requestId: string,
     optionId: string,
     route: "web" | "im",
+    digest?: string,
   ): Promise<ConversationEvent> {
     return answerInTx(
       { db: this.db, eventLog: this.eventLog, inbox: this.inbox, outbox: this.outbox },
@@ -391,6 +384,7 @@ export class ExternalConversationsService {
       requestId,
       optionId,
       route,
+      digest,
     );
   }
 
@@ -488,6 +482,10 @@ export class ExternalConversationsService {
     last: boolean,
     signal: AbortSignal,
   ): Promise<undefined | "busy" | { delayUntil: number }> {
+    if (d.call === "answer" && d.answerAttempt) {
+      const wait = await this.answers.delay(d);
+      if (wait) return wait;
+    }
     if (d.call === "stop") return this.runStop(d, last, signal);
     if (d.call !== "start" && d.call !== "send") {
       await this.deliverOne(d, last, signal);
@@ -531,13 +529,9 @@ export class ExternalConversationsService {
     await oweMessageTx(this.outbox, orgId, conversationId, seq, suffix);
   }
 
-  /**
-   * The stall sweep (`ExternalCallsSweepJob`): every live external conversation whose next
-   * undelivered message is older than {@link EXTERNAL_STALL_MS} (its job lost, or failed for good
-   * before the cursor moved) gets that delivery owed again, under one id per stall window. Returns
-   * how many were owed.
-   */
+  /** Settle abandoned answers and re-owe stalled messages once per sweep window. */
   async resumeStalled(signal?: AbortSignal): Promise<number> {
+    await this.answers.sweepSafely(signal);
     return resumeStalledDeliveries(
       this.db,
       this.log,
@@ -568,6 +562,10 @@ export class ExternalConversationsService {
     const prepared = await prepareDelivery(this.db, this.log, d, check);
     if (prepared.kind === "delay") return prepared;
     if (prepared.kind === "held") return "held";
+    if (prepared.kind === "expired") {
+      await this.holdUnsentAnswer(d);
+      return;
+    }
     if (prepared.kind === "done") return;
     if (prepared.kind === "mark_delivered") {
       await this.markDelivered(d, prepared.seq);
@@ -578,7 +576,7 @@ export class ExternalConversationsService {
       return;
     }
     const { plan } = prepared;
-    if (guard) plan.stopGuard = guard;
+    plan.stopGuard = guard;
     if (plan.startedApproved && plan.localMessage) {
       const result = await this.holdRotatingStart(d, plan.conv, plan.localMessage);
       if (result === "held") return "held";
@@ -633,7 +631,7 @@ export class ExternalConversationsService {
 
   @Transactional()
   private async holdUnsentAnswer(d: ExternalCallJobData): Promise<boolean> {
-    return holdUnsentAnswerTx(this.db, this.outbox, d);
+    return holdUnsentAnswerTx(this.db, this.outbox, d, this.eventLog);
   }
 
   @Transactional()
@@ -774,6 +772,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(
     EXTERNAL_CALLS_QUEUE_MODULE,
   ],
   providers: [
+    AnswerRecovery,
     TargetIcons,
     ExternalConversationsService,
     { provide: EXTERNAL_CONVERSATIONS_BACKEND, useExisting: ExternalConversationsService },
