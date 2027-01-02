@@ -94,7 +94,7 @@ export class PlatformActor {
             .executeTakeFirst();
     const activeMember = account?.role != null && account.status === "active";
     return {
-      deviceDenied: !root || root.device_policy === "none",
+      ...((!root || root.device_policy === "none") && { deviceDenied: true }),
       role: activeMember ? (account?.role ?? null) : null,
       isSuperAdmin: account?.is_super_admin === true && account.status === "active",
       // the run is the actor's, in this conversation, and its tree's root is a `chat`

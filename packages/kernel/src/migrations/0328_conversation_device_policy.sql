@@ -1,9 +1,10 @@
--- Only the root determines placement. A selected device survives soft deletion.
+-- Legacy writers omit the policy and may clear a binding. A selected root with
+-- no device must fail closed at admission instead of acquiring a replacement.
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS device_policy text
   CHECK (device_policy IN ('auto', 'none', 'selected')
     AND (device_policy <> 'none' OR
       (device_id IS NULL AND project_name IS NULL AND project_path IS NULL))
-    AND (device_policy <> 'selected' OR device_id IS NOT NULL));
+  );
 
 UPDATE conversations SET device_policy = CASE
   WHEN parent_conversation_id IS NULL AND device_id IS NOT NULL THEN 'selected'

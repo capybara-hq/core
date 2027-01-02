@@ -103,10 +103,10 @@ export async function createExternalWithMessage(
 ): Promise<ExternalCreated> {
   if (req.text.trim() === "")
     throw new ApiError("validation_failed", "A local agent's first message needs text");
-  if (!req.deviceId) throw new ApiError("conversation.target_device", "Select a computer.");
   assertTextFits(req.text);
   const prior = await findCreatedExternal(deps, orgId, accountId, req);
   if (prior) return prior;
+  if (!req.deviceId) throw new ApiError("conversation.target_device", "Select a computer.");
   // This switch applies to new bindings. Delivery and mirroring of an existing binding still
   // require the extension to serve the org and keep their owner and device checks.
   await assertCanBind(deps.availability, req.extension);

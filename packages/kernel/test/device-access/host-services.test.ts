@@ -104,7 +104,7 @@ import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
   createAgent,
-  createWithPick as createConv,
+  createConv,
   createOrgWithProviders,
   enableExtensions,
   eventsOf,
@@ -1924,7 +1924,7 @@ describe("host device services", () => {
     const { deviceId } = await machineOf(me);
     setFakeHostConsent(deviceId, KEY, true);
     const agentId = await createAgent(me.req, orgId);
-    const conversationId = await createConv(me.req, orgId, agentId);
+    const conversationId = await createConv(me.req, orgId, agentId, "none");
     const at = { call: callIn({ agentId, conversationId }, me.accountId), deviceId };
     await expect(access.ensureHostService(CALLER, at, echoHostServiceSpec())).rejects.toMatchObject(
       { code: "no_device" },

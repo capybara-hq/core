@@ -413,6 +413,7 @@ export class ConversationDevices {
       .executeTakeFirstOrThrow();
     if (before.device_policy === "none") throw computerRequired();
     if (before.device_id !== null) return before.device_id;
+    if (before.device_policy !== "auto") throw deviceNotFound();
     await this.ceilings.publishLocked(subject, "root", false, true);
     await this.db
       .updateTable("conversations")

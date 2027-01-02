@@ -126,7 +126,7 @@ export async function createConversationTx(
   opts: NewConversationOptions,
 ): Promise<ConversationView> {
   await host.agents.get(orgId, agentId, accountId);
-  const devicePolicy = placement(pick, opts.source === "web" && !opts.subject);
+  const devicePolicy = placement(pick);
   const deviceId =
     devicePolicy === "none" ? null : await host.devices.forNew(orgId, accountId, pick);
   const id = randomUUID();
@@ -172,7 +172,6 @@ export async function createWithMessageFlow(
     (input.skill !== undefined && projectSkillOf(input.skill.name) !== undefined);
   const devicePolicy = placement(
     pick,
-    internal.source === "web" && !internal.schedule && !internal.automationEvent,
     [
       readsProject,
       internal.initialPermission?.deviceGrant,

@@ -525,13 +525,17 @@ it("backfills only bound roots as selected and preserves explicit placement on r
     await sql`INSERT INTO conversations(id,device_policy) VALUES ('none','none'),('internal',DEFAULT)`.execute(
       t,
     );
+    await sql`INSERT INTO conversations(id,device_id,project_name,project_path)
+      VALUES ('legacy','device','app','/app')`.execute(t);
+    await sql`UPDATE conversations SET device_id = 'late' WHERE id = 'internal'`.execute(t);
     await apply();
     expect(
       (await sql`SELECT id,device_policy,device_id FROM conversations ORDER BY id`.execute(t)).rows,
     ).toEqual([
       { id: "bound", device_policy: "selected", device_id: "keep" },
       { id: "child", device_policy: "auto", device_id: null },
-      { id: "internal", device_policy: "auto", device_id: null },
+      { id: "internal", device_policy: "auto", device_id: "late" },
+      { id: "legacy", device_policy: "auto", device_id: "device" },
       { id: "none", device_policy: "none", device_id: null },
       { id: "old", device_policy: "auto", device_id: null },
     ]);

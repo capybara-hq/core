@@ -32,7 +32,7 @@ import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { seedLinkedOAuthTokens, snapshotOAuthClient } from "../helpers/personal-credentials.js";
 import {
   createAgent,
-  createWithPick as createConv,
+  createConv,
   createOrgWithProviders,
   enableConnectorExtensions,
   eventsOf,
@@ -386,13 +386,6 @@ describe("tokens on the message body", () => {
       ...paths.map((path) => ({ type: "projectFile", path })),
       { type: "projectFile", path: "a.ts" },
     ];
-    await withOrgScope(orgId, () =>
-      db()
-        .updateTable("conversations")
-        .set({ device_policy: "auto" })
-        .where("id", "=", conv)
-        .execute(),
-    );
     const r1 = await send(conv, { text: M.repeat(sameFiles.length), tokens: sameFiles });
     expect(errOf(r1)?.code).not.toBe("validation_failed");
     const id = randomUUID();
@@ -756,7 +749,7 @@ describe("file lines", () => {
 
 describe("order, offsets, skills, retries", () => {
   it("keeps authorized remote resources and library files available without a computer", async () => {
-    const conv = await createConv(req, orgId, agentId);
+    const conv = await createConv(req, orgId, agentId, "none");
     const wiki = await connector(docs, { name: "Wiki", slug: "wiki" });
     const lib = await file("plan.pdf", "application/pdf");
     const res = await send(conv, {

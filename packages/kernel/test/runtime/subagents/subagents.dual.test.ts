@@ -32,7 +32,7 @@ import { asUser, cookieJar } from "../../helpers/http.js";
 import { accountsFor } from "../../helpers/identity.js";
 import { MODEL_FAKE } from "../../helpers/model-plugins.js";
 import {
-  createWithPick as createConv,
+  createConv,
   createOrg,
   enableExtensions,
   eventsOf,
@@ -235,9 +235,9 @@ const finalText = (events: ConversationEvent[]) =>
  * Posts `text` with the sub-agent queue paused; returns once the parent's run ended (it never
  * waits on its children) with its `n` children queued.
  */
-async function startPaused(req: Req, text: string, n: number) {
+async function startPaused(req: Req, text: string, n: number, policy?: "none") {
   await subQueue.pause();
-  const conv = await createConv(req, orgId, agentId);
+  const conv = await createConv(req, orgId, agentId, policy);
   await postMessage(req, orgId, conv, text);
   await waitForTerminal(db, conv, 1, 30_000);
   const run = await db
@@ -441,7 +441,7 @@ it("rejects late binding while another replica wakes a queued child", async () =
   const api = await boot(["api"]);
   const req = await login(worker);
   await setup(req);
-  const { conv, children } = await startPaused(req, "SCENARIO computer", 1);
+  const { conv, children } = await startPaused(req, "SCENARIO computer", 1, "none");
   const devices = api.app.get(ConversationDevices);
   await Promise.all([
     subQueue.resume(),

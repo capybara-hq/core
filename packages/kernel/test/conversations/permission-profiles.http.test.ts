@@ -2231,6 +2231,7 @@ it("previews only org profiles and rejects forged placement before any device lo
     });
     const payload = {
       agentId,
+      devicePolicy: "none",
       permission: { profile: "request-approval" },
       message: { text: "hello", clientMessageId: randomUUID() },
     };

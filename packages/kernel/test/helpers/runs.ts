@@ -533,24 +533,16 @@ export async function createAgent(
   return (res.json() as { agent: { id: string } }).agent.id;
 }
 
-/** Existing run fixtures use the owner's default workspace when the org offers one. */
-export async function createConv(req: Req, orgId: string, agentId: string): Promise<string> {
-  const list = await req({ method: "GET", url: `/api/v1/orgs/${orgId}/devices` });
-  expect(list.statusCode, list.body).toBe(200);
-  const { defaultId } = list.json() as { defaultId: string | null };
-  return createWithPick(req, orgId, agentId, defaultId ?? undefined);
-}
-
-export async function createWithPick(
+export async function createConv(
   req: Req,
   orgId: string,
   agentId: string,
-  deviceId?: string,
+  devicePolicy?: "none",
 ): Promise<string> {
   const res = await req({
     method: "POST",
     url: `/api/v1/orgs/${orgId}/conversations`,
-    payload: { agentId, ...(deviceId && { deviceId }) },
+    payload: { agentId, devicePolicy },
   });
   expect(res.statusCode).toBe(201);
   return (res.json() as { conversation: { id: string } }).conversation.id;

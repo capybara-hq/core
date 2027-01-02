@@ -17,12 +17,11 @@ export function placement(
     locationRef?: unknown;
     projectBinding?: string;
   },
-  interactive: boolean,
   requiresDevice = false,
 ): ConversationDevicePolicy {
   if (pick.devicePolicy === "selected" && !pick.deviceId)
     throw new ApiError("validation_failed", "Select a computer.");
-  if (pick.devicePolicy === "none" || (interactive && !pick.deviceId)) {
+  if (pick.devicePolicy === "none") {
     if (
       pick.deviceId !== undefined ||
       pick.project !== undefined ||
