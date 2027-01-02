@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { sql } from "kysely";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { AutomationStore } from "../../src/automations/store.js";
 import { BACKGROUND_POLL_JOB, BackgroundTaskPollJob } from "../../src/background/poll.job.js";
 import { AnonymousGuests } from "../../src/channels/threads.js";
@@ -17,8 +18,10 @@ import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
 import { ApiError } from "../../src/errors.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { PlatformOperations } from "../../src/platform/registry.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { SandboxService } from "../../src/sandbox/sandbox.service.js";
+import { MentionableConnectorsService } from "../../src/tools/mentionable-connectors.js";
 import { createFakeSandbox } from "../fixtures/plugins/device-fake/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
 import { builtinsOff } from "../helpers/disabled-tools.js";
@@ -1077,7 +1080,8 @@ it("checks placement on first-send retries with and without stored hashes", asyn
       for (const changed of [{ deviceId: randomUUID() }, { devicePolicy: "none" }, {}]) {
         if (JSON.stringify(changed) === JSON.stringify(pick)) continue;
         const r = await createWith(m.req, { agentId, message: payload.message, ...changed });
-        expect(r.statusCode, r.body).toBe(409);
+        const omitted = Object.keys(changed).length === 0;
+        expect(r.statusCode, r.body).toBe(legacy && omitted ? 200 : 409);
       }
     }
   }
@@ -1148,4 +1152,121 @@ it("blocks bound task edits, grants and automatic acceptance before approval", a
   expect((await eventsOf(db, conv.id)).filter((e) => e.type === "approval_requested")).toEqual([]);
   expect(await new AutomationStore().listGrants(db, t.id)).toEqual([]);
   expect((await new AutomationStore().getTask(db, orgId, t.id))?.prompt).toBe("Unchanged");
+});
+
+it("replays an implicit first send after migration selects the default computer", async () => {
+  const m = await member();
+  const payload = { agentId, message: firstMessage() };
+  const created = await createWith(m.req, payload);
+  expect(created.statusCode, created.body).toBe(201);
+  const { id, deviceId } = created.json().conversation;
+  expect(deviceId).toBeTruthy();
+  expect(deviceId).toBe(await defaultOf(m.id));
+  await waitForTerminal(db, id, 1, 30_000);
+  const migration = await readFile(
+    new URL("../../src/migrations/0328_conversation_device_policy.sql", import.meta.url),
+    "utf8",
+  );
+  await db.transaction().execute(async (t) => {
+    await sql`SET LOCAL search_path TO capybara, public`.execute(t);
+    await sql`ALTER TABLE conversations ALTER COLUMN device_policy DROP NOT NULL`.execute(t);
+    await sql`UPDATE conversations SET device_policy=NULL, create_request_hash=NULL WHERE id=${id}`.execute(
+      t,
+    );
+    await sql.raw(migration).execute(t);
+  });
+  expect(
+    await db
+      .selectFrom("conversations")
+      .select(["device_policy", "device_id"])
+      .where("id", "=", id)
+      .executeTakeFirst(),
+  ).toEqual({ device_policy: "selected", device_id: deviceId });
+  for (const changed of [
+    { devicePolicy: "none" },
+    { devicePolicy: "auto" },
+    { deviceId: randomUUID() },
+    { project: "other" },
+  ]) {
+    const r = await createWith(m.req, { ...payload, ...changed });
+    expect.soft(r.statusCode, r.body).toBe(409);
+  }
+  for (const same of [payload, { ...payload, deviceId }]) {
+    const r = await createWith(m.req, same);
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json().conversation.id).toBe(id);
+  }
+});
+
+it("carries none into connector discovery before first-send creation", async () => {
+  const m = await member();
+  const spy = vi.spyOn(k.app.get(MentionableConnectorsService), "resolveForMessage");
+  try {
+    await createWith(m.req, {
+      agentId,
+      devicePolicy: "none",
+      message: {
+        ...firstMessage(),
+        text: "\ufffc hello",
+        tokens: [{ type: "connector", connectorId: randomUUID() }],
+      },
+    });
+    expect(spy.mock.calls[0]?.[2]).toMatchObject({ noComputer: true });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("denies an automatic directed default before the admin approval card", async () => {
+  const conv = await newConversation(owner, undefined, "none");
+  const result = await call(
+    owner,
+    conv.id,
+    "Platform",
+    {
+      action: "call",
+      operation: "org-settings.update",
+      params: { automations: { directedDefault: "auto" }, locale: "zh" },
+    },
+    1,
+  );
+  expect(result.deviceRefusal).toEqual({
+    reason: "device_policy_none",
+    action: "start_new_chat_with_device",
+  });
+  expect((await eventsOf(db, conv.id)).filter((e) => e.type === "approval_requested")).toEqual([]);
+});
+
+it("checks the directed default under the org lock without partially applying a patch", async () => {
+  const conv = await newConversation(owner, undefined, "none");
+  const op = k.app.get(PlatformOperations).get("org-settings.update");
+  if (!op) throw new Error("Missing org-settings.update");
+  const update = (patch: unknown) =>
+    withOrgScope(orgId, () =>
+      op.run(op.input.parse(patch), {
+        orgId,
+        actorAccountId: ownerId,
+        agentId,
+        conversationId: conv.id,
+        runId: randomUUID(),
+        signal: new AbortController().signal,
+      }),
+    );
+  for (const directedDefault of ["off", "confirm"]) {
+    await expect(update({ automations: { directedDefault }, locale: "en" })).resolves.toMatchObject(
+      { settings: { automations: { directedDefault }, locale: "en" } },
+    );
+  }
+  await expect(
+    update({ automations: { directedDefault: "auto" }, locale: "zh" }),
+  ).rejects.toMatchObject({ details: [expect.objectContaining({ reason: "device_policy_none" })] });
+  await expect(update({ toolSearch: "off" })).resolves.toMatchObject({
+    settings: { locale: "en", automations: { directedDefault: "confirm" } },
+  });
+  const web = await owner({
+    method: "PATCH",
+    url: `/api/v1/orgs/${orgId}/settings`,
+    payload: { automations: { directedDefault: "auto" } },
+  });
+  expect(web.statusCode, web.body).toBe(200);
 });

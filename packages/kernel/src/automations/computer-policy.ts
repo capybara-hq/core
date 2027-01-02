@@ -1,7 +1,7 @@
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { computerRequired, deviceRoot } from "../devices/conversation-policy.js";
 import { can } from "../orgs/roles.js";
-import { parseOrgSettings, readStoredOrgSettings } from "../orgs/settings.service.js";
+import { parseOrgSettings, readStoredOrgSettings } from "../orgs/settings-service/schemas.js";
 import type { AutomationCaller } from "./service/types.js";
 import type { Automation } from "./types.js";
 
@@ -98,11 +98,19 @@ export async function authorizeAcceptance(
     throw computerRequired();
 }
 
+export function setsAutomaticDefault(patch: object) {
+  return (
+    (patch as { automations?: { directedDefault?: unknown } }).automations?.directedDefault ===
+    "auto"
+  );
+}
+
 export function isAutomationDispatch(operation: string) {
   return [
     "automations.create",
     "automations.grants-add",
     "automations.acceptance-set",
+    "org-settings.update",
     "automations.update",
     "automations.resume",
     "automations.run",
@@ -120,6 +128,7 @@ export async function allowsDispatch(
 ) {
   if (!params || typeof params !== "object") return false;
   const input = params as Change & { automationId?: unknown };
+  if (operation === "org-settings.update") return !setsAutomaticDefault(params);
   if (operation === "automations.acceptance-set")
     return acceptanceAllowed(db, orgId, (params as { rules?: unknown }).rules);
   if (operation === "automations.create")

@@ -223,7 +223,7 @@ export const NOT_EXTERNAL_FIELDS = [
 export const CreateBody = z
   .object({
     agentId: z.string().min(1).max(100),
-    devicePolicy: z.enum(["none", "selected"]).optional(),
+    devicePolicy: z.enum(["auto", "none", "selected"]).optional(),
     deviceId: z.string().min(1).max(100).optional(),
     project: z
       .string()

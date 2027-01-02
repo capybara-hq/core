@@ -14,7 +14,11 @@ import { PermissionFacts, type WorkingFacts } from "../sandbox/permission-facts.
 import { homeOf } from "../sandbox/review/rules.js";
 import { sandboxUnavailable } from "../sandbox/sandbox.service.js";
 import { DeviceAccess } from "./access.js";
-import { computerRequired, deviceRoot } from "./conversation-policy.js";
+import {
+  type ConversationDevicePolicy,
+  computerRequired,
+  deviceRoot,
+} from "./conversation-policy.js";
 import { DeviceProviderSelection } from "./device-provider-selection.js";
 import { type DeviceModeLevel, DevicesService } from "./devices.service.js";
 import { deviceNotFound } from "./errors.js";
@@ -66,7 +70,7 @@ export type DeviceUnusableReason =
 
 /** How a new conversation picks its device. */
 export interface NewConversationDevice {
-  devicePolicy?: "none" | "selected";
+  devicePolicy?: ConversationDevicePolicy;
   /** The device the person chose (the composer's picker); checked with `usable`. */
   deviceId?: string;
   /** An IM thread: the person's IM default (`device_defaults`) when still usable. */

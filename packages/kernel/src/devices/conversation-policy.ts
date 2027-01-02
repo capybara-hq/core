@@ -20,13 +20,15 @@ export function computerRequired() {
 export function placement(
   pick: {
     deviceId?: string;
-    devicePolicy?: "none" | "selected";
+    devicePolicy?: ConversationDevicePolicy;
     project?: string;
     locationRef?: unknown;
     projectBinding?: string;
   },
   requiresDevice = false,
 ): ConversationDevicePolicy {
+  if (pick.devicePolicy === "auto" && pick.deviceId)
+    throw new ApiError("validation_failed", "Do not select a computer for automatic placement.");
   if (pick.devicePolicy === "selected" && !pick.deviceId)
     throw new ApiError("validation_failed", "Select a computer.");
   if (pick.devicePolicy === "none") {

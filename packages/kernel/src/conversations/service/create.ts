@@ -48,18 +48,16 @@ async function bindingFor(
   return host.projects.resolveForBinding(orgId, deviceId, accountId, name);
 }
 
-// Older first sends recorded only the effective placement. An automatic
-// binding may have been filled later and need not be repeated by the client.
+// Backfill marked every bound root selected, even when the server had
+// picked the default. Only explicit choices can conflict on a hashless row.
 function matchesLegacyPlacement(
   row: { device_policy: string; device_id: string | null; project_name: string | null },
   pick: NewConversationDevice,
 ) {
-  if (pick.devicePolicy === "none" && pick.deviceId !== undefined) return false;
-  const policy = pick.devicePolicy ?? (pick.deviceId ? "selected" : "auto");
   return (
-    row.device_policy === policy &&
-    (policy !== "selected" || row.device_id === pick.deviceId) &&
-    row.project_name === (pick.project ?? null)
+    (pick.devicePolicy === undefined || row.device_policy === pick.devicePolicy) &&
+    (pick.deviceId === undefined || row.device_id === pick.deviceId) &&
+    (pick.project === undefined || row.project_name === pick.project)
   );
 }
 
