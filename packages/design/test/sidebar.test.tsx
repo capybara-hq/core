@@ -2400,7 +2400,7 @@ it("reserves 229, composition completion and repeats during rename", async () =>
     fireEvent.keyDown(input, { key, keyCode: 229 });
     fireEvent.keyDown(input, { key, repeat: true });
     fireEvent.compositionEnd(input);
-    fireEvent.keyDown(input, { key });
+    fireEvent.keyDown(input, { key, keyCode: 229 });
     expect(p.conversations.onRename).not.toHaveBeenCalled();
     expect(input.isConnected).toBe(true);
   }

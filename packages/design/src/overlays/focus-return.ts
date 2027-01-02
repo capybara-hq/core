@@ -1,4 +1,5 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+import { overlayKeys } from "../controls/activation";
 import { isTouchPointer } from "../shell/pointer";
 import { clickedOpener, isPageFocus } from "./quiet-focus";
 
@@ -97,6 +98,42 @@ export function useFocusReturn(findNeighbour = true) {
         return;
       if (origin.el.isConnected && tryFocus(origin.el)) return;
       if (origin.findNeighbour) focusNear(origin.position);
+    },
+  };
+}
+
+// Escape can reach a nonmodal sheet while a sibling control has focus.
+// Leave a text caret in place, but return from other controls to the opener.
+export function useSheetFocus(veto?: (event: KeyboardEvent) => void, dirty = false) {
+  const focus = useFocusReturn();
+  const escapeFrom = useRef<Element | null>(null);
+  return {
+    onOpenAutoFocus: focus.capture,
+    // Keyboard focus can leave a nonmodal sheet without an outside click.
+    onFocusOutside(event: Event) {
+      event.preventDefault();
+    },
+    onEscapeKeyDown(event: KeyboardEvent) {
+      escapeFrom.current = null;
+      overlayKeys.onEscapeKeyDown(event, veto);
+      if (event.defaultPrevented || dirty) return;
+      const active = document.activeElement;
+      if (
+        active instanceof HTMLTextAreaElement ||
+        (active instanceof HTMLElement && active.isContentEditable)
+      )
+        return;
+      if (
+        active instanceof HTMLInputElement &&
+        ["text", "email", "password", "search", "tel", "url", "number"].includes(active.type)
+      )
+        return;
+      escapeFrom.current = active;
+    },
+    onCloseAutoFocus(event: Event) {
+      const from = escapeFrom.current;
+      escapeFrom.current = null;
+      focus.restore(event, from);
     },
   };
 }

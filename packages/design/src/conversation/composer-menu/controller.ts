@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useId } from "react";
+import { isCompositionKey } from "../../controls/activation";
 import { useActiveOption } from "../../controls/active-option";
 import { commandScore } from "../../overlays/palette";
 import type {
@@ -64,11 +65,6 @@ export function rankComposerMenu(
 
 const noModifier = (e: ComposerMenuKeyEvent) =>
   !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
-
-function isComposingKey(e: ComposerMenuKeyEvent): boolean {
-  const composing = "nativeEvent" in e ? e.nativeEvent.isComposing : e.isComposing;
-  return composing || e.keyCode === 229;
-}
 
 function handleBackOrDrillKey(
   e: ComposerMenuKeyEvent,
@@ -137,7 +133,7 @@ function handleMenuKey(
 ): boolean {
   const { p, active, flatLength, move, pick } = ctx;
   // an IME composition owns its keys (Enter confirms the text, it never picks)
-  if (isComposingKey(e)) return false;
+  if (isCompositionKey("nativeEvent" in e ? e.nativeEvent : e)) return false;
   if ((e.key === "ArrowDown" || e.key === "ArrowUp") && noModifier(e)) {
     e.preventDefault();
     move(e.key === "ArrowDown" ? 1 : -1);

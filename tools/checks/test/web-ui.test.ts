@@ -591,3 +591,11 @@ it("requires overlayKeys on namespace and named Radix content imports", () => {
     ["design-overlay-keys", 8],
   ]);
 });
+
+it("requires activation guards on direct Escape and Enter handlers", () => {
+  expect(run("activation-keys").map((f) => [f.rule, f.line])).toEqual([
+    ["design-activation-keys", 3],
+    ["design-activation-keys", 6],
+    ["design-activation-keys", 10],
+  ]);
+});

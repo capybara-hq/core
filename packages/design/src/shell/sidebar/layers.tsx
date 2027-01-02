@@ -4,7 +4,7 @@ import { overlayKeys } from "../../controls/activation";
 import { IconButton } from "../../controls/index";
 import { Icon } from "../../icons/icon";
 import { useDragDismiss } from "../../overlays/drag";
-import { useFocusReturn } from "../../overlays/focus-return";
+import { useFocusReturn, useSheetFocus } from "../../overlays/focus-return";
 import { useDesignT } from "../../provider";
 import { Conversations } from "../sidebar-conversations";
 import { keepSidebarEdit } from "../sidebar-overlay";
@@ -65,7 +65,7 @@ export function DrawerLayer({ onClose, children }: { onClose(): void; children: 
  */
 export function SheetLayer({ p, onClose }: { p: SidebarProps; onClose(): void }) {
   const t = useDesignT();
-  const focusReturn = useFocusReturn();
+  const sheetFocus = useSheetFocus(keepSidebarEdit);
   const panel = useRef<HTMLDivElement | null>(null);
   // A drag toward the rail dismisses it (spec §6.7, §6.13).
   const drag = useDragDismiss({
@@ -86,14 +86,12 @@ export function SheetLayer({ p, onClose }: { p: SidebarProps; onClose(): void })
         aria-describedby={undefined}
         {...drag.handleProps}
         {...drag.panelProps}
-        onOpenAutoFocus={focusReturn.capture}
-        onCloseAutoFocus={focusReturn.restore}
+        {...sheetFocus}
         onInteractOutside={(e) => {
           // The rail's Conversations button toggles the sheet itself.
           if ((e.target as HTMLElement | null)?.closest('[data-part="conversations-button"]'))
             e.preventDefault();
         }}
-        onEscapeKeyDown={(e) => overlayKeys.onEscapeKeyDown(e, keepSidebarEdit)}
         onClick={(e: MouseEvent<HTMLElement>) => {
           if ((e.target as HTMLElement).closest("a[href]")) onClose();
         }}

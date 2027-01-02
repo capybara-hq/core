@@ -600,7 +600,7 @@ it("does not accept a held Enter or the final IME key in the filter", async () =
   await userEvent.setup().click(screen.getByRole("combobox", { name: "模型" }));
   const field = await screen.findByRole("textbox");
   fireEvent.compositionEnd(field, { data: "文" });
-  fireEvent.keyDown(field, { key: "Enter" });
+  fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
   fireEvent.keyDown(field, { key: "Enter", repeat: true });
   expect(onChange).not.toHaveBeenCalled();
   expect(screen.getByRole("listbox")).toBeTruthy();

@@ -1555,7 +1555,7 @@ describe("panels opened from the add menu", () => {
     fireEvent.keyDown(field, { key: "Enter", repeat: true });
     for (const key of ["Enter", "Escape"]) {
       fireEvent.compositionEnd(field, { data: "语" });
-      fireEvent.keyDown(field, { key });
+      fireEvent.keyDown(field, { key, keyCode: 229 });
     }
     expect(onBack).not.toHaveBeenCalled();
     expect(onSelect).not.toHaveBeenCalled();
@@ -1604,7 +1604,7 @@ it("keeps repeat and the final IME key out of both the menu and send", () => {
   wrap(<Harness groups={slashGroups(picks)} onSend={onSend} />);
   key("Enter", { repeat: true });
   fireEvent.compositionEnd(textarea(), { data: "語" });
-  key("Enter");
+  key("Enter", { keyCode: 229 });
   expect(picks.brainstorming).not.toHaveBeenCalled();
   expect(onSend).not.toHaveBeenCalled();
 });

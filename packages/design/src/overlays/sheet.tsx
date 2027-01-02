@@ -8,7 +8,7 @@ import { BoxScope } from "../layout/box";
 import { useDesignLink, useDesignT } from "../provider";
 import { Dialog } from "./dialog";
 import { useDragDismiss } from "./drag";
-import { useFocusReturn } from "./focus-return";
+import { useSheetFocus } from "./focus-return";
 
 export type SheetProps = {
   open: boolean;
@@ -49,8 +49,7 @@ export function Sheet({
 }: SheetProps) {
   const t = useDesignT();
   const Link = useDesignLink();
-  const focusReturn = useFocusReturn();
-  const escapeFrom = useRef<Element | null>(null);
+  const sheetFocus = useSheetFocus(undefined, dirty);
   const [confirming, setConfirming] = useState(false);
   const requestClose = () => {
     if (dirty) setConfirming(true);
@@ -81,15 +80,7 @@ export function Sheet({
             data-cap-part="dialog"
             data-width={width}
             aria-describedby={undefined}
-            onOpenAutoFocus={() => {
-              escapeFrom.current = null;
-              focusReturn.capture();
-            }}
-            onEscapeKeyDown={(event) => {
-              overlayKeys.onEscapeKeyDown(event);
-              if (!event.defaultPrevented && !dirty) escapeFrom.current = document.activeElement;
-            }}
-            onCloseAutoFocus={(event) => focusReturn.restore(event, escapeFrom.current)}
+            {...sheetFocus}
             onInteractOutside={(e) => e.preventDefault()}
             {...(draggable ? drag.panelProps : {})}
           >

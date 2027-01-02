@@ -176,7 +176,6 @@ function usePicker(p: PrincipalPickerProps): Model {
     setActiveId(enabled[(at + by + enabled.length) % enabled.length] ?? null);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing) return;
     switch (e.key) {
       case "ArrowDown":
         e.preventDefault();

@@ -20,6 +20,7 @@ import {
   tableLoadMoreTreeFindings,
   templateOnlyPropsTreeFindings,
 } from "../web-ui-responsive.js";
+import { activationKeyFindings } from "./activation-keys.js";
 import {
   charIconFindings,
   charIconMessageFindings,
@@ -64,7 +65,12 @@ function checkDesign(designSrcDir: string): Finding[] {
     } else {
       if (file !== tokensTs) out.push(...colorFindings(p, rule, message));
       if (!isTest) {
-        out.push(...charIconFindings(p), ...formMethodFindings(p), ...overlayKeyFindings(p));
+        out.push(
+          ...activationKeyFindings(p),
+          ...charIconFindings(p),
+          ...formMethodFindings(p),
+          ...overlayKeyFindings(p),
+        );
         if (relative(designSrcDir, file) !== join("shell", "shell-environment.tsx")) {
           out.push(...shellAccessFindings(p));
         }

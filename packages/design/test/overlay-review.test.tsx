@@ -1,5 +1,13 @@
 import * as RD from "@radix-ui/react-dialog";
-import { cleanup, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -25,7 +33,7 @@ function reservedEscape(field: Element, close: () => void) {
     expect(close).not.toHaveBeenCalled();
   }
   fireEvent.compositionEnd(field, { data: "文" });
-  fireEvent.keyDown(field, { key: "Escape" });
+  fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
   expect(close).not.toHaveBeenCalled();
   fireEvent.keyUp(field, { key: "Escape" });
   fireEvent.keyDown(field, { key: "Escape" });
@@ -228,7 +236,7 @@ it("does not consume an earlier key with a negative composition interval", () =>
 it("remembers an unfocused click across an asynchronous open", async () => {
   const show = (open: boolean) => (
     <DesignProvider locale="en">
-      <Button>Launch</Button>
+      <Button aria-haspopup="dialog">Launch</Button>
       <Dialog open={open} title="Write" footer={<Button>Done</Button>} onOpenChange={vi.fn()} />
     </DesignProvider>
   );
@@ -267,4 +275,50 @@ it("does not resubmit a textarea action on a held Enter", () => {
   fireEvent.keyDown(field, { key: "Enter" });
   fireEvent.keyDown(field, { key: "Enter", repeat: true });
   expect(submit).toHaveBeenCalledOnce();
+});
+
+it("does not treat an unrelated click as the opener of a later programmatic dialog", async () => {
+  const show = (open: boolean) => (
+    <DesignProvider locale="en">
+      <Button>Unrelated</Button>
+      <Dialog open={open} title="Notice" footer={<Button>Dismiss</Button>} onOpenChange={vi.fn()} />
+    </DesignProvider>
+  );
+  const { rerender } = render(show(false));
+  const unrelated = screen.getByRole("button");
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(unrelated, { detail: 1 });
+    vi.runOnlyPendingTimers();
+  } finally {
+    vi.useRealTimers();
+  }
+  rerender(show(true));
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Dismiss" }));
+  vi.useFakeTimers();
+  try {
+    rerender(show(false));
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(document.activeElement).not.toBe(unrelated);
+});
+
+it("leaves Escape to the editor beside a permanently displayed tooltip", () => {
+  const cancel = vi.fn();
+  render(
+    <DesignProvider locale="en">
+      <input onKeyDown={cancel} />
+      <Tooltip open content="Pinned">
+        <Button>More</Button>
+      </Tooltip>
+    </DesignProvider>,
+  );
+  const field = screen.getByRole("textbox");
+  field.focus();
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(cancel).toHaveBeenCalledOnce();
 });

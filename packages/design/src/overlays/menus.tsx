@@ -174,6 +174,7 @@ export function Menu({
   const isOpen = open ?? own;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const fallback = useTriggerFallback(triggerRef, isOpen);
+  const content = useRef<HTMLDivElement>(null);
   const setOpen = (o: boolean) => {
     if (open === undefined) setOwn(o);
     onOpenChange?.(o);
@@ -216,6 +217,19 @@ export function Menu({
       <RM.Portal>
         <RM.Content
           {...overlayKeys}
+          ref={content}
+          onEscapeKeyDown={(event) => {
+            // A nonmodal menu can stay open while another editor owns the keyboard.
+            if (
+              modal === false &&
+              event.target instanceof Node &&
+              !content.current?.contains(event.target)
+            ) {
+              event.preventDefault();
+              return;
+            }
+            overlayKeys.onEscapeKeyDown(event);
+          }}
           className="cb-menu"
           data-density={density}
           data-cap-part="menu"

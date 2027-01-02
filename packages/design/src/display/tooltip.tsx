@@ -35,6 +35,11 @@ export function Tooltip({
         <RT.Portal>
           <RT.Content
             {...overlayKeys}
+            onEscapeKeyDown={(event) => {
+              // An always-visible preview has no dismissal action.
+              if (open && !onOpenChange) event.preventDefault();
+              else overlayKeys.onEscapeKeyDown(event);
+            }}
             className="cb-tooltip"
             sideOffset={sideOffset}
             {...(side ? { side } : {})}

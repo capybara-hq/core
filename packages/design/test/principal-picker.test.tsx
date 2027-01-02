@@ -305,13 +305,13 @@ describe("PrincipalPicker", () => {
   });
 });
 
-it.each([{ keyCode: 229 }, { repeat: true }, {}])(
+it.each([{ keyCode: 229 }, { repeat: true }, { isComposing: true }])(
   "keeps Enter from activating a choice during composition or repeat %j",
   async (init) => {
     const p = mount();
     await open(userEvent.setup());
     const field = search();
-    if (!Object.keys(init).length) fireEvent.compositionEnd(field, { data: "林" });
+    if ("keyCode" in init) fireEvent.compositionEnd(field, { data: "林" });
     fireEvent.keyDown(field, { key: "Enter", ...init });
     expect(p.onChange).not.toHaveBeenCalled();
     fireEvent.keyUp(field, { key: "Enter" });

@@ -9,6 +9,7 @@ import {
   DesignProvider,
   Dialog,
   Drawer,
+  Input,
   Menu,
   Popover,
   Sheet,
@@ -74,7 +75,7 @@ it.each(["popover", "drawer", "sheet", "bottom", "dialog", "palette"])(
       expect(change).not.toHaveBeenCalled();
     }
     fireEvent.compositionEnd(field, { data: "あ" });
-    fireEvent.keyDown(field, { key: "Escape" });
+    fireEvent.keyDown(field, { key: "Escape", keyCode: 229 });
     expect(change).not.toHaveBeenCalled();
     fireEvent.keyUp(field, { key: "Escape" });
     fireEvent.keyDown(field, { key: "Escape" });
@@ -271,13 +272,13 @@ it("returns to a clicked opener when the browser never focused the button", asyn
   await waitFor(() => expect(document.activeElement).toBe(opener));
 });
 
-it("returns to the sheet opener on Escape from a field outside the nonmodal panel", async () => {
+it("returns to the sheet opener on Escape from a button outside the nonmodal panel", async () => {
   function Page() {
     const [open, setOpen] = useState(false);
     return (
       <DesignProvider locale="en">
         <Button onClick={() => setOpen(true)}>Filter</Button>
-        <input aria-label="Source" />
+        <Button>Source</Button>
         <Sheet open={open} onOpenChange={setOpen} title="Filters" />
       </DesignProvider>
     );
@@ -288,7 +289,83 @@ it("returns to the sheet opener on Escape from a field outside the nonmodal pane
   opener.focus();
   await user.keyboard("{Enter}");
   await screen.findByRole("dialog");
-  screen.getByRole("textbox").focus();
+  screen.getByRole("button", { name: "Source" }).focus();
   await user.keyboard("{Escape}");
   await waitFor(() => expect(document.activeElement).toBe(opener));
+});
+
+it("leaves Escape outside a pinned nonmodal menu to the focused editor", () => {
+  const cancel = vi.fn();
+  render(
+    <DesignProvider locale="en">
+      <input onKeyDown={cancel} />
+      <Menu
+        open
+        modal={false}
+        autoFocus={false}
+        trigger={<Button>Menu</Button>}
+        items={[{ label: "Pinned", onSelect: vi.fn() }]}
+      />
+    </DesignProvider>,
+  );
+  const editor = screen.getByRole("textbox");
+  editor.focus();
+  fireEvent.keyDown(editor, { key: "Escape" });
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(screen.getByRole("menu")).toBeTruthy();
+});
+
+it("keeps command selection when a menu appears under the pointer", async () => {
+  fireEvent.mouseMove(document.body, { clientX: 61, clientY: 14 });
+  const items = ["One", "Two"].map((id) => ({ id, label: id, onSelect: vi.fn() }));
+  render(
+    <DesignProvider locale="en">
+      <CommandPalette open onOpenChange={vi.fn()} groups={[{ label: "Commands", items }]} />
+    </DesignProvider>,
+  );
+  const [first, second] = screen.getAllByRole("option") as [HTMLElement, HTMLElement];
+  await waitFor(() => expect(first.getAttribute("aria-selected")).toBe("true"));
+  fireEvent.pointerMove(second, { pointerType: "mouse", clientX: 61, clientY: 14 });
+  expect(first.getAttribute("aria-selected")).toBe("true");
+  fireEvent.pointerMove(second, { pointerType: "mouse", clientX: 62, clientY: 14 });
+  expect(second.getAttribute("aria-selected")).toBe("true");
+});
+
+it("guards single-line Input before a form receives Enter", () => {
+  const submit = vi.fn();
+  render(
+    <DesignProvider locale="en">
+      <form onKeyDown={submit}>
+        <Input />
+      </form>
+    </DesignProvider>,
+  );
+  const field = screen.getByRole("textbox");
+  fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(field, { key: "Enter", repeat: true });
+  expect(submit).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(submit).toHaveBeenCalledOnce();
+});
+
+it("protects the inline palette from a held Enter", async () => {
+  const select = vi.fn();
+  render(
+    <DesignProvider locale="en">
+      <CommandPalette
+        inline
+        open
+        onOpenChange={vi.fn()}
+        groups={[{ label: "Commands", items: [{ id: "one", label: "One", onSelect: select }] }]}
+      />
+    </DesignProvider>,
+  );
+  const field = screen.getByRole("combobox");
+  await waitFor(() =>
+    expect(screen.getByRole("option").getAttribute("aria-selected")).toBe("true"),
+  );
+  fireEvent.keyDown(field, { key: "Enter", repeat: true });
+  expect(select).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(select).toHaveBeenCalledOnce();
 });

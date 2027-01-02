@@ -1,7 +1,8 @@
 import * as RD from "@radix-ui/react-dialog";
 import { Command, useCommandState } from "cmdk";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
-import { overlayKeys } from "../controls/activation";
+import { activationKeys, overlayKeys } from "../controls/activation";
+import { movedOverList } from "../controls/active-option";
 import { Kbd } from "../display/basic";
 import { useDesignLink, useDesignT } from "../provider";
 import { useFocusReturn } from "./focus-return";
@@ -233,6 +234,9 @@ function PaletteBody({
                 keywords={[it.label, it.search ?? "", it.description ?? ""]}
                 className="cb-palette-item"
                 data-part="palette-item"
+                onPointerMoveCapture={(event) => {
+                  if (!movedOverList(event)) event.stopPropagation();
+                }}
                 data-desktop-only={it.desktopOnly ? "" : undefined}
                 onSelect={() => {
                   it.onSelect();
@@ -314,6 +318,7 @@ function PaletteInput({
   }, [groups, selected, query]);
   return (
     <Command.Input
+      {...activationKeys}
       placeholder={t("palette.placeholder")}
       value={query}
       onValueChange={setQuery}

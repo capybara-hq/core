@@ -7,6 +7,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
+import { isCompositionKey } from "../../controls/activation";
 
 const REPLACEMENT_MS = 600;
 const SETTLED = "capybara-approval-settled";
@@ -74,7 +75,7 @@ export function ApprovalGuard({
   }
   function key(e: KeyboardEvent) {
     if (!grant(e.target) || (e.key !== "Enter" && e.key !== " ")) return;
-    if (e.repeat || e.nativeEvent.isComposing || performance.now() < until.current) {
+    if (e.repeat || isCompositionKey(e.nativeEvent) || performance.now() < until.current) {
       e.preventDefault();
       e.stopPropagation();
     }

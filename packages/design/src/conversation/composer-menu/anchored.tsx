@@ -119,7 +119,7 @@ function PickerPanel({
       data-part="composer-picker-panel"
       {...activationKeys}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+        if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
           level.onBack();

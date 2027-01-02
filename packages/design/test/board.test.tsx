@@ -80,6 +80,8 @@ describe("Board", () => {
     key(cardEl(container, "t2"), "ArrowRight");
     expect(document.activeElement).toBe(cardEl(container, "t5"));
     key(cardEl(container, "t5"), "End");
+    fireEvent.keyDown(cardEl(container, "t5"), { key: "Enter", repeat: true });
+    expect(p.onOpen).not.toHaveBeenCalled();
     key(cardEl(container, "t5"), "Enter");
     expect(p.onOpen).toHaveBeenCalledWith("t5");
   });
@@ -305,6 +307,11 @@ describe("Board", () => {
       "compact",
     );
     const t1 = cardEl(container, "t1");
+    fireEvent.keyDown(t1.querySelector(".cb-board-card-body") as HTMLElement, {
+      key: "Enter",
+      repeat: true,
+    });
+    expect(p.onOpen).not.toHaveBeenCalled();
     const move = within(t1).getByRole("button", { name: "移动到…" });
     await userEvent.click(move);
     const items = await screen.findAllByRole("menuitem");

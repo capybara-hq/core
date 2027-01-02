@@ -1,42 +1,21 @@
 import { type KeyboardEvent as ReactKey, type SyntheticEvent, useEffect, useRef } from "react";
 import { isTouchPointer } from "../shell/pointer";
 
-// WebKit can end composition before dispatching its final key, with both IME
-// flags cleared. Remember only the field involved and never cross a key release.
-const ended = new WeakMap<EventTarget, number>();
-// When keydown came first, the IME already consumed Enter. The next press is fresh.
-const confirmed = new WeakSet<EventTarget>();
 // A textarea can turn Enter into an action by preventing the first native newline.
 const firstEnter = new WeakMap<EventTarget, KeyboardEvent>();
-function clear(e: SyntheticEvent | Event) {
-  if (!e.target) return;
-  confirmed.delete(e.target);
-  ended.delete(e.target);
+function clear(e: SyntheticEvent) {
   firstEnter.delete(e.target);
 }
 
-function finalKey(event: KeyboardEvent) {
-  if (!event.target) return false;
-  const end = ended.get(event.target);
-  ended.delete(event.target);
-  return (
-    end !== undefined &&
-    event.timeStamp >= end &&
-    event.timeStamp - end <= 32 &&
-    (event.key === "Enter" || event.key === "Escape")
-  );
-}
-
-function composing(event: KeyboardEvent) {
+// WebKit can deliver the confirmation after compositionend with only keyCode 229.
+export function isCompositionKey(event: KeyboardEvent) {
   return event.isComposing || event.keyCode === 229;
 }
 
 /** Capture before native activation, Lexical, cmdk or a menu can handle the key. */
 export function guardActivation(e: ReactKey) {
   const event = e.nativeEvent;
-  confirmed.delete(e.target);
-  if (composing(event)) {
-    if (event.key === "Enter") confirmed.add(e.target);
+  if (isCompositionKey(event)) {
     // Leave the browser default intact so it can commit the candidate.
     e.stopPropagation();
     return;
@@ -46,7 +25,7 @@ export function guardActivation(e: ReactKey) {
   }
   const held =
     event.repeat && (event.key === "Escape" || (event.key === "Enter" && !newline(event)));
-  if (finalKey(event) || held) {
+  if (held) {
     e.preventDefault();
     e.stopPropagation();
   }
@@ -54,7 +33,10 @@ export function guardActivation(e: ReactKey) {
 
 /** Rows activate on keydown for Space too. Nested controls own their keys. */
 export function guardRowActivation(e: ReactKey) {
-  if (e.target !== e.currentTarget) return;
+  if (e.target === e.currentTarget) guardItemActivation(e);
+}
+
+export function guardItemActivation(e: ReactKey) {
   guardActivation(e);
   if (e.key === " " && e.repeat && !e.isPropagationStopped()) {
     e.preventDefault();
@@ -75,12 +57,6 @@ function newline(event: KeyboardEvent) {
 
 /** Spread on a field before its onKeyDown handler for Enter or Escape actions. */
 export const activationKeys = {
-  onCompositionStartCapture: clear,
-  onCompositionEndCapture(e: SyntheticEvent) {
-    if (e.nativeEvent.type !== "compositionend") return;
-    if (confirmed.has(e.target)) ended.delete(e.target);
-    else ended.set(e.target, e.timeStamp);
-  },
   onKeyUpCapture: clear,
   onBlurCapture: clear,
   onKeyDownCapture: guardActivation,
@@ -92,36 +68,21 @@ export function useEscapeKey(active: boolean, onEscape: (() => void) | undefined
   callback.current = onEscape;
   useEffect(() => {
     if (!active) return;
-    const end = (event: CompositionEvent) => {
-      if (event.target) ended.set(event.target, event.timeStamp);
-    };
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !callback.current) return;
-      if (event.key !== "Escape") {
-        if (event.target) ended.delete(event.target);
-        return;
-      }
-      if (composing(event) || event.repeat) return;
+      if (event.key !== "Escape" || event.defaultPrevented || !callback.current) return;
+      if (isCompositionKey(event) || event.repeat) return;
       event.preventDefault();
-      if (!finalKey(event)) callback.current();
+      callback.current();
     };
-    document.addEventListener("compositionend", end, true);
-    document.addEventListener("keyup", clear, true);
-    document.addEventListener("blur", clear, true);
     document.addEventListener("keydown", key);
-    return () => {
-      document.removeEventListener("compositionend", end, true);
-      document.removeEventListener("keyup", clear, true);
-      document.removeEventListener("blur", clear, true);
-      document.removeEventListener("keydown", key);
-    };
+    return () => document.removeEventListener("keydown", key);
   }, [active]);
 }
 
 // Radix handles Escape at document capture, before the field's own handlers.
 // A veto from the drawer can leave the key for an inline rename or filter.
 export function overlayEscape(event: KeyboardEvent, veto?: (event: KeyboardEvent) => void) {
-  if (composing(event) || finalKey(event) || event.repeat) {
+  if (isCompositionKey(event) || event.repeat) {
     event.preventDefault();
     event.stopPropagation();
     return;

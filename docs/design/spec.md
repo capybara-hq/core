@@ -1424,15 +1424,17 @@ The interaction rules are part of the spec and are covered by Playwright interac
 - **Expand / collapse**: groups (sidebar conversation groups, tool groups, expandable rows) animate their height over `motion.expand` (160ms); the toggle is a `button` with `aria-expanded`, and its chevron (`chevron-down` expanded / `chevron-right` collapsed) changes with it.
 - **Menus and popovers** fade in place with a thin `line` edge. Long menus scroll within the available height on their opening side. Constrain each level to the available width and ellipsize long labels while retaining the full name. Dialogs use the same edge. **Other overlay motion** uses a 4px offset over `motion.overlay`; Esc closes the topmost overlay; focus is trapped while open and returned to the trigger after closing.
 - **One key per layer**. Escape dismisses one level, including a submenu, and returns to its opener.
-  This also applies when focus is outside a nonmodal sheet at the time of Escape. Keep a new
-  focus destination chosen after dismissal. If the opener disappears, prefer
+  Outside a nonmodal sheet, preserve an active text caret on Escape. Return from other controls
+  to the opener. A pinned menu or hint leaves Escape to the focused editor. Respect a new focus
+  destination chosen after dismissal. An asynchronous dialog trigger declares `aria-haspopup="dialog"`
+  so an unrelated earlier click cannot become the return target. If the opener disappears, prefer
   the next usable control nearby, then the previous one. On touch, skip text entry fields and
   focus the enclosing region if needed. Returning focus and popping an overlay history entry
   preserve the current page scroll. A dangerous
   Dialog defaults to Cancel even when the caller omits the focus preference.
-- **Composition and activation**. Leave candidate keys to the IME, including key code 229 and the
-  closing Enter or Escape delivered just after composition ends. If the IME already received
-  Enter before composition ended, accept the next fresh Enter. Holding Enter cannot repeat a
+- **Composition and activation**. Reserve a key for the IME when `isComposing` is true or
+  `keyCode` is 229, including Enter and Escape delivered after composition ends. Accept an
+  unmarked fresh key immediately, regardless of how the candidate was chosen. Holding Enter cannot repeat a
   button action, pick a result or send the draft. Ordinary multiline fields still repeat newlines.
   Holding Escape cannot dismiss the next layer or clear a table selection. A new press works
   immediately after release.

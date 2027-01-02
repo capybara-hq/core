@@ -50,5 +50,5 @@ export function movedOverList(event: React.MouseEvent) {
   positions.set(list, { x: event.clientX, y: event.clientY });
   if (previous) return previous.x !== event.clientX || previous.y !== event.clientY;
   if (event.nativeEvent.movementX || event.nativeEvent.movementY) return true;
-  return lastX !== undefined && (lastX !== event.clientX || lastY !== event.clientY);
+  return lastX !== event.clientX || lastY !== event.clientY;
 }

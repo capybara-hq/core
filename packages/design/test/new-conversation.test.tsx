@@ -18,6 +18,13 @@ import {
   QuickActions,
 } from "../src/index";
 
+it("accepts a first mouse move with no previous pointer position", () => {
+  wrap(<AgentPanel agents={AGENTS} onSelect={vi.fn()} onClose={vi.fn()} />);
+  const next = screen.getAllByRole("option")[1] as HTMLElement;
+  fireEvent.mouseMove(next, { clientX: 30, clientY: 45, movementX: 0, movementY: 0 });
+  expect(screen.getByRole("combobox").getAttribute("aria-activedescendant")).toBe(next.id);
+});
+
 const originalMatchMedia = window.matchMedia;
 
 afterEach(() => {
@@ -772,4 +779,20 @@ it("keeps the agent popover open on IME and repeat Escape", async () => {
     fireEvent.keyDown(field, { key: "Escape", ...init });
     expect(field.isConnected).toBe(true);
   }
+});
+
+it("keeps AgentPanel keyboard selection under a stationary mouse", () => {
+  const onSelect = vi.fn();
+  fireEvent.mouseMove(document.body, { clientX: 71, clientY: 44 });
+  wrap(<AgentPanel agents={AGENTS} onSelect={onSelect} onClose={vi.fn()} />);
+  const search = screen.getByRole("combobox");
+  const next = screen.getAllByRole("option")[1] as HTMLElement;
+  fireEvent.mouseMove(next, { clientX: 71, clientY: 44 });
+  fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(search, { key: "Enter", repeat: true });
+  expect(onSelect).not.toHaveBeenCalled();
+  fireEvent.keyDown(search, { key: "Enter" });
+  expect(onSelect).toHaveBeenCalledWith("a1");
+  fireEvent.mouseMove(next, { clientX: 72, clientY: 44 });
+  expect(search.getAttribute("aria-activedescendant")).toBe(next.id);
 });

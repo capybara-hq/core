@@ -324,3 +324,40 @@ it("ignores held and composing keys when opening a row", () => {
   fireEvent.keyDown(row, { key: "Enter" });
   expect(open).toHaveBeenCalledOnce();
 });
+
+it("keeps compact details open for composing or held Escape", async () => {
+  renderAtClass(390, <Trace />);
+  const tree = screen.getByRole("tree");
+  tree.focus();
+  await userEvent.keyboard("{Enter}");
+  const detail = screen.getByRole("region", { name: "Details" });
+  const panel = detail.closest(".cb-trace-detail") as HTMLElement;
+  expect(document.activeElement).toBe(panel);
+  for (const init of [{ keyCode: 229 }, { isComposing: true }, { repeat: true }]) {
+    fireEvent.keyDown(panel, { key: "Escape", ...init });
+    expect(document.activeElement).toBe(panel);
+  }
+  await userEvent.keyboard("{Escape}");
+  expect(document.activeElement).toBe(tree);
+});
+
+it("guards the focused waterfall item after clicking it", async () => {
+  const open = vi.fn();
+  renderAtClass(
+    390,
+    <SpanWaterfall
+      spans={SPANS}
+      selectedId="r"
+      onNavigate={vi.fn()}
+      onSelect={open}
+      labels={{ empty: "" }}
+    />,
+  );
+  const row = screen.getAllByRole("treeitem")[0] as HTMLElement;
+  await userEvent.click(row);
+  expect(document.activeElement).toBe(row);
+  for (const key of ["Enter", " "]) fireEvent.keyDown(row, { key, repeat: true });
+  expect(open).toHaveBeenCalledOnce();
+  fireEvent.keyDown(row, { key: "Enter" });
+  expect(open).toHaveBeenCalledTimes(2);
+});

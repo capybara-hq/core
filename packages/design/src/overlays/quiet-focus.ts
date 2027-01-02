@@ -17,7 +17,7 @@ export function isPageFocus(element: Element | null) {
 }
 
 // WebKit can leave focus on the page when a pointer activates a button. Keep
-// that opener across an async open, until focus or a new interaction supersedes it.
+// an explicit dialog trigger across async work. Other clicks belong to this turn only.
 export function clickedOpener() {
   const opener = clicked?.deref();
   clicked = undefined;
@@ -47,7 +47,13 @@ function listen() {
       if (!(event.target instanceof Element)) return;
       const button = event.target.closest<HTMLElement>('button, [role="button"]');
       if (!button || button.matches(':disabled, [aria-disabled="true"]')) return;
-      clicked = new WeakRef(button);
+      const origin = new WeakRef(button);
+      clicked = origin;
+      if (!button.matches('[aria-haspopup="dialog"]')) {
+        setTimeout(() => {
+          if (clicked === origin) forget();
+        }, 0);
+      }
     },
     true,
   );
