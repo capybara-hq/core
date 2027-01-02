@@ -4,6 +4,12 @@ import { treeResume } from "../external-display.js";
 import { denseEntries, endedFields } from "../external-event-fields.js";
 import type { LocalizedName } from "../plugin-package.js";
 import { oneOf, parsePendingAnswer, type TargetOption } from "./contract.js";
+import {
+  type ExternalReview,
+  externalReviewTextBytes,
+  parseExternalReview,
+  reviewByteLimit,
+} from "./external-review.js";
 
 /** Viewer-localized notices have no free-form text or parameters. */
 export const EXTERNAL_NOTICE_CODES = Object.freeze([
@@ -12,6 +18,7 @@ export const EXTERNAL_NOTICE_CODES = Object.freeze([
   "version_unknown",
   "version_newer",
   "no_usable_options",
+  "approval_unavailable",
   "approval_in_full_access",
   "mode_changed",
   "settings_not_applied",
@@ -44,7 +51,9 @@ export const EXTERNAL_TURN_FAILURE_CODES = Object.freeze([
 ] as const);
 export type ExternalTurnFailureCode = (typeof EXTERNAL_TURN_FAILURE_CODES)[number];
 
-/** Target events only. The kernel alone writes user messages and answers to requests. */
+/** Target events only. The kernel alone writes user messages and answers to requests.
+ * Plugins must split batches between events by serialized JSON byte size as well as event count.
+ * Never split a single approval across events. */
 export type ExternalEvent =
   | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
@@ -69,6 +78,8 @@ export type ExternalEvent =
         title: string;
         detail?: string;
         options: TargetOption[];
+        /** Absent means unknown capture status. */
+        review?: ExternalReview;
       };
     }
   | {
@@ -161,6 +172,8 @@ export const EXTERNAL_EVENT_LIMITS = {
   optionIdChars: 64,
   /** UTF-8 bytes of one event serialized as JSON. */
   eventBytes: 128 * 1024,
+  /** Separate budgets for escaped review text and the rest of a reviewed event. */
+  reviewBytes: reviewByteLimit,
   /** UTF-8 bytes of all the events of one `appendExternal` call serialized as JSON. */
   callBytes: 1024 * 1024,
 } as const;
@@ -270,6 +283,15 @@ function turnDiagnostic(
   return clean || undefined;
 }
 
+function reviewFields(payload: Record<string, unknown>, options: TargetOption[]) {
+  const field = Object.getOwnPropertyDescriptor(payload, "review");
+  if (!field) {
+    if ("review" in payload) throw new TypeError("payload.review must be an own property");
+    return {};
+  }
+  return { review: parseExternalReview(field.value, options) };
+}
+
 /** Rebuild one event from its known fields. Terminal reports require an exact shape. */
 function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): ExternalEvent {
   const e = obj(raw, at);
@@ -340,6 +362,7 @@ function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): 
           title: t,
           ...(detail !== undefined && { detail }),
           options,
+          ...reviewFields(p, options),
         },
       };
     }
@@ -423,6 +446,11 @@ export function parseExternalEvents(
       throw new TypeError(
         `events[${i}] is ${size} bytes as JSON, over ${EXTERNAL_EVENT_LIMITS.eventBytes}`,
       );
+    if (e.type === "external_request" && e.payload.review) {
+      const body = externalReviewTextBytes(e.payload.review.text ?? "");
+      if (size - body > reviewByteLimit)
+        throw new TypeError(`events[${i}] exceeds ${reviewByteLimit} bytes outside review.text`);
+    }
     total += size + 1;
     return e;
   });

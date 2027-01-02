@@ -201,3 +201,12 @@ it.each(["output_limit", "mode_changed", "settings_not_applied"])(
     expect(assessTitleBatch(batch(reply(), reply("b"), notice, success))).toEqual(invalid);
   },
 );
+
+it("keeps approval_unavailable neutral for pending and completed title batches", () => {
+  const notice = {
+    type: "external_notice",
+    payload: { noticeId: "n", code: "approval_unavailable" },
+  };
+  expect(assessTitleBatch(batch(notice))).toEqual({ kind: "continue" });
+  expect(assessTitleBatch(batch(reply(), notice, reply("b"), success)).kind).toBe("success");
+});
