@@ -320,6 +320,17 @@ export function useConversation(
   const [failure, setFailure] = useState<ConversationFailure>();
   const error = failureText(failure, unconfirmedRevision, t("reconfirmMode"));
   const setError = useCallback((e: unknown) => setFailure(errorMessage(e)), [errorMessage]);
+  // Reconnect and refused writes can both replace the cached row before onOpen.
+  const directReadOnly = row.data?.entry === "direct" ? !!row.data.directReadOnly : undefined;
+  const previousRow = useRef({ orgId, conversationId, directReadOnly });
+  useEffect(() => {
+    const last = previousRow.current;
+    previousRow.current = { orgId, conversationId, directReadOnly };
+    if (last.orgId !== orgId || last.conversationId !== conversationId) return;
+    if (directReadOnly === undefined || last.directReadOnly === undefined) return;
+    if (directReadOnly !== last.directReadOnly)
+      invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
+  }, [orgId, conversationId, directReadOnly, qc]);
   const loaded = events !== undefined;
   /**
    * The current open has not delivered a new event yet: the first one ends its catch-up. A
@@ -425,15 +436,15 @@ export function useConversation(
       titleChecked = true;
       await qc.refetchQueries({ queryKey, exact: true });
       const after = qc.getQueryData<Conversation>(queryKey);
+      if (disposed || !after) return;
+      // A whole off/on cycle can pass during a disconnect without a queue event.
+      if (after.entry === "direct") invalidate(c.queue());
       if (
-        !disposed &&
-        after &&
-        (!!after.localStartReview !== !!before.localStartReview ||
-          after.localTurn?.state !== before.localTurn?.state ||
-          after.localReadOnly !== before.localReadOnly ||
-          after.directReadOnly !== before.directReadOnly ||
-          after.title !== before.title ||
-          after.external?.state !== before.external?.state)
+        !!after.localStartReview !== !!before.localStartReview ||
+        after.localTurn?.state !== before.localTurn?.state ||
+        after.localReadOnly !== before.localReadOnly ||
+        after.title !== before.title ||
+        after.external?.state !== before.external?.state
       ) {
         invalidate(groups);
       }
