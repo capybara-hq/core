@@ -442,11 +442,12 @@ for (const locale of ["en", "zh"] as const) {
       let event = complete.event;
       const calls = stubApi({ [read]: () => json(200, { events: [event] }), [post]: conflict });
       const { rerender } = renderPage(local(agent, complete.item), { locale });
-      const expand = await waitButton(full);
-      expect(document.body.textContent).not.toMatch(
-        /rawInput|toolCallId.*internal|optionId|\{"tool"|file_path|new_string/,
+      await screen.findByText(/wants|想/, { selector: "strong" });
+      await waitFor(() =>
+        expect(document.querySelector('[data-part="command-text"]')).toBeTruthy(),
       );
-      fireEvent.click(expand);
+      const expand = button(full);
+      if (expand) fireEvent.click(expand);
       const shown = document.body.textContent;
       for (const part of [
         agent,
@@ -457,11 +458,13 @@ for (const locale of ["en", "zh"] as const) {
         "keep this",
         "visible here",
         "also visible",
+        "internal",
+        "ACP optionId: private",
         zh ? "其他信息" : "Other information",
       ])
         expect(shown).toContain(part);
       expect(shown).not.toMatch(
-        /rawInput|rawOptions|optionId|internal|file_path|new_string|replace_all|execCommandApproval/,
+        /rawInput|rawOptions|file_path|new_string|replace_all|execCommandApproval/,
       );
       expect(button(once)).toBeTruthy();
 
@@ -531,9 +534,11 @@ for (const locale of ["en", "zh"] as const) {
     event.payload.options = [...options.slice(2), ...options.slice(1, 2)];
     stubApi({ [read]: () => json(200, { events: [event] }) });
     renderPage(local("Codex", item), { locale });
-    fireEvent.click(await waitButton(full));
+    await waitButton(turn);
+    expect(button(full)).toBeNull();
     const text = document.body.textContent;
-    expect(text).not.toMatch(/threadId|private|networkApproval|requestApproval/);
+    expect(text).not.toMatch(/threadId|private|networkApproval/);
+    expect(text).toContain("item/commandExecution/requestApproval");
     for (const label of [
       zh ? "主机" : "Host",
       zh ? "协议" : "Protocol",
@@ -655,3 +660,49 @@ it.each([undefined, "/another/pay-core", "/repo/pay-core/sub"])(
     expect(body?.textContent).toBe("pwd执行目录/repo/pay-core授权目录/repo");
   },
 );
+
+it.each(["userSettings", "projectSettings", "localSettings", "unknown", undefined])(
+  "restricts applied changes to once when destination is %s",
+  async (destination) => {
+    const { item, event } = fixture(
+      JSON.stringify({
+        tool: "Bash",
+        input: { command: "pwd" },
+        appliedSessionPermissions: [{ destination: "session" }, { destination }],
+      }),
+    );
+    stubApi({ [read]: () => json(200, { events: [event] }) });
+    renderPage(card(item));
+    await waitButton("Allow once");
+    expect(button("Allow for session")).toBeNull();
+    expect(button("Allow for this turn")).toBeNull();
+    expect(button("Deny")).toBeTruthy();
+  },
+);
+
+it("retains the working directory when it is the only detail", async () => {
+  const { item, event } = fixture(JSON.stringify({ tool: "Bash", input: { cwd: "/repo" } }));
+  stubApi({ [read]: () => json(200, { events: [event] }) });
+  renderPage(
+    <ExternalRequestCard
+      orgId="o1"
+      conversationId="c1"
+      item={item}
+      place="Mac · project"
+      projectPath="/repo"
+    />,
+  );
+  await waitButton("Allow once");
+  expect(document.querySelector('[data-part="command-text"]')?.textContent).toContain("/repo");
+});
+
+it("hides omissions only when the visible warning matches", async () => {
+  const { item, event } = fixture(
+    JSON.stringify({ input: { command: "pwd" }, missing: ["target"] }),
+    ["cwd"],
+  );
+  stubApi({ [read]: () => json(200, { events: [event] }) });
+  renderPage(card(item));
+  await waitButton("Allow once");
+  expect(document.querySelector('[data-part="command-text"]')?.textContent).toContain("target");
+});

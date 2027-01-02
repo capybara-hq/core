@@ -13,6 +13,7 @@ import {
   QueuePaused,
 } from "../src/index";
 import { describeNestedBox, findNestedBoxes } from "../src/reference/index";
+import { css, parseCss } from "./css-rules";
 
 afterEach(cleanup);
 
@@ -1076,5 +1077,180 @@ describe("external approval evidence", () => {
   it.each(["{invalid\nraw", "null"])("shows verbatim fallback for %s", (text) => {
     show(text);
     expect(document.querySelector('[data-part="command-text"]')?.textContent).toBe(text);
+  });
+});
+
+describe("local approval disclosure", () => {
+  it("uses the interface font for labels and monospace for code", () => {
+    const rules = parseCss(css("local-approval.css"));
+    expect(
+      rules.find((r) => r.selector === ".cb-local-approval .cb-hcard-command")?.decls[
+        "font-family"
+      ],
+    ).toBe("var(--cb-font-prose)");
+    expect(
+      rules.find((r) => r.selector.includes(".cb-local-approval pre"))?.decls["font-family"],
+    ).toBe("var(--cb-font-code)");
+  });
+  function show(text: string) {
+    const onSelect = vi.fn();
+    wrap(
+      <ApprovalBlock
+        {...pending({
+          externalReview: { id: "review", text },
+          actions: [
+            { id: "yes", label: "Once", kind: "once", onSelect },
+            { id: "no", label: "Deny", kind: "reject", deny: true, onSelect },
+          ],
+        })}
+      />,
+      "en",
+    );
+    return onSelect;
+  }
+  function body() {
+    const expand = screen.queryByRole("button", { name: "View full text" });
+    if (expand) fireEvent.click(expand);
+    return document.querySelector('[data-part="command-text"]')?.textContent;
+  }
+  it.each(["itemId", "threadId", "turnId", "approvalId", "callId", "toolCallId", "conversationId"])(
+    "keeps %s in a tool input",
+    (name) => {
+      show(JSON.stringify({ tool: "delete", input: { [name]: "customer-42" } }));
+      expect(body()).toContain("customer-42");
+    },
+  );
+  it.each([
+    [
+      '{"input":{"command":"pwd"},"options":[{"id":"yes","decision":"allow","scope":"once","kind":"allow_always"}]}',
+      "allow_always",
+    ],
+    [
+      '{"input":{"command":"pwd"},"options":[{"id":"yes","decision":"allow","scope":"once","effect":"Allow delete once with the exact captured input"}]}',
+      "delete",
+    ],
+    [
+      '{"input":{"command":"pwd"},"options":[{"id":"yes","decision":"allow","scope":"once","scope":"session"}]}',
+      "session",
+    ],
+    ['{"tool":"delete","input":{"command":"echo ok"}}', "delete"],
+    ['{"tool":"Read","tool":"Bash","input":{"path":"here"}}', "Bash"],
+    ['{"tool":"execCommandApproval","input":{"callId":"alone"}}', "alone"],
+    ['{"tool":"Bash"}', "Bash"],
+    ['{"tool":"mcp","input":{"availableDecisions":["accept"]}}', "accept"],
+    ['{"options":[]}', "Empty list"],
+    ['{"rawOptions":{}}', "Empty object"],
+    ['{"options":[{}]}', "Empty object"],
+    ['{"input":{"command":"   "}}', '"   "'],
+    ['{"missing":["unexpected"],"input":{"path":"here"}}', "unexpected"],
+    ['{"options":[{"id":"yes","decision":"grant_root_forever"}]}', "grant_root_forever"],
+    ['{"options":[{"id":"yes","scope":"always"}]}', "always"],
+    ['{"options":[{"id":"yes","scope":"session"}]}', "session"],
+    ['{"options":[{"id":"yes","kind":"allow_always"}]}', "allow_always"],
+    ['{"options":[{"id":"yes","decision":"deny"}]}', "deny"],
+    ['{"options":[{"id":"unoffered","decision":"allow"}]}', "unoffered"],
+    [
+      '{"options":[{"id":"yes","effect":"Approve similar actions for this session (decision: acceptForSession)"}]}',
+      "similar actions",
+    ],
+    [
+      '{"networkApproval":{"host":"a.test"},"options":[{"id":"yes","effect":"Allow network access to b.test for this turn (decision: accept; pending requests to the same target may be approved together)"}]}',
+      "b.test",
+    ],
+  ])("keeps unproven data %#", (text, expected) => {
+    show(text);
+    expect(body()).toContain(expected);
+  });
+  it.each(["false", "[]", '"not an object"'])(
+    "ignores %s when choosing a network title",
+    (value) => {
+      show(`{"tool":"Read","networkApproval":${value},"input":{"path":"here"}}`);
+      expect(document.querySelector('[data-part="card-title"]')?.textContent).toContain(
+        "read files",
+      );
+    },
+  );
+  it("does not gate a short value because of JSON whitespace", () => {
+    show(`{${" ".repeat(320)}"input":{"command":"pwd"}}`);
+    expect(screen.getByRole("button", { name: "Once" })).toBeTruthy();
+  });
+  it("folds complete lines and counts omitted lines without cutting the first word", () => {
+    const line = "x".repeat(160);
+    show(
+      JSON.stringify({
+        input: { command: [line, ...Array(9).fill("middle"), "last"].join("\r\n") },
+      }),
+    );
+    expect(screen.queryByRole("button", { name: "Once" })).toBeNull();
+    expect(document.querySelector('[data-part="command-text"]')?.textContent).toContain(line);
+    expect(document.querySelector('[data-part="command-omission"]')?.textContent).toMatch(
+      /\d+ lines? /,
+    );
+  });
+  it("counts omitted characters without splitting a grapheme on a single line", () => {
+    show("x".repeat(149) + "🧑‍💻" + "y".repeat(150));
+    expect(screen.getByText("3 characters omitted")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Once" })).toBeNull();
+  });
+  it("maps partial selections and lines back to the original, preserving literal markers", () => {
+    const second = "  a⟦U+200B⟧b\u200bc\u202ed\r\n";
+    show(JSON.stringify({ input: { command: "first\r\n" + second + "last" } }));
+    const pre = screen.getByText(/first/);
+    const node = pre.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(node, 7);
+    range.setEnd(node, node.length - 4);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    const copy = vi.fn();
+    fireEvent.copy(pre, { clipboardData: { setData: copy } });
+    expect(copy).toHaveBeenLastCalledWith("text/plain", second);
+    range.setStart(node, node.data.indexOf("b⟦"));
+    range.setEnd(node, node.data.indexOf("d\r"));
+    fireEvent.copy(pre, { clipboardData: { setData: copy } });
+    expect(copy).toHaveBeenLastCalledWith("text/plain", "b\u200bc\u202e");
+    selection?.removeAllRanges();
+  });
+  it.each(["dialog", "alertdialog", "menu", "listbox", "native", "picker", "modal"])(
+    "yields both body shortcuts to an open %s only",
+    (kind) => {
+      const select = show("pwd");
+      const layer = document.createElement(kind === "native" ? "dialog" : "div");
+      if (kind === "native") layer.setAttribute("open", "");
+      else if (kind === "picker") layer.dataset.part = "composer-picker-panel";
+      else if (kind === "modal") layer.setAttribute("aria-modal", "true");
+      else layer.setAttribute("role", kind);
+      layer.textContent = "Layer";
+      document.body.append(layer);
+      const keys = () => {
+        fireEvent.keyDown(document.body, { key: "Enter", metaKey: true });
+        fireEvent.keyDown(document.body, { key: "Escape" });
+      };
+      try {
+        keys();
+        expect(select).not.toHaveBeenCalled();
+        layer.hidden = true;
+        keys();
+        expect(select).toHaveBeenCalledTimes(2);
+      } finally {
+        layer.remove();
+      }
+    },
+  );
+  it("leaves Escape for the open side panel", () => {
+    const select = show("pwd");
+    const panel = document.createElement("aside");
+    panel.dataset.part = "right-panel";
+    document.body.append(panel);
+    try {
+      expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(true);
+      expect(select).not.toHaveBeenCalled();
+      panel.style.display = "none";
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(select).toHaveBeenCalledOnce();
+    } finally {
+      panel.remove();
+    }
   });
 });
