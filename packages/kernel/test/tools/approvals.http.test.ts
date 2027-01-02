@@ -203,7 +203,7 @@ describe("列表与详情的可见性", () => {
     const url = `${base()}/${a.id}`;
     const detail = await initiator.req({ method: "GET", url });
     expect(detail.json().approval).toMatchObject({
-      agent: { id: "", name: "" },
+      agent: null,
       scopes: ["once", "session"],
     });
     expect(detail.body).not.toContain(agentId);

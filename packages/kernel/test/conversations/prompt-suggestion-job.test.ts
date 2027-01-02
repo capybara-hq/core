@@ -129,8 +129,13 @@ const suggestionUsage = async (id: string) =>
   );
 
 /** One completed web run; returns its conversation, run and `run_finished` seq. */
-async function completedRun(text: string): Promise<{ id: string; runId: string; seq: number }> {
+async function completedRun(
+  text: string,
+  direct = false,
+): Promise<{ id: string; runId: string; seq: number }> {
   const id = await createConv(owner, orgId, agentId);
+  if (direct)
+    await db.updateTable("agents").set({ is_direct: true }).where("id", "=", agentId).execute();
   await postMessage(owner, orgId, id, text);
   const [end] = await waitForTerminal(db, id);
   expect(end?.type).toBe("run_finished");
@@ -277,35 +282,40 @@ describe("prompt suggestion job", () => {
     expect(adds).not.toHaveBeenCalled();
   });
 
-  it("a denied model.request is audited and makes no call and stores nothing", async () => {
-    denySuggestions();
-    const adds = vi.spyOn(queue(), "add");
-    const { id, runId } = await completedRun("suggest:Never sent");
+  it.each([false, true])(
+    "a denied model.request is audited but stores no suggestion (direct %s)",
+    async (direct) => {
+      denySuggestions();
+      const adds = vi.spyOn(queue(), "add");
+      const { id, runId } = await completedRun("suggest:Never sent", direct);
 
-    const rows = await waitFor(
-      async () => {
-        const r = await db
-          .selectFrom("audit_events")
-          .select(["action", "detail"])
-          .where("action", "=", "hook.denied")
-          .where("target", "=", id)
-          .execute();
-        return r.length > 0 ? r : undefined;
-      },
-      15_000,
-      "hook.denied audit row",
-    );
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.detail).toMatchObject({
-      purpose: "suggestion",
-      plugin: "dlp",
-      mount: "model.request",
-    });
-    await settled(adds, runId);
-    expect(await suggestionUsage(id)).toEqual([]);
-    expect(await k.app.get(PromptSuggestionStore).get(id)).toBeNull();
-    expect((await eventsOf(db, id)).some((e) => e.type === "hook_denied")).toBe(false);
-  });
+      const rows = await waitFor(
+        async () => {
+          const r = await db
+            .selectFrom("audit_events")
+            .select(["action", "detail"])
+            .where("action", "=", "hook.denied")
+            .where("target", "=", id)
+            .execute();
+          return r.length > 0 ? r : undefined;
+        },
+        15_000,
+        "hook.denied audit row",
+      );
+      expect(rows).toHaveLength(1);
+      if (direct) expect(rows[0]?.detail).not.toHaveProperty("agentId");
+      else expect(rows[0]?.detail).toHaveProperty("agentId", agentId);
+      expect(rows[0]?.detail).toMatchObject({
+        purpose: "suggestion",
+        plugin: "dlp",
+        mount: "model.request",
+      });
+      await settled(adds, runId);
+      expect(await suggestionUsage(id)).toEqual([]);
+      expect(await k.app.get(PromptSuggestionStore).get(id)).toBeNull();
+      expect((await eventsOf(db, id)).some((e) => e.type === "hook_denied")).toBe(false);
+    },
+  );
 
   it("a NONE reply stores nothing; its usage is logged", async () => {
     const adds = vi.spyOn(queue(), "add");

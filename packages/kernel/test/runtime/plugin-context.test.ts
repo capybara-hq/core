@@ -540,6 +540,15 @@ it("keeps context and memory tools out of two people's direct chats and their ch
     .where("org_id", "=", orgId)
     .where("is_direct", "=", true)
     .executeTakeFirstOrThrow();
+  const dispatchAudit = await db
+    .selectFrom("audit_events")
+    .selectAll()
+    .where("action", "=", "tool.called")
+    .where("target", "=", b)
+    .executeTakeFirstOrThrow();
+  expect(dispatchAudit.detail).toMatchObject({ toolKey: "Agent", conversationId: b });
+  expect(dispatchAudit.detail).not.toHaveProperty("agentId");
+  expect(dispatchAudit.detail).not.toHaveProperty("agentVersion");
   for (const id of [a, b, child]) {
     expect(JSON.stringify(await eventsOf(db, id))).not.toContain(hidden.id);
     expect(await contexts(id)).toEqual([]);

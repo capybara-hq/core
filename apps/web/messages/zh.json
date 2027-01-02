@@ -3175,6 +3175,7 @@
     "other": "收件箱里有新消息"
   },
   "inbox": {
+    "directChat": "直接聊",
     "title": "收件箱",
     "listLabel": "待处理事项",
     "empty": "没有待处理的事项。",

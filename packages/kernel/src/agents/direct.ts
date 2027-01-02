@@ -7,13 +7,13 @@ import { survivingOwners } from "../orgs/org-owner.js";
 import type { ProviderRegistry } from "../runtime/providers.js";
 import { AgentDefinitionSchema, type ModelRef } from "./definition.js";
 
-export function directOwner(db: KernelSchemaDb, orgId: string) {
-  return survivingOwners(db, orgId)
+export function directOwner(db: KernelSchemaDb, orgId: string, lock = false) {
+  const owners = survivingOwners(db, orgId)
     .where("accounts.status", "=", "active")
     .select("memberships.account_id")
     .orderBy("memberships.created_at")
-    .orderBy("memberships.account_id")
-    .executeTakeFirst();
+    .orderBy("memberships.account_id");
+  return (lock ? owners.forUpdate() : owners).executeTakeFirst();
 }
 
 export async function firstChatModel(providers: Pick<ProviderRegistry, "list">, orgId: string) {

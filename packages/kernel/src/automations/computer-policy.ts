@@ -1,3 +1,4 @@
+import { directChatSql } from "../agents/direct.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { computerRequired, deviceRoot } from "../devices/conversation-policy.js";
 import { can } from "../orgs/roles.js";
@@ -30,6 +31,7 @@ export async function computerFreeTarget(
     .where("org_id", "=", orgId)
     .where("account_id", "=", accountId)
     .where("agent_id", "=", agentId)
+    .where(directChatSql, "=", false)
     .where("id", "=", id)
     .where("kind", "=", "chat")
     .where("parent_conversation_id", "is", null)

@@ -3187,6 +3187,7 @@
     "other": "There is something new in your inbox"
   },
   "inbox": {
+    "directChat": "Direct chat",
     "title": "Inbox",
     "listLabel": "Pending items",
     "empty": "Nothing to handle.",

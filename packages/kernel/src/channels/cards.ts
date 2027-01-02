@@ -545,7 +545,7 @@ export async function approvalCard(
     // command's network ask and a command ask ran in Bash, a device service's ask (network or
     // loopback port) names the extension's tool that asked
     toolName: special !== null && !serviceAsk ? "Bash" : approvalToolName(v, locale),
-    agentName: v.agent?.name || "Agent",
+    agentName: v.agent?.name ?? phrase("directChat", locale),
     // the field keeps its contract name; it carries the call line (a network ask's hosts and
     // command, a command ask's reason and command), never the raw input
     inputPreview:

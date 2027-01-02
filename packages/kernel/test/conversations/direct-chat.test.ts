@@ -5,13 +5,16 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { AutomationsService } from "../../src/automations/automations.service.js";
 import { assertAgent, assertOwnAgent } from "../../src/channels/connections/access.js";
 import { PermissionProfilesService } from "../../src/conversations/permission-profiles.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { ApiError } from "../../src/errors.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PlatformActor } from "../../src/platform/actor.js";
+import { PlatformOperations } from "../../src/platform/registry.js";
 import { ProviderRegistry } from "../../src/runtime/providers.js";
 import { truncateTables } from "../helpers/db.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
@@ -92,6 +95,79 @@ const identities = () =>
     .where("is_direct", "=", true)
     .execute();
 const model = { provider: "model-fake", model: "fake-1" };
+
+async function startDirect() {
+  await enableModelProviders(k, orgId);
+  const body = direct();
+  const res = await send({
+    ...body,
+    message: { ...body.message, model: { ...model, model: "fake-2" } },
+  });
+  expect(res.statusCode, res.body).toBe(201);
+  const row = (await identities())[0];
+  if (!row) throw new Error("Missing direct identity");
+  return { conversationId: res.json().conversation.id as string, agentId: row.id };
+}
+
+it("makes hidden and unknown IDs indistinguishable on direct automation writes", async () => {
+  const { conversationId, agentId } = await startDirect();
+  const probe = async (candidate: string) => {
+    try {
+      await withOrgScope(orgId, () =>
+        k.app.get(AutomationsService).create(
+          orgId,
+          ownerId,
+          { caller: { kind: "conversation", conversationId }, approvedBy: "none" },
+          {
+            agentId: candidate,
+            mode: "conversation",
+            conversationId,
+            name: "Digest",
+            prompt: "Summarize",
+            trigger: { kind: "cron", expr: "0 9 * * *" },
+            timeZone: "UTC",
+          },
+        ),
+      );
+    } catch (e) {
+      if (e instanceof ApiError) return { code: e.code, message: e.message, details: e.details };
+      throw e;
+    }
+    throw new Error("Unexpected automation");
+  };
+  const missing = await probe(randomUUID());
+  expect(missing.details).toMatchObject([{ reason: "device_policy_none" }]);
+  expect(await probe(agentId)).toEqual(missing);
+});
+
+it("reports direct capabilities and the selected model without a Bot identity in platform.me", async () => {
+  const { conversationId, agentId } = await startDirect();
+  const op = k.app.get(PlatformOperations).get("platform.me");
+  if (!op) throw new Error("Missing platform.me");
+  const me = await withOrgScope(orgId, () =>
+    op.run(
+      {},
+      {
+        orgId,
+        agentId,
+        conversationId,
+        actorAccountId: ownerId,
+        runId: randomUUID(),
+        signal: new AbortController().signal,
+      },
+    ),
+  );
+  expect(me).toMatchObject({
+    entry: "direct",
+    model: { ...model, model: "fake-2" },
+    tools: expect.any(Array),
+    skills: expect.any(Array),
+    sandbox: { enabled: false },
+  });
+  expect(JSON.stringify(me)).not.toContain(agentId);
+  for (const key of ["id", "name", "version", "profile", "visibility"])
+    expect(me).not.toHaveProperty(key);
+});
 
 it("creates nothing for previews, missing models, mixed fields, bad input or no live owner", async () => {
   const guest = await person("guest", "guest");
