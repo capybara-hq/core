@@ -79,7 +79,7 @@ export function subjectOf(i: InboxItem): string {
  * pending (decided, superseded) wins over the listed copy.
  */
 export function knownApproval(listed: Approval, cached: Approval | undefined): Approval {
-  return cached !== undefined && cached.id === listed.id && cached.status !== "pending"
+  return cached !== undefined && cached.id === listed.id && listed.status === "pending"
     ? { ...listed, ...cached }
     : listed;
 }

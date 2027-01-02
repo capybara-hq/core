@@ -7,12 +7,15 @@ import {
   ListDetailList,
   Stack,
   Text,
+  useApprovalText,
   useTimeZone,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useState } from "react";
 import { PendingConnectorDialog } from "../../../components/agent/PendingConnectorDialog";
+import { useApprovalResume } from "../../../components/approval-card/resume";
+import { approvalSubject, clippedNetworkCommand } from "../../../components/approval-card/review";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
@@ -35,7 +38,14 @@ import { useWorkspace } from "../../../lib/query/workspace";
 import NotFound from "../not-found";
 import { automationReason, personalItemTexts } from "./inbox-copy";
 import { rowOf } from "./inbox-rows";
-import { type Detail, type Labels, localeKey, subjectOf, waitsForMe } from "./inbox-types";
+import {
+  type Detail,
+  knownApproval,
+  type Labels,
+  localeKey,
+  subjectOf,
+  waitsForMe,
+} from "./inbox-types";
 import { resolveInboxDetail } from "./resolve-detail";
 import { useInboxActions } from "./use-inbox-actions";
 
@@ -77,6 +87,94 @@ function inboxMainContent(detail: Detail | null, hasRows: boolean, pickLabel: st
   return null;
 }
 
+/** Keep a removed approval's original facts while the detail read learns its outcome. */
+function useInboxSelection(rows: InboxItem[], wanted: string | undefined) {
+  const [pinned, setPinned] = useState<Extract<InboxItem, { type: "tool_approval" }>>();
+  const selected = wanted ?? pinned?.id;
+  const match = rows.find(
+    (a) => a.id === selected || (a.type === "automation_offer" && a.offer.inboxItemId === selected),
+  );
+  const active =
+    match ??
+    (selected === pinned?.id ? pinned : undefined) ??
+    (wanted === undefined ? rows[0] : undefined);
+  const nextPin = active?.type === "tool_approval" ? active : undefined;
+  if (nextPin !== pinned) setPinned(nextPin);
+  const removed = !!nextPin && !rows.includes(nextPin);
+  return { active, removed, nextPin };
+}
+
+type ToolApproval = Extract<InboxItem, { type: "tool_approval" }>;
+
+function approvalPosition(
+  rows: InboxItem[],
+  pin: ToolApproval | undefined,
+  subject: string | undefined,
+) {
+  if (!pin) return undefined;
+  const approvals = rows.filter((row) => row.type === "tool_approval");
+  const index = approvals.findIndex((row) => row.id === pin.id);
+  return {
+    index: index + 1 || 1,
+    total: index < 0 ? 1 : approvals.length,
+    subject: subject || pin.approval.toolKey,
+  };
+}
+
+function useInboxApproval(
+  orgId: string,
+  listed: ToolApproval["approval"] | undefined,
+  removed: boolean,
+  decided: ReadonlySet<string>,
+  pending: "approve" | "deny" | undefined,
+) {
+  // What this tab already knows of the selected approval (a conversation's card, a decision, a
+  // supersession event read it): a cached inbox item that is no longer pending offers no actions.
+  // If it disappeared, read that same id to learn its outcome.
+  const qc = useQueryClient();
+  const approvalQ = approvalQuery(orgId, listed?.id ?? "");
+  const approvalRead = useQuery({
+    ...approvalQ,
+    enabled: (query) =>
+      removed &&
+      pending === undefined &&
+      !decided.has(listed?.id ?? "") &&
+      (query.state.data?.status ?? "pending") === "pending",
+    staleTime: 0,
+    retry: false,
+  });
+
+  const cachedApproval = approvalRead.data;
+  const current = listed && knownApproval(listed, cachedApproval);
+  const unresolved = removed && current?.status === "pending";
+  const resume = useApprovalResume(
+    current?.status === "pending" ? current.id : undefined,
+    async () => {
+      // During the selection commit an observer's refetch can still target the previous row.
+      // A previous visit may still be fetching the same key. Do not let query
+      // deduplication turn that old response into this visit's proof.
+      void qc.cancelQueries({ queryKey: approvalQ.queryKey, exact: true });
+      const result = await qc.fetchQuery({ ...approvalQ, staleTime: 0, retry: false });
+      if (result.id !== listed?.id) throw new Error("Unexpected approval");
+    },
+    () => void qc.cancelQueries({ queryKey: approvalQ.queryKey, exact: true }),
+  );
+  const subject = approvalSubject(current);
+  const review = useApprovalText(subject ?? clippedNetworkCommand(current) ?? "", listed?.id);
+
+  return {
+    subject,
+    detail: {
+      cachedApproval,
+      review,
+      missing: subject === undefined || unresolved || approvalRead.isError || resume.blocked,
+      reading: resume.checking || approvalRead.isFetching || (unresolved && pending !== undefined),
+      blocked: resume.checking || unresolved,
+      retry: resume.blocked ? resume.check : () => void approvalRead.refetch(),
+    },
+  };
+}
+
 function Inbox({
   orgId,
   admin,
@@ -116,10 +214,7 @@ function Inbox({
   const hashItem = useHashItem();
   // an offer's push opens its own item's id: the offer stands for it
   const wanted = hashItem.id ?? activeId;
-  const active =
-    rows.find(
-      (a) => a.id === wanted || (a.type === "automation_offer" && a.offer.inboxItemId === wanted),
-    ) ?? rows[0];
+  const { active, removed, nextPin } = useInboxSelection(rows, wanted);
   const [scope, setScope] = useState<ApprovalScope>("once");
   // A connector setup request (ruling P4-7): the reason a rejection sends, and the configure dialog
   const [rejectReason, setRejectReason] = useState("");
@@ -142,18 +237,13 @@ function Inbox({
     },
   });
 
-  // What this tab already knows of the selected approval (a conversation's card, a decision, a
-  // supersession event read it): a cached inbox item that is no longer pending offers no actions.
-  // Only the cache is read here: no request.
-  const approvalQ = approvalQuery(
+  const approval = useInboxApproval(
     orgId,
-    active?.type === "tool_approval" ? active.approval.id : "",
+    nextPin?.approval,
+    removed,
+    decided,
+    actions.pending.approval,
   );
-  const cachedApproval = useQuery({
-    ...approvalQ,
-    enabled: false,
-  }).data;
-
   // Reset approval scope to "once" when switching items
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the selected item changes
   useEffect(() => {
@@ -182,7 +272,7 @@ function Inbox({
     admin,
     locale,
     active,
-    cachedApproval,
+    ...approval.detail,
     scope,
     setScope,
     rejectReason,
@@ -256,7 +346,9 @@ function Inbox({
           count: `${rows.length}${truncated ? "+" : ""}`,
         }}
         {...(rows.length === 0 ? { empty: { text: t("empty"), hint: t("emptyHint") } } : {})}
-        open={hashItem.id !== null && rows.some((a) => a.id === hashItem.id)}
+        open={hashItem.id !== null && active !== undefined}
+        selectionId={active?.id}
+        approvalPosition={approvalPosition(rows, nextPin, approval.subject || detail?.title)}
         onBack={hashItem.close}
         onRefresh={() =>
           Promise.all(inboxChangeKeys(orgId).map((queryKey) => qc.invalidateQueries({ queryKey })))

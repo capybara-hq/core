@@ -4,6 +4,7 @@
 
 export { ApprovalBlock } from "./hitl/approval";
 export { ApprovalFileRow, approvalArgs } from "./hitl/approval-parts";
+export { ApprovalCode, type ApprovalText, useApprovalText } from "./hitl/approval-text";
 export type {
   ApprovalBlockProps,
   ApprovalFact,
@@ -30,9 +31,7 @@ export {
   safeHttpUrl,
 } from "./hitl/question-fields";
 export {
-  clipCommand,
   middleClip,
-  NETWORK_COMMAND_MAX,
   richCopy,
   WORKING_ROOT_MAX,
 } from "./hitl/shared";
