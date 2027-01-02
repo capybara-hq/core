@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useId } from "react";
+import { guardItemActivation } from "../controls/activation";
 import { useDesignT } from "../provider";
 import { useSizeClass } from "../shell/size-class";
 import { type Status, StatusMark } from "./basic";
@@ -119,6 +120,7 @@ export function SpanWaterfall({
       aria-label={label ?? t("waterfall.label")}
       aria-description={navigate ? t("waterfall.navigation") : undefined}
       aria-activedescendant={selectedIndex === -1 ? undefined : rowId(selectedIndex)}
+      onKeyDownCapture={guardItemActivation}
       onKeyDown={onKeyDown}
     >
       {spans.map((s, i) => {

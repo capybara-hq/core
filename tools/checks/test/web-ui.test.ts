@@ -584,3 +584,18 @@ describe("responsive guards (spec §5.3, §7)", () => {
     });
   });
 });
+
+it("requires overlayKeys on namespace and named Radix content imports", () => {
+  expect(run("overlay-keys").map((f) => [f.rule, f.line])).toEqual([
+    ["design-overlay-keys", 7],
+    ["design-overlay-keys", 8],
+  ]);
+});
+
+it("requires activation guards on direct Escape and Enter handlers", () => {
+  expect(run("activation-keys").map((f) => [f.rule, f.line])).toEqual([
+    ["design-activation-keys", 3],
+    ["design-activation-keys", 6],
+    ["design-activation-keys", 10],
+  ]);
+});

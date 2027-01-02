@@ -243,7 +243,7 @@ export function ApprovalDenyForm({
         disabled={busy}
         onChange={(e) => onReasonChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+          if (e.key === "Enter") {
             e.preventDefault();
             submit();
           }

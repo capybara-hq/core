@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import * as design from "@capybara-hq/design";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
+import { BrowserKillReportSheet } from "../src/components/plugins/BrowserKillReport";
 import { BrowserKillsSection } from "../src/components/plugins/BrowserKillsSection";
 import type { BrowserKillReport } from "../src/lib/browser-kill";
 import { browserKillQuery, browserKillsQuery } from "../src/lib/query/admin";
@@ -10,7 +12,7 @@ import { meQuery } from "../src/lib/query/shell";
 import { saveReauthContinuation, takeReauthContinuation } from "../src/lib/reauthentication";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
-import { ME, renderPage, testQueryClient } from "./support/render";
+import { ME, pageElement, renderPage, testQueryClient } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 afterEach(() => {
@@ -77,6 +79,52 @@ async function openReview() {
 }
 
 describe("Browser kill containment", () => {
+  it("forgets an external Escape vetoed while the kill report is under review", async () => {
+    // Isolate the report's own close guard from the review dialog's separate Escape listener.
+    const dialog = vi.spyOn(design, "Dialog").mockReturnValue(<span>{ui.review}</span>);
+    const close = vi.fn();
+    const client = testQueryClient();
+    client.setQueryData(browserKillQuery(plugin, report.id).queryKey, report);
+    stubApi({ [`GET ${root}/kills/${report.id}`]: () => json(200, report) });
+    const page = (open: boolean) => (
+      <>
+        <button type="button">Reports</button>
+        <button type="button">Outside</button>
+        {open && (
+          <BrowserKillReportSheet
+            plugin={plugin}
+            id={report.id}
+            accountId={ME.account.id}
+            onClose={close}
+          />
+        )}
+      </>
+    );
+    try {
+      const { rerender } = renderPage(page(false), { client });
+      screen.getByRole("button", { name: "Reports" }).focus();
+      const outside = screen.getByRole("button", { name: "Outside" });
+      rerender(pageElement(page(true)));
+      fireEvent.click(screen.getByRole("button", { name: ui.reviewAction }));
+      expect(screen.getByText(ui.review)).toBeTruthy();
+      outside.focus();
+      vi.useFakeTimers();
+      fireEvent.keyDown(outside, { key: "Escape" });
+      expect(close).not.toHaveBeenCalled();
+      await act(async () => {
+        await vi.runOnlyPendingTimersAsync();
+      });
+      rerender(pageElement(page(false)));
+      await act(async () => {
+        await vi.runOnlyPendingTimersAsync();
+      });
+      expect(document.activeElement).toBe(outside);
+    } finally {
+      vi.useRealTimers();
+      dialog.mockRestore();
+    }
+  });
+
   it("starts an ordinary report unselected and allows revoking a token alone", async () => {
     const calls = mount(false);
     const dialog = await openReview();

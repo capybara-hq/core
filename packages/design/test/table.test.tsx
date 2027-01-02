@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -816,4 +816,24 @@ describe("DataTable semantics and the narrow controls (spec §6.6)", () => {
     plain({});
     expect(document.querySelector('[data-part="table-narrow-bar"]')).toBeNull();
   });
+});
+
+it("ignores held and composing keys when opening a row", () => {
+  const open = vi.fn();
+  render(<Harness onOpen={open} />);
+  const row = screen.getByText("Alpha").closest("tr") as HTMLElement;
+  fireEvent.keyDown(row, { key: "Enter", isComposing: true });
+  fireEvent.keyDown(row, { key: "Enter", keyCode: 229 });
+  fireEvent.keyDown(row, { key: "Enter", repeat: true });
+  fireEvent.keyDown(row, { key: " ", repeat: true });
+  expect(open).not.toHaveBeenCalled();
+  expect((within(row).getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+  fireEvent.keyDown(row, { key: "Enter" });
+  expect(open).toHaveBeenCalledOnce();
+});
+
+it("prevents repeated Enter from toggling the table sort", () => {
+  plain({ sort: { key: "name", dir: "asc", onChange: vi.fn() } });
+  const sort = screen.getByText("名称").closest("button") as HTMLElement;
+  expect(fireEvent.keyDown(sort, { key: "Enter", repeat: true })).toBe(false);
 });

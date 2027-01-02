@@ -1,4 +1,5 @@
 import { Fragment, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { guardRowActivation } from "../controls/activation";
 import { IconButton } from "../controls/button";
 import { Icon } from "../icons/icon";
 import { useLongPress } from "../overlays/long-press";
@@ -171,6 +172,7 @@ export function CompactRow<T>({
       aria-disabled={disabled ? "true" : undefined}
       tabIndex={open ? 0 : undefined}
       onClick={open ? activate : undefined}
+      onKeyDownCapture={guardRowActivation}
       onKeyDown={onKey}
       {...press}
     >

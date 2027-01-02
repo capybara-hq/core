@@ -1,4 +1,5 @@
 import { type ChangeEvent, type KeyboardEvent, useState } from "react";
+import { activationKeys } from "./activation";
 
 /**
  * 数值框的输入草稿：输入过程中不夹取（允许先输入「1」再输入「15」），
@@ -44,6 +45,7 @@ export function useNumberDraft({
   };
 
   return {
+    ...activationKeys,
     value: draft ?? (value === undefined ? "" : String(value)),
     onChange(e: ChangeEvent<HTMLInputElement>) {
       const text = e.target.value;
