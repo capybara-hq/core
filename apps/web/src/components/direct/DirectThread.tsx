@@ -71,8 +71,8 @@ function useEntries({ orgId, id, timeline, details, conv }: Context) {
       e.conversationRefs?.length ||
       e.projectFiles?.length ||
       e.skill;
-    saveDirectDraft(draftKey, [text]);
-    if (readDirectDraft(draftKey)[0] !== text) {
+    saveDirectDraft(draftKey, text ? [text] : []);
+    if (text && readDirectDraft(draftKey)[0] !== text) {
       toast.error(labels("direct.storage"));
       return;
     }
@@ -104,7 +104,7 @@ function useEntries({ orgId, id, timeline, details, conv }: Context) {
           {
             id: key,
             kind: "user",
-            text: visibleMessage(e),
+            text: [visibleMessage(e), ...e.files.map((f) => f.name)].filter(Boolean).join("\n"),
             needsComputer: refused.has(e.seq),
             onComputer:
               conv.conversation?.devicePolicy === "none" && e.authorAccountId === account
@@ -179,7 +179,7 @@ function useEntries({ orgId, id, timeline, details, conv }: Context) {
 function visibleMessage(e: Extract<TimelineEntry, { kind: "user" }>) {
   const text =
     e.segments?.map((s) => (typeof s === "string" ? s : `@${s.label}`)).join("") ?? e.text;
-  return text || e.files.map((f) => f.name).join(", ");
+  return text;
 }
 
 function History({ conv }: { conv: ConversationState }) {

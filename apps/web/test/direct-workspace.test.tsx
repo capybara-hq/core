@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChatView from "../src/app/(app)/chat/[conversationId]/view";
 import NewChatView from "../src/app/(app)/view";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
+import { DEFAULT_LIMITS } from "../src/lib/uploads";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
 import {
   CONV,
@@ -34,6 +35,8 @@ function api(
   extra: Parameters<typeof stubApi>[0] = {},
 ) {
   return stubApi({
+    [`GET ${base}/files/limits`]: () => json(200, { ...DEFAULT_LIMITS, available: false }),
+    [`GET ${base}/files`]: () => json(200, { files: [], next: null }),
     [`GET ${base}/agents`]: () => json(200, { agents: [] }),
     [`GET ${base}/devices`]: () => json(200, { items: [] }),
     [`GET ${base}/direct-chat`]: () => json(200, ready),
@@ -280,4 +283,23 @@ it("switches mode, model and effort before the first turn without a dialog", asy
     permission: { profile: "approve-for-me" },
     message: { model: { ...model, model: "fake-2" }, effort: "high" },
   });
+});
+
+it("only offers attachments with storage and sends a picked library file by ID", async () => {
+  const calls = api(accepted, {
+    [`GET ${base}/files/limits`]: () => json(200, DEFAULT_LIMITS),
+    [`GET ${base}/files`]: () =>
+      json(200, {
+        files: [{ id: "f1", name: "summary.txt", contentType: "text/plain", size: 13 }],
+        next: null,
+      }),
+  });
+  home();
+  await type("discuss");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Add" }));
+  await user.click(await screen.findByText("summary.txt"));
+  fireEvent.click(send());
+  await waitFor(() => expect(posts(calls)).toHaveLength(1));
+  expect(bodyOf(posts(calls)[0])).toMatchObject({ message: { text: "discuss", files: ["f1"] } });
 });

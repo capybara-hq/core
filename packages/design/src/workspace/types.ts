@@ -131,6 +131,8 @@ export interface WorkspaceComposerChip {
 }
 
 export interface WorkspaceComposerProps {
+  attachments?: ReactNode;
+  hasFiles?: boolean;
   value: string;
   onChange(value: string): void;
   placeholder: string;

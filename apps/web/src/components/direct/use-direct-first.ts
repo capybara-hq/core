@@ -14,6 +14,7 @@ import { useErrorMessage } from "../../lib/use-error-message";
 import { newClientMessageId } from "../conversation/ComposerBar";
 import { deliveryUnknown } from "../conversation/send-failure";
 import { useDirectDraft } from "./use-direct-draft";
+import { useDirectFiles } from "./use-direct-files";
 import type { useDirectOptions } from "./use-direct-options";
 
 type Attempt = { text: string; body: string };
@@ -48,6 +49,7 @@ export function useDirectFirst(
   const [pending, setPending] = useState<Attempt>();
   const [error, setError] = useState<string>();
   const [navigating, setNavigating] = useState(false);
+  const files = useDirectFiles(orgId, !!pending);
   useLayoutEffect(() => setPending(recover(key)), [key]);
   const send = useAppMutation({
     failOffline: true,
@@ -69,6 +71,7 @@ export function useDirectFirst(
       if (!draft.mounted.current) return;
       const { conversation } = answer;
       seedNewConversation(qc, orgId, conversation, answer);
+      files.sent();
       draft.transfer(conversation.id);
       clear();
       setNavigating(true);
@@ -79,6 +82,7 @@ export function useDirectFirst(
       lock.current = false;
       if (deliveryUnknown(e)) return;
       clear();
+      files.failed(e);
       draft.change([attempt.text, draft.current.current].filter(Boolean).join("\n"));
       setError(message(e));
       void qc.invalidateQueries({ queryKey: keys.org(orgId).directChat() });
@@ -87,13 +91,18 @@ export function useDirectFirst(
   }
   function submit() {
     const text = draft.current.current;
-    if (lock.current || pending || !text.trim() || options.blocked) return;
+    if (lock.current || pending || files.blocked(text) || options.blocked) return;
     const body = JSON.stringify({
       direct: true,
       devicePolicy: options.deviceId ? "selected" : "none",
       deviceId: options.deviceId,
       permission: options.permission,
-      message: messageBody({ text, clientMessageId: newClientMessageId(), ...options.pick }),
+      message: messageBody({
+        text,
+        clientMessageId: newClientMessageId(),
+        ...options.pick,
+        ...files.message,
+      }),
     });
     try {
       sessionStorage.setItem(key, body);
@@ -119,13 +128,14 @@ export function useDirectFirst(
   return {
     notice,
     editor: {
+      ...files.editor,
       value: draft.text,
       onChange: (text: string) => {
         setError(undefined);
         draft.change(text);
       },
       onSend: submit,
-      sendDisabled: options.blocked || !!pending || navigating || !draft.text.trim(),
+      sendDisabled: options.blocked || !!pending || navigating || files.blocked(draft.text),
     },
   };
 }

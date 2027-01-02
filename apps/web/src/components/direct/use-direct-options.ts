@@ -173,14 +173,16 @@ export function useDirectOptions(orgId: string, row?: Conversation, placement: P
   else if (mode.write.error) notice = { message: explain(mode.write.error), ...retry };
   const connectors =
     state?.connectors.filter(
-      (c) => c.state === "ready" && c.credential !== "missing" && c.toolCount > 0,
+      (c) => c.state === "ready" && c.credential !== "missing" && (c.toolCount > 0 || c.resources),
     ) ?? [];
   const extras: WorkspaceComposerProps["extras"] = [];
   if (connectors.length)
     extras.push({
       id: "connectors",
       label: labels("direct.connectors"),
-      menuItems: connectors.map((c) => item(c.id, c.name, () => router.push("/connectors"))),
+      menuItems: connectors.map((c) =>
+        item(c.id, c.name, () => router.push(`/connectors/${encodeURIComponent(c.id)}`)),
+      ),
     });
   return {
     notice,

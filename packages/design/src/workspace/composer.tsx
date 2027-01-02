@@ -102,6 +102,8 @@ export function WorkspaceComposer({
   running = false,
   sendDisabled = false,
   addMenu,
+  attachments,
+  hasFiles,
   modeLabel,
   modeMenu,
   model,
@@ -110,7 +112,7 @@ export function WorkspaceComposer({
   contextPercent,
 }: WorkspaceComposerProps) {
   const t = useDesignT();
-  const hasDraft = value.trim().length > 0;
+  const hasDraft = hasFiles || value.trim().length > 0;
   const stopMode = running && !hasDraft;
   const canSend = hasDraft && !sendDisabled;
   const ready = stopMode || canSend;
@@ -120,6 +122,7 @@ export function WorkspaceComposer({
       <div className="cb-ws-col">
         <div data-part="composer" className="cb-ws-comp">
           <div data-part="composer-field" className="cb-ws-field">
+            {attachments}
             <textarea
               ref={inputRef}
               data-part="composer-input"

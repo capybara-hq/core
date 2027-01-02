@@ -7,6 +7,7 @@ import type { MessageInput } from "../../lib/conversations";
 import { newClientMessageId } from "../conversation/ComposerBar";
 import type { ConversationState } from "../conversation/useConversation";
 import { useDirectDraft } from "./use-direct-draft";
+import { useDirectFiles } from "./use-direct-files";
 import type { useDirectOptions } from "./use-direct-options";
 
 function readAttempt(key: string): MessageInput | undefined {
@@ -28,6 +29,7 @@ export function useDirectReply(
   const busy = useRef(false);
   const [sending, setSending] = useState(false);
   const labels = useTranslations();
+  const files = useDirectFiles(orgId, !!pending);
   useLayoutEffect(() => setPending(readAttempt(key)), [key]);
   const confirmed =
     pending &&
@@ -55,14 +57,19 @@ export function useDirectReply(
       try {
         sessionStorage.removeItem(key);
       } catch {}
-      if (!result.ok)
-        draft.change([message.text, draft.current.current].filter(Boolean).join("\n"));
+      if (result.ok) files.sent();
+      else draft.change([message.text, draft.current.current].filter(Boolean).join("\n"));
     }
   }
   const onSend = () => {
     const text = draft.current.current;
-    if (!text.trim() || busy.current || pending || options.blocked) return;
-    const message = { text, clientMessageId: newClientMessageId(), ...options.pick };
+    if (files.blocked(text) || busy.current || pending || options.blocked) return;
+    const message = {
+      text,
+      clientMessageId: newClientMessageId(),
+      ...options.pick,
+      ...files.message,
+    };
     try {
       sessionStorage.setItem(key, JSON.stringify(message));
     } catch {
@@ -85,6 +92,7 @@ export function useDirectReply(
   return {
     notice,
     editor: {
+      ...files.editor,
       onSend,
       value: draft.text,
       onChange: draft.change,
@@ -94,7 +102,7 @@ export function useDirectReply(
         !!pending ||
         conv.loading ||
         conv.stopping ||
-        !draft.text.trim(),
+        files.blocked(draft.text),
     },
   };
 }
