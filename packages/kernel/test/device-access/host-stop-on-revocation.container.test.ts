@@ -4807,6 +4807,37 @@ describe("offline follow-ups", () => {
     expect(await s.cancel(id)).toBe("cancelled");
   });
 
+  it.each(["permission_revoked", "device_unavailable"] as const)(
+    "keeps the local send reason %s private to the owner",
+    async (reason) => {
+      const s = await sendSession();
+      const { conversationId, machineId, accountId, deviceId } = s;
+      await s.offline();
+      if (reason === "permission_revoked") {
+        await sql`UPDATE capybara.device_person_modes SET revoked_at=clock_timestamp(),revoked_reason='mode_change'
+          WHERE org_id=${orgId} AND conversation_id=${conversationId}`.execute(db);
+      } else {
+        await withOrgScope(orgId, () =>
+          a.app.get(DialInMachines).logOut({ orgId, machineId, accountId, deviceId }),
+        );
+      }
+      const request = {
+        method: "POST" as const,
+        url: `${s.path}/messages`,
+        payload: { text: "try again", clientMessageId: randomUUID() },
+      };
+      const viewer = await session(a, "owner");
+      const hidden = await viewer(request);
+      expect(hidden.statusCode, hidden.body).toBe(404);
+      expect(hidden.json().error.details).toBeUndefined();
+      expect(hidden.body).not.toContain(reason);
+      const refused = await s.first(request);
+      expect(refused.statusCode, refused.body).toBe(409);
+      expect(refused.json().error.code).toBe("conversation.request_closed");
+      expect(refused.json().error.details?.[0]?.reason).toBe(reason);
+    },
+  );
+
   it.each(["mode", "consent", "logout", "replace", "archive", "delete"] as const)(
     "closes waiting messages on %s",
     async (action) => {

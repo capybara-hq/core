@@ -46,6 +46,8 @@ describe("useStopUnderWay", () => {
     const { result, rerender } = mount();
     rerender({ events: [...running, userMsg(5, "again")] });
     act(() => result.current.begin());
+    rerender({ events: [...running, aborted(4), userMsg(5, "again")] });
+    expect(result.current.requested).toBe(false);
     rerender({ events: [...running, aborted(4), userMsg(5, "again"), runStarted(6, "r2")] });
     expect(result.current.requested).toBe(false);
   });
