@@ -330,9 +330,30 @@ test("the route owns hydration and the V2 root", async ({ page }) => {
   const root = page.locator("[data-ref-block]");
   await expect(root).toHaveCSS("font-kerning", "auto");
   await expect(root).toHaveCSS("font-variant-numeric", "normal");
-  expect(await root.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe(
-    "rgba(0, 0, 0, 0)",
-  );
+  await expect(page.locator("main > section[data-ref-block]")).toHaveCount(1);
+  await expect(root).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  const main = root.locator("..");
+  const sidebar = await main.evaluate((el) => {
+    const swatch = document.createElement("span");
+    swatch.style.backgroundColor = "var(--cb-sidebar)";
+    el.append(swatch);
+    const color = getComputedStyle(swatch).backgroundColor;
+    swatch.remove();
+    return color;
+  });
+  expect(sidebar).not.toBe("rgba(0, 0, 0, 0)");
+  await expect(main).toHaveCSS("background-color", sidebar);
+});
+
+test("rejects a React root that paints the same background as its parent", async ({ page }) => {
+  const expected = await openDesign(page, probe, "dark");
+  await openScreen(page, probe, "dark", "react");
+  await page.locator("[data-ref-block]").evaluate((el: HTMLElement) => {
+    el.style.transition = "none";
+    el.style.backgroundColor = "var(--cb-sidebar)";
+  });
+  const actual = await partBoxes(page, probe);
+  expect(() => compareParts(probe, expected, actual)).toThrow("root#0 backgroundColor");
 });
 
 test("rejects a catalog response without hydration", async ({ page }) => {
