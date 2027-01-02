@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
+import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
 import { seedQueued } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
@@ -23,6 +24,7 @@ import {
   startKernel,
   type TestKernel,
   waitFor,
+  waitForEvent,
   waitForTerminal,
 } from "../helpers/runs.js";
 
@@ -147,4 +149,125 @@ describe("queued messages on two replicas", () => {
       expect(await queueLen(conv)).toBe(0);
     }
   });
+});
+
+function enableDirectChat() {
+  const spies = [a, b].map((replica) => {
+    const config = replica.app.get(KernelConfigService);
+    const enabled = { ...config.get(), directChat: true };
+    return vi.spyOn(config, "get").mockReturnValue(enabled);
+  });
+  return () => {
+    for (const spy of spies) spy.mockRestore();
+  };
+}
+
+async function openDirect(text: string) {
+  const result = await ownerA({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+    payload: {
+      direct: true,
+      devicePolicy: "none",
+      permission: { profile: "request-approval" },
+      message: { text, clientMessageId: randomUUID() },
+    },
+  });
+  expect(result.statusCode, result.body).toBe(201);
+  return result.json().conversation.id as string;
+}
+
+it.each(["startup", "dispatch"])(
+  "holds queued direct messages at %s until explicit resume",
+  async (phase) => {
+    const question = {
+      question: "Which fruit?",
+      header: "Fruit",
+      multiSelect: false,
+      options: ["Apple", "Pear"].map((label) => ({ label, description: label })),
+    };
+    const text = `tool:AskUserQuestion:${JSON.stringify({ questions: [question] })}`;
+    const disable = enableDirectChat();
+    const start = async () => {
+      const id = await openDirect(text);
+      const ask = await waitForEvent(dbA, id, (e) => e.type === "question_asked");
+      if (ask.type !== "question_asked") throw new Error("Expected a pending question");
+      await waitFor(async () => (await runsOf(dbA, id)).some((r) => r.status === "waiting"));
+      const queued = await seedQueued(b.app, orgId, id, ownerId, {
+        text: "echo:queued",
+        clientMessageId: randomUUID(),
+      });
+      expect(queued.statusCode, queued.body).toBe(201);
+      return { id, item: queued.json().item.id, questionId: ask.payload.questionId };
+    };
+    const { id, item, questionId } = await start().finally(disable);
+    const queue = base(id);
+    const ensure = () =>
+      Promise.all(
+        [a, b].map((replica) => withOrgScope(orgId, () => replica.app.get(RunQueue).ensureRun(id))),
+      );
+    if (phase === "startup") {
+      await Promise.all(
+        [a, b].map((replica) =>
+          asPlatform("simulate concurrent worker startup", () =>
+            replica.app.get(RunQueue).holdDirectQueues(),
+          ),
+        ),
+      );
+      expect((await ownerA({ method: "GET", url: queue })).json()).toMatchObject({
+        paused: true,
+        pauseReason: "direct_disabled",
+      });
+    }
+    const response = await ownerB({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/questions/${questionId}/answer`,
+      payload: { answer: { q0: "Apple" } },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect((await waitForTerminal(dbA, id))[0]?.type).toBe("run_finished");
+    await ensure();
+    await waitFor(
+      async () =>
+        (await ownerA({ method: "GET", url: queue })).json().pauseReason === "direct_disabled",
+    );
+    for (const result of [
+      await ownerA({ method: "POST", url: `${queue}/resume` }),
+      await ownerB({ method: "POST", url: `${queue}/${item}/send` }),
+      await ownerB({ method: "PATCH", url: `${queue}/${item}`, payload: { text: "edit" } }),
+      await ownerA({ method: "DELETE", url: `${queue}/${item}` }),
+      await seedQueued(a.app, orgId, id, ownerId, { text: "more", clientMessageId: randomUUID() }),
+    ]) {
+      expect(result.statusCode, result.body).toBe(409);
+      expect(result.json().error.code).toBe("conversation.direct_disabled");
+    }
+    const rollback = enableDirectChat();
+    try {
+      await ensure();
+      expect(await userTexts(id)).toEqual([text]);
+      expect(await queueLen(id)).toBe(1);
+      expect((await ownerB({ method: "POST", url: `${queue}/resume` })).statusCode).toBe(202);
+      await waitForTerminal(dbA, id, 2);
+      expect(await userTexts(id)).toEqual([text, "echo:queued"]);
+      expect(await queueLen(id)).toBe(0);
+    } finally {
+      rollback();
+    }
+  },
+);
+
+it("can stop a direct run on the other replica after rollback", async () => {
+  const disable = enableDirectChat();
+  const id = await openDirect("stall")
+    .then(async (conv) => {
+      await waitFor(async () => (await runsOf(dbA, conv)).some((r) => r.status === "running"));
+      return conv;
+    })
+    .finally(disable);
+  const stop = await ownerB({
+    method: "POST",
+    url: `/api/v1/orgs/${orgId}/conversations/${id}/abort`,
+  });
+  expect(stop.statusCode, stop.body).toBe(202);
+  expect((await waitForTerminal(dbA, id))[0]?.type).toBe("run_aborted");
 });

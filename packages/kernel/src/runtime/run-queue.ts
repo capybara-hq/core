@@ -1,9 +1,11 @@
 import type { Logger } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Optional } from "@nestjs/common";
+import { directChatSql } from "../agents/direct.js";
 import { EventLog } from "../conversations/event-log.js";
 import type { IdleMode, KernelSchemaDb } from "../db/kernel-schema.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -70,6 +72,24 @@ export class RunQueue {
     @Inject(ENSURE_RUN_FAILS)
     private readonly ensureFails: () => boolean = () => false,
   ) {}
+
+  // A queue behind a waiting run may see no dispatch attempt throughout a rollback.
+  // Record the hold before accepting jobs. Concurrent worker starts are idempotent.
+  @Transactional()
+  async holdDirectQueues(): Promise<void> {
+    if (this.config.get().directChat) return;
+    await asPlatform("hold queued direct messages on worker startup", () => {
+      // org-filter: deployment-wide hold on direct queues before starting consumers
+      return this.db
+        .updateTable("conversations")
+        .set({ queue_paused: true, queue_pause_reason: "direct_disabled" })
+        .where("id", "in", this.db.selectFrom("conversation_queue").select("conversation_id"))
+        .where("queue_paused", "=", false)
+        .where("kind", "=", "chat")
+        .where(directChatSql)
+        .execute();
+    });
+  }
 
   private get db(): KernelSchemaDb {
     return this.kdb.db;
@@ -189,7 +209,7 @@ export class RunQueue {
   ): Promise<string | null> {
     return startIdleCompactionTxIn(
       this.db,
-      { jobs: this.jobs, log: this.log },
+      { jobs: this.jobs, log: this.log, config: this.config },
       conversationId,
       armedSeq,
       mode,

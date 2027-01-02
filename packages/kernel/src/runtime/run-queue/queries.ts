@@ -1,6 +1,7 @@
 import type { Logger } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { conversationVisibleTo } from "../../agents/agent-lookup.js";
+import { directChatSql } from "../../agents/direct.js";
 import { wakeDecisionIn } from "../../background/wake-rules.js";
 import { conversationTree } from "../../conversations/tree.js";
 import type { ConversationKind, KernelSchemaDb } from "../../db/kernel-schema.js";
@@ -107,13 +108,17 @@ export async function authorCanSend(
  * spec §6): set by the stop, cleared when the root next starts a run.
  */
 // org-filter: rootId is rootConversationOf a conversation the caller holds the row lock of
-export async function treeStopped(db: KernelSchemaDb, rootId: string): Promise<boolean> {
+export async function treeStopped(
+  db: KernelSchemaDb,
+  rootId: string,
+  config: KernelConfigService,
+): Promise<boolean> {
   const root = await db
     .selectFrom("conversations")
-    .select("tree_stopped_at")
+    .select(["tree_stopped_at", directChatSql.as("is_direct")])
     .where("id", "=", rootId)
     .executeTakeFirst();
-  return root?.tree_stopped_at != null;
+  return !root || root.tree_stopped_at !== null || (root.is_direct && !config.get().directChat);
 }
 
 /**

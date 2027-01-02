@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "kysely";
+import { directChatSql } from "../../agents/direct.js";
 import { linkStartedRunIn } from "../../automations/run-tracker.js";
 import { automationRunAt } from "../../automations/unattended.js";
 import { wakeDecisionIn } from "../../background/wake-rules.js";
 import { agentIdOf } from "../../conversations/conversation-agent.js";
-import { dispatchQueuedIn, pauseQueueWith } from "../../conversations/queue.js";
+import { dispatchQueuedIn, pauseQueueIn, pauseQueueWith } from "../../conversations/queue.js";
 import type { ConversationSubject, KernelSchemaDb } from "../../db/kernel-schema.js";
 import { isLive, orgIsLive } from "../run-liveness.js";
 import { rootConversationOf } from "../subagents/child.js";
@@ -47,6 +48,7 @@ export async function ensureRunTxIn(
 ): Promise<string | null> {
   const found = await db
     .selectFrom("conversations")
+    .select(directChatSql.as("is_direct"))
     .select([
       "consumed_seq",
       "org_id",
@@ -69,6 +71,14 @@ export async function ensureRunTxIn(
   if (!isLive(conv.deleted_at)) return null;
   if (!(await orgIsLive(db, conv.org_id))) return null;
   if (conv.kind === "subagent") return childWakeIn(db, deps, conversationId, conv, st);
+  // A waiting run resumes through its own job. Block new boundaries (including a
+  // background wake) before reading or consuming any input. Persist the queue hold
+  // so a delayed ensure job cannot release it after the deployment enables chat.
+  if (conv.is_direct && !deps.config.get().directChat) {
+    if (!conv.queue_paused)
+      st.pausedNow = await pauseQueueIn(db, conversationId, "direct_disabled");
+    return null;
+  }
   return ensureChatRunIn(db, deps, conversationId, conv, st);
 }
 
@@ -340,7 +350,7 @@ async function childWakeIn(
   // a tree a person stopped at its root (agent map spec §6, changed in acceptance 2026-11-13)
   // starts no sub-agent run here until the root runs again: an idle sub-agent the stop found
   // with nothing running (or one whose report raced the stop) is not woken by a late finish
-  if (await treeStopped(db, rootId)) return null;
+  if (await treeStopped(db, rootId, deps.config)) return null;
   const wake =
     (await pendingSubagentMessageIn(
       db,
