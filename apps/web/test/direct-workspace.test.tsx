@@ -1517,18 +1517,21 @@ it("describes a disabled direct endpoint during a flag transition", async () => 
   expect(await screen.findByText(/Direct chat is off/)).toBeTruthy();
 });
 it("uses the morning greeting for a locale reporting midnight as 24", async () => {
-  const get = Object.getOwnPropertyDescriptor(Intl.DateTimeFormat.prototype, "format")?.get;
-  const format = vi
-    .spyOn(Intl.DateTimeFormat.prototype, "format", "get")
-    .mockImplementation(function (this: Intl.DateTimeFormat) {
+  const proto = Intl.DateTimeFormat.prototype;
+  const descriptor = Object.getOwnPropertyDescriptor(proto, "format");
+  if (!descriptor?.get) throw new Error("Missing date format getter");
+  Object.defineProperty(proto, "format", {
+    ...descriptor,
+    get(this: Intl.DateTimeFormat) {
       if (this.resolvedOptions().hourCycle === "h23") return () => "24";
-      return get?.call(this);
-    });
+      return descriptor.get?.call(this);
+    },
+  });
   try {
     api();
     home();
     expect(await screen.findByText(/Good morning/)).toBeTruthy();
   } finally {
-    format.mockRestore();
+    Object.defineProperty(proto, "format", descriptor);
   }
 });
