@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { guardActivation } from "../controls/activation";
 import { useDensity } from "../controls/density";
 import { useDesignT } from "../provider";
 
@@ -237,6 +238,7 @@ export function TrendChart({
       data-part="trend-chart"
       data-density={density}
       data-state={isEmpty ? "empty" : undefined}
+      onKeyDownCapture={guardActivation}
       onKeyDown={onKeyDown}
       onFocus={() => {
         // focus from a pointer press is not keyboard focus: the press shows its own column

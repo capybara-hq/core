@@ -1,4 +1,5 @@
 import { type JSX, useEffect, useState } from "react";
+import { activationKeys } from "../controls/activation";
 import { Button, IconButton } from "../controls/button";
 import { Textarea } from "../controls/inputs";
 import { Icon } from "../icons/icon";
@@ -44,6 +45,7 @@ export function QueuedMessage(p: QueuedMessageProps): JSX.Element {
       <div className="cb-user-msg" data-part="queued-message" data-state="editing">
         <div className="cb-queued-edit">
           <Textarea
+            {...activationKeys}
             aria-label={t("queue.editLabel")}
             rows={2}
             value={draft}

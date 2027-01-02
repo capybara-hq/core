@@ -444,7 +444,7 @@ export function RenameDialog({
         autoFocus
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+          if (e.key === "Enter") {
             e.preventDefault();
             save();
           }

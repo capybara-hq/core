@@ -30,6 +30,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { activationKeys } from "../../controls/activation";
 import { useDesignT } from "../../provider";
 import { useMobileSizes } from "../../shell/touch";
 import { useHydrated } from "../../shell/use-media-query";
@@ -444,6 +445,7 @@ export const ComposerEditor: ForwardRefExoticComponent<
         <PlainTextPlugin
           contentEditable={
             <ContentEditable
+              {...activationKeys}
               className="cb-composer-input"
               data-part="composer-input"
               {...(menu ?? {

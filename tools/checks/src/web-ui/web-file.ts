@@ -9,6 +9,7 @@ import {
   walk,
 } from "../source.js";
 import { shellAccessFindings } from "../web-shell-access.js";
+import { activationKeyFindings } from "./activation-keys.js";
 import { charIconFindings, formMethodFindings } from "./common-rules.js";
 import { queryFindings, type ReaderMap } from "./query.js";
 import {
@@ -345,7 +346,7 @@ export function checkWebFile(
       WEB_COLOR,
     ),
   );
-  out.push(...charIconFindings(p));
+  out.push(...activationKeyFindings(p), ...charIconFindings(p));
   out.push(...formMethodFindings(p));
 
   if (segs.join("/") !== EXTENSION_LABEL_FILE) out.push(...extensionLabelFindings(p));

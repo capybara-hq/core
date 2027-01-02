@@ -10,6 +10,7 @@ import { useDesignT } from "../provider";
 import { KEYBOARD_INSET_SETTLED_EVENT } from "../shell/keyboard-settled";
 import { readMobileSizes, useMobileSizes } from "../shell/touch";
 import type { ControlA11y } from "./a11y";
+import { guardActivation } from "./activation";
 import { type Density, useDensity } from "./density";
 import { useNumberDraft } from "./number-draft";
 import { stepDecimals } from "./step";
@@ -100,6 +101,10 @@ export function Input({
         {...scroll}
         autoComplete={rest.autoComplete ?? (rest.type === "password" ? "new-password" : undefined)}
         data-part="input-control"
+        onKeyDownCapture={(event) => {
+          guardActivation(event);
+          if (!event.isPropagationStopped()) rest.onKeyDownCapture?.(event);
+        }}
         aria-invalid={invalid ? true : rest["aria-invalid"]}
       />
       {suffix ? <span className="cb-input-affix">{suffix}</span> : null}

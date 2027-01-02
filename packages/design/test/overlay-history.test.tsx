@@ -523,3 +523,31 @@ describe("useOverlayHistory: a push waits for an in-flight pop", () => {
     expect(typeof markerOf()).toBe("string");
   });
 });
+
+it("keeps the current scroll through an overlay Back and restores the page policy", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(history, "scrollRestoration");
+  Object.defineProperty(history, "scrollRestoration", {
+    configurable: true,
+    writable: true,
+    value: "auto",
+  });
+  const push = history.pushState.bind(history);
+  const modes: ScrollRestoration[] = [];
+  vi.spyOn(history, "pushState").mockImplementation((...args) => {
+    modes.push(history.scrollRestoration);
+    push(...args);
+  });
+  try {
+    render(<Overlays />);
+    await userEvent.click(screen.getByText("open-drawer"));
+    // A route pushed from this overlay must not inherit manual restoration.
+    expect(history.scrollRestoration).toBe("auto");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(markerOf()).toBeUndefined());
+    await waitFor(() => expect(history.scrollRestoration).toBe("auto"));
+    expect(modes).toEqual(["manual"]);
+  } finally {
+    if (descriptor) Object.defineProperty(history, "scrollRestoration", descriptor);
+    else Reflect.deleteProperty(history, "scrollRestoration");
+  }
+});

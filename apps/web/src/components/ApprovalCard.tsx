@@ -44,8 +44,9 @@ import { useApprovalResume } from "./approval-card/resume";
 import {
   ApprovalReadStatus,
   approvalSubject,
-  clippedNetworkCommand,
   matchesApproval,
+  privateCommandOf,
+  privateReview,
 } from "./approval-card/review";
 import {
   buildSecureInputProp,
@@ -238,7 +239,15 @@ function useApprovalSubmit({
             },
           }
         : undefined;
-    const r = await decide(approvalId, decision, scope, reason, hosts, person);
+    const r = await decide(
+      approvalId,
+      decision,
+      scope,
+      reason,
+      hosts,
+      person,
+      privateReview(view)?.digest,
+    );
     if (!r) return;
     setValues(new Map());
     setFieldErrors(new Map());
@@ -363,6 +372,7 @@ function ApprovalCardBody({
         scopes={scopes}
         {...(policyLabel !== undefined ? { policy: policyLabel } : {})}
         {...resolveNetworkBlockProps({
+          view,
           privateHost,
           state,
           netAsk,
@@ -432,9 +442,7 @@ function useReviewNotice(
     () => void qc.cancelQueries({ queryKey: approvalQuery(orgId, id ?? "").queryKey, exact: true }),
   );
   const notice =
-    id &&
-    clippedNetworkCommand(view) === undefined &&
-    (resume.blocked || approvalSubject(view) === undefined) ? (
+    id && (resume.blocked || (!privateCommandOf(view) && approvalSubject(view) === undefined)) ? (
       <ApprovalReadStatus
         loading={approval.isFetching || resume.checking}
         retry={resume.blocked ? resume.check : () => void approval.refetch()}
