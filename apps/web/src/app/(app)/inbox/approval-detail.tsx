@@ -2,10 +2,10 @@
 
 import {
   type ActionRowProps,
+  ApprovalCode,
   ApprovalFileRow,
+  type ApprovalText,
   Button,
-  CodeBlock,
-  clipCommand,
   DateTime,
   type ListDetailFact,
   Stack,
@@ -15,6 +15,11 @@ import {
 } from "@capybara-hq/design";
 import type { ReactNode } from "react";
 import { ApprovalInput, commandLeadOf, ScopePicker } from "../../../components/ApprovalCard";
+import {
+  ApprovalReadStatus,
+  clippedNetworkCommand,
+  toolCommand,
+} from "../../../components/approval-card/review";
 import { PermissionScopeDetail } from "../../../components/PermissionScopeDetail";
 import { Person } from "../../../components/Person";
 import { SandboxEscalationDetail } from "../../../components/SandboxEscalationDetail";
@@ -31,11 +36,6 @@ import { approvalToolLabel, toolLabelText } from "../../../lib/tool-label";
 import type { Detail, Translate } from "./inbox-types";
 
 type ApprovalCommand = NonNullable<Approval["command"]>;
-
-function shownCommandText(command: ApprovalCommand | null, file: boolean): string | null {
-  if (command === null) return null;
-  return file ? (command.path ?? command.command) : command.command;
-}
 
 function approvalTitle(
   approval: Approval,
@@ -116,6 +116,7 @@ function approvalFacts(
 
 function approvalActionRow({
   final,
+  expand,
   reviewInChat,
   site,
   firstSiteScope,
@@ -127,6 +128,7 @@ function approvalActionRow({
   ta,
 }: {
   final: boolean;
+  expand: ApprovalText["expand"] | undefined;
   reviewInChat: boolean;
   site: ReturnType<typeof siteApprovalOf>;
   firstSiteScope: "once" | "session" | undefined;
@@ -141,9 +143,11 @@ function approvalActionRow({
   if (reviewInChat || (site && firstSiteScope === undefined)) {
     return { primary: open, secondary: deny };
   }
+  if (expand) return { primary: expand, secondary: deny };
   if (firstSiteScope !== undefined) {
     const siteApprove = (choice: "once" | "session") => ({
       label: ta(`site.scope.${choice}`),
+      approvalGrant: true,
       onSelect: () => onDecide("approve", choice),
       loading: pending === "approve",
       disabled: pending !== undefined,
@@ -159,6 +163,7 @@ function approvalActionRow({
     secondary: deny,
     primary: {
       label: ta("approve"),
+      approvalGrant: true,
       onSelect: () => onDecide("approve"),
       loading: pending === "approve",
       disabled: pending !== undefined,
@@ -173,8 +178,11 @@ function approvalMainBody({
   secure,
   command,
   file,
-  shown,
+  review,
   ta,
+  missing,
+  reading,
+  retry,
 }: {
   approval: Approval;
   site: ReturnType<typeof siteApprovalOf>;
@@ -182,14 +190,34 @@ function approvalMainBody({
   secure: boolean;
   command: ApprovalCommand | null;
   file: boolean;
-  shown: string | null;
+  review: ApprovalText;
   ta: Translate;
+  missing: boolean;
+  reading: boolean;
+  retry(): void;
 }): ReactNode {
+  if (missing && !final) {
+    if (clippedNetworkCommand(approval) !== undefined)
+      return <ApprovalCode review={review} incomplete />;
+    return <ApprovalReadStatus loading={reading} retry={retry} />;
+  }
   if (site) {
     return final ? null : <SiteApprovalBody action={site.action} detail={site.detail} />;
   }
   if (secure) return null;
   if (command === null) {
+    const networkCommand =
+      approval.kind === "network" && approval.detail && "command" in approval.detail;
+    if (review.long || networkCommand || toolCommand(approval) !== undefined) {
+      const args = { ...(approval.input as Record<string, unknown>) };
+      delete args.command;
+      return (
+        <Stack gap={4}>
+          <ApprovalCode review={review} />
+          {Object.keys(args).length > 0 && <ApprovalInput input={args} />}
+        </Stack>
+      );
+    }
     return (
       <Stack gap={4}>
         <Text variant="small" tone="muted">
@@ -199,19 +227,18 @@ function approvalMainBody({
       </Stack>
     );
   }
-  return (
-    <CodeBlock
-      text={clipCommand(shown ?? "")}
-      framed={false}
-      {...(file ? { title: ta("command.path") } : {})}
-    />
-  );
+  return <ApprovalCode review={review} {...(file ? { title: ta("command.path") } : {})} />;
 }
 
 /** Tool call approval: arguments, scope selection, and approve / deny actions. */
 export function toolApprovalDetail({
   approval,
   scope,
+  review,
+  missing,
+  reading,
+  blocked,
+  retry,
   setScope,
   pending,
   onDecide,
@@ -222,6 +249,11 @@ export function toolApprovalDetail({
 }: {
   approval: Approval;
   scope: ApprovalScope;
+  review: ApprovalText;
+  missing: boolean;
+  reading: boolean;
+  blocked: boolean;
+  retry(): void;
   setScope(scope: ApprovalScope): void;
   pending: "approve" | "deny" | undefined;
   onDecide(decision: "approve" | "deny", scope?: ApprovalScope): void;
@@ -235,7 +267,7 @@ export function toolApprovalDetail({
   const command = approval.kind === "command" ? (approval.command ?? null) : null;
   // a file ask (write or read) names its target path
   const file = command !== null && command.kind !== "command";
-  const shown = shownCommandText(command, file);
+
   // what is asked, worded from the ask's facts (the kernel's reason is model-facing English)
   const lead = command === null ? undefined : commandLeadOf({}, approval);
   // decided or superseded meanwhile (a cached item): final, without approve, deny or a scope
@@ -255,14 +287,15 @@ export function toolApprovalDetail({
     approval.detail !== null &&
     "class" in approval.detail &&
     approval.detail.class === "private";
-  const reviewInChat = retiredPublic || person || !!command?.outsideExec || isPrivateNetwork;
+  const reviewInChat =
+    missing || retiredPublic || person || !!command?.outsideExec || isPrivateNetwork;
   const site = siteApprovalOf(approval);
   const open = { label: t("openConversation"), onSelect: openConversation };
   const deny = {
     label: ta("deny"),
     onSelect: () => onDecide("deny"),
     loading: pending === "deny",
-    disabled: pending !== undefined,
+    disabled: blocked || pending !== undefined,
   };
   const [firstSiteScope, secondSiteScope] = site ? siteApprovalScopes(approval) : [];
   const supersededKey =
@@ -272,7 +305,7 @@ export function toolApprovalDetail({
 
   return {
     title: approvalTitle(approval, site, command, locale, ta),
-    status: approvalStatus(approval, final, ta),
+    status: <span role="status">{approvalStatus(approval, final, ta)}</span>,
     facts: approvalFacts(approval, command, lead, t, ta),
     // a person approval's one way to the conversation is the primary action
     aside:
@@ -282,6 +315,7 @@ export function toolApprovalDetail({
         </Stack>
       ),
     actionRow: approvalActionRow({
+      expand: review.collapsed ? review.expand : undefined,
       final,
       reviewInChat,
       site,
@@ -312,7 +346,20 @@ export function toolApprovalDetail({
               }}
             />
           )}
-          {approvalMainBody({ approval, site, final, secure, command, file, shown, ta })}
+          {approvalMainBody({
+            approval,
+            site,
+            final,
+            secure,
+            command,
+            file,
+            review,
+            ta,
+            missing,
+            reading,
+            retry,
+          })}
+
           {command?.permissionScope !== undefined && command.escalation === undefined && (
             <PermissionScopeDetail
               scope={command.permissionScope}
@@ -333,7 +380,7 @@ export function toolApprovalDetail({
             </Text>
           ) : null}
           {!final && retiredPublic && <Text variant="prose">{ta("network.retiredPublic")}</Text>}
-          {!final && !person && !retiredPublic && site === undefined && (
+          {!final && !reviewInChat && !missing && !review.collapsed && site === undefined && (
             <ScopePicker
               approval={approval}
               value={scope}
