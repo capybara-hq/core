@@ -12,14 +12,15 @@ const LINES = 5;
 // Match only standardized emoji sequences before escaping format characters.
 // Older engines without Unicode string properties must still expose every control.
 const controls = /([\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}])/u;
-function commandTokens() {
+function commandTokens(pattern = controls.source) {
   try {
-    return new RegExp(`\\p{RGI_Emoji}|\\r\\n|${controls.source}`, "gv");
+    return new RegExp(`\\p{RGI_Emoji}|\\r\\n|${pattern}`, "gv");
   } catch {
-    return new RegExp(`\\r\\n|${controls.source}`, "gu");
+    return new RegExp(`\\r\\n|${pattern}`, "gu");
   }
 }
 const tokens = commandTokens();
+const localTokens = commandTokens(`(${controls.source}|[\u2028\u2029])`);
 
 export function visibleCommand(text: string, keepTabs = false) {
   return text.replace(tokens, (token, control: string | undefined) => {
@@ -71,55 +72,73 @@ function previewOf(text: string, keepTabs = false) {
   };
 }
 
-// Only the displayed rows count. A pretty-printed transport envelope must
-// never require a disclosure click that reveals nothing.
-type Preview = {
-  head: string | ReviewRow[];
-  tail: string | ReviewRow[];
-  omitted: number;
-  lines?: boolean;
-};
+// Omission notices are separate from the evidence. They cannot be mistaken
+// for selected command text, even when several lines need shortening.
+type Omission = { omitted: number; lines?: boolean };
+type PreviewPart = ReviewRow | (Omission & { offset: number });
 
-function localPreview(text: string, rows?: ReviewRow[]): Preview | undefined {
-  const source = rows ?? [{ offset: 0, label: "", value: text, depth: 0 }];
+function previewLine(row: ReviewRow, limit: number): PreviewPart[] {
+  const key = row.label ? "label" : "value";
+  const text = row[key];
+  const chars = Array.from(text);
+  if (chars.length <= limit) return [row];
+  const half = Math.floor(limit / 2);
+  const { head, tail } = ends(text, chars.slice(0, half).join(""), chars.slice(-half).join(""));
+  return [
+    { ...row, [key]: head },
+    {
+      offset: row.offset,
+      omitted: chars.length - Array.from(head).length - Array.from(tail).length,
+    },
+    { ...row, [key]: tail, offset: -row.offset - 1 },
+  ];
+}
+
+function reviewLines(rows: ReviewRow[]) {
   const lines: ReviewRow[] = [];
   let length = 0;
-  for (const row of source) {
+  for (const row of rows) {
     for (const key of ["label", "value"] as const) {
       const part = row[key];
       if (!part) continue;
       if (lines.length) length++;
       length += Array.from(part).length;
-      for (const line of part.split(/\r\n|[\r\n\u2028\u2029]/u)) {
-        lines.push({ ...row, label: "", value: "", offset: lines.length, [key]: line });
+      // Keep standalone separators on the preceding line for the same
+      // visible marker and copy mapping as the expanded text.
+      const parts = part.split(/(\r\n|[\r\n\u2028\u2029])/u);
+      for (let i = 0; i < parts.length; i += 2) {
+        const separator = parts[i + 1];
+        const mark = separator && !separator.endsWith("\n") ? separator : "";
+        lines.push({ ...row, label: "", value: "", offset: lines.length, [key]: parts[i] + mark });
       }
     }
   }
-  if (lines.length <= 2 * LINES && length <= 2 * HALF) return;
-  const single = lines[0];
-  if (single && lines.length === 1) {
-    const key = single.label ? "label" : "value";
-    const chars = Array.from(single[key]);
-    const { head, tail } = ends(
-      single[key],
-      chars.slice(0, HALF).join(""),
-      chars.slice(-HALF).join(""),
-    );
-    return {
-      omitted: chars.length - Array.from(head).length - Array.from(tail).length,
-      head: [{ ...single, [key]: head }],
-      tail: [{ ...single, [key]: tail }],
-    };
+  return { lines, length };
+}
+
+function localPreview(text: string, rows?: ReviewRow[]): PreviewPart[] | undefined {
+  const { lines, length } = reviewLines(rows ?? [{ offset: 0, label: "", value: text, depth: 0 }]);
+  const limit = HALF * 2;
+  if (lines.length <= 2 * LINES && length <= limit) return;
+  const bounded = (line: ReviewRow) => previewLine(line, limit);
+  if (lines.length > 2 * LINES) {
+    return [
+      ...lines.slice(0, LINES).flatMap(bounded),
+      { lines: true, offset: LINES, omitted: lines.length - 2 * LINES },
+      ...lines.slice(-LINES).flatMap(bounded),
+    ];
   }
-  const count = Math.min(LINES * 2, lines.length - 1);
-  const start = Math.ceil(count / 2);
-  const end = lines.length - Math.floor(count / 2);
-  return {
-    lines: true,
-    head: lines.slice(0, start),
-    tail: lines.slice(end),
-    omitted: end - start,
-  };
+  const parts = lines.flatMap(bounded);
+  if (parts.length > lines.length) return parts;
+  // The total exceeds the limit but each line fits. Preserve both ends,
+  // including the last value of a two-line label/value pair.
+  if (lines.length === 2) return lines.flatMap((line) => previewLine(line, HALF - 1));
+  const middle = Math.floor(lines.length / 2);
+  return [
+    ...lines.slice(0, middle),
+    { lines: true, offset: middle, omitted: 1 },
+    ...lines.slice(middle + 1),
+  ];
 }
 
 /** The preview and its only positive action share one identity and one source string. */
@@ -134,7 +153,7 @@ export function useApprovalText(
   const focus = useRef(false);
   const expanded = local?.expanded ?? (opened?.id === id && opened.text === text);
   if (opened && !expanded) setOpened(undefined);
-  const preview: Preview | undefined = local || rows ? localPreview(text, rows) : previewOf(text);
+  const preview = local || rows ? localPreview(text, rows) : previewOf(text);
   const long = preview !== undefined;
   const collapsed = long && !expanded;
   return {
@@ -161,14 +180,17 @@ export type ApprovalText = ReturnType<typeof useApprovalText>;
 // Chromium counts a literal CRLF as an extra selection position on a triple
 // click. Render one line break and restore the original pair on copy.
 function localText(value: string) {
-  return visibleCommand(value, true).replaceAll("\r\n", "\n");
+  return visibleCommand(value, true)
+    .replaceAll("\r\n", "\n")
+    .replaceAll("\u2028", "⟦U+2028⟧\n")
+    .replaceAll("\u2029", "⟦U+2029⟧\n");
 }
 
 // Map DOM offsets back through generated markers. Literal strings such as
 // "⟦U+200B⟧" are ordinary text. Treat a partially selected marker as one token.
 function originalOffset(value: string, offset: number, end: boolean) {
   let extra = 0;
-  for (const match of value.matchAll(tokens)) {
+  for (const match of value.matchAll(localTokens)) {
     const start = match.index + extra;
     if (offset <= start) break;
     const token = match[0];
@@ -206,18 +228,33 @@ function copySelection(event: ClipboardEvent<HTMLElement>, value: string) {
   event.preventDefault();
 }
 
-function ExternalText({ rows }: { rows: ReviewRow[] }) {
-  return rows.map(({ offset, label, value, depth, prose }) => (
-    <div data-part="review-field" key={offset} data-depth={depth}>
-      {label && <span className="cb-muted">{visibleCommand(label)}</span>}
-      {value && prose && <div>{visibleCommand(value)}</div>}
-      {value && !prose && (
-        <pre dir="ltr" onCopy={(event) => copySelection(event, value)}>
-          {localText(value)}
-        </pre>
-      )}
+function Omitted({ omitted, lines }: Omission) {
+  const t = useDesignT();
+  let message = t(omitted === 1 ? "hitl.omittedOne" : "hitl.omitted");
+  if (lines) message = t(omitted === 1 ? "local.lineOmitted" : "local.linesOmitted");
+  return (
+    <div className="cb-small cb-approval-omission" data-part="command-omission">
+      {fillCopy(message, { count: omitted })}
     </div>
-  ));
+  );
+}
+
+function ExternalText({ rows }: { rows: PreviewPart[] }) {
+  return rows.map((part) => {
+    if ("omitted" in part) return <Omitted key={`gap-${part.offset}`} {...part} />;
+    const { offset, label, value, depth, prose } = part;
+    return (
+      <div data-part="review-field" key={offset} data-depth={depth}>
+        {label && <span className="cb-muted">{localText(label)}</span>}
+        {value && prose && <div>{localText(value)}</div>}
+        {value && !prose && (
+          <pre dir="ltr" onCopy={(event) => copySelection(event, value)}>
+            {localText(value)}
+          </pre>
+        )}
+      </div>
+    );
+  });
 }
 
 export function ApprovalCode({
@@ -234,14 +271,10 @@ export function ApprovalCode({
   const t = useDesignT();
   const root = useRef<HTMLDivElement>(null);
   const preview = incomplete ? undefined : review.preview;
-  const content = preview?.head ?? external;
+  const content = Array.isArray(preview) ? preview : (preview?.head ?? external);
   const renderText = review.keepTabs ? localText : visibleCommand;
   const expanded = review.long && (incomplete || !review.collapsed);
   const focus = review.focus;
-  function omission(p: Preview) {
-    if (p.lines) return t(p.omitted === 1 ? "local.lineOmitted" : "local.linesOmitted");
-    return t(p.omitted === 1 ? "hitl.omittedOne" : "hitl.omitted");
-  }
   useLayoutEffect(() => {
     if (expanded && focus.current) {
       focus.current = false;
@@ -284,18 +317,10 @@ export function ApprovalCode({
             {...(title ? { title } : {})}
           />
         ))}
-      {preview && (
+      {preview && !Array.isArray(preview) && (
         <>
-          <div className="cb-small cb-approval-omission" data-part="command-omission">
-            {fillCopy(omission(preview), {
-              count: preview.omitted,
-            })}
-          </div>
-          {Array.isArray(preview.tail) ? (
-            <ExternalText rows={preview.tail} />
-          ) : (
-            <CodeBlock text={preview.tail} framed={false} />
-          )}
+          <Omitted omitted={preview.omitted} />
+          <CodeBlock text={preview.tail} framed={false} />
         </>
       )}
     </div>
