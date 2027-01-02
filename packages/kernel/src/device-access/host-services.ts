@@ -54,9 +54,9 @@ import * as placementOps from "./host-services/placements.js";
 import * as stopOps from "./host-services/stops.js";
 import type {
   Admitted,
-  FirstInstallAttempt,
   HostAt,
   HostServiceHost,
+  InstallAttempt,
   Resolved,
   StopOriginAck,
   StopOriginResult,
@@ -285,13 +285,13 @@ export class HostServiceAccess {
 
   /** Commit the possible-send fence before any non-probe provider call. */
   @Transactional({ propagation: "requires_new" })
-  private async beginInstall(k: PlacementKey): Promise<FirstInstallAttempt | undefined> {
+  private async beginInstall(k: PlacementKey): Promise<InstallAttempt> {
     return placementOps.beginInstallTx(this.host(), k);
   }
 
   /** A final gate refusal proves only this attempt was never handed to the provider. */
   @Transactional({ propagation: "requires_new" })
-  private async skipFirstInstall(k: PlacementKey, first: FirstInstallAttempt): Promise<void> {
+  private async skipFirstInstall(k: PlacementKey, first: InstallAttempt): Promise<void> {
     return placementOps.skipFirstInstallTx(this.host(), k, first);
   }
 

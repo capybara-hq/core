@@ -21,7 +21,13 @@ import type { HostInvocation } from "../person-handles.js";
 import { HOST_SCOPE_TEXT } from "../scope-text.js";
 import { admitCall, assertDeclared, runOnDevice } from "./admission.js";
 import { ensureOf, PERSON_REQUEST_SLACK_MS, requireHostServices } from "./errors.js";
-import { oweIfOff, readOwedMark, readPlacement, requireIntent } from "./placements.js";
+import {
+  oweIfOff,
+  readOwedMark,
+  readPlacement,
+  requireCurrentAttempt,
+  requireIntent,
+} from "./placements.js";
 import { agentServiceStates } from "./state.js";
 import type { Admitted, HostAt, HostServiceHost } from "./types.js";
 
@@ -102,7 +108,15 @@ export async function ensureHostService(
         throw missing();
       }
       if (id === LOCAL_SERVICE && !rotation && !placement.sealed)
-        await checkLocalInstallation(host, a, caller.extension);
+        await checkLocalInstallation(
+          host,
+          a,
+          caller.extension,
+          localSetup &&
+            setup?.extension === caller.extension &&
+            setup.deviceId === a.deviceId &&
+            setup.attempts === 1,
+        );
       a.validate = async () => {
         const current = await readPlacement(
           host,
@@ -129,7 +143,10 @@ export async function ensureHostService(
           !statusOk
         )
           throw restarting();
-        if (a.install) await requireIntent(host, a, caller.extension, name, placement.placementId);
+        if (a.install) {
+          await requireCurrentAttempt(host, a, placement.placementId);
+          await requireIntent(host, a, caller.extension, name, placement.placementId);
+        }
       };
       const { network } = await host.sandbox.devicePolicy({
         orgId: a.orgId,
@@ -233,12 +250,23 @@ export async function ensureHostService(
   }
 }
 
-async function checkLocalInstallation(host: HostServiceHost, a: Admitted, extension: string) {
+async function checkLocalInstallation(
+  host: HostServiceHost,
+  a: Admitted,
+  extension: string,
+  explicitSetup: boolean,
+) {
   const state = (
     await agentServiceStates(host.db, a.orgId, a.accountId, extension, a.deviceId)
   ).get(a.deviceId);
   if (state === "restarting") throw restarting();
-  if (state === "pending" || state === "service_stopping" || state === "stopping")
+  // Only a fresh setup action may send the very same installation again. A
+  // name-only probe never proves which placement an unconfirmed process uses.
+  if (
+    (state === "pending" && !explicitSetup) ||
+    state === "service_stopping" ||
+    state === "stopping"
+  )
     throw new DeviceAccessError(
       "provider_unavailable",
       "A previous host start or stop is still pending.",

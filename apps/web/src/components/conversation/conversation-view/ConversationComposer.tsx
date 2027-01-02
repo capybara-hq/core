@@ -119,7 +119,8 @@ export function ConversationComposer({
     <Stack gap={8}>
       {error !== undefined && <FormError message={error} />}
       {permissionNotice}
-      {local.device?.serviceState === "not_started" && <LocalServiceNotice device={local.device} />}
+      {(local.device?.serviceState === "not_started" ||
+        local.device?.serviceState === "pending") && <LocalServiceNotice device={local.device} />}
       <StopNotice
         conversation={conversation}
         uncertain={uncertain}

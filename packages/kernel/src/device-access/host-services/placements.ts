@@ -1,5 +1,5 @@
 import {
-  type DeviceAccessError,
+  DeviceAccessError,
   type DeviceServiceStatus,
   deviceServiceId,
 } from "@capybara-hq/plugin-sdk";
@@ -12,6 +12,7 @@ import {
 } from "../../extensions/revision-grants.js";
 import { audit } from "../../identity/audit.js";
 import type { DeviceAccessCaller } from "../device-access.service.js";
+import { LOCAL_SERVICE } from "../host-decisions.js";
 import { lockHostDevice } from "../host-gate.js";
 import { restarting } from "../host-intents.js";
 import type { PlacementKey } from "../host-placements.js";
@@ -28,7 +29,7 @@ import {
   hostKeyRevoked,
   notEnabled,
 } from "./errors.js";
-import type { Admitted, FirstInstallAttempt, HostServiceHost } from "./types.js";
+import type { Admitted, HostServiceHost, InstallAttempt } from "./types.js";
 
 export function readPlacement(
   host: HostServiceHost,
@@ -84,11 +85,40 @@ export async function requireIntent(
   if (intent?.placement_id !== placementId) throw restarting();
 }
 
+function superseded() {
+  return new DeviceAccessError(
+    "provider_unavailable",
+    "This installation was superseded by a newer attempt. Check the current service status.",
+  );
+}
+
+// The placement lock can expire while a replica waits on the device. Compare inside
+// the device transaction, before dispatch and again before writing either outcome.
+export async function requireCurrentAttempt(
+  host: HostServiceHost,
+  a: Admitted,
+  placementId: string,
+) {
+  const current = a.attempt;
+  if (!current?.ordinaryLocal) return;
+  const found = await host.db
+    .selectFrom("device_service_placements")
+    .select("placement_id")
+    .where("org_id", "=", a.orgId)
+    .where("device_id", "=", a.deviceId)
+    .where("placement_id", "=", placementId)
+    .where("generation", "=", current.generation)
+    .where("install_dispatched_at", "=", sql<Date>`${current.dispatchedAt}::timestamptz`)
+    .forUpdate()
+    .executeTakeFirst();
+  if (!found) throw superseded();
+}
+
 /** Commit the possible-send fence before any non-probe provider call. */
 export async function beginInstallTx(
   host: HostServiceHost,
   k: PlacementKey,
-): Promise<FirstInstallAttempt | undefined> {
+): Promise<InstallAttempt> {
   await lockHostDevice(host.db, host.authority, k);
   const p = await readPlacement(host, k, true);
   if (!p || p.placement_id !== k.placementId) throw restarting();
@@ -110,16 +140,20 @@ export async function beginInstallTx(
     .returning(sql<string>`install_dispatched_at::text`.as("attempt"))
     .executeTakeFirst();
   if (!row) throw restarting();
-  if (p.install_dispatched_at === null && p.status === "installing")
-    return { attempt: row.attempt, generation: p.generation };
-  return undefined;
+  return {
+    first: p.install_dispatched_at === null && p.status === "installing",
+    ordinaryLocal:
+      deviceServiceId(k.extension, k.service) === LOCAL_SERVICE && p.rotation_from === null,
+    dispatchedAt: row.attempt,
+    generation: p.generation,
+  };
 }
 
 /** A final gate refusal proves only this attempt was never handed to the provider. */
 export async function skipFirstInstallTx(
   host: HostServiceHost,
   k: PlacementKey,
-  first: FirstInstallAttempt,
+  first: InstallAttempt,
 ): Promise<void> {
   await lockHostDevice(host.db, host.authority, k);
   const cleared = await host.db
@@ -132,9 +166,10 @@ export async function skipFirstInstallTx(
     .where("placement_id", "=", k.placementId)
     .where("generation", "=", first.generation)
     .where("status", "in", ["installing", "sealed", "retiring"])
-    .where("install_dispatched_at", "=", sql<Date>`${first.attempt}::timestamptz`)
+    .where("install_dispatched_at", "=", sql<Date>`${first.dispatchedAt}::timestamptz`)
     .returning("status")
     .executeTakeFirst();
+  if (!cleared && first.ordinaryLocal) throw superseded();
   if (cleared?.status === "installing")
     await host.db
       .deleteFrom("device_host_service_starts")
@@ -199,6 +234,7 @@ export async function placeTx(
   started: { digest: string; startedAt: string | null } | null,
 ): Promise<void> {
   await lockHostDevice(host.db, host.authority, a);
+  if (started) await requireCurrentAttempt(host, a, placementId);
   const p = await readPlacement(
     host,
     { orgId: a.orgId, deviceId: a.deviceId, extension, service },
@@ -381,6 +417,12 @@ export async function unplaceTx(
   placementId: string,
 ): Promise<void> {
   await lockHostDevice(host.db, host.authority, a);
+  // Refusal before dispatch cannot discard a previous possible send.
+  if (deviceServiceId(extension, service) === LOCAL_SERVICE) {
+    const p = await readPlacement(host, { ...a, extension, service }, true);
+    if (p?.status === "installing" && p.rotation_from === null && p.install_dispatched_at !== null)
+      return;
+  }
   const deleted = await host.db
     .deleteFrom("device_host_services")
     .where("org_id", "=", a.orgId)
@@ -406,6 +448,10 @@ export async function unplaceUnstartedTx(
   placementId: string,
 ): Promise<void> {
   await lockHostDevice(host.db, host.authority, a);
+  await requireCurrentAttempt(host, a, placementId);
+  // A refusal only describes this request. An older installation may still
+  // complete, so retain both the stop intent and uncertain start.
+  if (a.attempt?.ordinaryLocal && !a.attempt.first) return;
   await host.db
     .deleteFrom("device_host_services")
     .where("org_id", "=", a.orgId)

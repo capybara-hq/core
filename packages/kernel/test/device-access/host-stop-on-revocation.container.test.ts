@@ -60,6 +60,7 @@ import {
 import { HostServiceGate, lockHostDevice } from "../../src/device-access/host-gate.js";
 import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
+import { placementLockKey } from "../../src/device-access/host-services/errors.js";
 import { HostServiceAccess } from "../../src/device-access/host-services.js";
 import { endLocalTree, LocalAdmissions } from "../../src/device-access/local-admissions.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
@@ -6773,6 +6774,25 @@ async function recoverLocalSession() {
     change,
     placement,
     ensure,
+    connected,
+    click: (via: TestKernel, spec = echoHostServiceSpec()) =>
+      withOrgScope(orgId, () =>
+        via.app.get(HostServiceAccess).ensure(
+          caller,
+          {
+            deviceId,
+            person: issuePersonHandle(
+              orgId,
+              accountId,
+              undefined,
+              undefined,
+              accountAuthority({ accountId, conversationId: null }),
+              { extension: "local-agents", deviceId, attempts: 0 },
+            ),
+          },
+          { ...spec, name: "agents" },
+        ),
+      ),
     view,
     target,
     confirm,
@@ -6931,4 +6951,346 @@ describe("local service reauthorization", () => {
     await expect(s.ensure(b)).rejects.toThrow();
     expect(s.installs()).toHaveLength(1);
   });
+});
+
+type Recovery = Awaited<ReturnType<typeof recoverLocalSession>>;
+
+async function loseInstallReply(s: Recovery, ran: boolean) {
+  const guard = a.app.get(HostServiceGate);
+  const admit = guard.admit.bind(guard);
+  let checks = 0;
+  let originalStart: string | undefined;
+  const spy = vi.spyOn(guard, "admit").mockImplementation(async (...args) => {
+    if (++checks !== 2) return admit(...args);
+    if (ran) {
+      const result = (await admit(...args)) as { startedAt: string };
+      originalStart = result.startedAt;
+      expect(originalStart).toEqual(expect.any(String));
+    } else {
+      s.connected.onRequest(async () => ({
+        ok: false,
+        error: { kind: "error", message: "connection lost" },
+      }));
+      try {
+        await expect(admit(...args)).rejects.toThrow();
+      } finally {
+        s.connected.onRequest(hostMachine(s.deviceId, s.machineId, EXT));
+      }
+    }
+    throw new DeviceAccessError("provider_unavailable", "lost install result");
+  });
+  try {
+    await expect(s.click(a)).rejects.toThrow("lost install result");
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await s.target()).toMatchObject({ serviceState: "pending", ready: false });
+  const current = await s.placement();
+  expect(current.install_dispatched_at).not.toBeNull();
+  expect(fakeHostServiceRunning(s.deviceId, s.service)).toBe(ran);
+  return { placement: current, originalStart };
+}
+
+function pausedInstall(kernel: TestKernel) {
+  const guard = kernel.app.get(HostServiceGate);
+  const admit = guard.admit.bind(guard);
+  const sent = gate();
+  const release = gate();
+  let checks = 0;
+  const spy = vi.spyOn(guard, "admit").mockImplementation(async (...args) => {
+    if (++checks !== 2) return admit(...args);
+    try {
+      return await admit(...args);
+    } finally {
+      sent.open();
+      await release.promise;
+    }
+  });
+  return { sent: sent.promise, release: release.open, restore: () => spy.mockRestore() };
+}
+
+describe("explicit recovery of an unconfirmed local installation", () => {
+  it.each([true, false])(
+    "recovers on another replica after the dispatcher exits (running %s)",
+    async (ran) => {
+      const s = await recoverLocalSession();
+      const { placement: p, originalStart } = await loseInstallReply(s, ran);
+      const before = s.installs().length;
+      await expect(s.ensure(b)).rejects.toThrow();
+      await expect(s.click(b, { ...echoHostServiceSpec(), args: ["different"] })).rejects.toThrow();
+      expect(s.installs()).toHaveLength(before);
+      const [first, second] = await Promise.all([s.click(a), s.click(b)]);
+      expect(first.state).toBe("running");
+      expect(second.startedAt).toEqual(first.startedAt);
+      if (ran) expect(first.startedAt).toBe(originalStart);
+      expect(s.installs()).toHaveLength(before + 1);
+      expect(s.installs().at(-1)).toMatchObject({
+        filesDigest: p.digest,
+        placement: { placementId: p.placement_id, generation: p.generation },
+      });
+      expect(await s.placement()).toMatchObject({
+        status: "ready",
+        placement_id: p.placement_id,
+        generation: p.generation,
+      });
+      expect((await s.view())?.hostServiceStarts).toMatchObject([{ state: "running" }]);
+    },
+  );
+
+  it("keeps the original placement retryable across a failed probe and reconnect", async () => {
+    const s = await recoverLocalSession();
+    const { placement: p } = await loseInstallReply(s, true);
+    const spy = vi
+      .spyOn(b.app.get(HostServiceGate), "admit")
+      .mockRejectedValueOnce(new DeviceAccessError("provider_unavailable", "probe failed"));
+    try {
+      await expect(s.click(b)).rejects.toThrow("probe failed");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(s.installs()).toHaveLength(1);
+    expect(await s.placement()).toEqual(p);
+    await s.connected.close();
+    const machine = await s.reconnect();
+    expect((await s.click(b)).state).toBe("running");
+    expect(machine.requests).toContainEqual(
+      expect.objectContaining({
+        op: "service.ensure",
+        placement: { placementId: p.placement_id, generation: p.generation },
+      }),
+    );
+    expect((await s.placement()).status).toBe("ready");
+  });
+
+  it("keeps one owner review across repeated clicks and replicas", async () => {
+    const s = await recoverLocalSession();
+    const changed = {
+      ...echoHostServiceSpec(),
+      files: { "echo.mjs": Buffer.from("another version") },
+    };
+    const reviews = () =>
+      db
+        .selectFrom("device_host_decisions")
+        .select(["id", "expires_at", "closed_at"])
+        .where("device_id", "=", s.deviceId)
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "is", null)
+        .where("kind", "=", "start")
+        .execute();
+    await expect(s.click(a, changed)).rejects.toMatchObject({ code: "host_consent_missing" });
+    const original = await reviews();
+    expect(original).toHaveLength(1);
+    await expect(s.click(b, changed)).rejects.toMatchObject({ code: "host_consent_missing" });
+    expect(await reviews()).toEqual(original);
+    expect(s.installs()).toHaveLength(0);
+  });
+
+  it.each(["success", "denial", "unsent"])(
+    "discards a superseded %s one microsecond later",
+    async (outcome) => {
+      const s = await recoverLocalSession();
+      const guard = a.app.get(HostServiceGate);
+      const admit = guard.admit.bind(guard);
+      let checks = 0;
+      const spy = vi.spyOn(guard, "admit").mockImplementation(async (...args) => {
+        if (++checks !== 2) return admit(...args);
+        const result = outcome === "unsent" ? undefined : await admit(...args);
+        await db
+          .updateTable("device_service_placements")
+          .set({
+            install_dispatched_at: sql<Date>`install_dispatched_at + interval '1 microsecond'`,
+          })
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", s.deviceId)
+          .where("extension", "=", "local-agents")
+          .execute();
+        if (outcome !== "success")
+          throw new DeviceAccessError("host_consent_missing", "old request");
+        return result;
+      });
+      try {
+        await expect(s.click(a)).rejects.toThrow(/superseded/);
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await s.placement()).install_dispatched_at).not.toBeNull();
+      expect((await s.view())?.hostServiceStarts).toMatchObject([{ state: "waiting" }]);
+      expect(await placements(s.deviceId)).toHaveLength(1);
+    },
+  );
+
+  it("refuses a different approved plan even with identical files and arguments", async () => {
+    const s = await recoverLocalSession();
+    const { placement: p } = await loseInstallReply(s, true);
+    await db
+      .updateTable("device_service_placements")
+      .set({ spec: sql`jsonb_set(spec,'{caller,services}', '["agents","other"]'::jsonb)` })
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", p.placement_id)
+      .execute();
+    await expect(s.click(b)).rejects.toMatchObject({ code: "conflict" });
+    expect(s.installs()).toHaveLength(1);
+  });
+
+  it("keeps an unconfirmed placement when a rebooted supervisor refuses it", async () => {
+    const s = await recoverLocalSession();
+    const { placement: p } = await loseInstallReply(s, true);
+    const handle = hostMachine(s.deviceId, s.machineId, EXT);
+    s.connected.onRequest(async (raw) => {
+      const req = raw as { op?: string; ifRunning?: boolean };
+      if (req.op === "service.ensure" && !req.ifRunning)
+        return {
+          ok: false,
+          error: { kind: "error", message: "Stale or unsettled service placement" },
+        };
+      return handle(raw);
+    });
+    await expect(s.click(b)).rejects.toThrow();
+    expect(await s.placement()).toMatchObject({
+      status: "installing",
+      placement_id: p.placement_id,
+      generation: p.generation,
+    });
+    expect(await s.target()).toMatchObject({ serviceState: "pending", restarting: false });
+    expect(await placements(s.deviceId)).toHaveLength(1);
+    expect(s.installs()).toHaveLength(2);
+
+    // The ordinary withdrawal path may retire it only with an exact stop receipt.
+    s.connected.onRequest(handle);
+    await s.change(3, false);
+    await withOrgScope(orgId, () =>
+      a.app.get(HostServiceAccess).deliverOwedStops({ orgId, deviceId: s.deviceId }),
+    );
+    await waitFor(async () => (await s.placement()).status === "stopped", 30000, "verified stop");
+    expect(fakeHostServiceRunning(s.deviceId, s.service)).toBe(false);
+    await s.change(4, true);
+    expect((await s.click(b)).state).toBe("running");
+    const next = await s.placement();
+    expect(next.generation).toBe(p.generation + 1);
+    expect(next.placement_id).not.toBe(p.placement_id);
+  });
+
+  it("does not send after another attempt takes over before final admission", async () => {
+    const s = await recoverLocalSession();
+    const guard = a.app.get(HostServiceGate);
+    const admit = guard.admit.bind(guard);
+    let checks = 0;
+    const spy = vi.spyOn(guard, "admit").mockImplementation(async (...args) => {
+      if (++checks === 2)
+        await db
+          .updateTable("device_service_placements")
+          .set({
+            install_dispatched_at: sql<Date>`install_dispatched_at + interval '1 microsecond'`,
+          })
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", s.deviceId)
+          .where("extension", "=", "local-agents")
+          .execute();
+      return admit(...args);
+    });
+    try {
+      await expect(s.click(a)).rejects.toThrow(/superseded/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(s.installs()).toHaveLength(0);
+    expect((await s.view())?.hostServiceStarts).toMatchObject([{ state: "waiting" }]);
+  });
+
+  it("retains the previous stop intent on refusal before retry dispatch", async () => {
+    const s = await recoverLocalSession();
+    const { placement: p } = await loseInstallReply(s, false);
+    const host = b.app.get(HostServiceAccess) as unknown as {
+      startRefusal: () => Promise<DeviceAccessError | null>;
+    };
+    const spy = vi
+      .spyOn(host, "startRefusal")
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(new DeviceAccessError("capability_missing", "refused after probe"));
+    try {
+      await expect(s.click(b)).rejects.toThrow("refused after probe");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await placements(s.deviceId)).toHaveLength(1);
+    expect(await s.placement()).toEqual(p);
+  });
+
+  for (const older of ["running", "denied"])
+    for (const newer of ["running", "denied"]) {
+      it.each(["old", "new"])(
+        `fences old ${older} against new ${newer} with %s result first`,
+        async (first) => {
+          const s = await recoverLocalSession();
+          const locks = a.app.get(LockService);
+          const acquire = locks.acquire.bind(locks);
+          let unlock: (() => Promise<void>) | undefined;
+          const lockSpy = vi.spyOn(locks, "acquire").mockImplementation(async (key, opts) => {
+            const handle = await acquire(key, opts);
+            if (handle && key === placementLockKey(s.deviceId, "local-agents", "agents"))
+              unlock = () => handle.release();
+            return handle;
+          });
+          const old = pausedInstall(a);
+          const next = pausedInstall(b);
+          const receive = async (kernel: TestKernel) =>
+            s.click(kernel).then(
+              (r) => r.state,
+              (e: unknown) => e,
+            );
+          setFakeHostConsent(s.deviceId, s.service, older === "running");
+          const prior = receive(a);
+          let latest: ReturnType<typeof receive> | undefined;
+          try {
+            await Promise.race([old.sent, prior]);
+            expect(unlock).toBeDefined();
+            await unlock?.();
+            setFakeHostConsent(s.deviceId, s.service, newer === "running");
+            latest = receive(b);
+            await Promise.race([next.sent, latest]);
+            expect(s.installs()).toHaveLength(2);
+            const snapshot = async () => ({
+              placement: await s.placement(),
+              service: await db
+                .selectFrom("device_host_services")
+                .selectAll()
+                .where("device_id", "=", s.deviceId)
+                .where("org_id", "=", orgId)
+                .where("extension", "=", "local-agents")
+                .execute(),
+              starts: (await s.view())?.hostServiceStarts,
+            });
+            const stale = async () => {
+              const before = await snapshot();
+              old.release();
+              expect(await prior).toMatchObject({ message: expect.stringContaining("superseded") });
+              expect(await snapshot()).toEqual(before);
+            };
+            if (first === "old") await stale();
+            next.release();
+            if (newer === "running") expect(await latest).toBe("running");
+            else expect(await latest).toMatchObject({ code: "host_consent_missing" });
+            if (first === "new") await stale();
+            const final = await snapshot();
+            expect(final.service).toHaveLength(1);
+            expect(final.placement.status).toBe(newer === "running" ? "ready" : "installing");
+            expect(final.starts).toMatchObject([
+              { state: newer === "running" ? "running" : "waiting" },
+            ]);
+            if (newer === "denied" && older === "running") {
+              await s.connected.close();
+              await s.change(3, false);
+              expect((await placements(s.deviceId))[0]?.stop_owed_at).toBeInstanceOf(Date);
+            }
+          } finally {
+            old.release();
+            next.release();
+            await Promise.all([prior, latest]);
+            old.restore();
+            next.restore();
+            lockSpy.mockRestore();
+          }
+        },
+      );
+    }
 });

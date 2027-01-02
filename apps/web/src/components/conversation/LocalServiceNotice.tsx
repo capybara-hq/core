@@ -32,7 +32,7 @@ export function LocalServiceNotice({ device }: { device: TargetDeviceOptions | u
       <Text variant="small" tone="warn">
         {t(key)}
       </Text>
-      {device.serviceState === "not_started" && (
+      {(device.serviceState === "not_started" || device.serviceState === "pending") && (
         <LinkButton
           href={`/p/local-agents/agents?view=setup&deviceId=${encodeURIComponent(device.deviceId)}`}
         >

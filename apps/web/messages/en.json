@@ -526,7 +526,7 @@
       "target_fields": "These options don't fit the chosen agent. Reload the page and try again.",
       "local_service_not_started": "Start the local agent service in settings first.",
       "local_service_restarting": "Restarting the local agent service",
-      "local_service_pending": "The local agent service start is unconfirmed. Check its status again shortly.",
+      "local_service_pending": "The local agent service was asked to start but has not replied. Check again in settings. If it still cannot start after a computer restart, contact your administrator.",
       "local_service_stopping": "Wait for the previous task and local agent service to stop, then try again.",
       "target_device": "This local agent isn't set up on a device you can use. Add it on one of your devices, then try again.",
       "external_ended": "The local agent never started this conversation. Start a new conversation.",
@@ -2427,7 +2427,7 @@
     "localServiceStopping": "The previous task is still stopping. Wait for it to stop before choosing a mode.",
     "localServiceShuttingDown": "The local agent service is stopping. Try again shortly.",
     "localServiceUnauthorized": "Check the host service permission for this computer.",
-    "localServicePending": "The local agent service start is unconfirmed. Check its status again shortly.",
+    "localServicePending": "The local agent service was asked to start but has not replied. Check again in settings. If it still cannot start after a computer restart, contact your administrator.",
     "noLaunch": "Refresh the available local modes before starting."
   },
   "ui": {

@@ -42,6 +42,7 @@ export interface Admitted {
   digest?: string;
   validate?: () => Promise<void>;
   install?: PlacementKey;
+  attempt?: InstallAttempt;
 }
 
 /** Who and where a host service call is for, read from a scope the kernel issued. */
@@ -57,8 +58,11 @@ export interface Resolved {
   authority?: DeviceCallAuthority;
 }
 
-export interface FirstInstallAttempt {
-  attempt: string;
+export interface InstallAttempt {
+  first: boolean;
+  ordinaryLocal: boolean;
+  /** Preserve all six fractional digits through the return trip to Postgres. */
+  dispatchedAt: string;
   generation: number;
 }
 
@@ -114,8 +118,8 @@ export interface HostServiceHost {
     service: string,
     fn: () => Promise<T>,
   ): Promise<T>;
-  beginInstall(k: PlacementKey): Promise<FirstInstallAttempt | undefined>;
-  skipFirstInstall(k: PlacementKey, first: FirstInstallAttempt): Promise<void>;
+  beginInstall(k: PlacementKey): Promise<InstallAttempt>;
+  skipFirstInstall(k: PlacementKey, first: InstallAttempt): Promise<void>;
   changeStatus(k: PlacementKey, status: "retired" | "retiring"): Promise<boolean>;
   stopOrigin(
     k: PlacementKey,

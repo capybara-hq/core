@@ -654,3 +654,18 @@ it("requires an explicit menu choice for a withdrawn mode and shows elevated acc
   expect((await screen.findAllByText(en.owner.yolo)).length).toBeGreaterThan(0);
   expect(writes()).toHaveLength(0);
 });
+
+it("links an unconfirmed start to setup without enabling mode changes", async () => {
+  const { user, writes } = await setup({ serviceState: "pending", revoked: "before" });
+  const link = await screen.findByRole("link", { name: en.chat.localServiceSetup });
+  expect(link.getAttribute("href")).toContain(
+    `/p/local-agents/agents?view=setup&deviceId=${deviceId}`,
+  );
+  await user.click(await screen.findByRole("button", { name: "Mode: Choice 0 (unconfirmed)" }));
+  expect(
+    screen
+      .getAllByRole("menuitemradio")
+      .every((option) => option.getAttribute("aria-disabled") === "true"),
+  ).toBe(true);
+  expect(writes()).toHaveLength(0);
+});

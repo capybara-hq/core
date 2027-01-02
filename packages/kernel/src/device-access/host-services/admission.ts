@@ -218,7 +218,8 @@ export async function runOnDevice<T>(
       requireHostServices,
       async (h, p, sig) => {
         const install = a.install;
-        const first = install && (await host.orderedHostWrite(a, () => host.beginInstall(install)));
+        if (install) a.attempt = await host.orderedHostWrite(a, () => host.beginInstall(install));
+        const attempt = a.attempt;
         let invoked = false;
         if (!a.gate) return fn(h, p, sig);
         try {
@@ -238,8 +239,8 @@ export async function runOnDevice<T>(
             },
           );
         } catch (error) {
-          if (install && first && !invoked)
-            await runOutsideTransaction(() => host.skipFirstInstall(install, first));
+          if (install && attempt?.first && !invoked)
+            await runOutsideTransaction(() => host.skipFirstInstall(install, attempt));
           throw error;
         }
       },

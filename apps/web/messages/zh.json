@@ -526,7 +526,7 @@
       "target_fields": "这些选项与所选智能体不匹配。请刷新页面后重试。",
       "local_service_not_started": "请先在设置中启动本地智能体服务。",
       "local_service_restarting": "正在重启本地智能体服务",
-      "local_service_pending": "本地智能体服务已请求启动，尚未确认结果。请稍后查看状态。",
+      "local_service_pending": "已请求启动本地智能体服务，还没收到结果。可前往设置再次检测。如果电脑重启后仍无法启动，请联系管理员。",
       "local_service_stopping": "请等旧任务和本地智能体服务停妥后再试。",
       "target_device": "这个本地智能体还没有在你可用的设备上配置。请先在你的某台设备上添加它，然后重试。",
       "external_ended": "本地智能体没能开始这个会话。请新建一个会话。",
@@ -2415,7 +2415,7 @@
     "localServiceStopping": "旧任务还在停止，请等它停妥后再选模式。",
     "localServiceShuttingDown": "本地智能体服务正在停止，请稍后再试。",
     "localServiceUnauthorized": "请先检查这台电脑的主机服务授权。",
-    "localServicePending": "本地智能体服务已请求启动，尚未确认结果。请稍后查看状态。",
+    "localServicePending": "已请求启动本地智能体服务，还没收到结果。可前往设置再次检测。如果电脑重启后仍无法启动，请联系管理员。",
     "noLaunch": "请先刷新可用的本地模式。"
   },
   "ui": {

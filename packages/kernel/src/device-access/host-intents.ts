@@ -302,6 +302,14 @@ export class HostIntents {
     if (old.status === "retired" && !rotation) throw restarting();
     if (old.status === "stopped" || old.status === "retired") return "installing";
     if (old.status === "retiring") throw restarting();
+    if (
+      plan.service === LOCAL_SERVICE &&
+      old.status === "installing" &&
+      old.rotation_from === null &&
+      old.install_dispatched_at !== null &&
+      !isDeepStrictEqual(old.spec, JSON.parse(JSON.stringify(plan)))
+    )
+      throw staleDecision();
     const priorPlan = old.spec as HostPlan;
     const changed =
       old.machine_id !== machineId ||
