@@ -181,6 +181,10 @@ export interface ConversationTarget {
       deviceId: string | null;
       requestId: string;
       optionId: string;
+      /** Lowercase SHA-256 hex of the reviewed UTF-8 text. Grants no authority. */
+      digest?: string;
+      /** Absolute decision expiry in milliseconds since the Unix epoch. */
+      expiresAt?: number;
     },
   ): Promise<ConversationTargetResult>;
   /** Stops the current turn. */

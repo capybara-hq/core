@@ -181,3 +181,55 @@ export function olderKernelFindings(file: string): Finding[] {
     });
   return out;
 }
+
+const RADIX_OVERLAY =
+  /^@radix-ui\/react-(dialog|alert-dialog|dropdown-menu|context-menu|menu|popover|tooltip|select|hover-card)$/;
+
+function overlayTags(p: ParsedFile) {
+  const tags = new Set<string>();
+  for (const stmt of p.program.body as Node[]) {
+    if (
+      stmt.type !== "ImportDeclaration" ||
+      !RADIX_OVERLAY.test(String((stmt.source as Node).value))
+    )
+      continue;
+    for (const spec of stmt.specifiers as Node[]) {
+      const local = String((spec.local as Node).name);
+      if (spec.type === "ImportNamespaceSpecifier") {
+        tags.add(`${local}.Content`);
+        tags.add(`${local}.SubContent`);
+      } else if (
+        spec.type === "ImportSpecifier" &&
+        /Content$/.test(String((spec.imported as Node).name))
+      ) {
+        tags.add(local);
+      }
+    }
+  }
+  return tags;
+}
+
+/** Radix handles Escape before a field can veto it. Guard each layer, including submenus. */
+export function overlayKeyFindings(p: ParsedFile): Finding[] {
+  const tags = overlayTags(p);
+  const out: Finding[] = [];
+  if (!tags.size) return out;
+  walk(p.program, (node) => {
+    if (node.type !== "JSXOpeningElement") return;
+    const tag = node.name as Node;
+    if (!tags.has(p.source.slice(tag.start, tag.end))) return;
+    const guarded = (node.attributes as Node[]).some(
+      (attr) =>
+        attr.type === "JSXSpreadAttribute" && (attr.argument as Node).name === "overlayKeys",
+    );
+    if (!guarded)
+      out.push({
+        file: p.file,
+        line: p.lineOf(node.start),
+        rule: "design-overlay-keys",
+        message:
+          "Spread overlayKeys from controls/activation on Radix content and compose any custom key handlers.",
+      });
+  });
+  return out;
+}

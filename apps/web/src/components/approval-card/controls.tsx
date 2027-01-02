@@ -106,9 +106,11 @@ export function useDecide(orgId: string) {
       scope: ApprovalScope;
       reason?: string;
       hosts?: string[];
+      digest?: string;
     }) =>
       decideApproval(orgId, v.id, {
         decision: v.decision,
+        ...(v.decision === "approve" && v.digest !== undefined ? { digest: v.digest } : {}),
         ...(v.decision === "approve" ? { scope: v.scope } : {}),
         ...(v.decision === "approve" && v.hosts !== undefined ? { hosts: v.hosts } : {}),
         ...(v.decision === "approve" && inputsRef.current !== undefined
@@ -132,6 +134,7 @@ export function useDecide(orgId: string) {
         inputs: Record<string, string>;
         onFieldErrors(errors: Record<string, string>, leaked: boolean): void;
       },
+      digest?: string,
     ) => {
       if (sending.current) return null;
       sending.current = true;
@@ -144,6 +147,7 @@ export function useDecide(orgId: string) {
           scope,
           ...(reason !== undefined ? { reason } : {}),
           ...(hosts !== undefined ? { hosts } : {}),
+          ...(digest !== undefined ? { digest } : {}),
         });
         return approval;
       } catch (e) {

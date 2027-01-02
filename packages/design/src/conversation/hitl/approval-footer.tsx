@@ -66,7 +66,15 @@ function schedulePositions(log: Element) {
 
 /** Count only the pending approvals in this log, including nested tool groups.
  * The footer is sticky within its own card, so it leaves with that request. */
-export function ApprovalFooter({ subject, children }: { subject: string; children: ReactNode }) {
+export function ApprovalFooter({
+  subject,
+  children,
+  hideSingleContext,
+}: {
+  subject: string;
+  children: ReactNode;
+  hideSingleContext?: boolean;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const compact = useClassForm() === "compact";
   // A sticky footer on a card entering from below can cover that card's own
@@ -116,7 +124,9 @@ export function ApprovalFooter({ subject, children }: { subject: string; childre
       data-part="approval-footer"
       data-compact={compact || undefined}
     >
-      <ApprovalContext subject={subject} {...position} />
+      {hideSingleContext && position.total === 1 ? null : (
+        <ApprovalContext subject={subject} {...position} />
+      )}
       {children}
     </div>
   );

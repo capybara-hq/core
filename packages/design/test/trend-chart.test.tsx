@@ -294,6 +294,8 @@ describe("TrendChart interaction", () => {
     await user.keyboard("{ArrowRight}");
     expect(crosshairs(container)[0]).toBeCloseTo((6.5 / 7) * 100, 3);
 
+    fireEvent.keyDown(group, { key: "Escape", repeat: true });
+    expect(crosshairs(container)).toHaveLength(2);
     await user.keyboard("{Escape}");
     expect(crosshairs(container)).toEqual([]);
     expect(container.querySelector('[data-part="trend-chart-tooltip"]')).toBeNull();

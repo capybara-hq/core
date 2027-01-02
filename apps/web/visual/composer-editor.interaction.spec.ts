@@ -356,3 +356,15 @@ test.describe("touch draft resizing", () => {
     await expect.poll(gap).toBeLessThanOrEqual(1);
   });
 });
+
+for (const text of ["中文", "日本語"]) {
+  test(`Enter immediately after committing ${text} sends once`, async ({ page, browserName }) => {
+    const b = await open(page, "empty");
+    const editor = editorOf(b);
+    await editor.click();
+    const ime = await composing(page, editor, browserName, text);
+    await ime.commit();
+    await page.keyboard.press("Enter");
+    await expect(probeOf(b)).toHaveAttribute("data-submits", "1");
+  });
+}

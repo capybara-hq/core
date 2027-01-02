@@ -46,8 +46,11 @@ export type NetworkApprovalDetail =
       kind?: "command";
       class?: "private";
       hosts: { host: string; port: number }[];
-      command: string;
-      description: string | null;
+      command?: string;
+      description?: string | null;
+      complete?: boolean;
+      reason?: "capture_failed" | "too_large" | null;
+      digest?: string;
     })
   | (NetworkApprovalDetailBase & {
       kind: "service";
@@ -269,6 +272,7 @@ export const decideApproval = (
   body: {
     decision: "approve" | "deny";
     scope?: ApprovalScope;
+    digest?: string;
     note?: string;
     reason?: string;
     /** A network ask: the checked hosts (absent = all; the unchecked ones count as denied). */

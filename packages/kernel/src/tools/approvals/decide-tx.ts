@@ -9,6 +9,7 @@ import { checkPersonValue, type PersonFieldSpec } from "../../platform/person-fi
 import { rootConversationOf } from "../../runtime/subagents/child.js";
 import { isSessionGrantableRule } from "../../sandbox/review/types.js";
 import { auditDecision, type DecisionRunContext } from "./decide-audit.js";
+import { applyPrivateDecision } from "./decide-network.js";
 import { hintApproval, lockConversationOf, ownerEvidence, roleOf } from "./helpers.js";
 import {
   type ApprovalsDeps,
@@ -573,6 +574,9 @@ export async function decideTxCore(
     confirmedByOwner,
     scope,
   );
+  if (approved && network?.privateDetail) {
+    await applyPrivateDecision(deps, before, accountId, network, body.digest);
+  }
   const updatedDetail = buildUpdatedDetail(
     before,
     locked.detail,

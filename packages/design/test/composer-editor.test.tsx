@@ -858,3 +858,43 @@ describe("ComposerEditor (composer inline tokens spec §2)", () => {
     expect(seen).toHaveBeenLastCalledWith(["a ", expect.objectContaining({ id: "c-slack" }), " b"]);
   });
 });
+
+it("does not submit a held Enter or WebKit’s 229 confirmation after compositionend", async () => {
+  const onSubmit = vi.fn();
+  const { box, editor } = mount({ over: { onSubmit } });
+  type(editor, "draft");
+  await act(async () => {
+    fireEvent.keyDown(box, { key: "Enter", repeat: true });
+    fireEvent.compositionEnd(box, { data: "文" });
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+  });
+  expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.keyUp(box, { key: "Enter" });
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(onSubmit).toHaveBeenCalledOnce();
+});
+
+it("accepts a fresh Enter when the IME confirm key came before compositionend", async () => {
+  const onSubmit = vi.fn();
+  const { box, editor } = mount({ over: { onSubmit } });
+  type(editor, "draft");
+  await act(async () => {
+    fireEvent.keyDown(box, { key: "Enter", keyCode: 229, isComposing: true });
+    expect(onSubmit).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(box, { data: "文" });
+    fireEvent.keyDown(box, { key: "Enter" });
+  });
+  expect(onSubmit).toHaveBeenCalledOnce();
+});
+
+it.each(["Process", "1", " "])("accepts Enter after committing with %s", async (key) => {
+  const onSubmit = vi.fn();
+  const { box, editor } = mount({ over: { onSubmit } });
+  type(editor, "draft");
+  await act(async () => {
+    fireEvent.keyDown(box, { key, keyCode: 229 });
+    fireEvent.compositionEnd(box, { data: "文" });
+    fireEvent.keyDown(box, { key: "Enter" });
+  });
+  expect(onSubmit).toHaveBeenCalledOnce();
+});

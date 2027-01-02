@@ -625,8 +625,6 @@ function RenameInput({
           setInvalid(false);
         }}
         onKeyDown={(e) => {
-          // An IME composition takes Enter and Escape for itself.
-          if (e.nativeEvent.isComposing) return;
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();

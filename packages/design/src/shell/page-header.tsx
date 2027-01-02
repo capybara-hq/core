@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { activationKeys } from "../controls/activation";
 import { Input } from "../controls/index";
 import type { MetricProps } from "../display/index";
 import { SkeletonAnnouncement, SkeletonText, useSkeletonAnnounces } from "../display/skeleton";
@@ -291,6 +292,7 @@ function HeaderDescription({ text }: { text: string }) {
     <button
       type="button"
       className="cb-pageheader-disclosure"
+      {...activationKeys}
       aria-expanded={open}
       onClick={(event) => {
         event.currentTarget.scrollTop = 0;

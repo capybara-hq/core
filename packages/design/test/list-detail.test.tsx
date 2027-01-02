@@ -521,6 +521,7 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     expect(first.lastElementChild?.getAttribute("data-part")).toBe("list-time");
     expect(first.getAttribute("aria-current")).toBe("true");
     expect(second.getAttribute("aria-current")).toBeNull();
+    expect(fireEvent.keyDown(second, { key: "Enter", repeat: true })).toBe(false);
     await userEvent.click(second);
     expect(onOpen).toHaveBeenCalledWith("b");
   });

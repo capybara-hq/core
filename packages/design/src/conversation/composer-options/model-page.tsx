@@ -1,4 +1,5 @@
 import { type JSX, type KeyboardEvent, type RefObject, useState } from "react";
+import { guardActivation } from "../../controls/activation";
 import { Button } from "../../controls/button";
 import { Icon } from "../../icons/icon";
 import { SheetOptionList } from "../../overlays/bottom-sheet";
@@ -55,7 +56,8 @@ export function ModelPage({
   // The list is one column across its groups: ↑/↓ move the focus (a radio's own arrows would
   // pick, and stop at its group), Enter picks as Space does.
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    guardActivation(e);
+    if (e.isPropagationStopped()) return;
     const target = e.target;
     if (target === searchRef.current) {
       if (e.key === "ArrowDown") {

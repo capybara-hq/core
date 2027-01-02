@@ -27,8 +27,8 @@ const changes = {
   before:
     files.includes(acceptance) && git("ls-tree", "--name-only", mergeBase, "--", acceptance)
       ? git("show", `${mergeBase}:${acceptance}`)
-      : "",
-  after: existsSync(list) ? readFileSync(list, "utf8") : "",
+      : undefined,
+  after: existsSync(list) ? readFileSync(list, "utf8") : undefined,
   tokenDeletions: Number(
     git("diff", "--no-renames", "--numstat", mergeBase, "--", tokens).split("\t")[1] ?? 0,
   ),

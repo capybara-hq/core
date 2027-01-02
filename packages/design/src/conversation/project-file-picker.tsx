@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { guardItemActivation } from "../controls/activation";
 import { Button, IconButton } from "../controls/button";
 import { Input } from "../controls/inputs";
 import { formatBytes } from "../display/attachments";
@@ -240,6 +241,7 @@ function PickerBody(p: ProjectFilePickerProps & { listRef: RefObject<HTMLDivElem
             data-part="project-file-list"
             {...(p.loading ? { "aria-busy": true } : {})}
             {...(activeIndex >= 0 ? { "aria-activedescendant": domId(activeIndex) } : {})}
+            onKeyDownCapture={guardItemActivation}
             onKeyDown={onListKeyDown}
           >
             {rows.map((e, i) => {

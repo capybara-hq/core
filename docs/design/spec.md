@@ -1425,6 +1425,25 @@ The interaction rules are part of the spec and are covered by Playwright interac
 - **Hover**: grounds transition `background-color` over `motion.hover` (120ms); borders and text color transition with them. Pressed states are instant.
 - **Expand / collapse**: groups (sidebar conversation groups, tool groups, expandable rows) animate their height over `motion.expand` (160ms); the toggle is a `button` with `aria-expanded`, and its chevron (`chevron-down` expanded / `chevron-right` collapsed) changes with it.
 - **Menus and popovers** fade in place with a thin `line` edge. Long menus scroll within the available height on their opening side. Constrain each level to the available width and ellipsize long labels while retaining the full name. Dialogs use the same edge. **Other overlay motion** uses a 4px offset over `motion.overlay`; Esc closes the topmost overlay; focus is trapped while open and returned to the trigger after closing.
+- **One key per layer**. Escape dismisses one level, including a submenu, and returns to its opener.
+  Outside a nonmodal sheet, preserve an active text caret on Escape. Return from other controls
+  to the opener. A pinned menu or hint leaves Escape to the focused editor. Respect a new focus
+  destination chosen after dismissal. An asynchronous dialog trigger declares `aria-haspopup="dialog"`
+  so an unrelated earlier click cannot become the return target. If the opener disappears, prefer
+  the next usable control nearby, then the previous one. On touch, skip text entry fields and
+  focus the enclosing region if needed. Returning focus and popping an overlay history entry
+  preserve the current page scroll. A dangerous
+  Dialog defaults to Cancel even when the caller omits the focus preference.
+- **Composition and activation**. Reserve a key for the IME when `isComposing` is true or
+  `keyCode` is 229, including Enter and Escape delivered after composition ends. Accept an
+  unmarked fresh key immediately, regardless of how the candidate was chosen. Holding Enter cannot repeat a
+  button action, pick a result or send the draft. Ordinary multiline fields still repeat newlines.
+  Holding Escape cannot dismiss the next layer or clear a table selection. A new press works
+  immediately after release.
+- **Menu input**. Keep focus or the active descendant on the item that Enter will run. A stationary
+  pointer must not undo keyboard navigation. Tapping a row chooses that row. For search results,
+  keep the active identity across background updates to the same query. If it disappears, show the
+  replacement but ignore one plain Enter until the person navigates or edits the query.
 - **Skip link**: the AppShell's first tab stop is a "Skip to main content" link (visually hidden until focused, then a `panel` chip at the top left) that moves focus to `main`.
 - **Sidebar keyboard**: Tab enters the nav list at the current item and the conversation list at the active conversation (one roving tab stop per list); ↑ / ↓ move between nav items and between conversation rows; Home / End go to the first / last; ↵ follows the link; Enter / Space on a group label toggles the group (`aria-expanded`); Esc closes the rail's conversation sheet and returns focus to its button.
 - **Composer keys** (§6.16.2): ↵ sends; while a run is going (or waits for a person) the message is an **interjection**, logged at once and taken in by the run at its next step (run input spec `docs/superpowers/specs/2026-11-07-run-input-and-live-drafts-design.md` D1); ⌘↵ (Ctrl+↵ off macOS) sends exactly like ↵ (D2); Shift+↵ is a newline; Esc closes the open picker menu, then the right-panel Sheet, and never stops a run (Stop stays on its button). Tab in an empty composer that shows a prompt suggestion (state `suggestion`) fills it; Esc dismisses it; elsewhere Tab moves focus and Shift+Tab is never taken. **Tokens** (composer inline tokens spec `docs/superpowers/specs/2026-11-28-composer-inline-tokens-design.md` §2): ← / → step over an inline token in one press, Shift+← / → extend the selection over it, Backspace right after one and Delete right before one remove it whole, a word delete removes the previous word or token, ⌘Z / Ctrl+Z and ⇧⌘Z / Ctrl+Y undo and redo token inserts, picks and pastes one step each; a paste is plain text (never a token, never a menu); during an IME composition no trigger opens a menu and ↵ neither picks nor sends.
@@ -5210,18 +5229,12 @@ The sizes below are minimums for the corresponding page and part, including inte
 |---|---|---|
 | `page-chat-narrow` | Task list `task-row` | 344 × 38 |
 | `page-chat-narrow-new` | Recent conversation `item-row` | 358 × 34 |
-| `page-chat-narrow-drawer` and `page-direct-narrow-drawer` | `nav-item`, `conversation-row`, `group-label` | 303 × 32 before carving out inline actions |
-| Both drawers | Conversation menu | 44 × 32 |
-| Both drawers | Group menu and new conversation | 44 × 32 and 34 × 32 |
-| Both drawers | Bot new conversation without a count | 34 × 54 beside a 44 × 54 menu |
-| Both drawers | Bot menu and new conversation above a count | 44 × 27 and 34 × 27 |
-| Both drawers | Bot count `agent-toggle` | 78 × 27 |
-
-Both drawers use the same 32 px row pitch, so navigation, conversations and group labels
-take the full pitch. Their menus and new actions share that height to avoid adjacent rows.
-The new action has 34 px of width left beside the menu. On Bot rows with a count, the menu
-and new action take the upper 27 px and the count takes the lower 27 px so neither covers
-the other. The phone connection dialog owns input above its dismissal backdrop.
+| `page-chat-narrow-drawer` | `nav-item`, `conversation-row`, `group-label` | 303 × 32 before carving out inline actions |
+| Same drawer | Conversation menu | 44 × 32 |
+| Same drawer | Group menu and new conversation | 44 × 32 and 34 × 32 |
+| Same drawer | Bot new conversation without a count | 34 × 54 beside a 44 × 54 menu |
+| Same drawer | Bot menu and new conversation above a count | 44 × 27 and 34 × 27 |
+| Same drawer | Bot count `agent-toggle` | 78 × 27 |
 
 [Phone checks](../../apps/web/visual/page-targets.ts) measure each target, including scrolled
 items, and check browser hit ownership and intersections. Outside this list the 44 × 44 rule
@@ -5260,7 +5273,9 @@ foreground, background, underlying surface, borders, shadow and corner radius ex
 the tag, role, label, clipping, text overflow, white space, scrollability, scroll offsets and
 center hit. Diagnostics name the page, part, property and both values.
 
-On desktop, hover the first visible control of each part kind on both pages and compare again.
+For desktop React comparisons, hover the first visible control of each reference part and variant
+on both pages and compare again. Hide tooltip overlays on both sides during hover comparisons
+because the component visual tests cover tooltips.
 Include actions revealed on hover. Skip hover on touch screens. On the React page, follow Tab
 through the visible controls and check the design focus ring (§2.5). The catalog root applies
 the V2 background, kerning and numeral settings and signals hydration. Wait for that signal

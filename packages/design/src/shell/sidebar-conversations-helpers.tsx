@@ -136,7 +136,8 @@ export function ConversationsFilterBar({
         value={filter.q}
         onChange={(e) => filter.onChange({ q: e.target.value, state: filter.state })}
         onKeyDown={(e) => {
-          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+          if (e.key === "Escape") {
+            e.stopPropagation();
             e.preventDefault();
             onClose();
           }

@@ -17,7 +17,7 @@ import type { ReactNode } from "react";
 import { ApprovalInput, commandLeadOf, ScopePicker } from "../../../components/ApprovalCard";
 import {
   ApprovalReadStatus,
-  clippedNetworkCommand,
+  privateCommandOf,
   toolCommand,
 } from "../../../components/approval-card/review";
 import { PermissionScopeDetail } from "../../../components/PermissionScopeDetail";
@@ -196,9 +196,15 @@ function approvalMainBody({
   reading: boolean;
   retry(): void;
 }): ReactNode {
+  const privateCommand = privateCommandOf(approval);
+  if (privateCommand) {
+    return final ? null : (
+      <Text variant="prose">
+        {ta("network.reviewInChat", { host: privateCommand.hosts.map((h) => h.host).join(", ") })}
+      </Text>
+    );
+  }
   if (missing && !final) {
-    if (clippedNetworkCommand(approval) !== undefined)
-      return <ApprovalCode review={review} incomplete />;
     return <ApprovalReadStatus loading={reading} retry={retry} />;
   }
   if (site) {

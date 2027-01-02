@@ -1468,3 +1468,14 @@ describe("the head's fillers on compact (layered shell spec §3, compact unchang
     expect(row.querySelector(":scope > .cb-drag-fill")).toBeNull();
   });
 });
+
+it("keeps the summary open on held Escape and blocks repeated Enter", () => {
+  zh(<PageHeader path={[]} title="Summary" description={"one\ntwo"} />);
+  const toggle = screen.getByRole("button", { name: /one/ });
+  fireEvent.click(toggle);
+  fireEvent.keyDown(toggle, { key: "Escape", repeat: true });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(fireEvent.keyDown(toggle, { key: "Enter", repeat: true })).toBe(false);
+  fireEvent.keyDown(toggle, { key: "Escape" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+});

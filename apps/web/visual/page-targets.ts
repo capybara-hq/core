@@ -27,24 +27,20 @@ export async function checkTargets(page: Page, id: string) {
         throw new Error(`${id} expected a touch context`);
       const failures = new Set<string>();
       const controls =
-        'button, a[href], textarea, input, select, [role="button"], [role="switch"], [role="tab"], [data-a]';
-      const drawer = id === "page-chat-narrow-drawer" || id === "page-direct-narrow-drawer";
-      const dialog = id === "page-direct-narrow-connect";
-      let selector = "[data-ref-block]";
-      if (drawer) selector = '[data-part="sidebar"]';
-      if (dialog) selector = '[data-part="dialog"]';
-      const scope = document.querySelector(selector);
+        'button, a[href], textarea, input, select, [role="button"], [role="switch"], [role="slider"], [role="tab"], [data-a]';
+      const drawer = id === "page-chat-narrow-drawer";
+      const scope = document.querySelector(drawer ? '[data-part="sidebar"]' : "[data-ref-block]");
       if (!scope) throw new Error(`${id} missing touch scope`);
       if (
         drawer &&
         !document.elementFromPoint(370, 422)?.closest('[data-part="sidebar-drawer-scrim"]')
       )
         failures.add("scrim: expected drawer dismissal, actual background");
-      if (dialog && !document.elementFromPoint(195, 780)?.closest('[data-part="backdrop"]'))
-        failures.add("backdrop: expected dialog dismissal, actual background");
+      // Keep the iOS zoom check in sync with the text-entry selector in base.css.
       for (const input of document.querySelectorAll(
-        'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+        'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"],[type="button"],[type="submit"],[type="reset"],[type="image"],[type="hidden"])',
       )) {
+        if (!input.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
         const size = getComputedStyle(input).fontSize;
         if (Number.parseFloat(size) < 16)
           failures.add(
@@ -69,7 +65,34 @@ export async function checkTargets(page: Page, id: string) {
         return attr(el);
       }
       function region(el: Element) {
-        return (el.querySelector(":scope > [data-hit]") ?? el).getBoundingClientRect();
+        const hit = el.querySelector(":scope > [data-hit]");
+        if (hit) return hit.getBoundingClientRect();
+        // Design buttons extend the hit area with a translated absolute pseudo.
+        // A stretched card link uses the card as its containing block.
+        const pseudo = getComputedStyle(el, "::after");
+        const box = el.getBoundingClientRect();
+        if (
+          pseudo.content === "none" ||
+          pseudo.position !== "absolute" ||
+          pseudo.pointerEvents === "none" ||
+          !(el instanceof HTMLElement)
+        )
+          return box;
+        const parent = getComputedStyle(el).position === "static" ? el.offsetParent : el;
+        if (!parent) return box;
+        const origin = parent.getBoundingClientRect();
+        const offset = new DOMMatrixReadOnly(
+          pseudo.transform === "none" ? undefined : pseudo.transform,
+        );
+        const width = Number.parseFloat(pseudo.width);
+        const height = Number.parseFloat(pseudo.height);
+        if (!(height > box.height || width > box.width)) return box;
+        return new DOMRect(
+          origin.left + parent.clientLeft + Number.parseFloat(pseudo.left) + offset.e,
+          origin.top + parent.clientTop + Number.parseFloat(pseudo.top) + offset.f,
+          width,
+          height,
+        );
       }
       const targets = [...scope.querySelectorAll(controls)]
         .filter((el) => {
@@ -80,9 +103,7 @@ export async function checkTargets(page: Page, id: string) {
         .map((el, i) => ({ el, name: `${group(el)}#${i}`, box: region(el) }));
       if (!targets.length) throw new Error(`${id} has no touch targets`);
       function checkSize(el: Element, name: string, box: DOMRect) {
-        // Both approved drawers use the same row pitch and inline actions (§9.10).
-        const layout = drawer ? "page-chat-narrow-drawer" : id;
-        const [w, h] = dense[`${layout}/${group(el)}`] ?? [44, 44];
+        const [w, h] = dense[`${id}/${group(el)}`] ?? [44, 44];
         if (box.width < Math.max(w, 24) || box.height < Math.max(h, 24))
           failures.add(
             `${name} size: expected at least ${w}x${h}, actual ${box.width}x${box.height}`,

@@ -1,12 +1,14 @@
 import * as RM from "@radix-ui/react-dropdown-menu";
 import * as RP from "@radix-ui/react-popover";
-import { cloneElement, type ReactElement, type ReactNode, useState } from "react";
+import { cloneElement, type ReactElement, type ReactNode, useRef, useState } from "react";
+import { overlayKeys } from "../controls/activation";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
 import { BoxScope } from "../layout/box";
 import { isPlainMenu, useNative, useNativeMenuTrigger } from "../native";
 import { useDesignLink } from "../provider";
 import { useSizeClass } from "../shell/size-class";
+import { useTriggerFallback } from "./focus-return";
 
 export type MenuItem =
   | ({
@@ -90,9 +92,11 @@ export function Popover({
   labelledBy?: string;
   describedBy?: string;
 }) {
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const fallback = useTriggerFallback(triggerRef);
   return (
     <RP.Root {...(open !== undefined ? { open } : {})} {...(onOpenChange ? { onOpenChange } : {})}>
-      <RP.Trigger asChild>
+      <RP.Trigger asChild ref={triggerRef}>
         {cloneElement(trigger, {
           "data-active": active ? "true" : undefined,
           "data-cb-trigger": "popover",
@@ -100,6 +104,10 @@ export function Popover({
       </RP.Trigger>
       <RP.Portal>
         <RP.Content
+          onOpenAutoFocus={fallback.capture}
+          onInteractOutside={fallback.onInteractOutside}
+          onCloseAutoFocus={fallback.restore}
+          {...overlayKeys}
           className="cb-popover"
           data-cap-part="menu"
           {...(flush ? { "data-flush": "true" } : {})}
@@ -164,6 +172,9 @@ export function Menu({
 }) {
   const [own, setOwn] = useState(false);
   const isOpen = open ?? own;
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const fallback = useTriggerFallback(triggerRef, isOpen);
+  const content = useRef<HTMLDivElement>(null);
   const setOpen = (o: boolean) => {
     if (open === undefined) setOwn(o);
     onOpenChange?.(o);
@@ -195,11 +206,30 @@ export function Menu({
   );
   return (
     <RM.Root {...(modal !== undefined ? { modal } : {})} open={isOpen} onOpenChange={setOpen}>
-      <RM.Trigger asChild {...nativeTrigger}>
+      <RM.Trigger
+        ref={triggerRef}
+        asChild
+        onKeyDownCapture={overlayKeys.onKeyDownCapture}
+        {...nativeTrigger}
+      >
         {cloneElement(trigger, { "data-cb-trigger": "menu" })}
       </RM.Trigger>
       <RM.Portal>
         <RM.Content
+          {...overlayKeys}
+          ref={content}
+          onEscapeKeyDown={(event) => {
+            // A nonmodal menu can stay open while another editor owns the keyboard.
+            if (
+              modal === false &&
+              event.target instanceof Node &&
+              !content.current?.contains(event.target)
+            ) {
+              event.preventDefault();
+              return;
+            }
+            overlayKeys.onEscapeKeyDown(event);
+          }}
           className="cb-menu"
           data-density={density}
           data-cap-part="menu"
@@ -211,7 +241,11 @@ export function Menu({
           data-match-trigger={side === "right" ? undefined : "true"}
           {...(side ? { side } : {})}
           {...(label ? { "aria-label": label } : {})}
-          {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
+          onInteractOutside={modal === false ? fallback.onInteractOutside : undefined}
+          onCloseAutoFocus={(e) => {
+            onCloseAutoFocus?.(e);
+            fallback.restore(e);
+          }}
           // (Radix's menu content takes `onOpenAutoFocus`; the dropdown's types leave it out)
           // A menu that does not take the focus also stays open when the focus is elsewhere (the
           // other menu drawn open on the same catalog page holds it).
@@ -275,27 +309,7 @@ function MenuItems({ items }: { items: MenuItem[] }) {
       return <RM.Separator key={`sep-${i}`} className="cb-menu-sep" />;
     }
     if (item.submenu !== undefined) {
-      return (
-        <RM.Sub key={item.label}>
-          <RM.SubTrigger className="cb-menu-item" disabled={item.disabled}>
-            <MenuLabel item={item} />
-            <span className="cb-menu-sub-mark" aria-hidden="true">
-              <Icon name="chevron-right" size={14} />
-            </span>
-          </RM.SubTrigger>
-          <RM.Portal>
-            <RM.SubContent
-              className="cb-menu"
-              data-cap-part="menu"
-              sideOffset={4}
-              alignOffset={-5}
-              collisionPadding={COLLISION_PADDING}
-            >
-              <MenuItems items={item.submenu} />
-            </RM.SubContent>
-          </RM.Portal>
-        </RM.Sub>
-      );
+      return <Submenu key={item.label} item={item} />;
     }
     return (
       <RM.Item
@@ -347,5 +361,40 @@ function MenuLabel({
         {item.label}
       </span>
     </span>
+  );
+}
+
+function Submenu({ item }: { item: Extract<MenuItem, { submenu: MenuItem[] }> }) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLDivElement>(null);
+  return (
+    <RM.Sub open={open} onOpenChange={setOpen}>
+      <RM.SubTrigger ref={trigger} className="cb-menu-item" disabled={item.disabled}>
+        <MenuLabel item={item} />
+        <span className="cb-menu-sub-mark" aria-hidden="true">
+          <Icon name="chevron-right" size={14} />
+        </span>
+      </RM.SubTrigger>
+      <RM.Portal>
+        <RM.SubContent
+          {...overlayKeys}
+          onEscapeKeyDown={(event) => {
+            overlayKeys.onEscapeKeyDown(event);
+            if (event.defaultPrevented) return;
+            // Radix normally dismisses the entire tree.
+            event.preventDefault();
+            setOpen(false);
+            trigger.current?.focus({ preventScroll: true });
+          }}
+          className="cb-menu"
+          data-cap-part="menu"
+          sideOffset={4}
+          alignOffset={-5}
+          collisionPadding={COLLISION_PADDING}
+        >
+          <MenuItems items={item.submenu} />
+        </RM.SubContent>
+      </RM.Portal>
+    </RM.Sub>
   );
 }

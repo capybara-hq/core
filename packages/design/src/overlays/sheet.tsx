@@ -1,5 +1,6 @@
 import * as RD from "@radix-ui/react-dialog";
 import { type ReactNode, useRef, useState } from "react";
+import { overlayKeys } from "../controls/activation";
 import { Button, IconButton } from "../controls/index";
 import { ObjectMark } from "../display/object-mark";
 import { Icon } from "../icons/icon";
@@ -7,7 +8,7 @@ import { BoxScope } from "../layout/box";
 import { useDesignLink, useDesignT } from "../provider";
 import { Dialog } from "./dialog";
 import { useDragDismiss } from "./drag";
-import { useFocusReturn } from "./focus-return";
+import { useSheetFocus } from "./focus-return";
 
 export type SheetProps = {
   open: boolean;
@@ -48,13 +49,13 @@ export function Sheet({
 }: SheetProps) {
   const t = useDesignT();
   const Link = useDesignLink();
-  const focusReturn = useFocusReturn();
+  const panel = useRef<HTMLDivElement | null>(null);
+  const sheetFocus = useSheetFocus(panel, undefined, dirty);
   const [confirming, setConfirming] = useState(false);
   const requestClose = () => {
     if (dirty) setConfirming(true);
     else onOpenChange(false);
   };
-  const panel = useRef<HTMLDivElement | null>(null);
   // The head drags the sheet toward its edge; a release past 40 % closes it as the close button does.
   const drag = useDragDismiss({
     axis: "x",
@@ -73,13 +74,13 @@ export function Sheet({
       >
         <RD.Portal>
           <RD.Content
+            {...overlayKeys}
             ref={panel}
             className="cb-sheet"
             data-cap-part="dialog"
             data-width={width}
             aria-describedby={undefined}
-            onOpenAutoFocus={focusReturn.capture}
-            onCloseAutoFocus={focusReturn.restore}
+            {...sheetFocus}
             onInteractOutside={(e) => e.preventDefault()}
             {...(draggable ? drag.panelProps : {})}
           >
