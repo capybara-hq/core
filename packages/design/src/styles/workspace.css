@@ -151,7 +151,8 @@
 }
 
 /* Keep 1px LCD subpixel antialiasing fringes inside the ellipsis clip box on Linux FreeType. */
-.cb-ws-org .cb-ws-cut {
+.cb-ws-org .cb-ws-cut,
+.cb-ws-strip .cb-ws-chip:not([data-connectors]) > .cb-ws-cut {
   padding-inline: 2px;
   margin-inline: -2px;
 }
