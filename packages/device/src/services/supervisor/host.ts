@@ -166,6 +166,9 @@ export function recoverPlacementStops(placements: Placements, name: string): voi
   const b = placements.requireExit(name);
   const pending = b.pending.length && placements.drain(name, "fence").pending.length;
   if (pending) throw new MissingStopReceipt("Host tree cleanup pending");
+  // A previous rename may be visible even if its parent directory was never synced.
+  if (!b.pending.length) placements.syncPlacement(name);
+  placements.clearExitDiagnostic(name);
 }
 
 // The gateway authenticates machineId before delivery. Only the installed
@@ -363,6 +366,7 @@ async function sweepRemainingHostPlacements(
     const bucket = ctx.placements.read(name);
     if (typeof bucket?.launch !== "object") {
       if (bucket?.pending.length) ctx.recoverStops(name);
+      else if (ctx.exit && bucket?.launch === "exited") ctx.placements.clearExitDiagnostic(name);
       continue;
     }
     signal.throwIfAborted();

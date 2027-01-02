@@ -112,6 +112,7 @@ export async function exchangeTreeStop(
   r: Running,
   tree: TreeStop,
   signal: AbortSignal,
+  progress?: { sent: boolean; replied: boolean },
 ): Promise<TreeStop> {
   const conn = await ctx.dial(r, signal);
   try {
@@ -119,12 +120,10 @@ export async function exchangeTreeStop(
     // Only individual controls hold the service queue across the exchange.
     // Withdrawal workers already own a distinct set of tree IDs.
     if (!r.stopping) r.activeTreeStop = tree.treeId;
-    const data = await exchangeMessage(
-      tree.service,
-      conn,
-      encodeServiceControlEnvelope({ kind: "stopTree", ...tree }),
-      { signal, timeoutMs: 30000 },
-    );
+    const body = encodeServiceControlEnvelope({ kind: "stopTree", ...tree });
+    if (progress) progress.sent = true;
+    const data = await exchangeMessage(tree.service, conn, body, { signal, timeoutMs: 30000 });
+    if (progress) progress.replied = true;
     return parseTreeStop(JSON.parse(Buffer.from(data).toString("utf8")), tree);
   } finally {
     if (!ctx.admissionClosed.aborted) delete r.activeTreeStop;
@@ -155,7 +154,9 @@ export async function handleServiceControl(
   if (kind !== "stopTree") throw Error("Invalid service control");
   const tree = parseTreeStop(target);
   const name = tree.service;
+  ctx.assertAdmitting();
   return ctx.serialize(name, async () => {
+    ctx.assertAdmitting();
     signal.throwIfAborted();
     const bucket = ctx.placements.read(name);
     if (bucket?.retired === tree.placementId) {
@@ -172,7 +173,7 @@ export async function handleServiceControl(
       return tree;
     }
     if (ctx.placements.recover(tree)) return tree;
-    if (!r?.spec.host || r.stopping || ctx.exit) throw Error("Host tree cleanup pending");
+    if (!r?.spec.host || r.stopping) throw Error("Host tree cleanup pending");
     return sendTreeStop(ctx, r, tree, AbortSignal.any([signal, ctx.admissionClosed]));
   });
 }

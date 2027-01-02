@@ -63,7 +63,7 @@ export class Placements {
   private file(name: string) {
     return join(this.dir, "placements", `${name}.json`);
   }
-  names() {
+  names(skipInvalid = false) {
     let files: string[];
     try {
       files = readdirSync(join(this.dir, "placements"));
@@ -72,7 +72,9 @@ export class Placements {
       throw error;
     }
     return files
-      .filter((f) => f.endsWith(".json"))
+      .filter(
+        (f) => f.endsWith(".json") && (!skipInvalid || DEVICE_SERVICE_ID_RE.test(f.slice(0, -5))),
+      )
       .map((f) => {
         const name = f.slice(0, -5);
         if (!DEVICE_SERVICE_ID_RE.test(name)) throw Error("Invalid placement file");
@@ -100,9 +102,8 @@ export class Placements {
     }
     return dir;
   }
-  private hasReceipt(tree: TreeStop) {
+  private hasReceipt(tree: TreeStop, dir: string | undefined) {
     const { service, placementId, treeId } = tree;
-    const dir = this.receipts(service, placementId);
     if (!dir) return false;
     const file = join(dir, hash(treeId));
     try {
@@ -124,18 +125,37 @@ export class Placements {
     }
   }
   recover(tree: TreeStop) {
-    if (!this.hasReceipt(tree)) return false;
+    if (!this.hasReceipt(tree, this.receipts(tree.service, tree.placementId))) return false;
     this.settled(tree);
     return true;
   }
 
-  private verifiedReceipt(tree: TreeStop) {
+  // Resolve the private directory once per synchronous pass, never across an await.
+  readReceipts(service: string, placementId: string, ids: Iterable<string>) {
+    const found = new Set<string>();
+    let dir: string | undefined;
     try {
-      return this.hasReceipt(tree);
+      dir = this.receipts(service, placementId);
     } catch {
-      // An unreadable receipt proves nothing about this ID or its neighbours.
-      return false;
+      return found;
     }
+    if (!dir) return found;
+    for (const treeId of ids) {
+      try {
+        if (this.hasReceipt({ service, placementId, treeId }, dir)) found.add(treeId);
+      } catch {
+        // One unreadable file cannot disprove a neighbour's exact receipt.
+      }
+    }
+    return found;
+  }
+
+  syncPlacement(name: string) {
+    syncDir(dirname(this.file(name)));
+  }
+
+  clearExitDiagnostic(name: string) {
+    rmSync(join(this.dir, "placements", `${name}.last-exit`), { force: true });
   }
 
   // Synchronous under the device lock. Never retain a bucket across an exchange:
@@ -150,15 +170,11 @@ export class Placements {
     const { placementId } = b;
     const unsent = new Set(b.unsent);
     const fenced = new Set(b.stopping);
+    const evidence = acks?.ids ?? this.readReceipts(name, placementId, b.pending);
     const done = new Set<string>();
     for (const treeId of b.pending) {
       if (mode !== "fence" && !fenced.has(treeId)) continue;
-      if (
-        unsent.has(treeId) ||
-        acks?.ids.has(treeId) ||
-        (!acks && this.verifiedReceipt({ service: name, placementId, treeId }))
-      )
-        done.add(treeId);
+      if (unsent.has(treeId) || evidence.has(treeId)) done.add(treeId);
     }
     if (done.size || (mode === "fence" && b.pending.some((id) => !fenced.has(id)))) {
       b.pending = b.pending.filter((id) => !done.has(id));
@@ -266,6 +282,7 @@ export class Placements {
       if (dir) rmSync(dir, { recursive: true });
     }
     writePrivate(this.file(name), bytes);
+    if (retired) this.clearExitDiagnostic(name);
   }
   private save(name: string, b: Bucket) {
     writePrivate(this.file(name), encodeMutation(b, b.mutation));

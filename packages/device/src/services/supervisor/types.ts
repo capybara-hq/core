@@ -348,7 +348,13 @@ export type DispatchCut = { readonly generation: string; readonly dirs: Readonly
 export interface SupervisorContext {
   assertAdmitting(): void;
   readonly admissionClosed: AbortSignal;
-  exit?: { started: number; failed: Set<string> };
+  exit?: {
+    started: number;
+    failed: Set<string>;
+    outstanding: number;
+    waiters: number;
+    rejected: number;
+  };
   readonly o: ServiceSupervisorOptions;
   readonly running: Map<string, Running>;
   readonly starting: Map<string, Promise<unknown>>;

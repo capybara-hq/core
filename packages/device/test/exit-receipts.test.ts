@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { fstatSync, fsyncSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  fstatSync,
+  fsyncSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,14 +72,16 @@ function fixture(count: number, unsent: string[] = []) {
       JSON.stringify(value),
     );
   };
+  const gone = deferred();
   const stop = vi.fn(async () => {
+    gone.resolve();
     ctx.running.delete(service);
     ctx.placements.confirmExit(service, "a".repeat(32));
   });
   ctx.running.set(service, {
     spec: { host: true },
     proc: { stop },
-    gone: Promise.resolve(),
+    gone: gone.promise,
   } as unknown as Running);
   const calls: string[] = [];
   const slow = new Set<string>();
@@ -104,12 +115,14 @@ function fixture(count: number, unsent: string[] = []) {
     }) as unknown as Socket;
   };
   const read = () => ctx.placements.read(service);
-  async function exit() {
+  async function exit(legacy = false) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 10000);
     const start = wall.now();
-    const done = supervisor.stopForExit(ctl.signal);
-    expect(supervisor.stopForExit(ctl.signal)).toBe(done);
+    const done = legacy
+      ? supervisor.stopAll({ includeHost: true, signal: ctl.signal })
+      : supervisor.stopForExit(ctl.signal);
+    if (!legacy) expect(supervisor.stopForExit(ctl.signal)).toBe(done);
     const result = done.catch((e: unknown) => e).finally(() => clearTimeout(timer));
     await vi.runAllTimersAsync();
     const error = await result;
@@ -121,6 +134,10 @@ function fixture(count: number, unsent: string[] = []) {
     return { error, elapsed, ms };
   }
   return {
+    gone,
+    dir,
+    file: join(dir, "placements", `${service}.json`),
+    diagnostic: join(dir, "placements", `${service}.last-exit`),
     lastExit: () =>
       JSON.parse(readFileSync(join(dir, "placements", `${service}.last-exit`), "utf8")),
     stop,
@@ -348,4 +365,353 @@ it("takes over an in-flight stop without resending it or waiting for its old tim
   expect(result.error).toBeUndefined();
   expect(f.calls).toEqual(["0", "1"]);
   expect(f.read()?.pending).toEqual([]);
+});
+
+// The old four waiters still serve non-terminal withdrawal. Only the daemon
+// clock models disk/ps latency here. Do not benchmark the runner's disk.
+async function simulate(count: number, stuck: number, legacy: boolean) {
+  const f = fixture(count);
+  setFsForTest({ fsyncSync: () => {} });
+  const root = join(f.dir, "svc-host", service, ".cap-tree-stops", hash("p"));
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const running = new Set<string>();
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let peak = 0,
+    failed = 0;
+  f.transport.send = (id, conn) => {
+    running.add(id);
+    peak = Math.max(peak, running.size);
+    if (Number(id) < stuck) return;
+    const duration = 50 + ((Number(id) * 137) % 751);
+    const finish = performance.now() + duration;
+    // Like rc.36, keep checking even after the reply socket goes away.
+    function poll() {
+      if (running.size > 16) {
+        failed++;
+        running.delete(id);
+        conn.emit("data", encodeServiceMessage(Buffer.from('{"ok":false}')));
+        return;
+      }
+      if (performance.now() < finish) {
+        schedule();
+        return;
+      }
+      running.delete(id);
+      writeFileSync(join(root, hash(id)), JSON.stringify(tree(id)), { mode: 0o600 });
+      f.ack(id, conn);
+    }
+    function schedule() {
+      const timer = setTimeout(
+        () => {
+          timers.delete(timer);
+          poll();
+        },
+        Math.min(25, finish - performance.now()),
+      );
+      timers.add(timer);
+    }
+    schedule();
+  };
+  const stop = f.stop.getMockImplementation();
+  f.stop.mockImplementationOnce(async () => {
+    for (const timer of timers) clearTimeout(timer);
+    await stop?.();
+  });
+  const { elapsed } = await f.exit(legacy);
+  expect(new Set(f.calls).size).toBe(f.calls.length);
+  return { settled: f.read()?.stopped.length ?? 0, peak, failed, elapsed };
+}
+
+it.each([75, 149, 353].flatMap((n) => [0, 4].map((stuck) => [n, stuck] as const)))(
+  "bounds daemon work for %i trees with %i stuck",
+  async (count, stuck) => {
+    const old = await simulate(count, stuck, true);
+    const current = await simulate(count, stuck, false);
+    console.info(JSON.stringify({ count, stuck, old, current }));
+    expect(current.settled).toBeGreaterThanOrEqual(old.settled);
+    expect(current.peak).toBeLessThanOrEqual(12);
+    expect(current.failed).toBe(0);
+    expect(current.settled).toBeGreaterThanOrEqual(Math.min(count - stuck, 140));
+  },
+);
+
+it("holds sent slots after disconnect and rate limits receipt scans", async () => {
+  const f = fixture(40);
+  const scans = vi.spyOn(f.ctx.placements as unknown as { receipts(): unknown }, "receipts");
+  f.transport.send = (_, conn) => conn.emit("error", Error("offline"));
+  const { error } = await f.exit();
+  expect(error).toBeInstanceOf(Error);
+  expect(f.calls).toHaveLength(12);
+  expect(scans.mock.calls.length).toBeLessThan(205);
+  expect(f.read()?.pending).toHaveLength(40);
+});
+
+it("wakes on host exit and catches its last receipt", async () => {
+  const f = fixture(2);
+  f.transport.send = () => {};
+  setTimeout(() => {
+    f.receipt("0");
+    f.gone.resolve();
+  }, 175);
+  const { elapsed, error } = await f.exit();
+  expect(elapsed).toBe(175);
+  expect(error).toBeInstanceOf(Error);
+  expect(f.read()?.pending).toEqual(["1"]);
+});
+
+it("returns immediately after definite dial failures", async () => {
+  const f = fixture(20);
+  f.ctx.dial = async () => {
+    throw Error("not listening");
+  };
+  const { elapsed, error } = await f.exit();
+  expect(error).toBeInstanceOf(Error);
+  expect(elapsed).toBe(0);
+  expect(f.read()?.pending).toHaveLength(20);
+});
+
+it("ends the wait after explicit failure replies without freeing sent slots", async () => {
+  const f = fixture(20);
+  f.transport.send = (_, conn) =>
+    conn.emit("data", encodeServiceMessage(Buffer.from('{"ok":false}')));
+  const { elapsed, error } = await f.exit();
+  expect(error).toBeInstanceOf(Error);
+  expect(elapsed).toBe(0);
+  expect(f.calls).toHaveLength(12);
+  expect(f.read()?.pending).toHaveLength(20);
+});
+
+it("retries an interrupted stop at the tail only once when still unconfirmed", async () => {
+  const f = fixture(3);
+  const sent = deferred();
+  f.transport.send = (id, conn) => {
+    if (id === "0" && f.calls.length === 1) sent.resolve();
+    else f.ack(id, conn);
+  };
+  const first = f.supervisor
+    .control({ kind: "stopTree", ...tree("0") }, new AbortController().signal)
+    .catch(() => {});
+  await sent.promise;
+  const { error } = await f.exit();
+  await first;
+  expect(f.calls).toEqual(["0", "1", "2", "0"]);
+  expect(error).toBeUndefined();
+  expect(f.read()?.pending).toEqual([]);
+});
+
+it("resyncs an empty visible placement before recovery can return", async () => {
+  const f = fixture(1);
+  await f.stop();
+  f.receipt("0");
+  setFsForTest({
+    fsyncSync(fd) {
+      if (fstatSync(fd).isDirectory()) throw Error("sync failed");
+      fsyncSync(fd);
+    },
+  });
+  expect(() => f.ctx.recoverStops(service)).toThrow(/sync failed/);
+  expect(f.read()?.pending).toEqual([]);
+  expect(() => f.ctx.recoverStops(service)).toThrow(/sync failed/);
+  setFsForTest(undefined);
+  expect(() => f.ctx.recoverStops(service)).not.toThrow();
+});
+
+it("ignores a bad filename only during startup receipt recovery", async () => {
+  const f = fixture(1);
+  f.supervisor.beginExit();
+  await f.stop();
+  f.receipt("0");
+  writePrivate(join(f.dir, "placements", "bad name.json"), "{}");
+  f.restart();
+  expect(f.read()?.stopped).toEqual(["0"]);
+  expect(() => f.ctx.placements.names()).toThrow(/Invalid/);
+});
+
+it("removes the last exit diagnostic on clean shutdown", async () => {
+  const f = fixture(1);
+  writePrivate(f.diagnostic, "{}");
+  expect((await f.exit()).error).toBeUndefined();
+  expect(existsSync(f.diagnostic)).toBe(false);
+});
+
+it("dates incomplete exit diagnostics and removes them on replacement", async () => {
+  const f = fixture(1);
+  f.slow.add("0");
+  await f.exit();
+  expect(Number.isFinite(Date.parse(f.lastExit().at))).toBe(true);
+  f.receipt("0");
+  f.ctx.placements.drain(service, "receipts");
+  expect(existsSync(f.diagnostic)).toBe(true);
+  f.ctx.placements.install(service, { placementId: "next", generation: 2 }, "d", "e");
+  expect(existsSync(f.diagnostic)).toBe(false);
+});
+
+it("rejects a batch reply from a replaced placement", () => {
+  const f = fixture(1);
+  f.supervisor.beginExit();
+  writePrivate(f.file, JSON.stringify({ ...f.read(), placementId: "replacement" }));
+  expect(() => f.ctx.placements.drain(service, { placementId: "p", ids: new Set(["0"]) })).toThrow(
+    /Wrong service placement/,
+  );
+  expect(f.read()?.pending).toEqual(["0"]);
+});
+
+it("does not consume receipts for unfenced trees", () => {
+  const f = fixture(1);
+  f.receipt("0");
+  expect(f.ctx.placements.drain(service, "receipts").pending).toEqual(["0"]);
+  expect(f.read()?.stopped).toEqual([]);
+});
+
+it("does not overwrite a concurrent mutation before publication", () => {
+  const f = fixture(1);
+  setFsForTest({
+    fsyncSync(fd) {
+      fsyncSync(fd);
+      if (!fstatSync(fd).isDirectory())
+        writeFileSync(f.file, JSON.stringify({ ...f.read(), mutation: 10 }));
+    },
+  });
+  expect(() => f.ctx.placements.drain(service, "fence")).toThrow(/Stale placement/);
+  expect(f.read()).toMatchObject({ mutation: 10, stopping: [] });
+});
+
+it("isolates a receipt read failure and validates its directory once", () => {
+  const f = fixture(3);
+  f.receipt("0");
+  f.receipt("1");
+  const store = f.ctx.placements as unknown as { receipts(): unknown; hasReceipt(): boolean };
+  const dirs = vi.spyOn(store, "receipts");
+  vi.spyOn(store, "hasReceipt").mockImplementationOnce(() => {
+    throw Error("EIO");
+  });
+  expect(f.ctx.placements.drain(service, "fence").stopped).toEqual(["1"]);
+  expect(f.read()?.stopping).toEqual(["0", "2"]);
+  expect(dirs).toHaveBeenCalledOnce();
+});
+
+it("skips startup recovery for an unverified host exit", () => {
+  const f = fixture(1);
+  f.supervisor.beginExit();
+  f.receipt("0");
+  f.restart();
+  expect(f.read()?.pending).toEqual(["0"]);
+});
+
+it("reports failure of just the acknowledgement batch despite successful host exit", async () => {
+  const f = fixture(1);
+  let files = 0;
+  setFsForTest({
+    fsyncSync(fd) {
+      if (!fstatSync(fd).isDirectory() && ++files === 2) throw Error("batch EIO");
+      fsyncSync(fd);
+    },
+  });
+  const { error } = await f.exit();
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).toMatch(/placement write failed/);
+  expect(f.read()).toMatchObject({ launch: "exited", pending: ["0"], stopped: [] });
+  expect(files).toBeGreaterThanOrEqual(3);
+});
+
+it("refuses new control requests during exit before changing a fence", async () => {
+  const f = fixture(1);
+  f.supervisor.beginExit();
+  const serialize = vi.spyOn(f.ctx, "serialize");
+  const control = (id: string) =>
+    f.supervisor.control({ kind: "stopTree", ...tree(id) }, new AbortController().signal);
+  await expect(control("late")).rejects.toThrow(/shutting down/);
+  expect(serialize).not.toHaveBeenCalled();
+  expect(f.read()?.pending).toEqual(["0"]);
+  f.receipt("0");
+  await expect(control("0")).rejects.toThrow(/pending|shutting down/);
+  expect(f.read()?.pending).toEqual(["0"]);
+  expect(f.calls).toEqual([]);
+});
+
+it("rejects a queued control when exit starts before its turn", async () => {
+  const f = fixture(1);
+  const barrier = deferred();
+  const first = f.ctx.serialize(service, () => barrier.promise);
+  const control = f.supervisor.control(
+    { kind: "stopTree", ...tree("late") },
+    new AbortController().signal,
+  );
+  f.supervisor.beginExit();
+  barrier.resolve();
+  await first;
+  await expect(control).rejects.toThrow(/shutting down/);
+  expect(f.read()?.pending).toEqual(["0"]);
+  expect(f.calls).toEqual([]);
+});
+
+it("shares the twelve slots across simultaneous host exits", async () => {
+  const f = fixture(24);
+  const other = "other.agents";
+  const file = join(f.dir, "placements", `${other}.json`);
+  writePrivate(
+    file,
+    JSON.stringify({ ...f.read(), pending: Array.from({ length: 24 }, (_, i) => String(i + 24)) }),
+  );
+  const gone = deferred();
+  const stop = vi.fn(async () => {
+    f.ctx.running.delete(other);
+    f.ctx.placements.confirmExit(other, "a".repeat(32));
+    gone.resolve();
+  });
+  f.ctx.running.set(other, {
+    spec: { host: true },
+    proc: { stop },
+    gone: gone.promise,
+  } as unknown as Running);
+  f.transport.send = (_, conn) => conn.emit("error", Error("offline"));
+  await f.exit();
+  expect(f.calls).toHaveLength(12);
+  expect(stop).toHaveBeenCalledOnce();
+});
+
+it("charges the interrupted control while the other slots fill", async () => {
+  const f = fixture(40);
+  const sent = deferred();
+  f.transport.send = (id, conn) => {
+    if (id === "0") sent.resolve();
+    else conn.emit("error", Error("offline"));
+  };
+  const first = f.supervisor
+    .control({ kind: "stopTree", ...tree("0") }, new AbortController().signal)
+    .catch(() => {});
+  await sent.promise;
+  await f.exit();
+  await first;
+  expect(new Set(f.calls).size).toBe(12);
+  expect(f.calls.filter((id) => id === "0")).toHaveLength(2);
+  expect(f.read()?.pending).toHaveLength(40);
+});
+
+it("checks disk before giving up a full window of failed replies", async () => {
+  const f = fixture(13);
+  f.transport.send = (id, conn) => {
+    if (id === "0") f.receipt(id);
+    if (id === "12") f.ack(id, conn);
+    else conn.emit("data", encodeServiceMessage(Buffer.from('{"ok":false}')));
+  };
+  const { elapsed } = await f.exit();
+  expect(elapsed).toBe(0);
+  expect(f.calls).toHaveLength(13);
+  expect(f.read()?.stopped).toEqual(["0", "12"]);
+});
+
+it("rejects an equal sized receipt belonging to a different tree", () => {
+  const f = fixture(1);
+  f.receipt("0", tree("1"));
+  f.supervisor.beginExit();
+  expect(f.read()).toMatchObject({ stopping: ["0"], stopped: [] });
+});
+
+it("clears the diagnostic on clean exit even if the host has already gone", async () => {
+  const f = fixture(0);
+  await f.stop();
+  writePrivate(f.diagnostic, "{}");
+  expect((await f.exit()).error).toBeUndefined();
+  expect(existsSync(f.diagnostic)).toBe(false);
 });

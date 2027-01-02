@@ -202,7 +202,7 @@ export class ServiceSupervisor {
   private recoverExitReceipts() {
     let names: string[];
     try {
-      names = this.placements.names();
+      names = this.placements.names(true);
     } catch {
       // A broken directory must not prevent the authenticated cleanup connection.
       return;
@@ -427,7 +427,13 @@ export class ServiceSupervisor {
   beginExit(): void {
     if (this.exiting) return;
     this.exiting = true;
-    const exit = { started: performance.now(), failed: new Set<string>() };
+    const exit = {
+      started: performance.now(),
+      failed: new Set<string>(),
+      outstanding: 0,
+      waiters: 0,
+      rejected: 0,
+    };
     this.ctx.exit = exit;
     this.restartRead?.ctl.abort();
     this.ctx.discardDispatchForHostStop();
@@ -437,7 +443,8 @@ export class ServiceSupervisor {
     for (const [name, r] of this.running) {
       if (!r.spec.host || r.stopping) continue;
       try {
-        this.placements.drain(name, "fence");
+        const b = this.placements.drain(name, "fence");
+        if (r.activeTreeStop && b.pending.includes(r.activeTreeStop)) exit.outstanding++;
       } catch {
         exit.failed.add(name);
       }
