@@ -171,8 +171,7 @@ export function useInboxActions({
   ) {
     // useDecide refreshes the top-bar pending count
     const r = await approvals.decide(approval.id, decision, selectedScope);
-    const okMessage = decision === "approve" ? copy.t("approved") : copy.t("denied");
-    handled(approval.id, r ? okMessage : null);
+    if (r) onMarkDecided(approval.id);
   }
 
   async function decideChange(change: SkillChange, decision: "approve" | "reject") {

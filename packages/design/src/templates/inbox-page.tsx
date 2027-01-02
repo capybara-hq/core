@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
+import { ApprovalContext, type ApprovalPosition } from "../conversation/hitl/approval-footer";
+import { ApprovalGuard } from "../conversation/hitl/approval-guard";
 import { EmptyState, type EmptyStateProps, SkeletonGroup, SkeletonText } from "../display/index";
 import { PullToRefresh } from "../display/pull-refresh";
 import { ListDetail, type ListDetailFact, ListDetailItem } from "../layout/list-detail";
 import { useDesignT } from "../provider";
+import { useClassForm } from "../shell/class-forms";
 import { ActionRow, type ActionRowProps, Body, type PageHeaderProps } from "../shell/index";
 import {
   LoadingCards,
@@ -70,6 +73,8 @@ type InboxPageProps = {
   aside?: ReactNode;
   /** The decision row, pinned at the bottom of the open item's pane. */
   actionRow?: ActionRowProps;
+  selectionId?: string | undefined;
+  approvalPosition?: ApprovalPosition | undefined;
   /**
    * Whether an item is open (spec §6.47). In the two-level stack (compact, or too narrow for the
    * 320 list beside a 360 detail) the list is the page until it is true; two panes always show
@@ -110,6 +115,8 @@ export function InboxPage({
   factsLabel,
   aside,
   actionRow,
+  selectionId,
+  approvalPosition,
   open = false,
   onBack,
   onRefresh,
@@ -119,7 +126,8 @@ export function InboxPage({
 }: InboxPageProps) {
   const t = useDesignT();
   const rail = renderInboxRail(loading, filters, list);
-  if (empty && !loading) {
+  const compact = useClassForm() === "compact";
+  if (empty && !loading && (!approvalPosition || (compact && !open))) {
     return (
       <div className="cb-template" data-template="InboxPage" data-width="content">
         <TemplateHead header={header} statsInHead />
@@ -129,6 +137,13 @@ export function InboxPage({
       </div>
     );
   }
+  const row = actionRow && (
+    <ActionRow
+      key={JSON.stringify([selectionId, actionRow.primary.label])}
+      context={approvalPosition && <ApprovalContext {...approvalPosition} onBack={onBack} />}
+      {...(loading ? loadingActionRow(actionRow) : actionRow)}
+    />
+  );
   const detail = (
     <ListDetailItem
       title={loading ? undefined : title}
@@ -136,11 +151,7 @@ export function InboxPage({
       facts={loading ? [] : (facts ?? [])}
       factsLabel={factsLabel}
       aside={renderInboxAside(loading, aside)}
-      actions={
-        actionRow ? (
-          <ActionRow {...(loading ? loadingActionRow(actionRow) : actionRow)} />
-        ) : undefined
-      }
+      actions={row}
     >
       {loading ? <LoadingCards count={1} /> : children}
     </ListDetailItem>
@@ -169,7 +180,9 @@ export function InboxPage({
   );
   return (
     <div className="cb-template" data-template="InboxPage" data-width="content">
-      {wrapInboxPage(page, loading, header.title || t("table.loading"), onRefresh)}
+      <ApprovalGuard inbox id={selectionId ?? ""}>
+        {wrapInboxPage(page, loading, header.title || t("table.loading"), onRefresh)}
+      </ApprovalGuard>
     </div>
   );
 }
