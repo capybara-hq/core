@@ -5886,6 +5886,7 @@
         "deviceProjectRemoved": "从设备移除了项目",
         "deviceRenamed": "重命名了设备",
         "deviceOwnerCeilingChanged": "修改了设备的权限上限",
+        "conversationDirectProvisioned": "准备好了直接聊",
         "conversationPermissionProfileChanged": "修改了对话的权限",
         "permissionCrossingAutoGranted": "自动模式为智能体批准了一次沙箱越界",
         "toolAskAutoDecided": "自动决定了一次工具审批（自动模式或审查模型）",

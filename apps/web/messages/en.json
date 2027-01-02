@@ -5898,6 +5898,7 @@
         "deviceProjectRemoved": "Removed a project from a device",
         "deviceRenamed": "Renamed a device",
         "deviceOwnerCeilingChanged": "Changed a device's owner permission ceiling",
+        "conversationDirectProvisioned": "Set up direct chat",
         "conversationPermissionProfileChanged": "Changed a conversation's permission profile",
         "permissionCrossingAutoGranted": "Auto approved a sandbox crossing for the agent",
         "toolAskAutoDecided": "A tool approval was decided automatically (Auto or the review model)",
