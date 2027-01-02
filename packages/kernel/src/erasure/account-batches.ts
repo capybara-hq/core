@@ -128,6 +128,7 @@ const rules: Rule[] = [
       "device_local_launches",
       "inbox_items",
       "model_budget_member_usage",
+      "sidebar_pins",
       "tool_grants",
       "agent_members",
     ] as const

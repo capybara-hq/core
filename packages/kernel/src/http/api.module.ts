@@ -66,6 +66,7 @@ import { ConversationsModule } from "../conversations/conversations.module.js";
 import { PermissionProfilesController } from "../conversations/permission-profiles.controller.js";
 import { ReadPositionController } from "../conversations/read-position.controller.js";
 import { SidebarObservations } from "../conversations/sidebar-observations.js";
+import { SidebarPinsController } from "../conversations/sidebar-pins.controller.js";
 import { ExtensionDeviceAccessModule } from "../device-access/device-access.module.js";
 import { HostDecisionsController } from "../device-access/host-decisions.controller.js";
 import { DevicesController } from "../devices/devices.controller.js";
@@ -219,6 +220,7 @@ const CONTROLLERS: Type[] = [
   ReadinessController,
   ConversationsController,
   ReadPositionController,
+  SidebarPinsController,
   PermissionProfilesController,
   BackgroundController,
   DevicesController,

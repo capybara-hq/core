@@ -48,6 +48,8 @@ export const RUNTIME_ERROR_CODES = {
   /** The conversation already holds `QUEUE_MAX_ITEMS` queued messages (UI refresh B). */
   "conversation.queue_full": 409,
   "conversation.queue_item_not_found": 404,
+  /** The person already reached the maximum number of visible sidebar pins in this org. */
+  "sidebar_pin.limit_reached": 409,
   /** A sub-agent's conversation takes no messages from people (sub-agents spec §6.1). */
   "conversation.direct_disabled": 409,
   "conversation.read_only": 409,

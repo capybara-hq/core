@@ -1,7 +1,10 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
-// PostgreSQL 17 after 0330. Re-review the ownership map before updating this fingerprint.
+// PostgreSQL 17 after sidebar_pins. Re-review the ownership map before updating this fingerprint.
+// sidebar_pins stores per-member org-scoped sidebar pins (bots and root conversations). Org,
+// account, and membership FKs cascade; org rowRules and account erasure batches delete pins before
+// memberships, and accountResidual verifies none remain.
 // 0330 marks existing org-owned agent rows without adding any ownership references.
 // 0234 adds extension_grant_epoch: deployment state with no org or account reference, so it
 // needs no erasure rule. 0235 adds extension_revision_grants (approver columns cleared by account
@@ -205,5 +208,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "32fa3dc2561e33edbbe78b7806d30206" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "3b867648a18864dd265ccfa880ec0249" ? undefined : "schema-drift";
 }

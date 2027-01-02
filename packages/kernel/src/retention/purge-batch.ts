@@ -322,6 +322,15 @@ async function removeDependentBatch(
     const scope = orgScoped ? sql`AND org_id = ${orgId}` : sql``;
     if (await deleteKeyBatch(db, table, keys, sql`conversation_id = ${id} ${scope}`)) return true;
   }
+  if (
+    await deleteKeyBatch(
+      db,
+      "sidebar_pins",
+      ["org_id", "account_id", "kind", "target_id"],
+      sql`org_id = ${orgId} AND kind = 'conversation' AND target_id = ${id}`,
+    )
+  )
+    return true;
   const files = await db
     .updateTable("files")
     .set({ source_conversation_id: null })

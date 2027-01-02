@@ -86,6 +86,28 @@ export async function softDeleteLocked(
     .where("id", "=", agentId)
     .where("org_id", "=", orgId)
     .execute();
+  // Purge sidebar pins pointing to this deleted agent or to any of its conversations.
+  await t
+    .deleteFrom("sidebar_pins")
+    .where("org_id", "=", orgId)
+    .where((eb) =>
+      eb.or([
+        eb.and([eb("kind", "=", "bot"), eb("target_id", "=", agentId)]),
+        eb.and([
+          eb("kind", "=", "conversation"),
+          eb(
+            "target_id",
+            "in",
+            eb
+              .selectFrom("conversations")
+              .select("id")
+              .where("org_id", "=", orgId)
+              .where("agent_id", "=", agentId),
+          ),
+        ]),
+      ]),
+    )
+    .execute();
   // the avatar upload is garbage now: the cleanup job deletes it (and its object) once expired
   await t
     .updateTable("attachments")

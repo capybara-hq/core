@@ -686,6 +686,17 @@ export interface ConversationOutputReadsTable {
   read_seq: Int8;
 }
 
+/** Personal sidebar pins per account and org (bots and root conversations). */
+export type SidebarPinKind = "bot" | "conversation";
+
+export interface SidebarPinsTable {
+  org_id: string;
+  account_id: string;
+  kind: SidebarPinKind;
+  target_id: string;
+  pinned_at: Generated<Date>;
+}
+
 /** 0326, 0328: cancellable follow-ups waiting for connectivity or a stop. */
 export interface LocalSendWindowsTable {
   org_id: string;
@@ -3068,6 +3079,7 @@ export interface KernelDatabase {
   local_stop_intents: LocalStopIntentsTable;
   conversation_local_read_slots: ConversationLocalReadSlotsTable;
   conversation_output_reads: ConversationOutputReadsTable;
+  sidebar_pins: SidebarPinsTable;
   conversation_queue: ConversationQueueTable;
   file_previewers: FilePreviewersTable;
   platform_capability_denials: PlatformCapabilityDenialsTable;

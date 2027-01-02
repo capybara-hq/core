@@ -31,6 +31,7 @@ import { PermissionProfileStoreModule } from "./permission-profile-store.module.
 import { PermissionProfilesService } from "./permission-profiles.service.js";
 import { ConversationQueue } from "./queue.service.js";
 import { ReadPositions } from "./read-positions.js";
+import { SidebarPinsService } from "./sidebar-pins.service.js";
 
 /**
  * Conversations: the one {@link ConversationsService} (messages, model switches, skill
@@ -82,6 +83,7 @@ import { ReadPositions } from "./read-positions.js";
     ConversationFiles,
     ConversationDeviceStatus,
     ReadPositions,
+    SidebarPinsService,
   ],
   exports: [
     ConversationLocationsModule,
@@ -98,6 +100,7 @@ import { ReadPositions } from "./read-positions.js";
     ConversationFiles,
     ConversationDeviceStatus,
     ReadPositions,
+    SidebarPinsService,
     ConversationLeakCheckModule,
     ExternalConversationsModule,
   ],
