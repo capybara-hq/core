@@ -128,6 +128,7 @@ function useLocationTitles(groups: ConversationGroup[]) {
 }
 
 export type ConversationGroupsOptions = {
+  filter?: SidebarFilter;
   entry?: ConversationSearch["entry"];
   /** The shared sidebar is on screen, including an open compact drawer. */
   visible?: boolean;
@@ -239,7 +240,8 @@ export function useConversationGroups(
     setScope(owner);
     setViewState(DEFAULT_VIEW);
   }
-  const { filter, archivedOpen, settledQ } = viewState;
+  const { archivedOpen, settledQ } = viewState;
+  const filter = options.filter ?? viewState.filter;
   const setView = (patch: Partial<typeof DEFAULT_VIEW>) =>
     setViewState((v) => ({ ...v, ...patch }));
   const setFilter = (f: SidebarFilter) => setView({ filter: f });

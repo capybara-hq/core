@@ -74,7 +74,7 @@ export const UI_PARTS: readonly UiPartSpec[] = [
   {
     name: "sidebar",
     version: 1,
-    owner: ["packages/design/src/shell/sidebar.tsx"],
+    owner: ["packages/design/src/shell/sidebar.tsx", "packages/design/src/workspace/sidebar.tsx"],
     states: [],
     description: {
       en: "The left sidebar.",
@@ -84,7 +84,7 @@ export const UI_PARTS: readonly UiPartSpec[] = [
   {
     name: "sidebar.brand",
     version: 1,
-    owner: ["packages/design/src/shell/sidebar.tsx"],
+    owner: ["packages/design/src/shell/sidebar.tsx", "packages/design/src/workspace/sidebar.tsx"],
     states: [],
     description: {
       en: "The brand row of the sidebar.",
@@ -97,6 +97,7 @@ export const UI_PARTS: readonly UiPartSpec[] = [
     owner: [
       "packages/design/src/shell/sidebar.tsx",
       "packages/design/src/shell/sidebar-conversations.tsx",
+      "packages/design/src/workspace/sidebar.tsx",
     ],
     states: ["aria-current"],
     description: {

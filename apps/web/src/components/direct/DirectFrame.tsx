@@ -1,29 +1,24 @@
 "use client";
 
 import {
+  AppShell,
+  type AppShellProps,
   formatWorkspaceCopy,
   type MenuItem,
+  OnboardingChecklistSheet,
+  popOverlaysThen,
   type SidebarConversations,
   useDesignT,
+  useManagementHandoff,
   type WorkspaceMenuEntry,
   type WorkspaceNavItem,
-  WorkspaceShell,
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import {
-  createContext,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "../../i18n/navigation";
 import type { Conversation } from "../../lib/conversations";
 import { deviceName } from "../../lib/devices";
-import { usePreferences } from "../../lib/preferences";
 import { invalidateLive } from "../../lib/query/client";
 import { conversationQuery } from "../../lib/query/conversation";
 import { devicesQuery } from "../../lib/query/devices";
@@ -31,9 +26,10 @@ import { keys } from "../../lib/query/keys";
 import type { Membership } from "../../lib/session";
 import { newClientMessageId } from "../conversation/ComposerBar";
 import { activeIdFrom } from "../shell/conversations";
-import { SidebarChoiceContext } from "../shell/frame-state";
+import { under } from "../shell/frame-state";
+
 import { useSession } from "../shell/session";
-import { useDirectLists } from "./use-direct-lists";
+import { type ListActions, useDirectLists, useRows } from "./use-direct-lists";
 
 export const RunningContext = createContext<ReadonlySet<string>>(new Set());
 export const DirectContext = createContext<string | null>(null);
@@ -41,8 +37,8 @@ type Props = {
   org: Membership;
   lists: SidebarConversations;
   orgMenu: MenuItem[];
-  personal: MenuItem[];
-  children: ReactNode;
+  shell: AppShellProps;
+  enabled: boolean;
 };
 
 export function item(
@@ -96,15 +92,19 @@ function useComputerMenu(orgId: string, visit: (url: string) => void) {
 }
 
 function useMenus(
-  { org, personal, orgMenu }: Props,
+  { org, shell, orgMenu }: Props,
   visit: (url: string) => void,
   newChat: () => void,
-  home: boolean,
+  path: string,
 ) {
   const t = useDesignT();
   const labels = useTranslations();
-  const theme = usePreferences().theme;
-  const accountMenu = convert(personal, visit);
+  const handoff = useManagementHandoff();
+  const { theme, account, context, activeNav } = shell.sidebar;
+  const accountMenu = convert(account.menu, visit);
+  if (account.footnote)
+    accountMenu.push({ kind: "heading", id: "version", label: account.footnote });
+  const work = context.kind === "work" ? context : undefined;
   if (theme) {
     const light = theme.value === "dark";
     accountMenu.unshift(
@@ -115,20 +115,37 @@ function useMenus(
   }
   const organizationMenu = convert(orgMenu, visit);
   const navItems: WorkspaceNavItem[] = [
-    { id: "new", icon: "square-pen", label: t("ws.nav.new"), active: home, onSelect: newChat },
-    { id: "inbox", icon: "inbox", label: t("ws.nav.inbox"), onSelect: () => visit("/inbox") },
+    {
+      id: "new",
+      icon: "square-pen",
+      label: t("ws.nav.new"),
+      active: activeNav === "new",
+      onSelect: newChat,
+    },
+    {
+      id: "inbox",
+      icon: "inbox",
+      label: t("ws.nav.inbox"),
+      active: activeNav === "inbox",
+      badge: work?.inbox?.count ?? 0,
+      countMore: work?.inbox?.countMore,
+      onSelect: () => visit("/inbox"),
+    },
   ];
   if (org.role !== "guest") {
-    organizationMenu.push(item("members", t("ws.org.members"), () => visit("/settings/members")));
+    if (!handoff)
+      organizationMenu.push(item("members", t("ws.org.members"), () => visit("/settings/members")));
     navItems.push(
       {
         id: "auto",
+        active: activeNav === "automations",
         icon: "clock-3",
         label: t("ws.nav.automations"),
         onSelect: () => visit("/automations"),
       },
       {
         id: "plugins",
+        active: under(path, "/plugins") || under(path, "/p"),
         icon: "blocks",
         label: t("ws.nav.plugins"),
         onSelect: () => visit("/plugins"),
@@ -139,31 +156,61 @@ function useMenus(
     item("all", labels("direct.all"), () => visit("/conversations")),
     item("other", labels("direct.other"), () => visit("/?classic=1")),
   );
+  if (work) {
+    organizationMenu.push({ kind: "heading", id: "more", label: t("sidebar.moreGroup") });
+    const destinations = [
+      ...work.primary.filter((n) => n.id !== "automations"),
+      ...(work.primaryExtensions ?? []),
+      ...(work.moreExtensions ?? []),
+      ...work.more,
+    ];
+    for (const n of destinations) {
+      if (n.desktopOnly && handoff) continue;
+      organizationMenu.push({
+        kind: "item",
+        id: n.id,
+        label: n.label,
+        onSelect: () => visit(n.href),
+        compact: n.compact,
+      });
+    }
+    if (!handoff && work.org?.settingsHref)
+      organizationMenu.push(
+        item("settings", labels("nav.settings"), () => visit("/settings/organization")),
+      );
+    const admin = work.adminHref;
+    if (admin && !handoff)
+      organizationMenu.push(item("admin", labels("nav.admin"), () => visit(admin)));
+  }
   return {
     organizationMenu,
     accountMenu,
     navItems,
     computerMenu: useComputerMenu(org.orgId, visit),
-    onOpenSettings: () => visit(org.role === "guest" ? "/account/profile" : "/settings/appearance"),
+    onOpenSettings: () =>
+      visit(org.role === "guest" || handoff ? "/account/profile" : "/settings/appearance"),
   };
 }
 
-function DirectFrame(props: Props & { row?: Conversation | undefined; draft: string }) {
-  const { org, lists, row, children, draft } = props;
-  const { me } = useSession();
-  const t = useDesignT();
-  const router = useRouter();
-  const [drawer, setDrawer] = useState(false);
-  const { collapsed, choose } = useContext(SidebarChoiceContext);
-  const toggle = () => choose(!collapsed);
-  const close = () => setDrawer(false);
-  const visit = (href: string) => {
-    close();
-    router.push(href);
-  };
-  const search = () => visit("/conversations");
-  const newChat = () => visit(`/?new=${newClientMessageId()}`);
-  const { sidebar, menu, dialog } = useDirectLists(org.orgId, lists, { visit, newChat, close });
+type RenderSidebar = Parameters<NonNullable<AppShellProps["workspace"]>["sidebar"]>[0];
+
+function DirectSidebar({
+  props,
+  actions,
+  rows,
+  render,
+  onRunning,
+  onChecklist,
+}: {
+  props: Props;
+  actions: ListActions;
+  rows: ReturnType<typeof useRows>;
+  render: RenderSidebar;
+  onRunning(key: string): void;
+  onChecklist(): void;
+}) {
+  const { org, lists, shell } = props;
+  const { sidebar, controls } = useDirectLists(org.orgId, lists, actions, rows);
   // Groups include fresh callbacks on each render. Key the context only by
   // membership, independently of sidebar ordering and other row changes.
   const runningKey = JSON.stringify(
@@ -173,50 +220,97 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
       )
       .sort(),
   );
+  useLayoutEffect(() => onRunning(runningKey), [onRunning, runningKey]);
+  const menus = useMenus(props, actions.visit, actions.newChat, shell.pathname ?? "/");
+  const data = shell.onboardingChecklist;
+  menus.organizationMenu.push(...controls);
+  if (data)
+    menus.organizationMenu.push(
+      item("onboarding", `${data.title} ${data.progress}`, () => actions.leave(onChecklist)),
+    );
+  return render({
+    ...sidebar,
+    ...menus,
+    memberName: shell.sidebar.account.name,
+    organizationName: org.name,
+  });
+}
+
+function DirectFrame(props: Props & { row?: Conversation | undefined; draft: string | null }) {
+  const { lists, row, shell, draft, enabled } = props;
+  const t = useDesignT();
+  const router = useRouter();
+  const [drawer, setDrawer] = useState(false);
+  const [checklist, setChecklist] = useState(false);
+  const close = () => setDrawer(false);
+  const leave = (action: () => void) => {
+    close();
+    if (!drawer || !popOverlaysThen(action)) action();
+  };
+  const visit = (href: string) => leave(() => router.push(href));
+  const newChat = () => visit(`/?new=${newClientMessageId()}`);
+  const actions = { visit, newChat, leave };
+  const rows = useRows(lists, actions);
+  const [runningKey, setRunningKey] = useState("[]");
   const running = useMemo(() => new Set<string>(JSON.parse(runningKey)), [runningKey]);
-  const menus = useMenus(props, visit, newChat, !row);
+  const data = shell.onboardingChecklist;
   const labels = useTranslations();
   const title = row?.title || t("ws.directChat");
   return (
     <DirectContext.Provider value={draft}>
-      <WorkspaceShell
-        fillViewport
-        collapsed={collapsed}
-        drawerOpen={drawer}
-        onDrawerOpenChange={setDrawer}
-        onToggleSidebar={toggle}
-        onOpenSearch={search}
-        titleBar={
-          row
+      <AppShell
+        {...shell}
+        workspace={
+          enabled
             ? {
-                title,
-                menuItems: [
-                  item("details", labels("direct.details"), () =>
-                    visit(`/chat/${encodeURIComponent(row.id)}?classic=1`),
-                  ),
-                  ...menu(row.id, title, !!row.archivedAt),
-                ],
+                direct: draft !== null,
+                drawerOpen: drawer,
+                onDrawerOpenChange: setDrawer,
+                titleBar: row
+                  ? {
+                      title,
+                      menuItems: [
+                        item("details", labels("direct.details"), () =>
+                          visit(`/chat/${encodeURIComponent(row.id)}?classic=1`),
+                        ),
+                        ...rows.menu(row.id, title, !!row.archivedAt),
+                      ],
+                    }
+                  : undefined,
+                sidebar: (render) => (
+                  <DirectSidebar
+                    props={props}
+                    render={render}
+                    rows={rows}
+                    actions={actions}
+                    onRunning={setRunningKey}
+                    onChecklist={() => {
+                      data?.onOpen?.();
+                      setChecklist(true);
+                    }}
+                  />
+                ),
               }
             : undefined
         }
-        sidebar={{
-          ...sidebar,
-          ...menus,
-          memberName: me.account.displayName,
-          organizationName: org.name,
-          onSearch: search,
-          onCollapse: toggle,
-        }}
       >
-        <RunningContext.Provider value={running}>{children}</RunningContext.Provider>
-      </WorkspaceShell>
-      {dialog}
+        <RunningContext.Provider value={running}>{shell.children}</RunningContext.Provider>
+      </AppShell>
+      {enabled && rows.dialog}
+      {enabled && data && checklist && (
+        <OnboardingChecklistSheet
+          data={data}
+          open
+          onOpenChange={setChecklist}
+          onLeave={close}
+          onNavigate={visit}
+        />
+      )}
     </DirectContext.Provider>
   );
 }
 
-// The direct and classic trees replace one another on rollback. Keep the
-// transition observer above them so a remount cannot swallow the change.
+// Observe rollout changes independently of which composer owns the page.
 function useDirectFrameRow(orgId: string, id: string | undefined, enabled: boolean) {
   const qc = useQueryClient();
   const row = useQuery({ ...conversationQuery(orgId, id ?? ""), enabled: false }).data;
@@ -244,35 +338,27 @@ function useDirectFrameRow(orgId: string, id: string | undefined, enabled: boole
   return row;
 }
 
-// Both frames render the router's children. Explicit legacy destinations stay
-// bookmarkable and browser Back always reconstructs the matching frame.
-export function DirectGate({
-  legacy,
-  enabled,
-  ...props
-}: Props & { legacy: ReactNode; enabled: boolean }) {
+// Only the content decision depends on the URL and the conversation owner.
+// The shell stays mounted while the router changes pages or readiness changes.
+export function DirectGate(props: Props) {
   const path = usePathname();
   const search = useSearchParams();
   const id = activeIdFrom(path);
-  const row = useDirectFrameRow(props.org.orgId, id, enabled);
+  const row = useDirectFrameRow(props.org.orgId, id, props.enabled);
   const { me } = useSession();
-  if (!enabled) return legacy;
-  const key = JSON.stringify([me.account.id, props.org.orgId]);
-  if (
+  const home =
     path === "/" &&
     !["classic", "agent", "deviceId", "locationKey", "files", "draft", "target", "onboarding"].some(
       (k) => search.has(k),
-    )
-  ) {
-    return <DirectFrame {...props} key={key} draft={search.get("new") || "home"} />;
-  }
-  if (
+    );
+  const thread =
     id &&
     row?.entry === "direct" &&
     row.accountId === me.account.id &&
     !row.directReadOnly &&
     !search.has("classic")
-  )
-    return <DirectFrame {...props} key={key} draft={id} row={row} />;
-  return legacy;
+      ? row
+      : undefined;
+  const draft = home ? search.get("new") || "home" : thread?.id;
+  return <DirectFrame {...props} draft={props.enabled ? (draft ?? null) : null} row={thread} />;
 }

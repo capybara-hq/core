@@ -2,6 +2,7 @@
 
 import {
   AppShell,
+  type AppShellProps,
   type DesktopOnlyNoticeProps,
   Logo,
   PageLevelContext,
@@ -230,7 +231,7 @@ function OrgFrame({
       // An HTTP 503 during a restart can leave EventSource CLOSED until
       // foreground. Keep a direct workspace current even without another open.
       refetchInterval: (q) => {
-        if (live || !isChatSurface(pathname)) return false;
+        if (live || under(pathname, "/admin")) return false;
         return q.state.data?.directChat || qc.getQueryState(keys.org(orgId).directChat())
           ? 15_000
           : false;
@@ -376,6 +377,7 @@ function useShellNavigation(me: Me, pathname: string, sections: Sections | null)
     adminContext,
     adminGroups,
     paletteCommands,
+    handoff,
     activeNav,
   };
 }
@@ -429,6 +431,7 @@ function ShellFrame({
     adminContext,
     adminGroups,
     paletteCommands,
+    handoff,
     activeNav,
   } = useShellNavigation(me, pathname, sections);
   const preferences = usePreferences();
@@ -581,54 +584,48 @@ function ShellFrame({
       )}
     </>
   );
-  const legacy = (
-    <AppShell
-      collapsed={sidebarChoice.collapsed}
-      onCollapsedChange={sidebarChoice.choose}
-      sidebar={{
-        context,
-        // A new conversation starts at the composer; nothing is created before the first send.
-        newConversation: { href: HOME_PATH },
-        activeNav,
-        conversations,
-        account: {
-          name: me.account.displayName,
-          avatarUrl: me.account.avatarUrl,
-          menu: personalMenu,
-          ...(accountFootnote === "" ? {} : { footnote: accountFootnote }),
-        },
-        ...schemeToggle,
-        ...(brand === undefined ? {} : { brand }),
-      }}
-      commands={paletteCommands}
-      drawer={drawer}
-      {...(onboardingChecklist === undefined ? {} : { onboardingChecklist })}
-      chatSurface={isChatSurface(pathname)}
-      onNavigate={navigate}
-      {...(nativeNav ? { nativeNav } : {})}
-      pathname={pathname}
-      capState={capState}
-      {...(banner === null ? {} : { banner })}
-      singleScheme={singleScheme}
-      {...(desktopOnly === undefined ? {} : { desktopOnly })}
-    >
-      {content}
-    </AppShell>
-  );
-  if (!currentOrg || !isChatSurface(pathname)) return legacy;
+  const shell: AppShellProps = {
+    collapsed: sidebarChoice.collapsed,
+    onCollapsedChange: sidebarChoice.choose,
+    sidebar: {
+      context,
+      newConversation: { href: HOME_PATH },
+      activeNav,
+      conversations,
+      account: {
+        name: me.account.displayName,
+        avatarUrl: me.account.avatarUrl,
+        menu: personalMenu,
+        ...(accountFootnote === "" ? {} : { footnote: accountFootnote }),
+      },
+      ...schemeToggle,
+      ...(brand === undefined ? {} : { brand }),
+    },
+    commands: paletteCommands,
+    drawer,
+    ...(onboardingChecklist === undefined ? {} : { onboardingChecklist }),
+    chatSurface: isChatSurface(pathname),
+    onNavigate: navigate,
+    ...(nativeNav ? { nativeNav } : {}),
+    pathname,
+    capState,
+    banner,
+    singleScheme,
+    ...(desktopOnly === undefined ? {} : { desktopOnly }),
+    children: content,
+  };
+  if (!currentOrg || workspaceOrg === null || (desktopOnly && handoff))
+    return <AppShell {...shell} />;
   return (
     <SessionContext.Provider value={session}>
       <DirectGate
+        key={JSON.stringify([me.account.id, currentOrg.orgId])}
         enabled={readiness?.directChat === "enabled"}
-        legacy={legacy}
+        shell={shell}
         org={currentOrg}
         lists={conversations}
         orgMenu={orgItems}
-        personal={personalMenu}
-      >
-        {banner}
-        {content}
-      </DirectGate>
+      />
     </SessionContext.Provider>
   );
 }

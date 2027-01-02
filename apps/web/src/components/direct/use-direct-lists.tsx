@@ -1,8 +1,10 @@
 "use client";
 
 import {
+  ConversationsFilterBar,
   type SidebarConversation,
   type SidebarConversations,
+  SidebarDeleteConfirm,
   type SidebarGroup,
   untitledLabel,
   useDesignLocale,
@@ -20,7 +22,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { usePathname } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
 import { canEditAgent } from "../../lib/org-settings";
@@ -31,7 +33,11 @@ import { useErrorMessage } from "../../lib/use-error-message";
 import { useConversationGroups } from "../shell/conversations";
 import { useSession } from "../shell/session";
 
-type Actions = { visit(path: string): void; newChat(): void; close(): void };
+export type ListActions = {
+  visit(path: string): void;
+  newChat(): void;
+  leave(action: () => void): void;
+};
 type Translate = ReturnType<typeof useDesignT>;
 
 export function localTool(key?: string) {
@@ -62,7 +68,8 @@ function moreRows(group: SidebarGroup, t: Translate) {
   return group.more && <WorkspaceListControl label={t("sidebar.more")} onClick={group.onMore} />;
 }
 
-function useRows(all: SidebarConversations, actions: Actions) {
+export function useRows(all: SidebarConversations, actions: ListActions) {
+  const [deleting, setDeleting] = useState<{ id: string; title: string } | null>(null);
   const [rename, setRename] = useState<{ id: string; title: string }>();
   const t = useDesignT();
   const locale = useDesignLocale();
@@ -76,18 +83,25 @@ function useRows(all: SidebarConversations, actions: Actions) {
       label: inArchive ? t("sidebar.unarchive") : t("ws.row.archive"),
       onSelect: () => void all.onArchive(id, !inArchive),
     };
-    if (inArchive) return [archive];
+    const remove: WorkspaceMenuEntry = {
+      kind: "item",
+      id: "delete",
+      label: t("sidebar.delete"),
+      danger: true,
+      onSelect: () => actions.leave(() => setDeleting({ id, title })),
+    };
+    if (inArchive) return [archive, remove];
     return [
       {
         kind: "item",
         id: "rename",
         label: t("ws.row.rename"),
         onSelect: () => {
-          actions.close();
-          setRename({ id, title });
+          actions.leave(() => setRename({ id, title }));
         },
       },
       archive,
+      remove,
     ];
   }
   function row(item: SidebarConversation, inArchive = false): WorkspaceConversationItem {
@@ -108,13 +122,13 @@ function useRows(all: SidebarConversations, actions: Actions) {
   function group(
     g: SidebarGroup,
     entry: "target" | "direct" | "archived",
+    list: SidebarConversations,
   ): WorkspaceConversationGroup {
     const direct = entry === "direct";
     const launch = g.onNew;
     const onNewSession = launch
       ? () => {
-          actions.close();
-          launch();
+          actions.leave(launch);
         }
       : undefined;
     return {
@@ -122,6 +136,16 @@ function useRows(all: SidebarConversations, actions: Actions) {
       label: direct ? t("ws.directChat") : (g.shortTitle ?? g.title),
       icon: g.kind === "folder" ? "folder-git-2" : "folder-dashed",
       onNewSession: direct ? actions.newChat : onNewSession,
+      menuItems: list.onRefresh
+        ? [
+            {
+              kind: "item",
+              id: "refresh",
+              label: t("sidebar.refresh"),
+              onSelect: () => void list.onRefresh?.(),
+            },
+          ]
+        : undefined,
       items: g.conversations.map((i) => row(i, entry === "archived")),
       afterItems: moreRows(g, t),
     };
@@ -131,16 +155,28 @@ function useRows(all: SidebarConversations, actions: Actions) {
     row,
     group,
     archived,
-    dialog: rename && (
-      <WorkspaceRenameDialog
-        key={rename.id}
-        open
-        initialTitle={rename.title}
-        onOpenChange={(open) => {
-          if (!open) setRename(undefined);
-        }}
-        onSave={(title) => void all.onRename(rename.id, title).catch(() => setRename(rename))}
-      />
+    dialog: (
+      <>
+        {deleting && (
+          <SidebarDeleteConfirm
+            target={deleting}
+            text={deleting.title}
+            onClose={() => setDeleting(null)}
+            onDelete={all.onDelete}
+          />
+        )}
+        {rename && (
+          <WorkspaceRenameDialog
+            key={rename.id}
+            open
+            initialTitle={rename.title}
+            onOpenChange={(open) => {
+              if (!open) setRename(undefined);
+            }}
+            onSave={(title) => void all.onRename(rename.id, title).catch(() => setRename(rename))}
+          />
+        )}
+      </>
     ),
   };
 }
@@ -149,7 +185,7 @@ function useBots(
   orgId: string,
   list: SidebarConversations,
   row: ReturnType<typeof useRows>["row"],
-  actions: Actions,
+  actions: ListActions,
 ) {
   const { me } = useSession();
   const t = useDesignT();
@@ -158,6 +194,12 @@ function useBots(
   const query = useQuery(agentsQuery(orgId));
   const agents = query.data?.agents;
   const byId = new Map(list.groups.map((g) => [g.botId, g]));
+  const active = list.groups.find((g) =>
+    g.conversations.some((c) => c.id === list.activeId),
+  )?.botId;
+  useLayoutEffect(() => {
+    if (active) setExpanded((prev) => (prev.includes(active) ? prev : [...prev, active]));
+  }, [active]);
   const bots: WorkspaceBotItem[] = (agents ?? []).map((a) => {
     const g = byId.get(a.id);
     const start = () => actions.visit(newConversationPath(a.id));
@@ -231,12 +273,23 @@ function useTotal(orgId: string) {
   };
 }
 
-export function useDirectLists(orgId: string, all: SidebarConversations, actions: Actions) {
+export function useDirectLists(
+  orgId: string,
+  all: SidebarConversations,
+  actions: ListActions,
+  rows: ReturnType<typeof useRows>,
+) {
   const { me } = useSession();
   const path = usePathname();
   const toast = useToast();
   const message = useErrorMessage();
-  const options = { onError: (e: unknown) => toast.error(message(e)) };
+  const [showFilter, setShowFilter] = useState(false);
+  const register = all.onListMount;
+  useLayoutEffect(() => register?.(), [register]);
+  const options = {
+    filter: all.filter,
+    onError: (e: unknown) => toast.error(message(e)),
+  };
   const t = useDesignT();
   const labels = useTranslations();
   const direct = useConversationGroups(orgId, path, me.account.id, { ...options, entry: "direct" });
@@ -246,13 +299,13 @@ export function useDirectLists(orgId: string, all: SidebarConversations, actions
   });
   const botList = useConversationGroups(orgId, path, me.account.id, { ...options, entry: "bot" });
   const { total, failed, retry } = useTotal(orgId);
-  const { group, row, menu, dialog, archived } = useRows(all, actions);
+  const { group, row, archived } = rows;
   const bots = useBots(orgId, botList, row, actions);
   const groups = archived
-    ? all.groups.map((g) => group(g, "archived"))
+    ? all.groups.map((g) => group(g, "archived", all))
     : [
-        ...direct.groups.map((g) => group(g, "direct")),
-        ...targets.groups.map((g) => group(g, "target")),
+        ...direct.groups.map((g) => group(g, "direct", direct)),
+        ...targets.groups.map((g) => group(g, "target", targets)),
       ];
   const ready = direct.state === "ready" && targets.state === "ready" && all.state === "ready";
   const afterGroups = archived ? (
@@ -271,14 +324,40 @@ export function useDirectLists(orgId: string, all: SidebarConversations, actions
       {failed && <WorkspaceListControl label={labels("common.retry")} onClick={retry} />}
     </>
   );
+  const count = archived ? all.archived.count : total;
+  const filtering = !!all.filter.q || all.filter.state !== "all";
+  const clear = () => {
+    setShowFilter(false);
+    all.filter.onChange({ q: "", state: "all" });
+  };
+  const controls: WorkspaceMenuEntry[] = [
+    {
+      kind: "item",
+      id: "filter",
+      label: t(showFilter || filtering ? "sidebar.clearFilter" : "sidebar.filter"),
+      onSelect: showFilter || filtering ? clear : () => setShowFilter(true),
+    },
+    {
+      kind: "item",
+      id: "refresh",
+      label: t("sidebar.refresh"),
+      onSelect: () => {
+        for (const list of [direct, targets, botList, all]) void list.onRefresh?.();
+        retry();
+      },
+    },
+  ];
   return {
-    menu,
-    dialog,
+    controls,
     sidebar: {
+      scope: all.scope,
+      beforeBots: (showFilter || filtering) && (
+        <ConversationsFilterBar filter={all.filter} onClose={clear} />
+      ),
       ...bots,
       groups,
       afterGroups,
-      sessionCount: archived ? all.archived.count : total,
+      sessionCount: filtering ? undefined : count,
       sessionsEmpty: !archived && ready && total === 0 && all.archived.count === 0,
       archivedCount: !archived && all.state === "ready" ? all.archived.count : undefined,
       onOpenArchived: () => all.archived.onOpenChange(true),

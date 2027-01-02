@@ -1,5 +1,6 @@
 import {
   type KeyboardEventHandler,
+  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -13,13 +14,14 @@ import { ConvMenu } from "../conversation/menu";
 import { Tooltip } from "../display/tooltip";
 import { Icon } from "../icons/icon";
 import { useDesignLink, useDesignT } from "../provider";
+import { useWorkspaceShell } from "../workspace/shell";
 import type { AppShellProps } from "./app-shell";
 import { backTarget, type FloatingLead, routeCommitted } from "./floating-bar";
 import { INSET_SETTLE_MS, KEYBOARD_INSET_SETTLED_EVENT } from "./keyboard-settled";
 import type { DrawerNavData } from "./nav-drawer";
 import { readShellKeyboardInset } from "./pointer";
 import type { ShellPage } from "./shell-page";
-import { COLLAPSE_SHORTCUT } from "./sidebar";
+import { COLLAPSE_SHORTCUT, useSidebarWidthMode } from "./sidebar";
 import type { SizeClass } from "./size-class";
 
 export function resolveSidebarMode(
@@ -446,5 +448,128 @@ export function useShellShortcuts(
     event.preventDefault();
     event.stopPropagation();
     onOpenPalette();
+  };
+}
+
+export function useShellSidebar(
+  workspace: AppShellProps["workspace"],
+  pathname: string | undefined,
+  sizeClass: SizeClass | null,
+  collapsedProp: boolean | undefined,
+  onCollapsedChange: AppShellProps["onCollapsedChange"],
+) {
+  const [legacyDrawer, setLegacyDrawer] = useState(false);
+  const drawerOpen = workspace?.drawerOpen ?? legacyDrawer;
+  const setDrawerOpen = workspace?.onDrawerOpenChange ?? setLegacyDrawer;
+  const drawerRoute = useRef(pathname);
+  useEffect(() => {
+    if (sizeClass !== "compact" || drawerRoute.current !== pathname) setDrawerOpen(false);
+    drawerRoute.current = pathname;
+  }, [pathname, sizeClass, setDrawerOpen]);
+  const [ownCollapsed, setOwnCollapsed] = useState(false);
+  const collapsed = collapsedProp ?? ownCollapsed;
+  const setCollapsed = (next: boolean) => {
+    if (collapsedProp === undefined) setOwnCollapsed(next);
+    onCollapsedChange?.(next);
+  };
+  // the sidebar's mode by size class (one place: sidebar.tsx)
+  const legacyMode = useSidebarWidthMode(collapsed);
+  const widthMode = workspace && sizeClass === "medium" && !collapsed ? "full" : legacyMode;
+  const shortcutSize = workspace && sizeClass === "medium" ? ("expanded" as const) : sizeClass;
+  return { drawerOpen, setDrawerOpen, collapsed, setCollapsed, widthMode, shortcutSize };
+}
+
+export function useShellLayout({
+  workspace,
+  sidebar,
+  collapsed,
+  drawerOpen,
+  setDrawerOpen,
+  toggle,
+  search,
+  mainId,
+  sizeClass,
+  slide,
+  titleAway,
+}: Pick<AppShellProps, "workspace" | "sidebar"> & {
+  collapsed: boolean;
+  drawerOpen: boolean;
+  setDrawerOpen(open: boolean): void;
+  toggle(): void;
+  search(): void;
+  mainId: string;
+  sizeClass: SizeClass | null;
+  slide: ReturnType<typeof useRouteSlide>["slide"];
+  titleAway: boolean;
+}) {
+  const t = useDesignT();
+
+  const direct = workspace?.direct;
+  const chrome = useWorkspaceShell({
+    collapsed,
+    drawerOpen: !!workspace && drawerOpen,
+    onDrawerOpenChange: setDrawerOpen,
+    onToggleSidebar: toggle,
+    titleBar: workspace?.titleBar,
+  });
+  const navigation = workspace?.sidebar((data) =>
+    chrome.navigation({
+      ...data,
+      brand: sidebar.brand?.({ collapsed: false, panel: "full" }),
+      onCollapse: toggle,
+      onSearch: () => {
+        setDrawerOpen(false);
+        search();
+      },
+    }),
+  );
+
+  return {
+    root: workspace
+      ? { className: "cb-shell cb-ws", "data-viewport": "true", ...chrome.root }
+      : { className: "cb-shell" },
+    navigation,
+    skip: (
+      <a
+        className="cb-skip-link"
+        href={`#${mainId}`}
+        aria-label={direct ? t("shell.skipToContent") : undefined}
+      >
+        {direct ? null : t("shell.skipToContent")}
+      </a>
+    ),
+    column: (pageBody: ReactNode, pageHeader: ReactNode) => (
+      <div
+        className={direct ? "cb-ws-main" : "cb-shell-column"}
+        {...(workspace && chrome.panel)}
+        data-part={direct ? "panel" : "shell-content"}
+        data-title-away={titleAway ? "true" : undefined}
+      >
+        {direct ? (
+          chrome.header
+        ) : (
+          <>
+            {workspace && collapsed && sizeClass !== "compact" && chrome.toggle}
+            {pageHeader}
+          </>
+        )}
+        {direct ? (
+          <div className="cb-ws-panel" data-part="panel-body">
+            <main id={mainId} tabIndex={-1} className="cb-ws-conv">
+              {pageBody}
+            </main>
+          </div>
+        ) : (
+          <main
+            className="cb-shell-main"
+            id={mainId}
+            tabIndex={-1}
+            data-nav={slide ? `${slide.direction}-${slide.n}` : undefined}
+          >
+            {pageBody}
+          </main>
+        )}
+      </div>
+    ),
   };
 }

@@ -19,6 +19,7 @@ export type WorkspaceMenuEntry =
       icon?: WorkspaceIconName;
       tool?: WorkspaceToolKind;
       avatar?: WorkspaceAvatarSource;
+      compact?: "kept" | "drawer" | "hidden" | undefined;
       checked?: boolean;
       danger?: boolean;
       onSelect(): void;
@@ -32,6 +33,7 @@ export interface WorkspaceNavItem {
   label: string;
   active?: boolean;
   badge?: number;
+  countMore?: boolean | undefined;
   shortcut?: string;
   onSelect(): void;
 }
@@ -85,6 +87,7 @@ export interface WorkspacePendingNotice {
 }
 
 export interface WorkspaceSidebarProps {
+  brand?: ReactNode;
   organizationName: string;
   organizationMenu: WorkspaceMenuEntry[];
   onSearch(): void;
@@ -94,7 +97,9 @@ export interface WorkspaceSidebarProps {
   pinnedBots?: WorkspaceBotItem[] | undefined;
   bots: WorkspaceBotItem[];
   botTotal?: number | null | undefined;
+  beforeBots?: ReactNode;
   afterBots?: ReactNode;
+  scope?: string | undefined;
   afterGroups?: ReactNode;
   botsEmpty?: boolean | undefined;
   emptyBotSummary?: string;

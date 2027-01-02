@@ -10,6 +10,7 @@ import { RunningContext } from "../src/components/direct/DirectFrame";
 import { firstDraftKey } from "../src/components/direct/use-direct-draft";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { groupProcess } from "../src/lib/process";
+import { readinessQuery } from "../src/lib/query/shell";
 import { broadcastSession } from "../src/lib/session-sync";
 import { buildTimeline, type TimelineEntry } from "../src/lib/timeline";
 import { DEFAULT_LIMITS } from "../src/lib/uploads";
@@ -247,6 +248,47 @@ it("uses server totals even with no rows loaded and hides Bot creation from gues
   });
   await screen.findByText("76");
   expect(screen.queryByText("New Bot")).toBeNull();
+  expect(screen.queryByText("Automations")).toBeNull();
+  expect(screen.queryByText("Plugins")).toBeNull();
+});
+
+it("keeps a settings form mounted through both rollout changes", async () => {
+  resetNavigation("/settings/appearance");
+  api();
+  const view = renderFrame(
+    shellOf(ME, { readiness: { ...NOT_READY, directChat: "enabled" } }),
+    <input aria-label="Form" />,
+  );
+  const field = screen.getByLabelText<HTMLInputElement>("Form");
+  fireEvent.change(field, { target: { value: "unfinished" } });
+  for (const directChat of ["history", "enabled"]) {
+    act(() => {
+      view.client.setQueryData(readinessQuery("o1").queryKey, { ...NOT_READY, directChat });
+    });
+    await waitFor(() =>
+      expect(!!view.container.querySelector(".cb-ws-side")).toBe(directChat === "enabled"),
+    );
+    expect(screen.getByLabelText("Form")).toBe(field);
+    expect(field.value).toBe("unfinished");
+  }
+});
+
+it("keeps the sidebar and its collapse choice when opening plugin pages", async () => {
+  resetNavigation("/inbox");
+  api();
+  const shell = shellOf(ME, {
+    readiness: { ...NOT_READY, directChat: "enabled" },
+    pending: { count: 7, more: false },
+  });
+  const view = renderFrame(shell, <p>Inbox page</p>, { locale: "en" });
+  const side = view.container.querySelector(".cb-ws-side");
+  expect(side?.querySelector("[data-active]")?.textContent).toContain("7");
+  fireEvent.click(view.container.querySelector(".cb-ws-top button:last-child") as HTMLElement);
+  resetNavigation("/p/demo/report");
+  view.update(shell, <p>Report page</p>);
+  expect(view.container.querySelector(".cb-ws-side")).toBe(side);
+  expect(side?.hasAttribute("inert")).toBe(true);
+  expect(side?.querySelector("[data-active]")?.textContent).toContain("Plugins");
 });
 
 it.each(["/capabilities/models", "/admin/capabilities/models"])(
@@ -423,6 +465,8 @@ it.each([
   await screen.findByText(scenario === "no answer" ? "my request" : "Need the repository");
   expect(container.querySelector("[data-part=process-head]")).toBeTruthy();
   if (scenario === "details") {
+    expect(container.querySelector(".cb-ws-side")).toBeTruthy();
+    expect(container.querySelector(".cb-ws-bar")).toBeNull();
     expect(container.querySelector("[data-part=handoff]")).toBeNull();
     fireEvent.click(container.querySelector("[data-part=process-head] button") as HTMLElement);
     expect(container.querySelector("[data-part=process-rail]")?.textContent).toContain("Bash");
@@ -463,6 +507,8 @@ it("hands off the message consumed by the tool step, never a later interjection"
   expect(action?.previousElementSibling?.textContent).toBe("before");
 });
 it.each([
+  "?target=codex",
+  "?onboarding=skills",
   "?agent=a1",
   "?deviceId=d1",
   "?files=f1",
@@ -477,7 +523,8 @@ it.each([
     <p>Legacy entry</p>,
     { locale: "en" },
   );
-  expect(view.container.querySelector(".cb-ws")).toBeNull();
+  expect(view.container.querySelector(".cb-ws")).toBeTruthy();
+  expect(view.container.querySelector(".cb-ws-bar")).toBeNull();
   expect(screen.getByText("Legacy entry")).toBeTruthy();
   expect(posts(calls)).toEqual([]);
 });
