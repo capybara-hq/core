@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_SANDBOX_ROOTS, type ExecRequest } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
@@ -807,7 +807,12 @@ describe("trial runs", () => {
     );
     expect(ask.detail).toMatchObject({ ...s.enrollment, class: "private", deviceId: s.deviceId });
     const url = `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`;
-    const payload = { decision: "approve", scope: "always", hosts: [DB] };
+    const payload = {
+      decision: "approve",
+      scope: "always",
+      digest: createHash("sha256").update(`curl ${DB} 10.0.0.9`).digest("hex"),
+      hosts: [DB],
+    };
     const pat = await apiTokensFor(db).createPersonal(s.accountId, { name: "cli" });
     const denied = await k.http.inject({
       method: "POST",
@@ -850,7 +855,11 @@ describe("who approved decides what is remembered, in automations too", () => {
     const res = await s.req({
       method: "POST",
       url: `/api/v1/orgs/${orgId}/approvals/${ask.id}/decision`,
-      payload: { decision: "approve", scope: "always" },
+      payload: {
+        decision: "approve",
+        scope: "always",
+        digest: createHash("sha256").update(`curl ${DB}`).digest("hex"),
+      },
     });
     expect(res.statusCode, res.body).toBe(200);
     await sql`UPDATE capybara.runs SET status = 'completed' WHERE id = ${trial.runId}`.execute(raw);

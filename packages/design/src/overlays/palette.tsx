@@ -1,6 +1,8 @@
 import * as RD from "@radix-ui/react-dialog";
-import { Command } from "cmdk";
-import { type RefObject, useRef, useState } from "react";
+import { Command, useCommandState } from "cmdk";
+import { type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { activationKeys, overlayKeys } from "../controls/activation";
+import { movedOverList } from "../controls/active-option";
 import { Kbd } from "../display/basic";
 import { useDesignLink, useDesignT } from "../provider";
 import { useFocusReturn } from "./focus-return";
@@ -135,7 +137,8 @@ export function Palette({
   const fallback = useRef<(() => void) | undefined>(undefined);
   const escaped = useRef(false);
   const t = useDesignT();
-  const focusReturn = useFocusReturn();
+  // A responsive shell knows which search trigger replaced the old one.
+  const focusReturn = useFocusReturn(!escapeFallback);
   const body = (
     <PaletteBody
       groups={groups}
@@ -168,7 +171,10 @@ export function Palette({
             escaped.current = false;
             fallback.current = escapeFallback;
           }}
-          onEscapeKeyDown={() => {
+          {...overlayKeys}
+          onEscapeKeyDown={(e) => {
+            overlayKeys.onEscapeKeyDown(e);
+            if (e.defaultPrevented) return;
             escaped.current = true;
           }}
           onCloseAutoFocus={(event) => {
@@ -212,11 +218,7 @@ function PaletteBody({
     <Command className="cb-palette-cmd" label={t("palette.title")} loop filter={filter}>
       <div className="cb-palette-input" data-part="palette-input">
         <span aria-hidden="true">&gt;</span>
-        <Command.Input
-          placeholder={t("palette.placeholder")}
-          value={query}
-          onValueChange={setQuery}
-        />
+        <PaletteInput query={query} setQuery={setQuery} groups={groups} />
       </div>
       <Command.List className="cb-palette-list">
         <Command.Empty className="cb-palette-empty" data-part="palette-empty">
@@ -232,6 +234,9 @@ function PaletteBody({
                 keywords={[it.label, it.search ?? "", it.description ?? ""]}
                 className="cb-palette-item"
                 data-part="palette-item"
+                onPointerMoveCapture={(event) => {
+                  if (!movedOverList(event)) event.stopPropagation();
+                }}
                 data-desktop-only={it.desktopOnly ? "" : undefined}
                 onSelect={() => {
                   it.onSelect();
@@ -285,6 +290,48 @@ function PaletteBody({
         </span>
       </div>
     </Command>
+  );
+}
+
+// cmdk moves selection as soon as an item unmounts. A background removal
+// must not turn the Enter meant for that command into a different action.
+function PaletteInput({
+  query,
+  setQuery,
+  groups,
+}: {
+  query: string;
+  setQuery(value: string): void;
+  groups: CommandGroup[];
+}) {
+  const t = useDesignT();
+  const selected = useCommandState((state) => state.value);
+  const previous = useRef({ selected, query });
+  const replaced = useRef(false);
+  useLayoutEffect(() => {
+    const old = previous.current;
+    if (old.query !== query) replaced.current = false;
+    else if (old.selected && !groups.some((g) => g.items.some((item) => item.id === old.selected)))
+      replaced.current = true;
+    else if (old.selected !== selected && old.selected) replaced.current = false;
+    previous.current = { selected, query };
+  }, [groups, selected, query]);
+  return (
+    <Command.Input
+      {...activationKeys}
+      placeholder={t("palette.placeholder")}
+      value={query}
+      onValueChange={setQuery}
+      onKeyDown={(e) => {
+        // A navigation key confirms the replacement even when cmdk wraps to the same row.
+        if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) replaced.current = false;
+        if (e.key === "Enter" && replaced.current) {
+          replaced.current = false;
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }}
+    />
   );
 }
 

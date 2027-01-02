@@ -1,4 +1,5 @@
 import { type ReactNode, useId } from "react";
+import { guardRowActivation } from "../../controls/activation";
 import { IconButton } from "../../controls/button";
 import { Icon } from "../../icons/icon";
 import { Menu, type MenuItem } from "../../overlays/menus";
@@ -212,6 +213,7 @@ function CompactCard({
           role="button"
           tabIndex={0}
           onClick={() => onOpen(id)}
+          onKeyDownCapture={guardRowActivation}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
               e.preventDefault();

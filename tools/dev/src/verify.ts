@@ -72,7 +72,12 @@ function checkSteps(): VerifyStep[] {
 export type FastBase = { ref: string; sha: string; mergeBase: string };
 
 /** The fast steps that need {@link FastBase}: skipped (with a warning) when it is missing. */
-export const FAST_BASE_STEPS = ["english-comments", "commitlint", "applied-migrations"] as const;
+export const FAST_BASE_STEPS = [
+  "english-comments",
+  "commitlint",
+  "applied-migrations",
+  "page-standards",
+] as const;
 
 function unitStep({ files, total, reason }: TestSelection): VerifyStep {
   const all = [
@@ -96,7 +101,7 @@ function unitStep({ files, total, reason }: TestSelection): VerifyStep {
  * The fast, advisory steps (`--fast`): no containers, no database and no fetch. Lint, typecheck,
  * the custom checks; the PR-only checks of CI's `ci` job against the local upstream ref when it
  * exists (`base`; never fetched, so it may be stale): English comment lines the branch adds,
- * commit messages, applied migrations and migration numbers (against the ref itself, so a number
+ * commit messages, V2 page standards, applied migrations and migration numbers (against the ref itself, so a number
  * main took meanwhile fails here); then the container-free tests: kernel unit, the internal tools
  * (`tools/*`: error copy, platform parity, workflow pins and the other repository-reading tests),
  * the jsdom projects design, plugin-client and web (design and web run in a vm pool, which keeps
@@ -136,6 +141,12 @@ export function fastSteps(
       "check:applied-migrations",
       "--base",
       b.sha,
+    ]),
+    withBase("page-standards", "Separate V2 standards and product changes", (b) => [
+      "pnpm",
+      "check:page-standards",
+      "--base",
+      b.mergeBase,
     ]),
     unitStep(selection),
   ];

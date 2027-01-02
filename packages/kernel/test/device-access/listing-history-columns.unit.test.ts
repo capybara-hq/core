@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 /**
- * Every column the listing binding's checks read is covered by a change trigger of migrations 0290 and 0328
+ * Every column the listing binding's checks read is covered by a change trigger of migrations 0290 and 0329
  * (isolated device access routes design, "Change history in PG"): a column read by
  * `DeviceAccess.usable` (devices/access.ts), `DeviceProviderSelection.isOnInOrg` (its org rows)
  * or `DeviceAccessService.scopedDevice` (device-access/device-access.service.ts, with the
@@ -15,7 +15,7 @@ const source = (path: string) =>
   readFileSync(new URL(`../../src/${path}`, import.meta.url), "utf8");
 const migration =
   source("migrations/0290_device_listing_changes.sql") +
-  source("migrations/0328_conversation_device_policy.sql");
+  source("migrations/0329_conversation_device_policy.sql");
 
 interface TableReads {
   /** Columns that identify the key (the trigger derives the key from them; never updated). */

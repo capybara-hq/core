@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -214,6 +214,8 @@ async function scene(): Promise<Scene> {
 
 const curl = { name: "Bash", input: { command: `curl ${DB}`, description: "Fetch" } };
 
+const digest = createHash("sha256").update(curl.input.command).digest("hex");
+
 /** The conversation's pending network ask, once its run waits. */
 async function pendingAsk(s: Scene): Promise<{ id: string }> {
   const ask = await waitFor(
@@ -265,7 +267,7 @@ describe("private-host ask (dual replica)", () => {
     );
     expect(posted.status).toBe(202);
     const ask = await pendingAsk(s);
-    const decision = { decision: "approve", scope: "always" };
+    const decision = { decision: "approve", digest, scope: "always" };
     const url = `/api/v1/orgs/${s.orgId}/approvals/${ask.id}/decision`;
     const both = await Promise.all([
       s.call(0, "POST", url, decision),
@@ -313,6 +315,36 @@ describe("private-host ask (dual replica)", () => {
     expect(s.execs.filter((x) => x.command.startsWith("curl"))).toHaveLength(1);
   });
 
+  it("settles an approval racing denial once and remembers only a winning approval", async () => {
+    const s = await scene();
+    const base = `/api/v1/orgs/${s.orgId}`;
+    expect(
+      (
+        await s.call(0, "POST", `${base}/conversations/${s.conversationId}/messages`, {
+          text: `tool:Bash:${JSON.stringify(curl.input)}`,
+        })
+      ).status,
+    ).toBe(202);
+    const ask = await pendingAsk(s);
+    const url = `${base}/approvals/${ask.id}/decision`;
+    const both = await Promise.all([
+      s.call(0, "POST", url, { decision: "approve", scope: "always", digest }),
+      s.call(1, "POST", url, { decision: "deny" }),
+    ]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    const evs = await finished(s);
+    for (const type of ["approval_decided", "tool_result", "run_finished"]) {
+      expect(evs.filter((e) => e.type === type)).toHaveLength(1);
+    }
+    const hosts = await s.db
+      .selectFrom("device_private_hosts")
+      .select("host")
+      .where("device_id", "=", s.deviceId)
+      .execute();
+    expect(hosts).toEqual(both[0].status === 200 ? [{ host: DB }] : []);
+    expect(s.execs.filter((x) => x.command.startsWith("curl"))).toHaveLength(1);
+  });
+
   it("a host allowed on replica B reaches the next command run through replica A", async () => {
     const s = await scene();
     const posted = await s.call(
@@ -329,6 +361,7 @@ describe("private-host ask (dual replica)", () => {
       `/api/v1/orgs/${s.orgId}/approvals/${ask.id}/decision`,
       {
         decision: "approve",
+        digest,
         scope: "always",
       },
     );

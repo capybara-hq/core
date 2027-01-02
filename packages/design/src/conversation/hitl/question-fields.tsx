@@ -1,4 +1,5 @@
 import { type JSX, type KeyboardEvent, type ReactNode, useRef } from "react";
+import { guardRowActivation } from "../../controls/activation";
 import { Input } from "../../controls/inputs";
 import { Switch } from "../../controls/toggles";
 import type { PersonLike } from "../../display/person-name";
@@ -211,6 +212,7 @@ function OptionRow({
       className={inner ? "cb-q-other-choice" : "cb-q-option"}
       data-part="option"
       data-role={role}
+      onKeyDownCapture={guardRowActivation}
       onClick={() => {
         if (!disabled) onPick();
       }}

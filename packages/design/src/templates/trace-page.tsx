@@ -1,4 +1,5 @@
 import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
+import { activationKeys } from "../controls/activation";
 import { IconButton } from "../controls/index";
 import { SkeletonGroup, SkeletonText } from "../display/index";
 import { Icon } from "../icons/icon";
@@ -116,6 +117,7 @@ export function TracePage({
           </div>
           <section
             ref={panel}
+            {...activationKeys}
             className="cb-trace-detail"
             aria-label={compact && isOpen && onBack ? t("waterfall.detail") : undefined}
             tabIndex={isOpen ? -1 : undefined}

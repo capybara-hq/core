@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -273,6 +273,7 @@ export async function askForHost(s: Scene, conv: string) {
 export const approve = (s: Scene, id: string, replica = 1) =>
   s.call(replica, "POST", `/api/v1/orgs/${s.orgId}/approvals/${id}/decision`, {
     decision: "approve",
+    digest: createHash("sha256").update(`curl ${DB}`).digest("hex"),
     scope: "always",
   });
 

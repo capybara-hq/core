@@ -1040,3 +1040,19 @@ for (const [catalog, selector] of [
     }
   });
 }
+
+test("Escape closes the filter sheet without leaving an external search field", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openTemplate(page, "list", 840);
+  await page.locator('.cb-body [data-rail-fit="button"] button').press("Enter");
+  const sheet = page.getByRole("dialog");
+  await expect(sheet).toBeVisible();
+  const search = page.locator(".cb-table-toolbar input").first();
+  await search.focus();
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(search).toBeFocused();
+});

@@ -1,4 +1,5 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { guardRowActivation } from "../controls/activation";
 import { Icon } from "../icons/icon";
 import { ListDetail } from "../layout/list-detail";
 
@@ -183,6 +184,7 @@ export function FileTree({ label, files, selected, onSelect, pinned }: FileTreeP
             }}
             onClick={() => activate(n)}
             onFocus={() => setActive(n.path)}
+            onKeyDownCapture={guardRowActivation}
             onKeyDown={(e) => onKeyDown(e, n)}
           >
             <span className="cb-filetree-icon" aria-hidden="true">

@@ -3074,6 +3074,12 @@
       "loopbackAllow": "Allow for this conversation",
       "loopbackOtherApprover": "Only the device's owner can open port {port} on the device.",
       "privateAsk": "Allow access to {host}?",
+      "privateCommand": "The command already ran. Approval only grants network access and will not run it again.",
+      "privateOnceHint": "Allow access to this destination for this run only.",
+      "privateRememberHint": "Allow access on {device} until revoked or unlinked.",
+      "tooLarge": "The command is too large to review in full. Deny this request and ask for smaller commands.",
+      "unverified": "We cannot verify the complete command. Deny this request and ask for a new one.",
+      "reviewInChat": "Open the conversation to review the full command that tried to reach {host} before allowing access.",
       "privateHint": "Allow this run only, or remember this destination on {device} until revoked or unlinked.",
       "thisDevice": "this device",
       "remember": "Remember on this device"

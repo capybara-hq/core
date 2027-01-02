@@ -16,6 +16,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
 import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
+import { DialInRelay } from "../../src/dial-in/relay.js";
 import { ApiError } from "../../src/errors.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
@@ -218,6 +219,45 @@ describe("conversations bound to devices", () => {
     });
     expect(await defaultOf(m.id)).toBeUndefined();
     expect(await boundTo(conv.id)).toBeNull();
+  });
+
+  it("keeps none follow-ups out of offline send windows and device dispatch", async () => {
+    const m = await member();
+    const ordinary = await newConversation(m.req);
+    expect(ordinary.deviceId).toBeTruthy();
+    expect(await defaultOf(m.id)).toBe(ordinary.deviceId);
+    const relay = k.app.get(DialInRelay);
+    const online = vi.spyOn(relay, "online").mockResolvedValue(false);
+    const request = vi.spyOn(relay, "request");
+    const notify = vi.spyOn(relay, "notify");
+    try {
+      const conv = await newConversation(m.req, undefined, "none");
+      await postMessage(m.req, orgId, conv.id, "hello");
+      await waitForTerminal(db, conv.id, 1, 30_000);
+      const denied = await call(m.req, conv.id, "Bash", { description: "Read", command: "pwd" }, 2);
+      expect(denied.deviceRefusal?.reason).toBe("device_policy_none");
+      const detail = await m.req({ method: "GET", url: `${conversations()}/${conv.id}` });
+      expect(detail.statusCode, detail.body).toBe(200);
+      const view = detail.json().conversation;
+      expect(view).toMatchObject({ devicePolicy: "none", deviceId: null });
+      expect(view.localSendWaits).toBeUndefined();
+      expect(view.localSendResuming).toBeUndefined();
+      expect(
+        await db
+          .selectFrom("local_send_windows")
+          .select("message_id")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conv.id)
+          .execute(),
+      ).toEqual([]);
+      expect(online).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      online.mockRestore();
+      request.mockRestore();
+      notify.mockRestore();
+    }
   });
 
   it("returns structured refusals before automation dispatch, even before a confirmation card", async () => {
@@ -1164,7 +1204,7 @@ it("replays an implicit first send after migration selects the default computer"
   expect(deviceId).toBe(await defaultOf(m.id));
   await waitForTerminal(db, id, 1, 30_000);
   const migration = await readFile(
-    new URL("../../src/migrations/0328_conversation_device_policy.sql", import.meta.url),
+    new URL("../../src/migrations/0329_conversation_device_policy.sql", import.meta.url),
     "utf8",
   );
   await db.transaction().execute(async (t) => {

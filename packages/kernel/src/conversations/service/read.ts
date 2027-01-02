@@ -234,7 +234,7 @@ export async function attachLocalDetail(
     const offline = await deviceOffline(relay, view.deviceId);
     if (view.localStop && offline) view.localStop = "offline";
     // A reply releases the stop before the next worker claims the waiting input.
-    if (!view.localStop && view.localSendWaits && !offline) view.localSendResuming = true;
+    if (!view.localStop && view.localSendWaits && offline === false) view.localSendResuming = true;
   }
   if (view.external?.state !== "running" && view.external?.state !== "waiting") {
     // An idle conversation still needs a read-only composer. Never read its log.

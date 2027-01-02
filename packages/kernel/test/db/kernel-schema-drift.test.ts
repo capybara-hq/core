@@ -506,7 +506,7 @@ describe("kernel-schema.ts matches the migrated database", () => {
 
 it("backfills only bound roots as selected and preserves explicit placement on reapplication", async () => {
   const migration = readFileSync(
-    new URL("../../src/migrations/0328_conversation_device_policy.sql", import.meta.url),
+    new URL("../../src/migrations/0329_conversation_device_policy.sql", import.meta.url),
     "utf8",
   );
   await db.transaction().execute(async (t) => {

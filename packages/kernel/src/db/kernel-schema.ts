@@ -685,7 +685,7 @@ export interface ConversationOutputReadsTable {
   read_seq: Int8;
 }
 
-/** 0326: only follow-ups held for an offline computer. */
+/** 0326, 0328: cancellable follow-ups waiting for connectivity or a stop. */
 export interface LocalSendWindowsTable {
   org_id: string;
   conversation_id: string;
@@ -695,6 +695,7 @@ export interface LocalSendWindowsTable {
   device_id: string;
   enrollment: string;
   expires_at: Date;
+  deadline_active: Generated<boolean>;
   state: Generated<"waiting" | "claimed">;
   wake_at: Date | null;
 }
