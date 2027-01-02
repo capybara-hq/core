@@ -13,6 +13,13 @@ import { WorkspaceMenu } from "./overlays";
 import type { WorkspaceComposerChip, WorkspaceComposerProps } from "./types";
 
 function ExtrasChip({ chip }: { chip: WorkspaceComposerChip }) {
+  if (!chip.onClick && !chip.menuItems?.length)
+    return (
+      <span data-part="chip" className="cb-ws-chip" data-static="true">
+        {chip.icon && <WorkspaceIcon name={chip.icon} size={14} />}
+        {chip.label}
+      </span>
+    );
   const button = (
     <button
       type="button"
@@ -158,6 +165,7 @@ export function WorkspaceComposer({
                     type="button"
                     data-part="chip"
                     className="cb-ws-chip"
+                    disabled={!modeMenu.length}
                     title={t("ws.composer.permission")}
                     onKeyDownCapture={guardActivation}
                   >

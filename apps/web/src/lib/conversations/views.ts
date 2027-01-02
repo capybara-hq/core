@@ -39,6 +39,7 @@ export interface Conversation {
   kind: ConversationKind;
   entry?: "bot" | "direct" | "target";
   directReadOnly?: true;
+  devicePolicy?: "none" | "auto" | "selected";
   /** The public Bot, absent on direct and local conversations. */
   agentId: string | null;
   /** The local agent a conversation is held with; null for every other kind. */

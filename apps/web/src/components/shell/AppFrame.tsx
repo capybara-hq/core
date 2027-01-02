@@ -42,6 +42,7 @@ import { useAdminExtensionPages } from "../admin-nav";
 import { CreateOrgDialog } from "../CreateOrgDialog";
 import { useShellBanner } from "../client-ext/registry";
 import { RunStateProvider, useRunStateValue } from "../client-ext/run-state";
+import { DirectGate } from "../direct/DirectFrame";
 import { useClientComponent, useSlotHasClientCode } from "../extension-ui/ClientComponentBlock";
 import { ExtensionSlot, useSlotContributions } from "../extension-ui/ExtensionSlot";
 import { LeaveOrgDialog } from "../LeaveOrgDialog";
@@ -557,7 +558,20 @@ function ShellFrame({
   });
   const body = desktopOnly === undefined ? children : <GatedChildren>{children}</GatedChildren>;
 
-  return (
+  const content = (
+    <>
+      <SessionContext.Provider value={session}>
+        <SetupContext.Provider value={{ active: false, readiness: setupState, recheck: reload }}>
+          <PageLevelContext.Provider value={pathLevel(pathname)}>{body}</PageLevelContext.Provider>
+        </SetupContext.Provider>
+        {dialogs}
+      </SessionContext.Provider>
+      {workspaceOrg === null ? null : (
+        <ExtensionSlot slot="shell.overlay" args={{ orgId: workspaceOrg }} />
+      )}
+    </>
+  );
+  const legacy = (
     <AppShell
       collapsed={sidebarChoice.collapsed}
       onCollapsedChange={sidebarChoice.choose}
@@ -588,15 +602,22 @@ function ShellFrame({
       singleScheme={singleScheme}
       {...(desktopOnly === undefined ? {} : { desktopOnly })}
     >
-      <SessionContext.Provider value={session}>
-        <SetupContext.Provider value={{ active: false, readiness: setupState, recheck: reload }}>
-          <PageLevelContext.Provider value={pathLevel(pathname)}>{body}</PageLevelContext.Provider>
-        </SetupContext.Provider>
-        {dialogs}
-      </SessionContext.Provider>
-      {workspaceOrg === null ? null : (
-        <ExtensionSlot slot="shell.overlay" args={{ orgId: workspaceOrg }} />
-      )}
+      {content}
     </AppShell>
+  );
+  if (!currentOrg || readiness?.directChat !== "enabled" || !isChatSurface(pathname)) return legacy;
+  return (
+    <SessionContext.Provider value={session}>
+      <DirectGate
+        legacy={legacy}
+        org={currentOrg}
+        lists={conversations}
+        orgMenu={orgItems}
+        personal={personalMenu}
+      >
+        {banner}
+        {content}
+      </DirectGate>
+    </SessionContext.Provider>
   );
 }

@@ -6,7 +6,17 @@
     "all": "全部会话",
     "back": "返回当前会话列表",
     "computers": "管理电脑",
-    "usingComputer": "用电脑新开一段"
+    "usingComputer": "用电脑新开一段",
+    "sending": "发送中…",
+    "retryFirst": "还不能确认是否送达。可以重试原消息“{text}”。",
+    "loadFailed": "加载对话选项失败。",
+    "storage": "请允许此标签页使用存储空间，以便刷新后恢复消息。",
+    "changed": "之前的选择已不可用，请重新选择。",
+    "otherDraft": "上一条消息未能发出，可以放回输入框。",
+    "restore": "放回输入框",
+    "model": "选择模型",
+    "connectors": "连接器",
+    "details": "会话详情"
   },
   "owner": {
     "identity": "你拥有设备 {device}",

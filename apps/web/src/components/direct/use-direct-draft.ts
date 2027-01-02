@@ -1,0 +1,42 @@
+"use client";
+
+import { useLayoutEffect, useRef, useState } from "react";
+import {
+  directDraftKey,
+  directDraftPrefix,
+  readDirectDraft,
+  saveDirectDraft,
+} from "../../lib/direct-draft";
+import { useSession } from "../shell/session";
+
+export function useDirectDraft(orgId: string, id: string, first = false) {
+  const account = useSession().me.account.id;
+  const key = first
+    ? directDraftPrefix + JSON.stringify([account, orgId, "new", id])
+    : directDraftKey(account, orgId, id);
+  const [text, setText] = useState("");
+  const current = useRef("");
+  const target = useRef(key);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    const parts = readDirectDraft(key);
+    const initial = parts.map((s) => (typeof s === "string" ? s : `@${s.label}`)).join("");
+    current.current = initial;
+    setText(initial);
+    return () => {
+      mounted.current = false;
+    };
+  }, [key]);
+  function change(next: string) {
+    current.current = next;
+    setText(next);
+    saveDirectDraft(target.current, next ? [next] : []);
+  }
+  function transfer(conversationId: string) {
+    target.current = directDraftKey(account, orgId, conversationId);
+    if (current.current) saveDirectDraft(target.current, [current.current]);
+    saveDirectDraft(key, []);
+  }
+  return { key, text, current, change, transfer, mounted };
+}

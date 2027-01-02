@@ -3,6 +3,8 @@ type OrgPrefix = readonly ["org", string];
 /** Agents, devices, skills, channels, setup guides, evals, trajectories, files, and shares keys. */
 export function orgWorkspaceKeys(all: OrgPrefix) {
   return {
+    directChat: () => [...all, "directChat"] as const,
+    directPreview: () => [...all, "directPreview"] as const,
     readiness: (): readonly unknown[] => [...all, "readiness"],
     /** The org's agents list. */
     agents: (): readonly unknown[] => [...all, "agents"],
