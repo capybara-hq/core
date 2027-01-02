@@ -67,7 +67,6 @@ export const externalNoticeEvent = ev(
     z.strictObject({
       noticeId: externalId,
       requestId: externalId,
-      pending: z.literal(true).optional(),
       code: z.enum(["allow_declined", "allow_expired", "answer_uncertain"]),
     }),
   ]),

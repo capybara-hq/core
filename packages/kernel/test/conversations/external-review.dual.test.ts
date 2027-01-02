@@ -13,6 +13,7 @@ import {
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
+import { AnswerRecovery } from "../../src/conversations/external/answer-recovery.js";
 import {
   EXTERNAL_CALLS_QUEUE,
   type ExternalCallJobData,
@@ -34,7 +35,10 @@ import { ApiTokenService } from "../../src/identity/api-tokens.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import {
+  runOutsideTransaction,
+  TransactionHost,
+} from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
@@ -729,7 +733,7 @@ it.each(["deny", "cancel", "none", "close", "claim"])(
       expect(notices).toHaveLength(1);
       expect(notices[0].payload).toMatchObject({
         requestId,
-        code: scenario === "none" ? "allow_expired" : "allow_declined",
+        code: "allow_expired",
       });
       expect(final.decision).toMatchObject({
         original: { optionId: "session", actor: accountId, decision: "allow-session" },
@@ -895,6 +899,9 @@ async function readyAnswer(optionId = "no") {
     wake,
     jobs,
     age,
+    who,
+    placement_id,
+    bindingId: f.bindingId,
     expire: () => f.expire(requestId),
   };
 }
@@ -1004,7 +1011,7 @@ it.each(["later", "pending", "earlier"])(
       expect(await f.wake()).toHaveLength(1);
       expect((await prepareDelivery(db, logger, { ...f.job, optionId: "no" })).kind).toBe("call");
       expect(await f.notices()).toEqual([
-        expect.objectContaining({ code: "allow_declined", pending: true }),
+        { code: "allow_expired", requestId: f.job.requestId, noticeId: f.job.decisionId },
       ]);
       await b.app.get(LocalAdmissions).finish(await f.claim("no"), bytes({ ok: true }));
       expect((await f.notices()).at(-1)).toEqual({
@@ -1060,4 +1067,200 @@ it("keeps a minimum delay when the web worker clock is ahead of Postgres", () =>
     }
     const scheduled = (await f.jobs()).find((j) => j.job_id.endsWith("-held-1"));
     expect(scheduled?.run_at?.getTime()).toBeGreaterThanOrEqual(ahead + 100);
+  }));
+
+it.each(["automatic", "closed", "deleted", "gone", "swept", "late"])(
+  "keeps only the durable expiry fact or silently settles a closed answer (%s)",
+  (scenario) =>
+    withOrgScope(orgId, async () => {
+      const automatic = !["deleted", "closed"].includes(scenario);
+      const f = await readyAnswer(automatic ? "once" : "no");
+      if (automatic) {
+        await f.expire();
+        await f.hold();
+      }
+      const p = await f.claim("no");
+      if (scenario === "deleted")
+        await sql`UPDATE capybara.conversations SET deleted_at=now() WHERE id=${f.id} AND org_id=${orgId}`.execute(
+          db.db,
+        );
+      if (scenario === "closed" || scenario === "late")
+        await sql`UPDATE capybara.device_host_decisions SET closed_at=now() WHERE id=${p.id} AND org_id=${orgId}`.execute(
+          db.db,
+        );
+      if (["deleted", "closed", "swept"].includes(scenario)) {
+        await f.age(20);
+        await Promise.all([sweep(a), sweep(b)]);
+      } else if (scenario === "gone")
+        await a.app
+          .get(LocalAdmissions)
+          .finish(p, bytes({ ok: false, code: "tree_gone", error: "gone" }));
+      else
+        await a.app
+          .get(LocalAdmissions)
+          .finish(p, scenario === "late" ? bytes({ ok: true }) : undefined);
+      const row = await f.row();
+      expect(row.dispatched_at).toBeTruthy();
+      expect(row.decision).toMatchObject({
+        receipt:
+          ({ gone: "tree_gone", late: "accepted" } as Record<string, string>)[scenario] ??
+          "uncertain",
+      });
+      expect(await f.notices()).toEqual(
+        automatic
+          ? [{ noticeId: f.job.decisionId, requestId: f.job.requestId, code: "allow_expired" }]
+          : [],
+      );
+    }),
+);
+
+it("recovers other answers beyond a failed first page and retries the bad row later", () =>
+  withOrgScope(orgId, async () => {
+    const bad = await readyAnswer(),
+      good = await readyAnswer();
+    await bad.claim();
+    await bad.age(60);
+    await good.claim();
+    await good.age(20);
+    const events = a.app.get(EventLog);
+    const append = events.appendInReport.bind(events);
+    const spy = vi.spyOn(events, "appendInReport").mockImplementation((id, items, ...args) => {
+      if (id === bad.id) throw Error("failed notice");
+      return append(id, items, ...args);
+    });
+    try {
+      await a.app.get(AnswerRecovery).sweep(undefined, 1);
+      expect((await bad.row()).decision).toMatchObject({ receipt: "pending" });
+      expect((await good.row()).decision).toMatchObject({ receipt: "uncertain" });
+      expect(logs.some((line) => line.includes(bad.id) && line.includes("answer recovery"))).toBe(
+        true,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    await sweep(b);
+    expect(await bad.notices()).toHaveLength(1);
+  }));
+
+it("still re-owes stalled messages after sweep failure and propagates only cancellation", () =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer();
+    await sql`UPDATE capybara.conversation_events SET created_at=now()-interval '30 minutes' WHERE org_id=${orgId} AND conversation_id=${f.id} AND type='external_user_message'`.execute(
+      db.db,
+    );
+    await sql`UPDATE capybara.conversations SET external_delivered_seq=0 WHERE org_id=${orgId} AND id=${f.id}`.execute(
+      db.db,
+    );
+    const spy = vi
+      .spyOn(a.app.get(AnswerRecovery), "sweep")
+      .mockRejectedValue(Error("scan failed"));
+    const svc = a.app.get(ExternalConversationsService);
+    try {
+      expect(await svc.resumeStalled()).toBeGreaterThan(0);
+      expect(logs.some((line) => line.includes("answer sweep"))).toBe(true);
+      const reason = Error("abort recovery");
+      await expect(svc.resumeStalled(AbortSignal.abort(reason))).rejects.toBe(reason);
+    } finally {
+      spy.mockRestore();
+    }
+  }));
+
+it("uses the retry duration even when the worker clock trails Postgres", () =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer();
+    const behind = Date.now() - 120000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(behind);
+    try {
+      await f.hold();
+    } finally {
+      clock.mockRestore();
+    }
+    const timer = (await f.jobs()).find((j) => j.job_id.endsWith("-held-1"));
+    expect(timer?.run_at?.getTime()).toBe(behind + 1000);
+  }));
+
+it("keeps a due timer alive while a wake still holds the dispatch", () =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer();
+    await f.hold();
+    const p = await f.claim();
+    await sql`UPDATE capybara.device_host_decisions SET decision=jsonb_set(decision,'{retryAt}','0') WHERE org_id=${orgId} AND id=${p.id}`.execute(
+      db.db,
+    );
+    const timer = { ...f.job, answerAttempt: 1 };
+    const start = Date.now();
+    const wait = await b.app
+      .get(ExternalConversationsService)
+      .deliver(timer, true, AbortSignal.timeout(10000));
+    expect(wait).toMatchObject({ delayUntil: expect.any(Number) });
+    expect((wait as { delayUntil: number }).delayUntil).toBeGreaterThanOrEqual(start + 100);
+    await a.app.get(LocalAdmissions).finish(p, undefined, true);
+    expect(await f.jobs()).toHaveLength(3);
+  }));
+
+it.each(["finish", "sweep"])("locks the conversation for update before %s appends", (kind) =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer();
+    const p = await f.claim();
+    const events = a.app.get(EventLog);
+    const append = events.appendInReport.bind(events);
+    let locked = false;
+    const spy = vi.spyOn(events, "appendInReport").mockImplementationOnce(async (...args) => {
+      locked = await runOutsideTransaction(() =>
+        sql`SELECT id FROM capybara.conversations WHERE org_id=${orgId} AND id=${f.id} FOR KEY SHARE NOWAIT`
+          .execute(b.app.get(KernelDb).db)
+          .then(
+            () => false,
+            (e) => e.code === "55P03",
+          ),
+      );
+      return append(...args);
+    });
+    try {
+      if (kind === "sweep") {
+        await f.age(20);
+        await sweep(a);
+      } else await a.app.get(LocalAdmissions).finish(p);
+      expect(locked).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  }),
+);
+
+it("validates the conversation before locking the binding against tree cleanup", () =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer();
+    const p = await f.claim();
+    let validation: Promise<void> | undefined;
+    try {
+      await a.app.get(TransactionHost).run(async () => {
+        const holder = await sql<{
+          pid: number;
+        }>`SELECT pg_backend_pid() AS pid FROM capybara.conversations WHERE org_id=${orgId} AND id=${f.id} FOR UPDATE`.execute(
+          db.db,
+        );
+        validation = runOutsideTransaction(() =>
+          b.app
+            .get(TransactionHost)
+            .run(() =>
+              b.app
+                .get(LocalAdmissions)
+                .validate({ ...f.who, call: null }, "local-agents.agents", f.placement_id, p),
+            ),
+        );
+        await vi.waitFor(async () => {
+          const blocked =
+            await sql`SELECT 1 FROM pg_stat_activity WHERE ${holder.rows[0]?.pid} = ANY(pg_blocking_pids(pid))`.execute(
+              db.db,
+            );
+          expect(blocked.rows.length).toBeGreaterThan(0);
+        });
+        await sql`SELECT id FROM capybara.device_work_bindings WHERE org_id=${orgId} AND id=${f.bindingId} FOR UPDATE NOWAIT`.execute(
+          db.db,
+        );
+      });
+    } finally {
+      await validation;
+    }
   }));

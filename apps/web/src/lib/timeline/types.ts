@@ -492,7 +492,7 @@ export type TimelineEntry =
   | { kind: "connect"; key: string; item: ConnectItem }
   /** A local agent's request (an external conversation): its options as buttons. */
   | { kind: "external-request"; key: string; item: ExternalRequestItem }
-  | { kind: "external-notice"; key: string; code: ExternalNoticeCode | "allow_pending" }
+  | { kind: "external-notice"; key: string; code: ExternalNoticeCode }
   | { kind: "external-notice"; key: string; code: "local_send"; outcome: LocalSendResult }
   | {
       kind: "card";

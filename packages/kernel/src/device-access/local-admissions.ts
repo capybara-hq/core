@@ -11,7 +11,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { z } from "zod";
 import { EventLog } from "../conversations/event-log.js";
-import { answerNotice } from "../conversations/external/answer-notice.js";
+import { receiptNotice } from "../conversations/external/answer-notice.js";
 import { holdUnsentAnswerTx } from "../conversations/external/service/delivery-local.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import {
@@ -473,9 +473,28 @@ export class LocalAdmissions {
   }
   async validate(w: Owner, service: string, placementId: string, p?: Prepared) {
     if (w.call) throw reject();
-    await this.checkPlacement(w, service, placementId);
-    if (!p) return;
+    if (!p) {
+      await this.checkPlacement(w, service, placementId);
+      return;
+    }
     const a = p.admission;
+    // Finish (including tree_gone) holds the conversation exclusively.
+    // Never wait for it while holding the placement or binding.
+    if (
+      !(await this.db
+        .selectFrom("conversations")
+        .select("id")
+        .where("org_id", "=", w.orgId)
+        .where("device_id", "=", w.deviceId)
+        .where("account_id", "=", w.accountId)
+        .where("id", "=", a.conversationId)
+        .where("deleted_at", "is", null)
+        .where("archived_at", "is", null)
+        .forShare()
+        .executeTakeFirst())
+    )
+      throw reject();
+    await this.checkPlacement(w, service, placementId);
     const b = await this.db
       .selectFrom("device_work_bindings as b")
       .selectAll()
@@ -492,20 +511,6 @@ export class LocalAdmissions {
       .forShare()
       .executeTakeFirst();
     if (!b) throw reject();
-    if (
-      !(await this.db
-        .selectFrom("conversations")
-        .select("id")
-        .where("org_id", "=", w.orgId)
-        .where("device_id", "=", w.deviceId)
-        .where("account_id", "=", w.accountId)
-        .where("id", "=", a.conversationId)
-        .where("deleted_at", "is", null)
-        .where("archived_at", "is", null)
-        .forShare()
-        .executeTakeFirst())
-    )
-      throw reject();
     if (
       (b.required_scope as { initiator: string }).initiator === "person" &&
       !(await this.db
@@ -575,16 +580,16 @@ export class LocalAdmissions {
       await lockHostAuthority(this.db, this.authority, { orgId, deviceId });
     else await lockHostDevice(this.db, this.authority, { orgId, deviceId });
     // Match the conversation -> decision lock order of mirror and recovery.
-    await this.db
+    const conversation = await this.db
       .selectFrom("conversations")
-      .select("id")
+      .select("deleted_at")
       .where("org_id", "=", orgId)
       .where("id", "=", a.conversationId)
-      .forNoKeyUpdate()
+      .forUpdate()
       .executeTakeFirst();
     const outcome = unsent ? "unsent" : dispatchReceipt(raw);
     if (a.action.kind === "answer") {
-      await this.finishAnswer(p, outcome);
+      await this.finishAnswer(p, outcome, conversation?.deleted_at === null);
       return;
     }
     const recorded = await this.db
@@ -621,7 +626,11 @@ export class LocalAdmissions {
         publishConversationState(this.hints, a.accountId);
     }
   }
-  private async finishAnswer(p: Prepared, outcome: ReturnType<typeof dispatchReceipt> | "unsent") {
+  private async finishAnswer(
+    p: Prepared,
+    outcome: ReturnType<typeof dispatchReceipt> | "unsent",
+    visible: boolean,
+  ) {
     const a = p.admission;
     if (a.action.kind !== "answer" || !p.dispatchId) return;
     const { orgId, deviceId, conversationId } = a;
@@ -648,7 +657,7 @@ export class LocalAdmissions {
       .where("request_id", "=", requestId)
       .where(sql<string>`decision->>'dispatchId'`, "=", p.dispatchId)
       .where(sql<string>`decision->>'receipt'`, "=", "pending")
-      .returning("decision")
+      .returning(["decision", "closed_at"])
       .executeTakeFirst();
     if (!changed) return;
     if (receipt === "unsent") {
@@ -668,12 +677,10 @@ export class LocalAdmissions {
         },
         this.events,
       );
-    } else if (receipt === "uncertain") {
-      await answerNotice(this.events, conversationId, requestId, p.id, "answer_uncertain");
     } else if (receipt === "tree_gone") {
       await this.closeUnconfirmed(p, receipt);
-    } else if ((changed.decision as { appliedBy?: string }).appliedBy === "kernel") {
-      await answerNotice(this.events, conversationId, requestId, p.id, "allow_declined");
+    } else if (visible) {
+      await receiptNotice(this.events, conversationId, requestId, p.id, changed, receipt);
     }
   }
   private async closeUnconfirmed(

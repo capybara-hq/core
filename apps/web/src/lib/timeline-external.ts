@@ -180,6 +180,7 @@ function externalTurnOutcome(payload: ExternalTurnEvent["payload"], localAgent?:
 type ExternalTimelineState = {
   out: TimelineEntry[];
   notices: Map<string, ExternalNoticeEntry>;
+  deliveries: Map<string, NonNullable<ExternalRequestItem["delivery"]>>;
   inputs: Map<string, Extract<TimelineEntry, { kind: "user" }>>;
   waitStatus: "waiting" | "stopping" | "sending";
   waiting: Set<string>;
@@ -210,25 +211,24 @@ function applyExternalNotice(
     return;
   }
   const { noticeId, code, requestId } = e.payload;
+  const existing = notices.get(noticeId);
   if (
     requestId &&
     (code === "allow_declined" || code === "allow_expired" || code === "answer_uncertain")
   ) {
-    const request = state.requests.get(requestId);
-    if (request) request.delivery = code;
+    // An expiry can gain confirmation, but replay cannot undo it or turn
+    // a failed automatic denial into uncertainty about the user's answer.
+    if (existing && !(existing.code === "allow_expired" && code === "allow_declined")) return;
+    state.deliveries.set(requestId, code);
   }
-  // Expiry and a lost receipt for the subsequent denial are distinct outcomes.
-  const key = requestId ? JSON.stringify([noticeId, code]) : noticeId;
-  const existing = notices.get(key);
-  const displayCode = e.payload.pending ? "allow_pending" : code;
-  if (existing) existing.code = displayCode;
+  if (existing) existing.code = code;
   else {
     const entry: ExternalNoticeEntry = {
       kind: "external-notice",
-      key: `ext-notice:${key}`,
-      code: displayCode,
+      key: `ext-notice:${noticeId}`,
+      code,
     };
-    notices.set(key, entry);
+    notices.set(noticeId, entry);
     out.push(entry);
   }
 }
@@ -451,6 +451,7 @@ export function buildExternalTimeline(
   const state = {
     out: [] as TimelineEntry[],
     notices: new Map<string, ExternalNoticeEntry>(),
+    deliveries: new Map<string, NonNullable<ExternalRequestItem["delivery"]>>(),
     inputs: new Map<string, Extract<TimelineEntry, { kind: "user" }>>(),
     waitStatus,
     waiting: new Set(localAgent && !readOnly ? waits : undefined),
@@ -465,6 +466,11 @@ export function buildExternalTimeline(
     applyExternalEvent(e, state);
   if (display && display !== "running" && display !== "waiting")
     settleActivities(state.activities, display === "unknown" ? "unknown" : "cancelled");
+  // The matching request may be in a later page of the replay.
+  for (const [id, delivery] of state.deliveries) {
+    const item = state.requests.get(id);
+    if (item) item.delivery = delivery;
+  }
   if (readOnly) for (const item of state.requests.values()) item.readOnly = true;
   return state.out;
 }

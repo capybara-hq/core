@@ -380,6 +380,14 @@ export async function requestHostService(
               (prepared.admission.action.kind === "answer" &&
                 (isDeviceRequestNotSent(e) || e instanceof OfflineBeforeEnqueue)),
           );
+        // The isolated transport carries non-delivery across the provider
+        // boundary. Preserve the public offline error for the caller.
+        if (
+          e instanceof Error &&
+          isDeviceRequestNotSent(e) &&
+          e.cause instanceof OfflineBeforeEnqueue
+        )
+          throw e.cause;
         throw e;
       }
       if (prepared) await host.admissions.finish(prepared, raw);

@@ -7309,7 +7309,7 @@ describe("local answers across offline delivery", () => {
             .where("org_id", "=", orgId)
             .where("conversation_id", "=", conversationId)
             .where("type", "=", "external_notice")
-            .where(sql<string>`payload->>'code'`, "=", "allow_declined")
+            .where(sql<string>`payload->>'code'`, "=", "allow_expired")
             .execute(),
         ).toHaveLength(1);
       } else {

@@ -519,7 +519,7 @@ export async function holdUnsentAnswerTx(
       { ...job, answerAttempt },
       original.reason === "expired" ? `expired-held-${answerAttempt}` : `held-${answerAttempt}`,
     ),
-    runAt: new Date(Math.max(Date.now() + 100, due)),
+    runAt: new Date(Date.now() + Math.max(100, due - pending.now)),
   });
   // Only a durable timer can suppress a reconnect retry.
   await db
@@ -589,13 +589,6 @@ async function declineExpired(
         "expired",
       ),
     );
-  await answerNotice(
-    events,
-    d.conversationId,
-    d.requestId,
-    d.decisionId,
-    fallback ? "allow_declined" : "allow_expired",
-    Boolean(fallback),
-  );
+  await answerNotice(events, d.conversationId, d.requestId, d.decisionId, "allow_expired");
   return true;
 }
