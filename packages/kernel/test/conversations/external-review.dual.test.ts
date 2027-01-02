@@ -783,9 +783,14 @@ it("backs off expired denials without exhausting them and keeps a single retry a
           await sql<{ now: Date }>`select clock_timestamp() as now`.execute(db.db)
         ).rows[0]?.now.getTime() ?? 0;
       const before = await now();
+      // Compare the backoff against a shared clock sample. The worker and
+      // Postgres may have different wall clocks even on a local container.
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(before);
       expect(await hold({ ...job, answerAttempt: i })).toBe(true);
       const delay = Math.min(1000 * 2 ** i, 300000);
       const time = add.mock.lastCall?.[0].runAt.getTime();
+      expect(time).toBe(before + delay);
       expect(time).toBeGreaterThanOrEqual(before + delay);
       expect(time).toBeLessThanOrEqual((await now()) + delay);
     }
