@@ -158,13 +158,25 @@ export class AutomationFirer {
     const pre = await this.db
       .selectFrom("automation_runs as r")
       .innerJoin("automations as t", "t.id", "r.automation_id")
-      .select(["r.status", "r.org_id", "r.fired_at", "t.device_id", "t.mode"])
+      .select([
+        "r.status",
+        "r.org_id",
+        "r.fired_at",
+        "t.device_id",
+        "t.mode",
+        "r.no_computer",
+        "t.no_computer as restricted",
+      ])
       .where("r.id", "=", taskRunId)
       .executeTakeFirst();
     if (pre?.status !== "pending") return;
     // a Redis read: outside the claim's transaction; only a `new` task takes a device
     const offline =
-      pre.fired_at === null && pre.device_id !== null && pre.mode === "new"
+      !pre.no_computer &&
+      !pre.restricted &&
+      pre.fired_at === null &&
+      pre.device_id !== null &&
+      pre.mode === "new"
         ? await deviceOffline(this.host, pre.org_id, pre.device_id)
         : false;
     const claimed = await this.claim(taskRunId, pre.org_id, offline);

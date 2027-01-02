@@ -167,7 +167,6 @@ async function resolveChosenDevice(
   req: ExternalFirstMessage,
 ): Promise<string | null | undefined> {
   // Check the chosen device and any pinned root before the extension can list targets.
-  // Without a chosen device the target's list decides.
   const location =
     req.locationRef || req.projectBinding
       ? await deps.locations.validatePick(orgId, accountId, req)
@@ -284,6 +283,7 @@ export async function createConversationTx(
       kind: "external",
       agent_id: null,
       account_id: accountId,
+      device_policy: req.deviceId ? "selected" : "auto",
       device_id: deviceId,
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,

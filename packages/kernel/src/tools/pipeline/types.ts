@@ -542,6 +542,7 @@ export type NetworkBlockedOutcome =
     };
 
 export type ToolResultWriteInput = {
+  deviceRefusal?: { reason: "device_policy_none"; action: "start_new_chat_with_device" };
   content: string;
   isError: boolean;
   outputId?: string;

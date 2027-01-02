@@ -1,3 +1,4 @@
+import { COMPUTER_UNAVAILABLE } from "../devices/conversation-policy.js";
 import { ACTION_MIN_ROLE, can, type OrgRole } from "../orgs/roles.js";
 import type { ActorFacts } from "./actor.js";
 import type { PlatformOperation } from "./operation.js";
@@ -21,12 +22,26 @@ const refuse = (reason: string): Availability => ({ ok: false, reason });
 export const PLATFORM_UNAVAILABLE_OFF =
   "The org turned the Platform tool off; an org admin can switch it on in the organization settings.";
 
+export function requiresComputer(operation: string) {
+  return (
+    operation.startsWith("devices.") ||
+    // Outbox recovery may dispatch work to a device unknown at approval time.
+    operation === "admin.outbox-retry" ||
+    // Compaction resolves the live tools of the target conversation before summarizing.
+    operation === "conversations.compact" ||
+    operation === "conversations.device" ||
+    // The only accepted source is currently a filePath inside the sandbox.
+    operation === "agents.register-skill"
+  );
+}
+
 /**
  * Whether the actor may call `op` now (spec §6), decided on facts read at call time. The reason
  * is model-visible English: it says who can do it or why not, so the agent can offer the next
  * step (a request operation, the web page, an admin) instead of retrying.
  */
 export function availability(op: PlatformOperation, f: ActorFacts): Availability {
+  if (f.deviceDenied && requiresComputer(op.id)) return refuse(COMPUTER_UNAVAILABLE["policy-none"]);
   if (f.role === null) {
     return refuse(
       "You are not a member of this org any more, or your account is disabled, so no Platform operation is available; ask an org admin to add you back or the super admin to enable your account.",

@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { PermissionProfile } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { DeviceAccess } from "../devices/access.js";
+import { computerRequired } from "../devices/conversation-policy.js";
 import { Delegations } from "../devices/delegations.service.js";
 import { DevicesService } from "../devices/devices.service.js";
 import { staleDecision } from "../devices/owner-consent.js";
@@ -45,8 +46,17 @@ export class PermissionProfilesService {
     @Inject(Delegations) private readonly delegations: Delegations,
     @Inject(EventLog) private readonly events: EventLog,
   ) {}
-  preview(orgId: string, accountId: string, deviceId: string, project?: string) {
-    return this.facts.preview(orgId, accountId, deviceId, project);
+  async previewWithoutDevice(orgId: string) {
+    return {
+      devicePolicy: "none" as const,
+      allowedProfiles: await this.facts.allowedProfiles(orgId),
+    };
+  }
+  async preview(orgId: string, accountId: string, deviceId: string, project?: string) {
+    return {
+      devicePolicy: "selected" as const,
+      ...(await this.facts.preview(orgId, accountId, deviceId, project)),
+    };
   }
   async get(orgId: string, id: string, accountId: string) {
     return this.facts.peopleView(
@@ -259,6 +269,8 @@ export class PermissionProfilesService {
     target?: OwnerTarget,
   ) {
     const row = await this.store.own(orgId, id, accountId);
+    if (row.device_policy === "none" && (body.deviceGrant || body.consentScopeRevision))
+      throw computerRequired();
     if (target && target.deviceId !== row.device_id)
       throw new ApiError("conflict", "The device changed.");
     const subject = {
@@ -353,6 +365,8 @@ export class PermissionProfilesService {
     target?: OwnerTarget,
   ) {
     const row = await this.store.own(orgId, id, accountId);
+    if (row.device_policy === "none" && (body.deviceGrant || body.consentScopeRevision))
+      throw computerRequired();
     this.assertSetPreconditions(row, body, binding);
     const subject = {
       orgId,

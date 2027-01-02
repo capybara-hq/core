@@ -186,7 +186,7 @@ async function seed(opts: { project?: string } = {}) {
     .execute();
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId, permission_profile: "request-approval" })
+    .set({ device_policy: "auto", device_id: deviceId, permission_profile: "request-approval" })
     .where("id", "=", s.conversationId)
     .execute();
   if (opts.project) {
@@ -696,7 +696,7 @@ describe("cloud installed evidence in the real lifecycle", () => {
       .execute();
     await db
       .updateTable("conversations")
-      .set({ device_id: deviceId, permission_profile: "request-approval" })
+      .set({ device_policy: "auto", device_id: deviceId, permission_profile: "request-approval" })
       .where("id", "=", s.conversationId)
       .execute();
     const run = await startRun(k, raw, s.conversationId, s.accountId);

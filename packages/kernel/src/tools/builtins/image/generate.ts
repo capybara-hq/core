@@ -13,6 +13,7 @@ import type { AttachmentsService } from "../../../conversations/attachments.serv
 import type { AppendEvent, EventLog } from "../../../conversations/event-log.js";
 import { isValidArtifactName } from "../../../conversations/events.js";
 import type { DeviceUnusableReason } from "../../../devices/conversation-devices.js";
+import { COMPUTER_UNAVAILABLE } from "../../../devices/conversation-policy.js";
 import { ApiError } from "../../../errors.js";
 import type { FileDeliveries } from "../../../files/deliveries.js";
 import type { KernelConfigService } from "../../../infra/config/kernel-config.service.js";
@@ -240,6 +241,7 @@ const vanishedText = (path: string): string =>
 export const NO_DEVICE_LINE = "Not written to the device: this conversation has no device.";
 /** The device line of each reason a conversation's device cannot be used ({@link DeviceUnusableReason}). */
 export const DEVICE_UNUSABLE_LINE: Record<DeviceUnusableReason, string> = {
+  ...COMPUTER_UNAVAILABLE,
   "provider-off":
     "Not written to the device: this conversation's device runs on a device provider that is off in this organization or not installed; its files are kept.",
   "provider-paused":

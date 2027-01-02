@@ -299,7 +299,7 @@ async function setup(workspace?: string, holdExec = false): Promise<Setup> {
   expect(res.statusCode, res.body).toBe(201);
   const agentId = (res.json() as { agent: { id: string } }).agent.id;
   const conversationId = await createConv(req, orgId, agentId);
-  await sql`UPDATE capybara.conversations SET device_id = ${device.deviceId}
+  await sql`UPDATE capybara.conversations SET device_policy='auto',device_id = ${device.deviceId}
     WHERE id = ${conversationId}`.execute(raw);
   const enrollment = {
     machineId: device.machineId,

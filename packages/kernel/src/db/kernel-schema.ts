@@ -487,6 +487,8 @@ type Int8 = ColumnType<string, number | string | undefined, number | string>;
 export interface ConversationsTable {
   external_event_day: Generated<number>;
   external_event_count: Generated<number>;
+  device_policy: Generated<"none" | "selected" | "auto">;
+  selected_device_id: Generated<string | null>;
   permission_profile: Generated<"request-approval" | "approve-for-me" | "full-access">;
   permission_revision: ColumnType<number, number | undefined, number>;
   permission_consent: ColumnType<unknown | null, string | null | undefined, string | null>;
@@ -2489,6 +2491,7 @@ type NullableTs = ColumnType<Date | null, Date | string | null | undefined, Date
 
 /** 0113 (renamed in 0188 from the scheduled tasks table): an automation (scheduled tasks spec §4). */
 export interface AutomationsTable {
+  no_computer: Generated<boolean>;
   device_grant_revision: Generated<number>;
   id: string;
   org_id: string;
@@ -2677,6 +2680,7 @@ export interface FileSharesTable {
  * run of an automation; unique per (automation, trigger key) when not trial.
  */
 export interface AutomationRunsTable {
+  no_computer: Generated<boolean>;
   id: string;
   /** 0188: renamed from `task_id`. */
   automation_id: string;

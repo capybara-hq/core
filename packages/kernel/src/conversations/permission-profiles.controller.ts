@@ -1,6 +1,7 @@
 import { Controller, Get, Inject, Patch, Post, Res } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
+import { computerRequired } from "../devices/conversation-policy.js";
 import { DeviceProjectFilesQuery } from "../devices/dto.js";
 import { ApiError } from "../errors.js";
 import { requestSignal } from "../http/request-signal.js";
@@ -138,12 +139,14 @@ export class PermissionProfilesController {
   @Get("conversation-permission-preview")
   @SessionOnly()
   @OrgAction("agents.use")
-  preview(
+  async preview(
     @CurrentOrg() org: OrgContext,
     @CurrentPrincipal() p: Principal,
     @ZQuery(PermissionPreviewDto) q: z.infer<typeof PermissionPreviewQuery>,
   ) {
-    return this.permissions.preview(org.orgId, requireUser(p).account.id, q.deviceId, q.project);
+    const accountId = requireUser(p).account.id;
+    if (!q.deviceId) return this.permissions.previewWithoutDevice(org.orgId);
+    return this.permissions.preview(org.orgId, accountId, q.deviceId, q.project);
   }
   @Post("conversations/first-message")
   @SessionOnly()
@@ -160,7 +163,15 @@ export class PermissionProfilesController {
   }> {
     const { permission, agentId, target, message, deviceId, project } = body;
     const accountId = requireUser(p).account.id;
+    if (body.locationRef && !deviceId && !body.devicePolicy)
+      throw new ApiError(
+        "conflict",
+        "This location is unavailable or changed. Choose the device and project again.",
+      );
     if (target !== undefined) {
+      if (body.devicePolicy === "none") throw computerRequired();
+      if (body.devicePolicy === "selected" && !deviceId)
+        throw new ApiError("conversation.target_device", "Select a computer.");
       return this.firstForTarget(org.orgId, accountId, target, body, reply);
     }
     const mixed = (["model", "effort", "mode", "confirmedLaunch"] as const).filter(
@@ -190,6 +201,7 @@ export class PermissionProfilesController {
         ...(message.locale !== undefined ? { locale: message.locale } : {}),
       },
       {
+        ...(body.devicePolicy && { devicePolicy: body.devicePolicy }),
         ...(body.projectBinding && { projectBinding: body.projectBinding }),
         ...(body.locationRef && { locationRef: body.locationRef }),
         ...(deviceId !== undefined ? { deviceId } : {}),

@@ -105,6 +105,7 @@ export class PlatformOperationsProvider implements OnModuleInit {
       disabledTools: d.disabledTools ?? [],
       subagentTools: d.subagentTools,
       subagents: d.subagents,
+      sandboxConversationId: ctx.conversationId,
       source: await conversationSourceOf(this.db.db, ctx.conversationId),
     });
     return {

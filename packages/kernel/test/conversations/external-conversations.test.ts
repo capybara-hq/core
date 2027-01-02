@@ -253,6 +253,7 @@ const firstMessage = (text: string, extra: Record<string, unknown> = {}) =>
     method: "POST",
     url: `/api/v1/orgs/${orgId}/conversations/first-message`,
     payload: {
+      deviceId: device,
       target: { extension: EXT, targetKey: "echo" },
       message: { text, clientMessageId: randomUUID(), locale: "en" },
       ...extra,
@@ -443,6 +444,7 @@ describe("targets and the first message", () => {
     ]);
     const clientMessageId = randomUUID();
     const body = {
+      deviceId: device,
       target: { extension: EXT, targetKey: "echo" },
       model: "m1",
       mode: "plan",
@@ -1591,19 +1593,36 @@ describe("delivery reliability", () => {
     expect(callsOf(id, "start")).toHaveLength(1);
   });
 
+  it("keeps unpicked legacy targets automatic but requires a pick for selected", async () => {
+    const second = await seedTargetDevice(ownerId);
+    setFakeTargetDevices([onDevice(second), onDevice(device)]);
+    const missing = await firstMessage("selected", {
+      deviceId: undefined,
+      devicePolicy: "selected",
+    });
+    expect(errCode(missing)).toBe("conversation.target_device");
+    const legacy = await firstMessage("legacy default", { deviceId: undefined });
+    expect(legacy.statusCode, legacy.body).toBe(201);
+    expect(legacy.json().conversation).toMatchObject({ deviceId: device, devicePolicy: "auto" });
+    setFakeTargetDevices([onDevice(second)]);
+    const fallback = await firstMessage("legacy ready", { deviceId: undefined });
+    expect(fallback.statusCode, fallback.body).toBe(201);
+    expect(fallback.json().conversation.deviceId).toBe(second);
+  });
+
   it("the device is one the target lists", async () => {
     const second = await seedTargetDevice(ownerId);
     const deviceOf = async (r: { json(): unknown }) =>
       (r.json() as { conversation: { deviceId: string | null } }).conversation.deviceId;
-    // the default device is not listed: the first ready listed one is taken
+    // An explicit pick must match the target listing.
     setFakeTargetDevices([onDevice(second, null)]);
-    const firstReady = await firstMessage("on the second");
+    const firstReady = await firstMessage("on the second", { deviceId: second });
     expect(firstReady.statusCode, firstReady.body).toBe(201);
     expect(await deviceOf(firstReady)).toBe(second);
-    // the default device listed (even not ready) is kept
+    // Offline selections fail even when another device is ready.
     setFakeTargetDevices([onDevice(second), onDevice(device, false)]);
     const kept = await firstMessage("on the default");
-    expect(await deviceOf(kept)).toBe(device);
+    expect(errCode(kept)).toBe("conversation.target_device");
     // only a device that is not ready: refused
     setFakeTargetDevices([onDevice(second, false)]);
     const notReady = await firstMessage("nowhere");
@@ -1632,11 +1651,12 @@ describe("delivery reliability", () => {
     expect(await defaults()).toEqual([]);
     // the other member has no default device; the target lists none: refused, nothing made
     setFakeTargetDevices([]);
-    const firstOf = (text: string) =>
+    const firstOf = (text: string, deviceId?: string) =>
       other({
         method: "POST",
         url: `/api/v1/orgs/${orgId}/conversations/first-message`,
         payload: {
+          deviceId,
           target: { extension: EXT, targetKey: "echo" },
           message: { text, clientMessageId: randomUUID(), locale: "en" },
         },
@@ -1647,7 +1667,7 @@ describe("delivery reliability", () => {
     // the target lists one of their devices: that one is bound, still no default made
     const theirs = await seedTargetDevice(otherId);
     setFakeTargetDevices([onDevice(theirs)]);
-    const r = await firstOf("on theirs");
+    const r = await firstOf("on theirs", theirs);
     expect(r.statusCode, r.body).toBe(201);
     expect((r.json() as { conversation: { deviceId: string } }).conversation.deviceId).toBe(theirs);
     expect(await defaults()).toEqual([]);

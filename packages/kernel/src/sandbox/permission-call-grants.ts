@@ -5,6 +5,7 @@ import { unattendedTaskRunOf } from "../automations/unattended.js";
 import { type OutsideSandboxExec, outsideExecSubject } from "../background/launch.js";
 import { PermissionProfileStore } from "../conversations/permission-profile-store.js";
 import type { PermissionCallGrantsTable } from "../db/kernel-schema.js";
+import { assertComputer } from "../devices/conversation-policy.js";
 import { coversExpansion, liveDelegation } from "../devices/live-delegation.js";
 import { requireEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
@@ -114,6 +115,7 @@ export class PermissionCallGrants {
       binding.conversationId,
       binding.accountId,
     );
+    assertComputer(root);
     const view = await this.facts.view(binding.orgId, binding.accountId, root);
     const run = await this.db
       .selectFrom("runs")
@@ -262,6 +264,7 @@ export class PermissionCallGrants {
     )
       throw new ApiError("forbidden", "This profile cannot issue an automated expansion grant");
     const root = await this.profiles.readOwnedRoot(b.orgId, b.conversationId, b.accountId);
+    assertComputer(root);
     const view = await this.facts.view(b.orgId, b.accountId, root);
     if (
       view.owner &&
@@ -340,6 +343,7 @@ export class PermissionCallGrants {
       return false;
     await this.assertCurrent(b);
     const root = await this.profiles.readOwnedRoot(b.orgId, b.conversationId, b.accountId);
+    assertComputer(root);
     const view = await this.facts.view(b.orgId, b.accountId, root);
     if (!view.owner) return false;
     const { candidateHash, ...presentation } = candidate;

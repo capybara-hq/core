@@ -104,8 +104,14 @@ describe("triggers", () => {
     const c = await conversation(o, d1);
     expect(await seq(o, "conversation", c)).toBeNull();
     const steps: [ReturnType<typeof sql>, string | null][] = [
-      [sql`UPDATE capybara.conversations SET device_id = ${d2} WHERE id = ${c}`, "1"],
-      [sql`UPDATE capybara.conversations SET device_id = ${d2} WHERE id = ${c}`, "1"],
+      [
+        sql`UPDATE capybara.conversations SET device_policy='auto',device_id = ${d2} WHERE id = ${c}`,
+        "1",
+      ],
+      [
+        sql`UPDATE capybara.conversations SET device_policy='auto',device_id = ${d2} WHERE id = ${c}`,
+        "1",
+      ],
       [sql`UPDATE capybara.conversations SET title = 'renamed' WHERE id = ${c}`, "1"],
       [sql`UPDATE capybara.conversations SET account_id = 'listing-other' WHERE id = ${c}`, "2"],
       [
@@ -337,10 +343,13 @@ describe("reader", () => {
     const { o, root, scope } = await tree();
     const other = await device(o);
     const before = await read(scope);
-    await inOrg(o, sql`UPDATE capybara.conversations SET device_id = ${other} WHERE id = ${root}`);
     await inOrg(
       o,
-      sql`UPDATE capybara.conversations SET device_id = ${scope.deviceId}
+      sql`UPDATE capybara.conversations SET device_policy='auto',device_id = ${other} WHERE id = ${root}`,
+    );
+    await inOrg(
+      o,
+      sql`UPDATE capybara.conversations SET device_policy='auto',device_id = ${scope.deviceId}
       WHERE id = ${root}`,
     );
     const after = await read(scope);

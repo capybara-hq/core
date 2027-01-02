@@ -109,6 +109,7 @@ async function resolveTokens(
       agentContext.agent,
       {
         source: agentContext.source,
+        ...(agentContext.noComputer && { noComputer: true }),
         sandboxConversationId: agentContext.sandboxConversationId,
       },
       named,

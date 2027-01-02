@@ -224,7 +224,7 @@ async function scene(): Promise<Scene> {
     const conversationId = (conv.json.conversation as { id: string }).id;
     await db
       .updateTable("conversations")
-      .set({ device_id: deviceId, permission_profile: "request-approval" })
+      .set({ device_policy: "auto", device_id: deviceId, permission_profile: "request-approval" })
       .where("id", "=", conversationId)
       .execute();
     return conversationId;

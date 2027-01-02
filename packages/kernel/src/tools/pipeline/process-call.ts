@@ -1,6 +1,13 @@
+import {
+  allowsDispatch,
+  isAutomationDispatch,
+  onlyRevokes,
+} from "../../automations/computer-policy.js";
 import { unattendedRunOf } from "../../automations/unattended.js";
 import type { AppendEvent } from "../../conversations/event-log.js";
 import type { ConversationEvent } from "../../conversations/events.js";
+import { COMPUTER_UNAVAILABLE, deviceRoot } from "../../devices/conversation-policy.js";
+import { requiresComputer } from "../../platform/availability.js";
 import { UNKNOWN_RESULT_TEXT } from "../../runtime/context/pairing.js";
 import type { WaitingFor } from "../../runtime/loop.js";
 import { assistantIdemKey } from "../../runtime/model-call.js";
@@ -8,6 +15,8 @@ import { RunExecution } from "../../runtime/run-execution.js";
 import type { LoopbackGrantRow } from "../../sandbox/loopback-grants.js";
 import { skillLoadOfferedIn } from "../../skills/catalog.js";
 import type { ApprovalRecord } from "../approvals.service.js";
+import { SANDBOX_TOOL_NAMES } from "../builtin-names.js";
+import { hereTarget } from "../builtins/automations/targets.js";
 import { loopbackGrantedNote } from "../loopback-asks.js";
 import { settledNetworkNotes, withNetworkNotes } from "../network-asks.js";
 import type { QuestionRecord } from "../questions.service.js";
@@ -239,6 +248,53 @@ async function writeInterruptedStartedResult(
   );
 }
 
+async function deniedDeviceCall(runtime: ProcessCallRuntime, ctx: ToolStepContext, call: ToolCall) {
+  const input = call.input as { action?: unknown; operation?: unknown; params?: unknown } | null;
+  const operation =
+    call.name === "Platform" && input?.action === "call" && typeof input.operation === "string"
+      ? input.operation
+      : "";
+  const builtin = call.name === "AutomationCreate" || call.name === "AutomationUpdate";
+  const dispatch = builtin || isAutomationDispatch(operation);
+  if (
+    !dispatch &&
+    !requiresComputer(operation) &&
+    !SANDBOX_TOOL_NAMES.some((name) => name === call.name)
+  )
+    return false;
+  const root = await deviceRoot(runtime.deps.db, ctx.orgId, ctx.conversationId);
+  if (!root) return true;
+  if (root.device_policy !== "none") return false;
+  if (builtin) {
+    const body = call.input as Record<string, unknown> | undefined;
+    if (!body) return true;
+    const create = call.name === "AutomationCreate";
+    const target =
+      body.mode === "here"
+        ? await hereTarget(runtime.deps.db, ctx.orgId, ctx.accountId, ctx.conversationId)
+        : {};
+    const params = {
+      ...body,
+      ...target,
+      automationId: body.id,
+      ...(create && { agentId: ctx.agentId }),
+    };
+    if (!create && (await onlyRevokes(runtime.deps.db, ctx.orgId, ctx.accountId, body)))
+      return false;
+    return !(await allowsDispatch(
+      runtime.deps.db,
+      ctx.orgId,
+      ctx.accountId,
+      create ? "automations.create" : "automations.update",
+      params,
+    ));
+  }
+  return (
+    !dispatch ||
+    !(await allowsDispatch(runtime.deps.db, ctx.orgId, ctx.accountId, operation, input?.params))
+  );
+}
+
 /**
  * Processes one tool call that has no recorded `tool_result` yet. Checks prior input rounds
  * first: pending -> keep waiting; skipped / cancelled -> write fixed result; otherwise resumes
@@ -252,6 +308,14 @@ export async function processCall(
   call: ToolCall,
   resolve: () => Promise<Resolved>,
 ): Promise<WaitingFor | undefined> {
+  if (await deniedDeviceCall(runtime, ctx, call)) {
+    await writeToolResult(runtime, ctx, call.id, call.name, {
+      isError: true,
+      content: COMPUTER_UNAVAILABLE["policy-none"],
+      deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
+    });
+    return;
+  }
   const rounds = await runtime.deps.questions.forCall(ctx.runId, call.id);
   const last = rounds.at(-1);
   if (last?.status === "pending") return inputWait(last);
@@ -378,7 +442,7 @@ export async function runPipelineStep(
         subagents: ctx.agent.subagents,
         child: ctx.parent !== undefined,
         forkChild: ctx.parent?.forSkill === true,
-        sandboxConversationId: ctx.parent?.rootConversationId ?? ctx.conversationId,
+        sandboxConversationId: ctx.conversationId,
         replay: ctx.conversationKind === "eval",
         source: ctx.source,
       });

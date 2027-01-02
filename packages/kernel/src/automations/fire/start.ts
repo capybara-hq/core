@@ -45,7 +45,10 @@ export async function startNewConversation(
     task.accountId,
     task.agentId,
     { text: task.prompt, clientMessageId: runId, ...pick },
-    task.deviceId === null ? {} : { deviceId: task.deviceId },
+    {
+      ...(task.deviceId && { deviceId: task.deviceId }),
+      ...(task.noComputer && { devicePolicy: "none" as const }),
+    },
     { ...internal, source: "web" },
   );
   // a retried start found the conversation made before: `createWithMessage` already asked
@@ -236,8 +239,7 @@ export async function bindSubjectIn(
     task.orgId,
     task.accountId,
     task.agentId,
-    // a subject task takes no device (new mode only): the default pick for new conversations
-    {},
+    task.noComputer ? { devicePolicy: "none" } : {},
     {
       source: "web",
       subject: {

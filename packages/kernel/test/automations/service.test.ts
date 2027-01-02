@@ -122,7 +122,7 @@ beforeEach(async () => {
 });
 
 const createAsPerson = (org: string, account: string, input: CreateTaskInput, zone?: string) =>
-  svc.create(org, account, { approvedBy: "session" }, input, zone);
+  svc.create(org, account, { caller: { kind: "web" }, approvedBy: "session" }, input, zone);
 
 const daily = (over: Partial<CreateTaskInput> = {}): CreateTaskInput => ({
   agentId,
@@ -250,9 +250,15 @@ describe("AutomationsService", () => {
     await setAutomations({ maxTasksPerMember: 1 });
     // existing tasks keep working: pause, resume, edit
     await inOrg(() => svc.pause(orgId, me(aliceId), a.id));
-    expect((await inOrg(() => svc.resume(orgId, me(aliceId), a.id))).status).toBe("active");
+    expect((await inOrg(() => svc.resume(orgId, me(aliceId), a.id, { kind: "web" }))).status).toBe(
+      "active",
+    );
     expect(
-      (await withOrgScope(orgId, () => svc.update(orgId, aliceId, a.id, { name: "Renamed" }))).name,
+      (
+        await withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, a.id, { name: "Renamed" }, { kind: "web" }),
+        )
+      ).name,
     ).toBe("Renamed");
     expect(await codeOf(withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily())))).toBe(
       "automation.limit_reached",
@@ -322,9 +328,9 @@ describe("AutomationsService", () => {
       pausedBy: adminId,
       nextRunAt: null,
     });
-    expect((await inOrg(() => svc.resume(orgId, me(adminId, "admin"), a.id))).status).toBe(
-      "active",
-    );
+    expect(
+      (await inOrg(() => svc.resume(orgId, me(adminId, "admin"), a.id, { kind: "web" }))).status,
+    ).toBe("active");
     await inOrg(() => svc.remove(orgId, me(adminId, "admin"), b.id));
     expect(await codeOf(inOrg(() => svc.get(orgId, me(bobId), b.id)))).toBe("automation.not_found");
     const actions = await db
@@ -350,24 +356,34 @@ describe("AutomationsService", () => {
     const a = await withOrgScope(orgId, () => createAsPerson(orgId, aliceId, daily()));
     expect(
       await codeOf(
-        withOrgScope(orgId, () => svc.update(orgId, adminId, a.id, { prompt: "Other" })),
+        withOrgScope(orgId, () =>
+          svc.update(orgId, adminId, a.id, { prompt: "Other" }, { kind: "web" }),
+        ),
       ),
     ).toBe("automation.forbidden");
     expect(
       await codeOf(
         withOrgScope(orgId, () =>
           svc.addGrants(orgId, adminId, a.id, [{ toolKey: "AskUserQuestion" }], {
+            caller: { kind: "web" },
             approvedBy: "session",
           }),
         ),
       ),
     ).toBe("automation.forbidden");
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.update(orgId, bobId, a.id, { prompt: "Other" }))),
+      await codeOf(
+        withOrgScope(orgId, () =>
+          svc.update(orgId, bobId, a.id, { prompt: "Other" }, { kind: "web" }),
+        ),
+      ),
     ).toBe("automation.not_found");
     expect(
-      (await withOrgScope(orgId, () => svc.update(orgId, aliceId, a.id, { prompt: "Mine" })))
-        .prompt,
+      (
+        await withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, a.id, { prompt: "Mine" }, { kind: "web" }),
+        )
+      ).prompt,
     ).toBe("Mine");
   });
 
@@ -401,12 +417,16 @@ describe("AutomationsService", () => {
     );
     expect(t).toMatchObject({ mode: "conversation", conversationId: conv, chat: null });
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { mode: "new" }))),
+      await codeOf(
+        withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, t.id, { mode: "new" }, { kind: "web" }),
+        ),
+      ),
     ).toBe("automation.target_invalid");
     expect(
       (
         await withOrgScope(orgId, () =>
-          svc.update(orgId, aliceId, t.id, { mode: "new", conversationId: null }),
+          svc.update(orgId, aliceId, t.id, { mode: "new", conversationId: null }, { kind: "web" }),
         )
       ).mode,
     ).toBe("new");
@@ -493,7 +513,10 @@ describe("AutomationsService", () => {
       expect(
         await codeOf(
           withOrgScope(orgId, () =>
-            svc.addGrants(orgId, aliceId, t.id, [g], { approvedBy: "session" }),
+            svc.addGrants(orgId, aliceId, t.id, [g], {
+              caller: { kind: "web" },
+              approvedBy: "session",
+            }),
           ),
         ),
       ).toBe("automation.grant_not_allowed");
@@ -631,11 +654,17 @@ describe("AutomationsService", () => {
       createAsPerson(orgId, aliceId, daily({ name: "n".repeat(200), prompt: "p".repeat(20_000) })),
     );
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { name: "  " }))),
+      await codeOf(
+        withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, t.id, { name: "  " }, { kind: "web" }),
+        ),
+      ),
     ).toBe("validation_failed");
     expect(
       await codeOf(
-        withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { prompt: "p".repeat(20_001) })),
+        withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, t.id, { prompt: "p".repeat(20_001) }, { kind: "web" }),
+        ),
       ),
     ).toBe("validation_failed");
   });
@@ -664,14 +693,21 @@ describe("AutomationsService", () => {
     // the new agent lacks the granted tool: refused, nothing changes
     const bare = await mkAgent([]);
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { agentId: bare }))),
+      await codeOf(
+        withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, t.id, { agentId: bare }, { kind: "web" }),
+        ),
+      ),
     ).toBe("automation.grant_not_allowed");
     expect((await inOrg(() => svc.get(orgId, me(aliceId), t.id))).agentId).toBe(agentId);
     // the new agent has it: the grant carries over
     const asks = await mkAgent(["AskUserQuestion"]);
     expect(
-      (await withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { agentId: asks })))
-        .agentId,
+      (
+        await withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, t.id, { agentId: asks }, { kind: "web" }),
+        )
+      ).agentId,
     ).toBe(asks);
     expect(
       (await withOrgScope(orgId, () => svc.grants(orgId, me(aliceId), t.id))).map((g) => g.toolKey),
@@ -692,7 +728,7 @@ describe("AutomationsService", () => {
       .where("id", "=", t.id)
       .execute();
     const from = new Date();
-    const resumed = await inOrg(() => svc.resume(orgId, me(aliceId), t.id));
+    const resumed = await inOrg(() => svc.resume(orgId, me(aliceId), t.id, { kind: "web" }));
     const to = new Date();
     const full: AutomationTrigger = { ...trigger, timeZone: "UTC" };
     const expected = [from, to].map(
@@ -713,7 +749,9 @@ describe("AutomationsService", () => {
       .where("org_id", "=", orgId)
       .where("account_id", "=", aliceId)
       .execute();
-    expect(await codeOf(inOrg(() => svc.resume(orgId, me(aliceId), t.id)))).toBe("forbidden");
+    expect(await codeOf(inOrg(() => svc.resume(orgId, me(aliceId), t.id, { kind: "web" })))).toBe(
+      "forbidden",
+    );
   });
 
   it("model, effort and device are for new-conversation tasks only, and must resolve", async () => {
@@ -751,28 +789,44 @@ describe("AutomationsService", () => {
     expect(t).toMatchObject({ model: fake1, effort: "high" });
     expect(
       await codeOf(
-        withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { effort: "xhigh" })),
+        withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, t.id, { effort: "xhigh" }, { kind: "web" }),
+        ),
       ),
     ).toBe("validation_failed");
     // switching to a conversation clears them; setting them there is refused
     const moved = await withOrgScope(orgId, () =>
-      svc.update(orgId, aliceId, t.id, {
-        mode: "conversation",
-        conversationId: conv,
-      }),
+      svc.update(
+        orgId,
+        aliceId,
+        t.id,
+        {
+          mode: "conversation",
+          conversationId: conv,
+        },
+        { kind: "web" },
+      ),
     );
     expect(moved).toMatchObject({ mode: "conversation", model: null, effort: null });
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { model: fake1 }))),
+      await codeOf(
+        withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, t.id, { model: fake1 }, { kind: "web" }),
+        ),
+      ),
     ).toBe("validation_failed");
     expect(
-      await codeOf(withOrgScope(orgId, () => svc.update(orgId, aliceId, t.id, { effort: "low" }))),
+      await codeOf(
+        withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, t.id, { effort: "low" }, { kind: "web" }),
+        ),
+      ),
     ).toBe("validation_failed");
     // clearing is always fine
     expect(
       (
         await withOrgScope(orgId, () =>
-          svc.update(orgId, aliceId, t.id, { model: null, effort: null }),
+          svc.update(orgId, aliceId, t.id, { model: null, effort: null }, { kind: "web" }),
         )
       ).model,
     ).toBeNull();
@@ -784,7 +838,7 @@ describe("AutomationsService", () => {
     await setAutomations({ defaultExpiryDays: 7 });
     const before = Date.now();
     const u = await withOrgScope(orgId, () =>
-      svc.update(orgId, aliceId, t.id, { expiresAt: null }),
+      svc.update(orgId, aliceId, t.id, { expiresAt: null }, { kind: "web" }),
     );
     const ms = (u.expiresAt?.getTime() ?? 0) - before;
     expect(ms).toBeGreaterThanOrEqual(7 * 86_400_000 - 1000);
@@ -794,8 +848,11 @@ describe("AutomationsService", () => {
       createAsPerson(orgId, aliceId, daily({ trigger: { kind: "once", at: "2030-01-01T09:00" } })),
     );
     expect(
-      (await withOrgScope(orgId, () => svc.update(orgId, aliceId, once.id, { expiresAt: null })))
-        .expiresAt,
+      (
+        await withOrgScope(orgId, () =>
+          svc.update(orgId, aliceId, once.id, { expiresAt: null }, { kind: "web" }),
+        )
+      ).expiresAt,
     ).toBeNull();
   });
 

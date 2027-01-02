@@ -106,7 +106,7 @@ const mkTask = () =>
     svc.create(
       orgId,
       aliceId,
-      { approvedBy: "session" },
+      { caller: { kind: "web" }, approvedBy: "session" },
       {
         agentId,
         name: "Daily digest",
@@ -206,6 +206,7 @@ describe("automation_attention inbox items", () => {
     const task = await mkTask();
     await inOrg(() =>
       svc.addGrants(orgId, aliceId, task.id, [{ toolKey: "AskUserQuestion" }], {
+        caller: { kind: "web" },
         approvedBy: "session",
       }),
     );
@@ -232,6 +233,7 @@ describe("automation_attention inbox items", () => {
     const task = await mkTask();
     await inOrg(() =>
       svc.addGrants(orgId, aliceId, task.id, [{ toolKey: "AskUserQuestion" }], {
+        caller: { kind: "web" },
         approvedBy: "session",
       }),
     );
@@ -276,7 +278,7 @@ describe("automation_attention inbox items", () => {
     const task = await mkTask();
     await db.transaction().execute((t) => svc.pauseFor(t, task.id, "target_gone", null));
     expect(await attention(aliceId)).toHaveLength(1);
-    await inOrg(() => svc.resume(orgId, { accountId: aliceId }, task.id));
+    await inOrg(() => svc.resume(orgId, { accountId: aliceId }, task.id, { kind: "web" }));
     expect(await attention(aliceId)).toEqual([]);
   });
 });

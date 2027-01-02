@@ -803,6 +803,7 @@ describe("the command review in the pipeline", () => {
     await expect(
       withOrgScope(orgId, () =>
         automations.addGrants(orgId, ownerId, task.id, [{ toolKey: "review:command" }], {
+          caller: { kind: "web" },
           approvedBy: "session",
         }),
       ),
@@ -1325,7 +1326,7 @@ describe("the first managed call of a device", () => {
       .execute();
     await db
       .updateTable("conversations")
-      .set({ device_id: deviceId })
+      .set({ device_policy: "auto", device_id: deviceId })
       .where("id", "=", conv)
       .execute();
     return deviceId;

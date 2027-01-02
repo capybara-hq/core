@@ -717,7 +717,7 @@ describe("public policy on an ownerless instance", () => {
 
   it("rejects a stale sub-agent addition without resetting Full consent on the root", async () => {
     const consent = { deviceId: s.deviceId, scopeRevision: "test" };
-    await sql`UPDATE capybara.conversations SET device_id=${s.deviceId},permission_profile='full-access',
+    await sql`UPDATE capybara.conversations SET device_policy='auto',device_id=${s.deviceId},permission_profile='full-access',
       permission_consent=${JSON.stringify(consent)}::jsonb WHERE id=${s.conversationId}`.execute(
       raw,
     );

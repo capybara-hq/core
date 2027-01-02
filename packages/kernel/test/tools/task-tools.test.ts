@@ -123,7 +123,7 @@ async function conversation(): Promise<Conv> {
   const deviceId = await seedDevice(raw, s.orgId, s.accountId);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "=", s.conversationId)
     .execute();
   used.push({ orgId: s.orgId, deviceId });

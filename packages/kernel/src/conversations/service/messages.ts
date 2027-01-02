@@ -1,7 +1,9 @@
 import type { ConversationSource } from "@capybara-hq/plugin-sdk";
 import type { AgentDefinition } from "../../agents/definition.js";
+import { computerRequired } from "../../devices/conversation-policy.js";
 import { ApiError } from "../../errors.js";
 import { afterCommit } from "../../infra/database/after-commit.js";
+import { projectSkillOf } from "../../runtime/context/project-root.js";
 import type { RenderedInvocation } from "../../skills/invoke.js";
 import { agentIdOfView } from "../conversation-agent.js";
 import type { AppendEvent } from "../event-log.js";
@@ -101,6 +103,12 @@ export async function postUserMessageFlow(
       return existing;
     }
   }
+  if (
+    conv.devicePolicy === "none" &&
+    (input.tokens?.some((t) => t.type === "projectFile") ||
+      (input.skill && projectSkillOf(input.skill.name)))
+  )
+    throw computerRequired();
   const namesConnectors =
     input.tokens?.some((t) => t.type === "connector" || t.type === "resource") === true;
   const needsAgent =
@@ -438,6 +446,7 @@ export async function prepareQueuedSkillFlow(
   input: Pick<UserMessageInput, "skill" | "text">,
 ): Promise<RenderedInvocation | undefined> {
   if (input.skill === undefined) return undefined;
+  if (conv.devicePolicy === "none" && projectSkillOf(input.skill.name)) throw computerRequired();
   const agent = await host.agents.get(orgId, agentIdOfView(conv), accountId);
   return host.prepareSkill(
     orgId,

@@ -55,7 +55,7 @@ import { SandboxService } from "../../src/sandbox/sandbox.service.js";
 import { SandboxProviderUnreachableError } from "../../src/sandbox/unreachable.js";
 import type { SandboxUseContext } from "../../src/sandbox/use-context.js";
 import { SANDBOX_UNREACHABLE_TEXT } from "../../src/tools/builtins/sandbox/common.js";
-import { attachCallScope, callScopeOf } from "../../src/tools/call-scope.js";
+import { attachCallScope, callScopeOf, markCallLive } from "../../src/tools/call-scope.js";
 import {
   currentRouteDeadline,
   currentRouteSignal,
@@ -249,7 +249,7 @@ beforeEach(async () => {
   const conversationId = await createConv(req, orgId, agentId);
   await db
     .updateTable("conversations")
-    .set({ device_id: deviceId })
+    .set({ device_policy: "auto", device_id: deviceId })
     .where("id", "=", conversationId)
     .execute();
   s = { accountId, req, deviceId, conversationId, agentId };
@@ -294,8 +294,20 @@ const callOf = (over: Partial<ToolCallContext> = {}): ToolCallContext => {
     unattended: false,
     agentVersion: 1,
   });
+  markCallLive(call);
   return call;
 };
+
+it("refuses a detached copy and a forged root before service dispatch", async () => {
+  const other = await createConv(s.req, orgId, s.agentId);
+  const service = vi.spyOn(k.app.get(DeviceServices), "request");
+  const call = callOf({ conversationId: other });
+  const request = (at: ToolCallContext) =>
+    requestInOrg(CALLER, at, { service: "echo", body: new Uint8Array(), timeoutMs: 10000 });
+  expect((await refusal(request({ ...callOf() }))).code).toBe("not_owner");
+  expect((await refusal(request(call))).code).toBe("no_device");
+  expect(service).not.toHaveBeenCalled();
+});
 
 const allowReview = () =>
   vi
@@ -416,7 +428,7 @@ describe("ctx.deviceAccess", () => {
       const conversationId = await createConv(s.req, orgId, s.agentId);
       await db
         .updateTable("conversations")
-        .set({ device_id: deviceId })
+        .set({ device_policy: "auto", device_id: deviceId })
         .where("id", "=", conversationId)
         .execute();
       // Registration is outside this test. Keep the real device lookup, owner and workspace.
@@ -1414,6 +1426,7 @@ describe("ctx.deviceAccess in a watcher's scope and ifRunning (browser long wait
       },
       { watch: true },
     );
+    markCallLive(call);
     return call;
   };
   const ask = (call: ToolCallContext, ifRunning?: boolean) =>
@@ -1469,7 +1482,7 @@ describe("ctx.deviceAccess in a watcher's scope and ifRunning (browser long wait
   it("a watcher's request binds no device to an unbound conversation", async () => {
     await db
       .updateTable("conversations")
-      .set({ device_id: null })
+      .set({ device_policy: "auto", device_id: null })
       .where("id", "=", s.conversationId)
       .execute();
     expect((await refusal(ask(watchCallOf()))).code).toBe("not_running");
@@ -1753,7 +1766,7 @@ describe("ctx.deviceAccess.request with a viewer scope in a route (5.1e PR 3b')"
   it("binds no device to an unbound conversation (#2275 F2)", async () => {
     await db
       .updateTable("conversations")
-      .set({ device_id: null })
+      .set({ device_policy: "auto", device_id: null })
       .where("id", "=", s.conversationId)
       .execute();
     const pair = await viewerSession(k.app, redis, scopeOf());
@@ -1828,7 +1841,7 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
     const conversationId = await createConv(s.req, orgId, agentId);
     await db
       .updateTable("conversations")
-      .set({ device_id: s.deviceId })
+      .set({ device_policy: "auto", device_id: s.deviceId })
       .where("id", "=", conversationId)
       .execute();
     s = { ...s, agentId, conversationId };
@@ -1967,6 +1980,11 @@ describe("ctx.deviceAccess.answerHandoff across a conversation tree", () => {
   it("a conversation outside the scope's tree is not found: another root, another org, deleted", async () => {
     // another root conversation of the same owner, waiting on its own handoff
     const otherRoot = await createConv(s.req, orgId, s.agentId);
+    await db
+      .updateTable("conversations")
+      .set({ device_policy: "selected", device_id: s.deviceId })
+      .where("id", "=", otherRoot)
+      .execute();
     await postMessage(s.req, orgId, otherRoot, HANDOFF_PROMPT);
     const q = await pendingIn(otherRoot);
     await expect(
@@ -2228,7 +2246,7 @@ describe("ctx.deviceAccess loopback port grants", () => {
       .execute();
     await db
       .updateTable("conversations")
-      .set({ device_id: replacement })
+      .set({ device_policy: "auto", device_id: replacement })
       .where("id", "=", s.conversationId)
       .execute();
     expect((await refusal(lookup(expected))).code).toBe("invalid_request");
@@ -2516,7 +2534,7 @@ describe("ctx.deviceAccess loopback port grants", () => {
     const scheduled = await createConv(s.req, orgId, s.agentId);
     await db
       .updateTable("conversations")
-      .set({ device_id: s.deviceId, automation_id: task.id })
+      .set({ device_policy: "auto", device_id: s.deviceId, automation_id: task.id })
       .where("id", "=", scheduled)
       .execute();
     const r = await refusal(
@@ -2586,3 +2604,46 @@ describe("ctx.deviceAccess loopback port grants", () => {
     expect(await auditsOf("device.loopback_granted")).toHaveLength(0);
   });
 });
+
+import * as policy from "../../src/devices/conversation-policy.js";
+import { ToolRegistry } from "../../src/tools/registry.js";
+
+it("boundary discovery hides deviceAccess plugins and pre-creation sandbox tools", async () => {
+  const registry = k.app.get(ToolRegistry);
+  const list = (noComputer: boolean) =>
+    withOrgScope(orgId, () =>
+      registry.forAgent(orgId, { source: "web", disabledTools: [], noComputer }),
+    );
+  const keys = async (restricted: boolean) => (await list(restricted)).tools.map((t) => t.key);
+  expect(await keys(false)).toEqual(expect.arrayContaining([ECHO_TOOL, "Bash"]));
+  const restricted = await keys(true);
+  expect(restricted).not.toContain(ECHO_TOOL);
+  expect(restricted).not.toContain("Bash");
+});
+it.each(["callUse", "scopedDevice"])(
+  "boundary device access %s refuses even a stale binding",
+  async (method) => {
+    const scope = { orgId, accountId: s.accountId, conversationId: s.conversationId };
+    const root = await policy.deviceRoot(db, orgId, s.conversationId);
+    if (!root) throw new Error("missing root");
+    // A stale device snapshot must not mask removal of the explicit policy check.
+    const lookup = vi
+      .spyOn(policy, "deviceRoot")
+      .mockResolvedValue({ ...root, device_policy: "none" });
+    const probe = vi.spyOn(access["access"], "usable");
+    const bind = vi.spyOn(access["devices"], "forTool");
+    try {
+      const invoke = async () => {
+        if (method === "callUse") return access["callUse"](scope as never, root.id, {} as never);
+        return access["scopedDevice"](CALLER, scope);
+      };
+      await expect(withOrgScope(orgId, invoke)).rejects.toMatchObject({ code: "no_device" });
+      expect(probe).not.toHaveBeenCalled();
+      expect(bind).not.toHaveBeenCalled();
+    } finally {
+      lookup.mockRestore();
+      probe.mockRestore();
+      bind.mockRestore();
+    }
+  },
+);

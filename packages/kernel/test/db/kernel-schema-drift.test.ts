@@ -503,3 +503,40 @@ describe("kernel-schema.ts matches the migrated database", () => {
     ]);
   });
 });
+
+it("backfills only bound roots as selected and preserves explicit placement on reapplication", async () => {
+  const migration = readFileSync(
+    new URL("../../src/migrations/0329_conversation_device_policy.sql", import.meta.url),
+    "utf8",
+  );
+  await db.transaction().execute(async (t) => {
+    await sql`SET LOCAL search_path TO pg_temp, capybara, public`.execute(t);
+    await sql`CREATE TEMP TABLE conversations(id text primary key,account_id text,automation_id text,kind text, agent_id text, deleted_at timestamptz,parent_conversation_id text,device_id text,project_name text,project_path text) ON COMMIT DROP`.execute(
+      t,
+    );
+    await sql`INSERT INTO conversations(id,parent_conversation_id,device_id) VALUES ('old',null,null),('bound',null,'keep'),('child','bound',null)`.execute(
+      t,
+    );
+    const apply = async () => {
+      await sql.raw(migration).execute(t);
+    };
+    await apply();
+    await sql`INSERT INTO conversations(id,device_policy) VALUES ('none','none'),('internal',DEFAULT)`.execute(
+      t,
+    );
+    await sql`INSERT INTO conversations(id,device_id,project_name,project_path)
+      VALUES ('legacy','device','app','/app')`.execute(t);
+    await sql`UPDATE conversations SET device_id = 'late' WHERE id = 'internal'`.execute(t);
+    await apply();
+    expect(
+      (await sql`SELECT id,device_policy,device_id FROM conversations ORDER BY id`.execute(t)).rows,
+    ).toEqual([
+      { id: "bound", device_policy: "selected", device_id: "keep" },
+      { id: "child", device_policy: "auto", device_id: null },
+      { id: "internal", device_policy: "auto", device_id: "late" },
+      { id: "legacy", device_policy: "auto", device_id: "device" },
+      { id: "none", device_policy: "none", device_id: null },
+      { id: "old", device_policy: "auto", device_id: null },
+    ]);
+  });
+});

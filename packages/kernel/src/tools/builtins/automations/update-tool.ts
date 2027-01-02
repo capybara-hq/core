@@ -241,6 +241,7 @@ export function updateAutomationTool(rt: AutomationRuntime): BuiltinTool {
       const updated = await rt.call(
         () =>
           rt.updates.apply(svc, ctx.orgId, ctx.accountId, task, patch, input.approvedTools, {
+            caller: { kind: "conversation", conversationId: ctx.conversationId },
             approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none",
           }),
         { id: input.id, zone },

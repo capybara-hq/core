@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { NewConversationDevice } from "../../devices/conversation-devices.js";
+import { placement } from "../../devices/conversation-policy.js";
 import { ApiError } from "../../errors.js";
 import { projectSkillOf } from "../../runtime/context/project-root.js";
 import { permissionScopeHash } from "../../sandbox/permission-facts.js";
@@ -47,6 +48,19 @@ async function bindingFor(
   return host.projects.resolveForBinding(orgId, deviceId, accountId, name);
 }
 
+// Backfill marked every bound root selected, even when the server had
+// picked the default. Only explicit choices can conflict on a hashless row.
+function matchesLegacyPlacement(
+  row: { device_policy: string; device_id: string | null; project_name: string | null },
+  pick: NewConversationDevice,
+) {
+  return (
+    (pick.devicePolicy === undefined || row.device_policy === pick.devicePolicy) &&
+    (pick.deviceId === undefined || row.device_id === pick.deviceId) &&
+    (pick.project === undefined || row.project_name === pick.project)
+  );
+}
+
 /**
  * The conversation (and its first event) an earlier first send with this id created. The id used
  * for another agent's conversation → `conflict` (the caller only checked access to `agentId`, so
@@ -58,7 +72,8 @@ async function findCreated(
   accountId: string,
   agentId: string,
   clientMessageId: string,
-  requestHash?: string,
+  requestHash: string,
+  pick: NewConversationDevice,
 ): Promise<{
   conversation: ConversationView;
   event: ConversationEvent;
@@ -78,7 +93,9 @@ async function findCreated(
   if (
     row.kind !== "chat" ||
     row.agent_id !== agentId ||
-    row.create_request_hash !== (requestHash ?? null)
+    (row.create_request_hash !== null
+      ? row.create_request_hash !== requestHash
+      : !matchesLegacyPlacement(row, pick))
   ) {
     throw new ApiError(
       "conflict",
@@ -125,7 +142,9 @@ export async function createConversationTx(
   opts: NewConversationOptions,
 ): Promise<ConversationView> {
   await host.agents.get(orgId, agentId, accountId);
-  const deviceId = await host.devices.forNew(orgId, accountId, pick);
+  const devicePolicy = placement(pick);
+  const deviceId =
+    devicePolicy === "none" ? null : await host.devices.forNew(orgId, accountId, pick);
   const id = randomUUID();
   await host.permissions.lockInitial(orgId, id, deviceId);
   const profile = await host.permissions.defaultProfile(orgId, deviceId);
@@ -138,6 +157,7 @@ export async function createConversationTx(
       permission_profile: profile,
       agent_id: agentId,
       account_id: accountId,
+      device_policy: devicePolicy,
       device_id: deviceId,
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,
@@ -163,12 +183,13 @@ export async function createWithMessageFlow(
   events: ConversationEvent[];
   created: boolean;
 }> {
+  const readsProject =
+    input.tokens?.some((t) => t.type === "projectFile") ||
+    (input.skill !== undefined && projectSkillOf(input.skill.name) !== undefined);
   const requestHash = internal.initialPermission
     ? permissionScopeHash({ agentId, input, pick, permission: internal.initialPermission })
-    : undefined;
-  const effectiveInternal = requestHash
-    ? { ...internal, createRequestHash: requestHash }
-    : internal;
+    : permissionScopeHash({ agentId, pick });
+  const effectiveInternal = { ...internal, createRequestHash: requestHash };
   const agent = await host.agents.get(orgId, agentId, accountId);
   const prior = await findCreated(
     host,
@@ -177,17 +198,24 @@ export async function createWithMessageFlow(
     agentId,
     input.clientMessageId,
     requestHash,
+    pick,
   );
   if (prior) return prior;
+  const devicePolicy = placement(
+    pick,
+    [
+      readsProject,
+      internal.initialPermission?.deviceGrant,
+      internal.initialPermission?.consentScopeRevision,
+    ].some(Boolean),
+  );
   const location =
     pick.locationRef || pick.projectBinding
       ? await host.locations.validatePick(orgId, accountId, pick)
       : undefined;
-  const deviceId = location?.deviceId ?? (await host.devices.forNew(orgId, accountId, pick));
+  const deviceId =
+    devicePolicy === "none" ? null : await host.devices.forNew(orgId, accountId, pick);
   const next = await host.planSwitch(orgId, agent.definition, NO_SELECTION, input);
-  const readsProject =
-    input.tokens?.some((t) => t.type === "projectFile") ||
-    (input.skill !== undefined && projectSkillOf(input.skill.name) !== undefined);
   const project = readsProject
     ? (location?.project ?? (await bindingFor(host, orgId, accountId, deviceId, pick.project)))
     : undefined;
@@ -205,10 +233,12 @@ export async function createWithMessageFlow(
     accountId,
     input,
     { deviceId, project, signal: effectiveInternal.signal },
-    // no sandbox conversation yet: the row is written after the resolution (its id with it), so
-    // the device-bound builtins are listed as for a conversation without one; a connector's
-    // tools never depend on it, only the tool search threshold's count may
-    { agent: agent.definition, source: effectiveInternal.source },
+    // The root does not exist yet. Carry only the restriction into connector discovery.
+    {
+      agent: agent.definition,
+      source: effectiveInternal.source,
+      noComputer: devicePolicy === "none",
+    },
   );
   const invoked = await host.prepareSkill(
     orgId,
@@ -227,6 +257,7 @@ export async function createWithMessageFlow(
         orgId,
         accountId,
         agentId,
+        devicePolicy,
         deviceId,
         project: pick.project,
         locationRef: pick.locationRef,
@@ -249,6 +280,7 @@ export async function createWithMessageFlow(
       agentId,
       input.clientMessageId,
       requestHash,
+      pick,
     );
     if (!raced) throw e;
     return raced;
@@ -262,6 +294,7 @@ export async function createWithMessageFlow(
       agentId,
       input.clientMessageId,
       requestHash,
+      pick,
     );
     if (!raced) throw new ApiError("conflict", "The conversation is being created; retry");
     return raced;
@@ -311,6 +344,7 @@ export async function createConversationInTx(
       agent_id: conv.agentId,
       permission_profile: profile,
       account_id: accountId,
+      device_policy: conv.devicePolicy,
       device_id: conv.deviceId,
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,
