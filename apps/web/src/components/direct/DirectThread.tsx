@@ -43,16 +43,23 @@ type Context = {
 
 function refusalMessages(events: ConversationState["events"]) {
   const refused = new Set<number>();
-  let last: number | undefined;
+  // A message can arrive while the model is already calling a tool. Only
+  // consider messages the corresponding step actually saw.
+  const absorbed = new Map<string, number>();
+  const messages: number[] = [];
   for (const event of events) {
-    if (event.type === "user_message") last = event.seq;
-    if (event.type === "run_finished") last = undefined;
+    if (event.type === "user_message") messages.push(event.seq);
+    if (event.type === "model_call")
+      absorbed.set(`${event.runId}/${event.payload.step}`, event.payload.request.absorbedUpToSeq);
     if (
-      last !== undefined &&
-      event.type === "tool_result" &&
-      event.payload.deviceRefusal?.action === "start_new_chat_with_device"
+      event.type !== "tool_result" ||
+      event.payload.deviceRefusal?.action !== "start_new_chat_with_device"
     )
-      refused.add(last);
+      continue;
+    const upto = absorbed.get(`${event.runId}/${event.payload.step}`);
+    if (upto === undefined) continue;
+    const original = messages.findLast((seq) => seq <= upto);
+    if (original !== undefined) refused.add(original);
   }
   return refused;
 }

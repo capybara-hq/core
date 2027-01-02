@@ -93,7 +93,7 @@ function useRows(all: SidebarConversations, actions: Actions) {
       time: date.format(item.updatedAt),
       onSelect: () => actions.visit(item.href),
       menuItems: menu(item.id, title, inArchive),
-      onArchive: () => void all.onArchive(item.id, !inArchive),
+      onArchive: inArchive ? undefined : () => void all.onArchive(item.id, true),
     };
   }
   function group(

@@ -303,3 +303,56 @@ it("only offers attachments with storage and sends a picked library file by ID",
   await waitFor(() => expect(posts(calls)).toHaveLength(1));
   expect(bodyOf(posts(calls)[0])).toMatchObject({ message: { text: "discuss", files: ["f1"] } });
 });
+
+it("hands off the message consumed by the tool step, never a later interjection", async () => {
+  const path = `${base}/conversations/c1/events`;
+  const { container } = thread({
+    [`GET ${path}`]: () =>
+      json(200, {
+        events: [
+          userMsg(1, "before"),
+          runStarted(2),
+          ev(3, "model_call", {
+            step: 1,
+            provider: "model-fake",
+            model: "fake-1",
+            request: { absorbedUpToSeq: 1, tools: [] },
+          }),
+          userMsg(4, "later"),
+          ev(5, "tool_result", {
+            step: 1,
+            callId: "call",
+            toolKey: "Bash",
+            content: "needs a computer",
+            isError: true,
+            deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
+          }),
+          ev(6, "run_finished", { reason: "stop", consumedUpToSeq: 1 }),
+        ],
+        turnsBefore: 0,
+        people: {},
+      }),
+  });
+  await screen.findByText("before");
+  const action = container.querySelector('[data-part="handoff"][data-variant="outline"]');
+  expect(action?.previousElementSibling?.textContent).toBe("before");
+});
+it.each([
+  "?agent=a1",
+  "?deviceId=d1",
+  "?files=f1",
+  "?draft=test",
+  "?locationKey=key&conversationId=c1",
+  "?classic=1",
+])("preserves an explicit old home link on reload: %s", (search) => {
+  window.history.replaceState(null, "", `/${search}`);
+  const calls = api();
+  const view = renderFrame(
+    shellOf(ME, { readiness: { ...NOT_READY, directChat: "enabled" } }),
+    <p>Legacy entry</p>,
+    { locale: "en" },
+  );
+  expect(view.container.querySelector(".cb-ws")).toBeNull();
+  expect(screen.getByText("Legacy entry")).toBeTruthy();
+  expect(posts(calls)).toEqual([]);
+});
