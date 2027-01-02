@@ -7198,3 +7198,114 @@ it.each(["dispatch", "receipt"])(
     await waitFor(async () => !(await s.stopState()));
   },
 );
+describe("local answers across offline delivery", () => {
+  it.each(["deny", "cancel", "allow"] as const)(
+    "keeps an offline %s independent of the waiting send and stop",
+    async (decision) => {
+      const s = await stopSession();
+      const { conversationId, firstTurn, messageId } = s;
+      const requestId = randomUUID();
+      const treeId = firstTurn.launch.treeId;
+      const digest = externalReviewDigest("test action");
+      await firstTurn.append([
+        {
+          type: "external_request",
+          payload: {
+            treeId,
+            turnId: messageId,
+            requestId,
+            title: "Continue?",
+            review: {
+              complete: true,
+              text: "test action",
+              digest,
+              missing: [],
+              reason: null,
+              scopes: { allow: "once" },
+            },
+            options: ["allow", "deny", "cancel"].map((id) => ({
+              id,
+              label: { en: id, zh: id },
+              answer: { decision: id },
+            })),
+          },
+        },
+      ]);
+      const receipt = () =>
+        db
+          .selectFrom("device_host_decisions")
+          .select(["id", "dispatched_at", "closed_at"])
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .where("request_id", "=", requestId)
+          .executeTakeFirstOrThrow();
+      const decisionId = (await receipt()).id;
+      // Move both copies together so only the wall-clock check can reject the grant.
+      const expire = () =>
+        sql`UPDATE capybara.device_host_decisions
+        SET expires_at = to_timestamp(1),
+        decision = CASE WHEN decision IS NULL THEN NULL ELSE jsonb_set(decision,'{expiresAt}','1000') END
+        WHERE org_id=${orgId} AND id=${decisionId}`.execute(db);
+      await s.offline();
+      const waiting = await s.send("after approval");
+      await s.waiting();
+      if (decision !== "allow") await expire();
+      const response = await s.second({
+        method: "POST",
+        url: `${s.path}/external-requests/${requestId}`,
+        payload: { optionId: decision, ...(decision === "allow" && { digest }) },
+      });
+      expect(response.statusCode, response.body).toBe(202);
+      await waitFor(
+        async () =>
+          db
+            .selectFrom("outbox")
+            .select("job_id")
+            .where("org_id", "=", orgId)
+            .where("job_id", "like", `ext-answer-${conversationId}-${requestId}-held-%`)
+            .executeTakeFirst(),
+        10000,
+        "durable answer retry while offline",
+      );
+      expect((await receipt()).dispatched_at).toBeNull();
+      expect(await s.delivered(1)).toBe(true);
+      expect((await s.windows()).map((w) => w.message_id)).toEqual([waiting]);
+      expect(await s.results()).toEqual([]);
+      if (decision === "allow") {
+        await expire();
+        await s.click();
+        await waitFor(async () => (await s.stopState()) === "offline");
+      } else {
+        expect(await s.cancel(waiting)).toBe("cancelled");
+      }
+      await s.reconnect();
+      const answers = () => s.received.filter((r) => r.action.kind === "answer");
+      if (decision === "allow") {
+        await waitFor(async () => !(await s.stopState()));
+        expect(s.stopTimes).toHaveLength(1);
+        await waitFor(() => s.delivered(2));
+        expect(s.received[1]?.action).toMatchObject({ kind: "turn", messageId: waiting });
+      } else {
+        await waitFor(async () => answers().length === 1, 10000, "negative answer on reconnect");
+        expect(answers()[0]).toMatchObject({
+          treeId,
+          action: { requestId, decision, turnId: messageId },
+        });
+        expect(s.stopTimes).toHaveLength(0);
+      }
+      await withOrgScope(orgId, () =>
+        a.app
+          .get(ExternalConversationsService)
+          .deliver(
+            { call: "answer", orgId, conversationId, requestId, decisionId, optionId: decision },
+            true,
+            AbortSignal.timeout(10000),
+          ),
+      );
+      expect(answers()).toHaveLength(decision === "allow" ? 0 : 1);
+      expect((await receipt()).dispatched_at === null).toBe(decision === "allow");
+      expect(await s.delivered(2)).toBe(true);
+      expect(await s.windows()).toEqual([]);
+    },
+  );
+});

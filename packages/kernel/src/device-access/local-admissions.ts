@@ -542,6 +542,8 @@ export class LocalAdmissions {
       )
         throw closed();
       await currentTurn(this.db, a, a.treeId, a.action.turnId);
+      // The database window was checked before waiting for the live turn locks.
+      if (expected.expiresAt !== undefined && expected.expiresAt <= Date.now()) throw closed();
     }
   }
   @Transactional()

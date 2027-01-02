@@ -442,7 +442,7 @@ export async function holdUnsentAnswerTx(
     .where("decision", "is not", null)
     .where("closed_at", "is", null)
     .where("dispatched_at", "is", null)
-    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+    .where(answerWindow)
     .forUpdate()
     .executeTakeFirst();
   if (!pending) return false;

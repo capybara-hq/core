@@ -395,6 +395,9 @@ export async function dispatchTargetCall(
           });
         }
         case "answer":
+          // Provider and authority resolution may outlive the prepared grant.
+          if (plan.proof?.expiresAt !== undefined && plan.proof.expiresAt <= Date.now())
+            return Promise.resolve();
           return provider.impl.answer({
             ...plan.proof,
             ...a,
@@ -429,13 +432,12 @@ export async function handleDeliveryError(
   last: boolean,
 ): Promise<void> {
   const { conv, ext, fields, seq, localStop, localMessage, startedApproved, skipped } = plan;
-  if (
-    ext.extension === "local-agents" &&
-    d.call === "answer" &&
-    d.decisionId &&
-    (await deps.holdUnsentAnswer(d))
-  )
+  if (ext.extension === "local-agents" && d.call === "answer") {
+    // Only a proven unsent answer may be queued again. An expired or claimed
+    // decision must never fail the turn or change the message cursor.
+    if (d.decisionId) await deps.holdUnsentAnswer(d);
     return;
+  }
   if (localMessage) {
     const action = await classifyLocalMessageError(
       deps.db,
