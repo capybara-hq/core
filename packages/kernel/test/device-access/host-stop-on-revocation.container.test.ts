@@ -62,6 +62,7 @@ import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
 import { HostServiceAccess } from "../../src/device-access/host-services.js";
 import { endLocalTree, LocalAdmissions } from "../../src/device-access/local-admissions.js";
+import { claimHeldSend, enrollmentKey } from "../../src/device-access/local-send-claim.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { readLockedRestartProjection } from "../../src/device-access/restart/locked.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
@@ -5204,15 +5205,17 @@ async function replaceFiles(deviceId: string, reason: "owner" | "replaced") {
 
 async function seedOfflineWait(s: { conversationId: string; deviceId: string }) {
   await withOrgScope(orgId, () =>
-    a.app
-      .get(TransactionHost)
-      .run(() =>
-        openWindows(
-          { db: a.app.get(KernelDb), outbox: a.app.get(OutboxService) },
-          { orgId, conversationId: s.conversationId, deviceId: s.deviceId },
-          1,
-        ),
+    a.app.get(TransactionHost).run(() =>
+      openWindows(
+        {
+          db: a.app.get(KernelDb),
+          eventLog: a.app.get(EventLog),
+          outbox: a.app.get(OutboxService),
+        },
+        { orgId, conversationId: s.conversationId, deviceId: s.deviceId },
+        1,
       ),
+    ),
   );
 }
 
@@ -5269,6 +5272,226 @@ describe("pending local stops", () => {
     await s.finished();
     return s;
   }
+
+  async function monitoredStop() {
+    const s = await pendingStop();
+    const messageId = await s.send("waiting for stop");
+    const queue = b.app.get<Queue>(getQueueToken("cap-local-send-wakes"));
+    const check = await waitFor(async () =>
+      (await queue.getDelayed()).find(
+        (j) =>
+          j.name === "local-send-wake" &&
+          j.data.reason === "check" &&
+          j.data.conversationId === s.conversationId,
+      ),
+    );
+    return { ...s, messageId, queue, check };
+  }
+
+  it("rearms a check 150 ms early against the database deadline", async () => {
+    const s = await monitoredStop();
+    await s.check.remove();
+    const add = vi.spyOn(a.app.get(OutboxService), "add");
+    onTestFinished(() => {
+      add.mockRestore();
+    });
+    await sql`UPDATE capybara.local_send_windows SET wake_at=clock_timestamp()+interval '150 milliseconds'
+      WHERE org_id=${orgId} AND conversation_id=${s.conversationId}`.execute(db);
+    await s.wake("check");
+    const job = add.mock.calls.find(
+      ([j]) =>
+        j.name === "local-send-wake" && j.jobId.startsWith(`wake-${s.conversationId}-2-check-`),
+    )?.[0];
+    expect(job?.runAt).toBeDefined();
+    expect(job?.jobId).not.toBe(s.check.id);
+    expect((job?.runAt?.getTime() ?? 0) - Date.now()).toBeLessThanOrEqual(151);
+    expect(await s.cancel(s.messageId)).toBe("cancelled");
+  });
+
+  it("recovers a lost check through the stall sweep", async () => {
+    const s = await monitoredStop();
+    await s.check.remove();
+    await backdate(s.conversationId, 700);
+    await sql`UPDATE capybara.local_send_windows SET wake_at=clock_timestamp()-interval '6 minutes'
+      WHERE org_id=${orgId} AND conversation_id=${s.conversationId}`.execute(db);
+    const add = vi.spyOn(a.app.get(OutboxService), "add");
+    onTestFinished(() => {
+      add.mockRestore();
+    });
+    await a.app.get(ExternalConversationsService).resumeStalled();
+    expect(
+      add.mock.calls.some(([j]) => j.jobId.startsWith(`ext-send-${s.conversationId}-2-stall`)),
+    ).toBe(true);
+    await waitFor(async () =>
+      (await s.queue.getDelayed()).some(
+        (j) =>
+          j.name === "local-send-wake" &&
+          j.data.conversationId === s.conversationId &&
+          j.data.reason === "check",
+      ),
+    );
+    expect(await s.cancel(s.messageId)).toBe("cancelled");
+  });
+
+  it("slows checks after the tenth recovery and wakes immediately on reconnect", async () => {
+    const s = await monitoredStop();
+    const key = `stop-check-${s.conversationId}-2`;
+    const timer = await waitFor(() => s.queue.getJob(key));
+    await timer.updateData({ ...timer.data, attempt: 9 });
+    await timer.promote();
+    const last = await waitFor(async () => {
+      const j = await s.queue.getJob(`${key}-last`);
+      return j && (await j.isDelayed()) ? j : null;
+    });
+    await last.promote();
+    await waitFor(
+      async () => s.stop.mock.calls.length === 3 && !(await s.queue.getJob(`${key}-last`)),
+    );
+    await sql`UPDATE capybara.local_send_windows SET wake_at=clock_timestamp()
+      WHERE org_id=${orgId} AND conversation_id=${s.conversationId}`.execute(db);
+    await s.check.promote();
+    const next = await waitFor(async () =>
+      (await s.queue.getDelayed()).find(
+        (j) =>
+          j.name === "local-send-wake" &&
+          j.data.reason === "check" &&
+          j.data.conversationId === s.conversationId &&
+          j.id !== s.check.id,
+      ),
+    );
+    expect(next.delay).toBeGreaterThanOrEqual(270000);
+    expect(next.delay).toBeLessThanOrEqual(330000);
+    s.stop.mockImplementation(s.original);
+    await s.reconnect();
+    await waitFor(() => s.delivered(2));
+    expect(s.received[1]?.action).toMatchObject({ messageId: s.messageId });
+    expect(s.received).toHaveLength(2);
+  });
+
+  it("does not show resuming on an inconclusive lease", async () => {
+    const s = await sendSession();
+    await s.offline();
+    await s.send("pending");
+    await s.waiting();
+    const probe = vi
+      .spyOn(b.app.get(DialInRelay), "online")
+      .mockRejectedValue(new Error("unknown"));
+    try {
+      expect((await s.detail()).localSendResuming).toBeUndefined();
+    } finally {
+      probe.mockRestore();
+    }
+  });
+
+  it("drops an untimed wait as unavailable after its compatibility timestamp", async () => {
+    const s = await monitoredStop();
+    await sql`UPDATE capybara.local_send_windows SET expires_at=clock_timestamp()-interval '1 minute'
+      WHERE org_id=${orgId} AND conversation_id=${s.conversationId} AND NOT deadline_active`.execute(
+      db,
+    );
+    await withOrgScope(orgId, () =>
+      a.app
+        .get(TransactionHost)
+        .run(() =>
+          dropDeliveryTx(
+            a.app.get(KernelDb),
+            a.app.get(EventLog),
+            a.app.get(OutboxService),
+            { orgId, conversationId: s.conversationId, call: "send", seq: 2 },
+            2,
+          ),
+        ),
+    );
+    expect(await s.results()).toEqual([{ messageId: s.messageId, outcome: "unavailable" }]);
+    expect(s.received).toHaveLength(1);
+  });
+
+  async function placementFor(deviceId: string) {
+    return db
+      .selectFrom("device_service_placements")
+      .select(["machine_id", "epoch"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("extension", "=", "local-agents")
+      .executeTakeFirstOrThrow();
+  }
+
+  it("fences a held claim by event time even after the deadline moved", async () => {
+    const s = await monitoredStop();
+    const placement = await placementFor(s.deviceId);
+    await replaceFiles(s.deviceId, "owner");
+    await sql`UPDATE capybara.local_send_windows SET expires_at=clock_timestamp()+interval '11 minutes'
+      WHERE org_id=${orgId} AND conversation_id=${s.conversationId}`.execute(db);
+    const denied = Error("withdrawn");
+    await expect(
+      claimHeldSend(
+        db,
+        { orgId, conversationId: s.conversationId, deviceId: s.deviceId },
+        placement,
+        s.messageId,
+        () => denied,
+      ),
+    ).rejects.toBe(denied);
+    expect((await s.windows())[0]?.state).toBe("waiting");
+  });
+
+  // Frozen claim SQL from 7ad0e8c44, including its legacy withdrawal boundary.
+  async function legacyClaim(s: Awaited<ReturnType<typeof stopSession>>, messageId: string) {
+    const { deviceId, conversationId } = s;
+    const placement = await placementFor(deviceId);
+    const withdrawn = sql<boolean>`EXISTS (
+ SELECT 1 FROM capybara.device_owner_consents grant_row
+ WHERE grant_row.org_id=w.org_id AND grant_row.device_id=w.device_id
+   AND (grant_row.kind='hostServices' OR
+    (grant_row.kind='service' AND grant_row.service=${"local-agents.agents"}))
+   AND grant_row.revoked_reason IN ('owner','ceiling')
+   AND grant_row.revoked_at>=w.expires_at-interval '10 minutes')`;
+    const result = await sql`
+  UPDATE capybara.local_send_windows w SET state='claimed'
+  WHERE w.org_id=${orgId} AND w.conversation_id=${conversationId}
+    AND w.device_id=${deviceId} AND w.message_id=${messageId}
+    AND w.enrollment=${enrollmentKey(placement.machine_id, placement.epoch)}
+    AND w.expires_at>clock_timestamp() AND NOT ${withdrawn}
+    AND EXISTS (SELECT 1 FROM capybara.conversations c WHERE c.org_id=${orgId}
+      AND c.id=${conversationId} AND c.external_delivered_seq+1=w.delivery_seq)
+  RETURNING w.message_id`.execute(db);
+    return result.rows;
+  }
+
+  it.each([
+    ["before", "stop"],
+    ["after", "stop"],
+    ["valid", "stop"],
+    ["before", "offline"],
+    ["after", "offline"],
+    ["valid", "offline"],
+  ])("guards the legacy claim around window creation (%s, %s)", async (when, mode) => {
+    const s = await stopSession();
+    await pauseCalls();
+    const queue = b.app.get<Queue>(getQueueToken("cap-local-send-wakes"));
+    await queue.pause();
+    onTestFinished(async () => {
+      await queue.resume();
+    });
+    const id = await s.send("mixed versions");
+    if (when === "before") await replaceFiles(s.deviceId, "owner");
+    if (mode === "offline") await seedOfflineWait(s);
+    else await s.click();
+    if (when === "valid") {
+      expect(await legacyClaim(s, id)).toEqual([{ message_id: id }]);
+      return;
+    }
+    if (when === "after") {
+      expect(await s.windows()).toHaveLength(1);
+      await replaceFiles(s.deviceId, "owner");
+    }
+    expect(await legacyClaim(s, id)).toEqual([]);
+    if (when === "after") await s.wake("check");
+    expect(await s.results()).toEqual([{ messageId: id, outcome: "unavailable" }]);
+    expect(await s.windows()).toEqual([]);
+    expect(await s.delivered(2)).toBe(true);
+    expect(s.received).toHaveLength(1);
+  });
 
   it("releases an old online stop wait in order without expiring it", async () => {
     const s = await pendingStop();
@@ -5339,6 +5562,10 @@ describe("pending local stops", () => {
     const id = await s.send("online behind a stop");
     await backdate(s.conversationId, 700);
     await s.redeliver(2);
+    await sql`UPDATE capybara.local_send_windows SET expires_at=clock_timestamp()-interval '1 minute'
+      WHERE org_id=${orgId} AND conversation_id=${s.conversationId} AND NOT deadline_active`.execute(
+      db,
+    );
     const added = vi.spyOn(a.app.get(OutboxService), "add");
     onTestFinished(() => {
       added.mockRestore();

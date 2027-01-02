@@ -143,7 +143,8 @@ export async function resumeStalledDeliveries(
       WHERE c.kind = 'external' AND c.deleted_at IS NULL
         AND (c.archived_at IS NULL OR c.external->>'extension'<>'local-agents')
         AND NOT EXISTS (SELECT 1 FROM capybara.local_send_windows w WHERE w.org_id=c.org_id AND w.conversation_id=c.id
-           AND w.delivery_seq=c.external_delivered_seq+1 AND w.state='waiting' AND (NOT w.deadline_active OR w.expires_at>clock_timestamp()))
+           AND w.delivery_seq=c.external_delivered_seq+1 AND w.state='waiting' AND w.wake_at>clock_timestamp()-interval '5 minutes'
+           AND (NOT w.deadline_active OR w.expires_at>clock_timestamp()))
         AND c.external_delivered_seq <> ${START_DROPPED_SEQ}
         AND EXISTS (
           SELECT 1 FROM capybara.conversation_events e

@@ -62,7 +62,7 @@ export interface LocalModeChangeBody {
 
 export interface SendTxDeps {
   db: KernelDb;
-  eventLog: Pick<EventLog, "appendInReport" | "publishChanged">;
+  eventLog: Pick<EventLog, "appendInReport" | "appendIn" | "notify" | "publishChanged">;
   outbox: Pick<OutboxService, "add">;
 }
 
@@ -443,7 +443,7 @@ async function stopBoundary(
 export async function stopInTx(
   db: KernelDb,
   outbox: Pick<OutboxService, "add">,
-  eventLog: Pick<EventLog, "appendIn" | "publishChanged">,
+  eventLog: Pick<EventLog, "appendIn" | "notify" | "publishChanged">,
   orgId: string,
   conversationId: string,
 ): Promise<number | null> {
@@ -558,7 +558,7 @@ export async function stopInTx(
       suffix = `wake-${boundary.tx}`;
       if (seq < live.lastSeq)
         await openWindows(
-          { db, outbox },
+          { db, outbox, eventLog },
           { orgId, conversationId, deviceId: live.device_id },
           Number(live.external_delivered_seq),
           false,
