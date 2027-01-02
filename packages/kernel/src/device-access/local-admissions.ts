@@ -426,7 +426,10 @@ export class LocalAdmissions {
     await bindTitleLaunch(this.db, conv.local_title_candidate, prepared, initialMode);
     // The open conversation can withdraw Cancel as soon as the claim commits,
     // even while the device reply is outstanding.
-    if (held) afterCommit(() => this.events.publishChanged(conversationId, "external_state"));
+    if (held) {
+      publishConversationState(this.hints, accountId);
+      afterCommit(() => this.events.publishChanged(conversationId, "external_state"));
+    }
     return prepared;
   }
   async validate(w: Owner, service: string, placementId: string, p?: Prepared) {

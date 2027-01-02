@@ -5294,9 +5294,11 @@ describe("pending local stops", () => {
     const prepare = admissions.prepare.bind(admissions);
     const entered = gate(),
       release = gate();
+    const hints = vi.spyOn(b.app.get(InvalidationHints), "publish");
     const changes = vi.spyOn(b.app.get(EventLog), "publishChanged");
     const spy = vi.spyOn(admissions, "prepare").mockImplementationOnce(async (...args) => {
       changes.mockClear();
+      hints.mockClear();
       const claim = await prepare(...args);
       entered.open();
       await release.promise;
@@ -5307,11 +5309,15 @@ describe("pending local stops", () => {
       await entered.promise;
       expect((await s.detail()).localSendWaits).toBeUndefined();
       expect(s.received).toHaveLength(1);
-      expect(changes).toHaveBeenCalledWith(s.conversationId, "external_state");
+      expect(changes.mock.calls).toEqual([[s.conversationId, "external_state"]]);
+      expect(hints.mock.calls.filter(([, hint]) => hint.kind === "conversation-state")).toEqual([
+        [[acctTopic(s.accountId)], { kind: "conversation-state" }],
+      ]);
     } finally {
       release.open();
       spy.mockRestore();
       changes.mockRestore();
+      hints.mockRestore();
     }
     await waitFor(() => s.delivered(2));
   });
