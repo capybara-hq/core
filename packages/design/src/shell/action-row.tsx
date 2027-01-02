@@ -39,7 +39,7 @@ export type ActionRowProps = {
 
 function optional(b: ButtonSpec) {
   return {
-    ...(b.approvalExpand ? { "data-approval-expand": "" } : {}),
+    ...(b.approvalExpand ? { "data-approval-expand": "", "aria-expanded": false } : {}),
     ...(b.approvalGrant ? { "data-approval-grant": "" } : {}),
     ...(b.shortcut !== undefined ? { shortcut: b.shortcut } : {}),
     ...(b.loading !== undefined ? { loading: b.loading } : {}),

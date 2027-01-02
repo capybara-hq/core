@@ -148,6 +148,7 @@ describe("ApprovalCard: a command review ask (auto mode §5.4)", () => {
       </div>,
       { client },
     );
+    await act(async () => {});
     const areas = container.querySelectorAll('[data-part="approval-context"]');
     expect(areas[1]?.textContent).toContain("echo ap2");
     expect(areas[1]?.textContent).toContain("2 of 2");
@@ -1300,6 +1301,18 @@ describe("ApprovalCard: devices with an owner (device model simplification §6.8
       ...over,
     });
 
+  it("allows a verified empty network command", () => {
+    const client = testQueryClient();
+    client.setQueryData(
+      keys.org("o1").approval("ap1"),
+      APPROVAL_PRIVATE({ detail: { ...PRIVATE, command: "" } }),
+    );
+    renderPage(<ApprovalCard orgId="o1" item={privateItem()} />, { client });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByText("Empty command")).toBeTruthy();
+    expect(document.querySelector("button[data-approval-grant]")).toHaveProperty("disabled", false);
+  });
+
   it.each([1999, 2000])(
     "does not grant a network command at the ambiguous %i-unit boundary",
     async (length) => {
@@ -1711,6 +1724,137 @@ describe("approval review regressions", () => {
       expect(value).toContain("U+202E");
       expect(value).toContain("U+200B");
       expect(value).not.toMatch(/[\u202e\u200b]/);
+    }
+  });
+  it("allows a verified empty shell command", () => {
+    const { client } = seeded("");
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByText("Empty command")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allow once" })).toHaveProperty("disabled", false);
+  });
+  it.each(["failure", "timeout"])("keeps external denial available on resume %s", async (mode) => {
+    const client = testQueryClient();
+    client.setQueryData(keys.org("o1").conversation("c1").events(), { events: [], turnsBefore: 0 });
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/c1/events": () =>
+        mode === "failure" ? json(503, {}) : new Promise<Response>(() => {}),
+      "POST /api/v1/orgs/o1/conversations/c1/external-requests/q1": () =>
+        json(409, { error: { code: "conversation.request_closed", message: "closed" } }),
+    });
+    renderPage(
+      <ExternalRequestCard
+        orgId="o1"
+        conversationId="c1"
+        item={{
+          requestId: "q1",
+          title: "External",
+          answered: null,
+          closed: null,
+          options: [
+            { id: "go", label: { en: "Allow", zh: "允许" }, answer: { decision: "allow" } },
+            { id: "no", label: { en: "Reject", zh: "拒绝" }, answer: { decision: "deny" } },
+          ],
+        }}
+      />,
+      { client },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    fireEvent(document, new Event("visibilitychange"));
+    expect(screen.getByRole("button", { name: "Reject" })).toHaveProperty("disabled", false);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(mode === "failure" ? 1 : 15001);
+    });
+    vi.useRealTimers();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Allow" })).toHaveProperty("disabled", true);
+    const reject = screen.getByRole("button", { name: "Reject" });
+    expect(reject).toHaveProperty("disabled", false);
+    fireEvent.click(reject);
+    await waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({ optionId: "no" }),
+    );
+  });
+  it("copies the exact original command despite visible escapes", async () => {
+    const command = `${"x".repeat(301)}\u202e\u200b⚠️👨‍👩‍👧‍👦\x1b\x08`;
+    const { client } = seeded(command);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    fireEvent.click(screen.getByRole("button", { name: "View full text" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    });
+    expect(writeText).toHaveBeenCalledWith(command);
+  });
+  it("preserves standard emoji but exposes stray joiners, selectors and controls", () => {
+    stubWindowWidth(390);
+    const emoji = "⚠️👨‍👩‍👧‍👦👩🏽‍💻";
+    const { client } = seeded(`${emoji}a\u200db\ufe0f\x1b\x08🚀\u200d🚀`);
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    for (const part of ["command-text", "approval-context"]) {
+      const value = document.querySelector(`[data-part="${part}"]`)?.textContent;
+      expect(value).toContain(`${emoji}a⟦U+200D⟧b⟦U+FE0F⟧⟦U+001B⟧⟦U+0008⟧🚀⟦U+200D⟧🚀`);
+    }
+  });
+  it("exposes isolated tag characters and extra variation selectors", () => {
+    const { client } = seeded("⚠️\ufe0f\u{e0061}\u{e0100}\t\u0000");
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    expect(document.querySelector("pre")?.textContent).toBe(
+      "⚠️⟦U+FE0F⟧⟦U+E0061⟧⟦U+E0100⟧⟦U+0009⟧⟦U+0000⟧",
+    );
+  });
+  it("never splits an emoji at either preview boundary", () => {
+    const { client } = seeded(`${"a".repeat(149)}👩🏽‍💻${"x".repeat(10)}⚠️${"z".repeat(149)}`);
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { client });
+    const code = Array.from(document.querySelectorAll("pre"), (node) => node.textContent);
+    expect(code).toEqual(["a".repeat(149), "z".repeat(149)]);
+    expect(screen.getByText("16 characters omitted")).toBeTruthy();
+  });
+  it("counts compact approvals once per log per commit", async () => {
+    stubWindowWidth(390);
+    const client = testQueryClient();
+    const ids = Array.from({ length: 12 }, (_, i) => String(i));
+    for (const id of ids)
+      client.setQueryData(keys.org("o1").approval(id), APPROVAL_COMMAND({ id }));
+    const scans = vi.spyOn(Element.prototype, "querySelectorAll");
+    try {
+      const cards = (rows: string[]) => (
+        <div role="log">
+          {rows.map((approvalId) => (
+            <ApprovalCard key={approvalId} orgId="o1" item={item({ approvalId })} />
+          ))}
+        </div>
+      );
+      const { rerender } = renderPage(cards(ids), { client });
+      const count = () =>
+        scans.mock.calls.filter(([selector]) => selector.includes("approval-footer")).length;
+      await act(async () => {});
+      expect(count()).toBe(1);
+      expect(screen.getByText("12 of 12")).toBeTruthy();
+      rerender(pageElement(cards(ids.slice(2)), { client }));
+      await act(async () => {});
+      expect(count()).toBe(2);
+      expect(screen.getByText("10 of 10")).toBeTruthy();
+    } finally {
+      scans.mockRestore();
+    }
+  });
+  it("keeps the focused denial button mounted across compact resize", () => {
+    const { setWidth } = stubWindowWidth(680);
+    const client = testQueryClient();
+    client.setQueryData(
+      keys.org("o1").approval("ap1"),
+      APPROVAL_COMMAND({ kind: "tool", command: null, input: { id: "x1" } }),
+    );
+    const { command: _, ...tool } = item({ input: { id: "x1" } });
+    renderPage(<ApprovalCard orgId="o1" item={tool} />, { client });
+    const deny = screen.getByRole("button", { name: "Deny…" });
+    deny.focus();
+    for (const width of [320, 680]) {
+      setWidth(width);
+      expect(document.activeElement === deny).toBe(true);
+      expect(screen.getByRole("button", { name: "Deny…" }) === deny).toBe(true);
     }
   });
   it("accepts a verified empty command and labels it", () => {

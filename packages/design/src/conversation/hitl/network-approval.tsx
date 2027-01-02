@@ -310,7 +310,7 @@ export function NetworkApproval(p: ApprovalBlockProps & { network: NetworkAsk })
       {p.network.body === "" ? null : (
         <div data-part="network-body">{networkBodyText(p.network, priv, description, t)}</div>
       )}
-      {p.network.command !== "" && (
+      {(p.network.command !== "" || p.network.emptyCommand) && (
         <div data-part="network-command">
           <ApprovalCode review={review} incomplete={p.network.incomplete === true} />
         </div>

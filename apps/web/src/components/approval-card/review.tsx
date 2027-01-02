@@ -43,13 +43,16 @@ export function approvalSubject(a: Approval | null | undefined): string | undefi
     const c = a.command;
     if (!c) return undefined;
     if (c.kind !== "command") return c.path || undefined;
-    return (c.outsideExec?.command ?? c.command) || undefined;
+    const text = c.outsideExec?.command ?? c.command;
+    return typeof text === "string" ? text : undefined;
   }
   if (a.kind === "network") {
     const d = a.detail;
     if (!d) return undefined;
     if (d.kind === "service" || d.kind === "loopback" || d.kind === "site") return "";
-    return clippedNetworkCommand(a) === undefined && d.command ? d.command : undefined;
+    return clippedNetworkCommand(a) === undefined && typeof d.command === "string"
+      ? d.command
+      : undefined;
   }
   return toolCommand(a) ?? "";
 }

@@ -1965,20 +1965,26 @@ describe("inbox approval review regressions", () => {
   });
   it("guards a newly mounted approval after a skill change", async () => {
     const { calls } = await renderInbox({
+      "POST /api/v1/orgs/o1/approvals/a/decision": () =>
+        json(200, { approval: approval("a", { status: "approved" }) }),
       [LIST]: () => json(200, inbox([approval("a")], [skillChange("sc1")])),
       "GET /api/v1/orgs/o1/skill-changes/sc1": () =>
         json(200, { skillChange: { ...skillChange("sc1"), files: [], current: null } }),
     });
+    vi.useFakeTimers({ toFake: ["performance"] });
     fireEvent.click(
       await screen.findByText("notes-style", { selector: '[data-part="list-title"]' }),
     );
     await waitFor(() => expect(document.querySelector("[data-skill-change-id]")).toBeTruthy());
-    vi.useFakeTimers({ toFake: ["performance"] });
+    vi.advanceTimersByTime(1000);
     fireEvent.click(screen.getByText("Fixture [tool_a]"));
-    vi.advanceTimersByTime(100);
+    vi.advanceTimersByTime(590);
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await act(async () => {});
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+    vi.advanceTimersByTime(15);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
   });
   it("guards the inbox against a second click after expansion", async () => {
     const { calls } = await renderInbox({ [LIST]: () => json(200, inbox([long])) });
@@ -2004,6 +2010,34 @@ describe("inbox approval review regressions", () => {
     expect(calls.some((c) => c.url.endsWith("/approvals/b"))).toBe(true);
     expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+  it("announces the collapsed inbox command", async () => {
+    await renderInbox({ [LIST]: () => json(200, inbox([long])) });
+    expect(
+      (await screen.findByRole("button", { name: "View full text" })).getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+  it.each(["network", "command"])("shows empty text for %s without retry", async (kind) => {
+    const row = approval(
+      "a",
+      kind === "command"
+        ? { kind, command: { kind: "command", command: "", reason: "test", deviceName: "test" } }
+        : {
+            kind,
+            detail: {
+              kind: "command",
+              class: "private",
+              command: "",
+              hosts: [{ host: "db.test" }],
+            },
+          },
+    );
+    await renderInbox({ [LIST]: () => json(200, inbox([row])) });
+    await screen.findByRole("button", { name: "Deny" });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByText("Empty command")).toBeTruthy();
+    if (kind === "command")
+      expect(screen.getByRole("button", { name: "Approve" })).toHaveProperty("disabled", false);
   });
   it("moves focus to the command in the inbox", async () => {
     await renderInbox({ [LIST]: () => json(200, inbox([long])) });

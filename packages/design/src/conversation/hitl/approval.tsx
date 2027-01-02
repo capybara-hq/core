@@ -174,7 +174,7 @@ function ToolExplicitActions({
   const reject = actions
     .filter((o) => o.kind === "reject")
     .map((o) => (
-      <Button key={o.id} disabled={busy} onClick={o.onSelect}>
+      <Button key={o.id} disabled={busy || o.disabled === true} onClick={o.onSelect}>
         {o.label}
       </Button>
     ));
@@ -185,7 +185,7 @@ function ToolExplicitActions({
           <ScopeChoice
             key={o.id}
             primary={o === primary}
-            disabled={busy}
+            disabled={busy || o.disabled === true}
             label={o.label}
             hint={undefined}
             onClick={o.onSelect}

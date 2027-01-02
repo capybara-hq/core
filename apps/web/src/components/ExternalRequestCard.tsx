@@ -199,19 +199,21 @@ function ExternalRequestCardContent({
           toolKey=""
           input={{}}
           scopes={[]}
-          state={
-            resume.blocked && state.kind === "pending" ? { kind: "pending", busy: true } : approval
-          }
+          state={approval}
           {...(item.detail ? { summary: item.detail } : {})}
           {...(result
             ? { resultLabel: result, awaitingResult: !decision || decision === "choice" }
             : {})}
-          actions={item.options.map((o) => ({
-            id: o.id,
-            label: labelOf(o.id),
-            kind: approvalActionKind(o.answer?.decision),
-            onSelect: () => void answer(o.id),
-          }))}
+          actions={item.options.map((o) => {
+            const kind = approvalActionKind(o.answer?.decision);
+            return {
+              id: o.id,
+              label: labelOf(o.id),
+              kind,
+              disabled: resume.blocked && kind !== "reject",
+              onSelect: () => void answer(o.id),
+            };
+          })}
         />
       </>
     );

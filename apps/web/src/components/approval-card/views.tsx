@@ -160,6 +160,7 @@ export function resolveNetworkBlockProps({
       network: {
         hosts: netAsk.hosts,
         command: netAsk.command,
+        ...(netAsk.emptyCommand ? { emptyCommand: true } : {}),
         ...(netAsk.incomplete ? { incomplete: true } : {}),
         title: t("network.privateAsk", { host: netAsk.hosts.join(", ") }),
         body: t("network.privateHint", { device: privateDevice }),

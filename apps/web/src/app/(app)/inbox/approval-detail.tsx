@@ -206,7 +206,9 @@ function approvalMainBody({
   }
   if (secure) return null;
   if (command === null) {
-    if (review.long || toolCommand(approval) !== undefined) {
+    const networkCommand =
+      approval.kind === "network" && approval.detail && "command" in approval.detail;
+    if (review.long || networkCommand || toolCommand(approval) !== undefined) {
       const args = { ...(approval.input as Record<string, unknown>) };
       delete args.command;
       return (

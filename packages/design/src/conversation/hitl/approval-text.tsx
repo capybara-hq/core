@@ -7,13 +7,46 @@ import { fillCopy } from "../tool-copy";
 const HALF = 150;
 const LINES = 5;
 
-/** Escape directional controls and invisible formatting only for presentation.
- * Keep the raw request as the identity used for review and submission. */
+// Match only standardized emoji sequences before escaping format characters.
+// Older engines without Unicode string properties must still expose every control.
+const controls = /([\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}])/u;
+function commandTokens() {
+  try {
+    return new RegExp(`\\p{RGI_Emoji}|\\r\\n|${controls.source}`, "gv");
+  } catch {
+    return new RegExp(`\\r\\n|${controls.source}`, "gu");
+  }
+}
+const tokens = commandTokens();
+
 export function visibleCommand(text: string) {
-  return text.replace(
-    /[\p{Default_Ignorable_Code_Point}\p{Cf}]/gu,
-    (c) => `⟦U+${c.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}⟧`,
-  );
+  return text.replace(tokens, (token, control: string | undefined) => {
+    // LF and CRLF already have a visible line break. Preserve it for review.
+    if (control === undefined || token === "\n") return token;
+    const point = token.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0");
+    return `⟦U+${point}⟧${token === "\r" ? "\n" : ""}`;
+  });
+}
+
+const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : undefined;
+
+// Keep the code-point limit, moving a cut inward if it falls inside a grapheme.
+function ends(text: string, head: string, tail: string) {
+  const segments = segmenter?.segment(text);
+  const first = segments?.containing(head.length);
+  const last = segments?.containing(text.length - tail.length);
+  if (first && first.index < head.length) head = text.slice(0, first.index);
+  if (last && last.index < text.length - tail.length)
+    tail = text.slice(last.index + last.segment.length);
+  return { head, tail };
+}
+
+export function compactCommand(text: string) {
+  const line = text.replace(/\r?\n| +/g, " ");
+  const chars = Array.from(line);
+  if (chars.length <= 40) return visibleCommand(line);
+  const { head, tail } = ends(line, chars.slice(0, 15).join(""), chars.slice(-24).join(""));
+  return `${visibleCommand(head)}…${visibleCommand(tail)}`;
 }
 
 function previewOf(text: string) {
@@ -22,12 +55,17 @@ function previewOf(text: string) {
   if (chars.length <= HALF * 2 && breaks.length < LINES * 2) return undefined;
   const left = breaks.length >= LINES * 2 ? breaks[LINES - 1] : undefined;
   const right = breaks.length >= LINES * 2 ? breaks.at(-LINES) : undefined;
-  const head = Array.from(text.slice(0, left?.index)).slice(0, HALF);
-  const tail = Array.from(text.slice(right ? right.index + right[0].length : 0)).slice(-HALF);
+  const { head, tail } = ends(
+    text,
+    Array.from(text.slice(0, left?.index)).slice(0, HALF).join(""),
+    Array.from(text.slice(right ? right.index + right[0].length : 0))
+      .slice(-HALF)
+      .join(""),
+  );
   return {
-    head: visibleCommand(head.join("")),
-    tail: visibleCommand(tail.join("")),
-    omitted: chars.length - head.length - tail.length,
+    head: visibleCommand(head),
+    tail: visibleCommand(tail),
+    omitted: chars.length - Array.from(head).length - Array.from(tail).length,
   };
 }
 
@@ -101,7 +139,7 @@ export function ApprovalCode({
         <CodeBlock
           text={preview?.head ?? visibleCommand(review.text)}
           framed={false}
-          copyable={expanded && !incomplete}
+          {...(expanded && !incomplete ? { copyable: true, copyText: review.text } : {})}
           {...(title ? { title } : {})}
         />
       )}

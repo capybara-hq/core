@@ -26,6 +26,8 @@ export type NetworkAsk = {
    * empty: no command block (a device service's ask with no known page).
    */
   command: string;
+  /** The detail explicitly supplied an empty shell command, not a service URL. */
+  emptyCommand?: true;
   incomplete?: boolean;
   /** The command's description (model-controlled), when it had one. */
   description?: string;
@@ -112,6 +114,7 @@ export type ApprovalBlockProps = {
     id: string;
     label: string;
     kind: "once" | "session" | "other" | "reject";
+    disabled?: boolean;
     onSelect(): void;
   }[];
   /** Exact result label for decisions with caller-defined options. */

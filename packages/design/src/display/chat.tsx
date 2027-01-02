@@ -255,6 +255,8 @@ export type CodeBlockProps = {
    * usable clipboard the code is selected for a manual copy.
    */
   copyable?: boolean;
+  /** Original source when the display spells out invisible characters. */
+  copyText?: string;
 };
 
 const CODE_COPY_KEY = {
@@ -277,7 +279,7 @@ function scrollCode(event: KeyboardEvent<HTMLPreElement>) {
 }
 
 /** Code block: monospace, preserves whitespace, scrolls horizontally; no syntax highlighting. */
-export function CodeBlock({ language, text, framed, title, copyable }: CodeBlockProps) {
+export function CodeBlock({ language, text, framed, title, copyable, copyText }: CodeBlockProps) {
   const inBox = useInBox() !== null;
   const t = useDesignT();
   const pre = useRef<HTMLPreElement>(null);
@@ -314,7 +316,7 @@ export function CodeBlock({ language, text, framed, title, copyable }: CodeBlock
       if (typeof navigator === "undefined" || navigator.clipboard === undefined) {
         throw new Error("no clipboard");
       }
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(copyText ?? text);
       setCopied("yes");
     } catch {
       const node = pre.current;
@@ -359,6 +361,15 @@ export function CodeBlock({ language, text, framed, title, copyable }: CodeBlock
       <pre
         className="cb-code-pre"
         ref={pre}
+        onCopy={
+          copyText !== undefined && copied === "manual"
+            ? (event) => {
+                if (window.getSelection()?.toString() !== text) return;
+                event.clipboardData.setData("text/plain", copyText);
+                event.preventDefault();
+              }
+            : undefined
+        }
         {...(overflow && {
           role: "group",
           "aria-label": t("code.scroll"),

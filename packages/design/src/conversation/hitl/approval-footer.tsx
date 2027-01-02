@@ -3,8 +3,7 @@ import { Button } from "../../controls/button";
 import { useDesignT } from "../../provider";
 import { useClassForm } from "../../shell/class-forms";
 import { fillCopy } from "../tool-copy";
-import { visibleCommand } from "./approval-text";
-import { middleClip } from "./shared";
+import { compactCommand } from "./approval-text";
 
 export type ApprovalPosition = { subject: string; index: number; total: number };
 
@@ -21,9 +20,7 @@ export function ApprovalContext({
     <div className="cb-approval-context" data-part="approval-context">
       <div role="status" aria-atomic="true">
         <div className="cb-muted cb-small">{fillCopy(t("hitl.position"), { index, total })}</div>
-        <strong className="cb-small">
-          {visibleCommand(middleClip(subject.replace(/[ \t\r\n]+/g, " "), 40))}
-        </strong>
+        <strong className="cb-small">{compactCommand(subject)}</strong>
       </div>
       <Button
         variant="ghost"
@@ -48,7 +45,24 @@ export function ApprovalContext({
   );
 }
 
-const CHANGE = "capybara-approval-list-change";
+type Position = Pick<ApprovalPosition, "index" | "total">;
+const positions = new WeakMap<Element, (position: Position) => void>();
+const scheduled = new WeakSet<Element>();
+
+// Each log needs only one DOM-order scan after all mounts and removals in a commit.
+function schedulePositions(log: Element) {
+  if (scheduled.has(log)) return;
+  scheduled.add(log);
+  queueMicrotask(() => {
+    scheduled.delete(log);
+    const cards = Array.from(log.querySelectorAll('[data-part="approval-footer"]')).filter(
+      (card) => positions.has(card) && card.closest('[role="log"]') === log,
+    );
+    for (const [index, card] of cards.entries()) {
+      positions.get(card)?.({ index: index + 1, total: cards.length });
+    }
+  });
+}
 
 /** Count only the pending approvals in this log, including nested tool groups.
  * The footer is sticky within its own card, so it leaves with that request. */
@@ -73,30 +87,35 @@ export function ApprovalFooter({ subject, children }: { subject: string; childre
       { root: footer.closest(".cb-conv-scroll") },
     );
     observer.observe(head);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      footer.removeAttribute("data-pinned");
+    };
   }, [compact]);
   const [position, setPosition] = useState({ index: 1, total: 1 });
   useLayoutEffect(() => {
     const root = ref.current;
     const log = root?.closest('[role="log"]');
     if (!compact || !log || !root) return;
-    const refresh = () => {
-      const cards = Array.from(log.querySelectorAll('[data-part="approval-footer"]')).filter(
-        (c) => c.closest('[role="log"]') === log,
-      );
-      const index = cards.indexOf(root) + 1;
-      if (index) setPosition({ index, total: cards.length });
-    };
-    log.addEventListener(CHANGE, refresh);
-    log.dispatchEvent(new Event(CHANGE));
+    positions.set(root, (next) =>
+      setPosition((previous) =>
+        previous.index === next.index && previous.total === next.total ? previous : next,
+      ),
+    );
+    schedulePositions(log);
     return () => {
-      log.removeEventListener(CHANGE, refresh);
-      queueMicrotask(() => log.dispatchEvent(new Event(CHANGE)));
+      positions.delete(root);
+      schedulePositions(log);
     };
   }, [compact]);
-  if (!compact) return children;
+  // Preserve the parent of the focused action across every size-class transition.
   return (
-    <div className="cb-approval-footer" ref={ref} data-part="approval-footer">
+    <div
+      className="cb-approval-footer"
+      ref={ref}
+      data-part="approval-footer"
+      data-compact={compact || undefined}
+    >
       <ApprovalContext subject={subject} {...position} />
       {children}
     </div>

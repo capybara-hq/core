@@ -156,6 +156,14 @@ export function commandLeadOf(
     : { key: "rule", values: { rule: from.rule }, detail: true };
 }
 
+function networkCommandFlags(
+  view: Approval | null | undefined,
+  command: string,
+): Pick<NetworkAsk, "emptyCommand" | "incomplete"> {
+  if (command === "") return { emptyCommand: true };
+  return clippedNetworkCommand(view) === undefined ? {} : { incomplete: true };
+}
+
 /**
  * The network ask of an approval: from its detail once read, else from the log (the hosts of
  * `approval_requested.network`, the command of the call's input); undefined for a tool approval.
@@ -183,7 +191,7 @@ export function networkAskOf(
     return {
       hosts: detail.hosts.map((h) => h.host),
       command: detail.command,
-      ...(clippedNetworkCommand(view) !== undefined ? { incomplete: true } : {}),
+      ...networkCommandFlags(view, detail.command),
       ...(detail.description ? { description: detail.description } : {}),
       ...(detail.appliesAt ? { appliesAt: detail.appliesAt } : {}),
       ...(detail.class === "private" ? { variant: "private" as const } : {}),
