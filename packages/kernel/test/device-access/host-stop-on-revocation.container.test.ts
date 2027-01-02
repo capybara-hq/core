@@ -7349,7 +7349,7 @@ describe("local answers across offline delivery", () => {
 
 it("retries a denial after offline preflight and a correlated machine refusal", async () => {
   const s = await stopSession();
-  const { conversationId, deviceId, machineId, messageId } = s;
+  const { deviceId, machineId, messageId } = s;
   const requestId = randomUUID();
   await s.firstTurn.append([
     {
