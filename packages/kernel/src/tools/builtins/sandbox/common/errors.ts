@@ -386,7 +386,13 @@ export async function sandboxUnusableError(
 ): Promise<ToolError | null> {
   const reason = await sandboxUnusableReason(deps, orgId, conversationId);
   if (reason === null) return null;
-  return reason === "none" ? noSandboxError() : new ToolError(UNUSABLE_TEXT[reason]);
+  if (reason === "none") return noSandboxError();
+  if (reason === "provider-off") return new ToolError(ENV_UNAVAILABLE_TEXT);
+  if (reason === "provider-paused") return new ToolError(PROVIDER_PAUSED_TEXT);
+  if (reason === "no-device") return new ToolError(NO_DEVICE_TEXT);
+  if (reason === "offline")
+    return new ToolError(`${UNUSABLE_TEXT[reason]} Ask the user to reconnect it before retrying.`);
+  return new ToolError(`${UNUSABLE_TEXT[reason]} Use tools that do not require a computer.`);
 }
 
 /** `ConversationDevices.unusableReason`, read from a stub's `usableNow` when it has only that. */

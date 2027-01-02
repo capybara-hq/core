@@ -225,8 +225,17 @@ export class AutomationsService {
     source: GrantWriteSource,
     input: CreateTaskInput,
     browserTimeZone?: string,
+    noComputer = false,
   ): Promise<Automation> {
-    return mutationOps.createTask(this.host(), orgId, accountId, source, input, browserTimeZone);
+    return mutationOps.createTask(
+      this.host(),
+      orgId,
+      accountId,
+      source,
+      input,
+      browserTimeZone,
+      noComputer,
+    );
   }
 
   /** Creator only: an org admin gets `automation.forbidden`, anyone else `automation.not_found`. */
@@ -236,8 +245,9 @@ export class AutomationsService {
     accountId: string,
     id: string,
     patch: UpdateTaskInput,
+    noComputer = false,
   ): Promise<Automation> {
-    return mutationOps.updateTask(this.host(), orgId, accountId, id, patch);
+    return mutationOps.updateTask(this.host(), orgId, accountId, id, patch, noComputer);
   }
 
   /** The creator, or an org admin (`automations.manage`); a task not active is returned as is. */
@@ -251,8 +261,13 @@ export class AutomationsService {
    * are not caught up) and the failure count starts over. An ended task cannot be resumed.
    */
   @Transactional()
-  async resume(orgId: string, actor: AutomationActor, id: string): Promise<Automation> {
-    return mutationOps.resumeTask(this.host(), orgId, actor, id);
+  async resume(
+    orgId: string,
+    actor: AutomationActor,
+    id: string,
+    noComputer = false,
+  ): Promise<Automation> {
+    return mutationOps.resumeTask(this.host(), orgId, actor, id, noComputer);
   }
 
   /** The creator, or an org admin. */
@@ -402,7 +417,7 @@ export class AutomationsService {
     orgId: string,
     accountId: string,
     id: string,
-    opts: { trial: boolean },
+    opts: { trial: boolean; noComputer?: boolean },
   ): Promise<TaskRun> {
     return mutationOps.runTaskNow(this.host(), orgId, accountId, id, opts);
   }

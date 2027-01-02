@@ -170,7 +170,7 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // clears the windows before device cleanup. No separate account ownership.
 // 0327 adds the pending enrollment to local_stop_intents. It is erased with
 // the intent by the existing org rule and conversation cascade.
-// 0328 stores device placement on the conversation. It is erased with its root and adds no references.
+// 0328 adds placement flags to conversations, automations and their runs. They are erased with their rows.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -202,5 +202,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "c15fd82c3d05028d7d7acefd0f8bd7b0" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "f8e36e7abb91731e0ad218ce84d1dc9e" ? undefined : "schema-drift";
 }

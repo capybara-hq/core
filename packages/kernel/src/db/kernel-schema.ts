@@ -2490,6 +2490,7 @@ type NullableTs = ColumnType<Date | null, Date | string | null | undefined, Date
 
 /** 0113 (renamed in 0188 from the scheduled tasks table): an automation (scheduled tasks spec §4). */
 export interface AutomationsTable {
+  no_computer: Generated<boolean>;
   device_grant_revision: Generated<number>;
   id: string;
   org_id: string;
@@ -2678,6 +2679,7 @@ export interface FileSharesTable {
  * run of an automation; unique per (automation, trigger key) when not trial.
  */
 export interface AutomationRunsTable {
+  no_computer: Generated<boolean>;
   id: string;
   /** 0188: renamed from `task_id`. */
   automation_id: string;

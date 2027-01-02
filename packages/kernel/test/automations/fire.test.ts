@@ -10,7 +10,7 @@ import {
 } from "@capybara-hq/testing";
 import { SchedulerRegistry } from "@nestjs/schedule";
 import { sql } from "kysely";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { AutomationsService } from "../../src/automations/automations.service.js";
 import { AutomationFirer } from "../../src/automations/fire.js";
 import { AUTOMATION_SCAN_JOB } from "../../src/automations/job-ids.js";
@@ -324,6 +324,68 @@ describe("scanning and firing", () => {
         .execute();
       expect(runs).toEqual([{ id: done.runId, automation_run_id: done.id }]);
     }
+  });
+
+  // This file shares a member's active-task quota across scenarios.
+  async function reminderTask(over: Partial<AutomationInsert> = {}) {
+    const created = await task(over);
+    onTestFinished(() =>
+      withOrgScope(orgId, () => svc().remove(orgId, { accountId: ownerId }, created.id)),
+    );
+    return created;
+  }
+
+  it("keeps a scheduled reminder computer-free across concurrent fire retries", async () => {
+    const reminder = await reminderTask({ noComputer: true });
+    const tick = await pendingRun(reminder);
+    await Promise.all([firer().fire(tick.id), firer().fire(tick.id)]);
+    const done = await settled(tick.id);
+    expect(done.status).toBe("completed");
+    expect(
+      await db
+        .selectFrom("conversations")
+        .select(["device_policy", "device_id"])
+        .where("automation_id", "=", reminder.id)
+        .execute(),
+    ).toEqual([{ device_policy: "none", device_id: null }]);
+  });
+
+  it("skips a restricted manual run retargeted to automatic placement before claim", async () => {
+    const changed = await reminderTask();
+    const run = await store.insertRun(db, {
+      id: randomUUID(),
+      taskId: changed.id,
+      orgId,
+      scheduledFor: new Date(),
+      trial: false,
+      manual: true,
+      noComputer: true,
+    });
+    if (!run) throw new Error("manual run missing");
+    await firer().fire(run.id);
+    expect(await runOf(run.id)).toMatchObject({
+      status: "skipped",
+      skipReason: "unsupported_target",
+      conversationId: null,
+    });
+  });
+
+  it("rejects a legacy worker creating an automatic conversation for a restricted reminder", async () => {
+    const reminder = await reminderTask({ noComputer: true });
+    const insert = (automation_id: string) =>
+      db
+        .insertInto("conversations")
+        .values({
+          id: randomUUID(),
+          org_id: orgId,
+          account_id: ownerId,
+          agent_id: agentId,
+          source: "web",
+          automation_id,
+        })
+        .execute();
+    await expect(insert(reminder.id)).rejects.toMatchObject({ code: "23514" });
+    await insert((await reminderTask()).id);
   });
 
   it("a retried fire job does not create a second conversation", async () => {

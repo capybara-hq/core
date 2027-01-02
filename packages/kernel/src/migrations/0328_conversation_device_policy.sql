@@ -39,3 +39,27 @@ DROP TRIGGER IF EXISTS preserve_selected_device ON conversations;
 CREATE TRIGGER preserve_selected_device
   BEFORE UPDATE OF device_id, device_policy, selected_device_id ON conversations
   FOR EACH ROW EXECUTE FUNCTION preserve_selected_device();
+
+-- New reminders inherit the creator conversation's restriction. A manual
+-- dispatch also remembers its caller's restriction if the task is edited
+-- between enqueue and claim. Legacy writers keep automatic selection.
+ALTER TABLE automations ADD COLUMN IF NOT EXISTS no_computer boolean NOT NULL DEFAULT false
+  CHECK (NOT no_computer OR (device_id IS NULL AND mode <> 'chat'));
+ALTER TABLE automation_runs ADD COLUMN IF NOT EXISTS no_computer boolean NOT NULL DEFAULT false;
+
+-- An old worker may omit placement when creating a scheduled conversation,
+-- or attach the task after creating a subject conversation in the same transaction.
+CREATE OR REPLACE FUNCTION check_automation_placement() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM capybara.automations a
+             WHERE a.org_id = NEW.org_id AND a.id = NEW.automation_id AND a.no_computer) THEN
+    RAISE EXCEPTION 'This automation cannot start a conversation with a computer' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$$;
+DROP TRIGGER IF EXISTS check_automation_placement ON conversations;
+CREATE TRIGGER check_automation_placement
+  BEFORE INSERT OR UPDATE OF automation_id, device_policy ON conversations
+  FOR EACH ROW WHEN (NEW.automation_id IS NOT NULL AND NEW.device_policy <> 'none')
+  EXECUTE FUNCTION check_automation_placement();

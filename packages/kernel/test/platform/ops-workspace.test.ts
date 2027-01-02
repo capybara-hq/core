@@ -173,18 +173,12 @@ function declaredOperationIds(): string[] {
 }
 
 it("classifies every Platform operation before it can delegate work from a computer-free root", () => {
-  // Include scheduled dispatch and dead job recovery, even when the device is chosen later.
+  // Automation targets are checked separately at admission and again under the task lock.
   const blocked = [
     "admin.outbox-retry",
     "agents.register-skill",
-    "automations.create",
-    "automations.resume",
-    "automations.run",
-    "automations.update",
-    "conversations.background-tasks",
     "conversations.compact",
     "conversations.device",
-    "conversations.stop-background-task",
     "devices.add-project",
     "devices.create",
     "devices.delete",
@@ -202,6 +196,12 @@ it("classifies every Platform operation before it can delegate work from a compu
   ];
   // The target's abort, archive and deletion notifications are cleanup.
   const allowed = `
+    conversations.stop-background-task
+    conversations.background-tasks
+    automations.update
+    automations.run
+    automations.resume
+    automations.create
     accounts.create accounts.disable accounts.enable accounts.erasure-status accounts.get
     accounts.list accounts.request-erasure
     admin.agent-delete admin.agent-get admin.agents-list admin.attention admin.audit
@@ -308,6 +308,28 @@ it("classifies every Platform operation before it can delegate work from a compu
       .filter(requiresComputer)
       .sort(),
   ).toEqual(blocked);
+});
+
+it.each([
+  "conversations.background-tasks",
+  "conversations.stop-background-task",
+  "automations.create",
+  "automations.update",
+  "automations.resume",
+  "automations.run",
+])("allows %s from none subject to normal authorization and target checks", (id) => {
+  const operation = ops.get(id);
+  if (!operation) throw new Error(id);
+  expect(
+    availability(operation, {
+      deviceDenied: true,
+      role: "admin",
+      isSuperAdmin: false,
+      personPresent: true,
+      agentPrivateToActor: false,
+      setting: "on",
+    }),
+  ).toEqual({ ok: true });
 });
 
 describe("registration", () => {

@@ -5,10 +5,14 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentsService } from "../../src/agents/agents.service.js";
+import { allowsDispatch } from "../../src/automations/computer-policy.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { DevicesService } from "../../src/devices/devices.service.js";
+import { DialInRelay } from "../../src/dial-in/relay.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
@@ -26,6 +30,7 @@ import {
   session,
   startKernel,
   type TestKernel,
+  waitFor,
 } from "../helpers/runs.js";
 
 /** The automations.* Platform operations run through their own `run` and `summary`. */
@@ -60,6 +65,7 @@ afterAll(async () => {
 });
 
 let orgId: string;
+let ownerId: string;
 let aliceId: string;
 let bobId: string;
 let agentId: string;
@@ -69,7 +75,7 @@ beforeEach(async () => {
   const accounts = accountsFor(db);
   const mk = async (login: string) =>
     (await accounts.createLocal({ login, password: PW, displayName: login })).id;
-  const ownerId = await mk("owner");
+  ownerId = await mk("owner");
   aliceId = await mk("alice");
   bobId = await mk("bob");
   orgId = await createOrgWithProviders(k, await session(k, "owner"));
@@ -323,4 +329,129 @@ describe("automations operations", () => {
       en: 'Run automation "Daily digest" now as a trial',
     });
   });
+});
+
+it("creates, edits, resumes and runs a daily reminder without provisioning, probing or binding", async () => {
+  const ctx = { ...ctxOf(aliceId), agentId, deviceDenied: true };
+  const devices = k.app.get(DevicesService);
+  const binding = k.app.get(ConversationDevices);
+  const spies = [
+    vi.spyOn(k.app.get(DialInRelay), "online"),
+    vi.spyOn(devices, "ensureDefault"),
+    vi.spyOn(devices, "assertSelectedOnline"),
+    vi.spyOn(binding, "forNew"),
+    vi.spyOn(binding, "forTool"),
+  ];
+  try {
+    const { task } = (await run(
+      "automations.create",
+      {
+        agentId,
+        name: "Morning",
+        prompt: "Remind me.",
+        trigger: DIGEST,
+        mode: "new",
+        timeZone: "Asia/Shanghai",
+      },
+      ctx,
+    )) as { task: { id: string } };
+    const target = { automationId: task.id };
+    await run("automations.update", { ...target, prompt: "Morning reminder." }, ctx);
+    await run("automations.pause", target, ctx);
+    await run("automations.resume", target, ctx);
+    const result = (await run("automations.run", target, ctx)) as { run: { id: string } };
+    const load = () =>
+      db
+        .selectFrom("automation_runs")
+        .select(["conversation_id", "status"])
+        .where("id", "=", result.run.id)
+        .executeTakeFirstOrThrow();
+    await waitFor(async () => !["pending", "running"].includes((await load()).status));
+    const row = await load();
+    expect(row.status).toBe("completed");
+    expect(
+      await db
+        .selectFrom("conversations")
+        .select(["device_policy", "device_id"])
+        .where("id", "=", row.conversation_id ?? "")
+        .executeTakeFirstOrThrow(),
+    ).toEqual({ device_policy: "none", device_id: null });
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    await expect(
+      run("automations.update", { ...target, deviceId: randomUUID() }, ctxOf(aliceId)),
+    ).rejects.toThrow(/new chat using a computer/);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+it("refuses implicit default targets and explicit picks from none but allows an existing none conversation", async () => {
+  const ctx = { ...ctxOf(aliceId), agentId, deviceDenied: true };
+  const legacy = await createTask();
+  const target = { automationId: legacy.id };
+  await run("automations.pause", target, ctx);
+  for (const op of ["resume", "update", "run"])
+    await expect(
+      run(`automations.${op}`, { ...target, ...(op === "update" && { name: "Changed" }) }, ctx),
+    ).rejects.toThrow(/new chat using a computer/);
+  const input = {
+    agentId,
+    name: "Reminder",
+    prompt: "Hello",
+    trigger: DIGEST,
+    mode: "new",
+    timeZone: "Asia/Shanghai",
+  };
+  await expect(
+    run("automations.create", { ...input, deviceId: randomUUID() }, ctx),
+  ).rejects.toThrow(/new chat using a computer/);
+  await db
+    .insertInto("conversations")
+    .values({
+      org_id: orgId,
+      id: ctx.conversationId,
+      agent_id: agentId,
+      account_id: aliceId,
+      source: "web",
+      device_policy: "none",
+    })
+    .execute();
+  const out = (await run(
+    "automations.create",
+    { ...input, mode: "conversation", conversationId: ctx.conversationId },
+    ctxOf(aliceId),
+  )) as { task: { id: string } };
+  await expect(
+    run("automations.update", { automationId: out.task.id, name: "Safe" }, ctx),
+  ).resolves.toMatchObject({ task: { name: "Safe" } });
+  await expect(
+    run(
+      "automations.update",
+      { automationId: out.task.id, mode: "new", conversationId: null },
+      ctx,
+    ),
+  ).rejects.toThrow(/new chat using a computer/);
+});
+
+it("admits a manager resuming a computer-free reminder without exposing it to other members", async () => {
+  const { task } = (await run(
+    "automations.create",
+    {
+      agentId,
+      name: "Reminder",
+      prompt: "Hello",
+      trigger: DIGEST,
+      mode: "new",
+      timeZone: "Asia/Shanghai",
+    },
+    { ...ctxOf(aliceId), deviceDenied: true },
+  )) as { task: { id: string } };
+  const params = { automationId: task.id };
+  await run("automations.pause", params, ctxOf(aliceId));
+  const admitted = (who: string) =>
+    withOrgScope(orgId, () => allowsDispatch(db, orgId, who, "automations.resume", params));
+  expect(await admitted(bobId)).toBe(false);
+  expect(await admitted(ownerId)).toBe(true);
+  await expect(
+    run("automations.resume", params, { ...ctxOf(ownerId), deviceDenied: true }),
+  ).resolves.toMatchObject({ task: { status: "active" } });
 });

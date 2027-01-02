@@ -25,17 +25,12 @@ export const PLATFORM_UNAVAILABLE_OFF =
 export function requiresComputer(operation: string) {
   return (
     operation.startsWith("devices.") ||
-    // These can dispatch work without knowing the eventual device at approval time.
+    // Outbox recovery may dispatch work to a device unknown at approval time.
     operation === "admin.outbox-retry" ||
-    operation === "automations.create" ||
-    operation === "automations.update" ||
-    operation === "automations.resume" ||
-    operation === "automations.run" ||
     // Compaction resolves the live tools of the target conversation before summarizing.
     operation === "conversations.compact" ||
     operation === "conversations.device" ||
-    operation === "conversations.background-tasks" ||
-    operation === "conversations.stop-background-task" ||
+    // The only accepted source is currently a filePath inside the sandbox.
     operation === "agents.register-skill"
   );
 }

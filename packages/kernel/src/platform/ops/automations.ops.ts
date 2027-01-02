@@ -368,6 +368,7 @@ export class AutomationsOperations implements OnModuleInit {
               { approvedBy: ctx.personallyConfirmed ? "personal-confirmation" : "none" },
               create,
               browserTimeZone,
+              ctx.deviceDenied,
             ),
           };
         },
@@ -424,6 +425,7 @@ export class AutomationsOperations implements OnModuleInit {
               ctx.actorAccountId,
               automationId,
               updateInputOf(patch),
+              ctx.deviceDenied,
             ),
           };
         },
@@ -512,7 +514,14 @@ export class AutomationsOperations implements OnModuleInit {
           return { zh: `恢复自动化「${n}」`, en: `Resume automation "${n}"` };
         },
         run: async (input, ctx) => ({
-          task: row(await this.tasks.resume(ctx.orgId, this.actor(ctx), input.automationId)),
+          task: row(
+            await this.tasks.resume(
+              ctx.orgId,
+              this.actor(ctx),
+              input.automationId,
+              ctx.deviceDenied,
+            ),
+          ),
         }),
       }),
       defineOperation({
@@ -553,6 +562,7 @@ export class AutomationsOperations implements OnModuleInit {
           run: runRow(
             await this.tasks.runNow(ctx.orgId, ctx.actorAccountId, input.automationId, {
               trial: input.trial === true,
+              noComputer: ctx.deviceDenied === true,
             }),
           ),
         }),

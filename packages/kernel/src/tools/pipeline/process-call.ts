@@ -1,3 +1,4 @@
+import { allowsDispatch, isAutomationDispatch } from "../../automations/computer-policy.js";
 import { unattendedRunOf } from "../../automations/unattended.js";
 import type { AppendEvent } from "../../conversations/event-log.js";
 import type { ConversationEvent } from "../../conversations/events.js";
@@ -242,11 +243,26 @@ async function writeInterruptedStartedResult(
   );
 }
 
-function requiresDevice(call: ToolCall) {
-  if (SANDBOX_TOOL_NAMES.some((name) => name === call.name)) return true;
-  if (call.name !== "Platform" || !call.input || typeof call.input !== "object") return false;
-  const { action, operation } = call.input as { action?: unknown; operation?: unknown };
-  return action === "call" && typeof operation === "string" && requiresComputer(operation);
+async function deniedDeviceCall(runtime: ProcessCallRuntime, ctx: ToolStepContext, call: ToolCall) {
+  const input = call.input as { action?: unknown; operation?: unknown; params?: unknown } | null;
+  const operation =
+    call.name === "Platform" && input?.action === "call" && typeof input.operation === "string"
+      ? input.operation
+      : "";
+  const dispatch = isAutomationDispatch(operation);
+  if (
+    !dispatch &&
+    !requiresComputer(operation) &&
+    !SANDBOX_TOOL_NAMES.some((name) => name === call.name)
+  )
+    return false;
+  const root = await deviceRoot(runtime.deps.db, ctx.orgId, ctx.conversationId);
+  if (!root) return true;
+  if (root.device_policy !== "none") return false;
+  return (
+    !dispatch ||
+    !(await allowsDispatch(runtime.deps.db, ctx.orgId, ctx.accountId, operation, input?.params))
+  );
 }
 
 /**
@@ -262,16 +278,13 @@ export async function processCall(
   call: ToolCall,
   resolve: () => Promise<Resolved>,
 ): Promise<WaitingFor | undefined> {
-  if (requiresDevice(call)) {
-    const root = await deviceRoot(runtime.deps.db, ctx.orgId, ctx.conversationId);
-    if (!root || root.device_policy === "none") {
-      await writeToolResult(runtime, ctx, call.id, call.name, {
-        isError: true,
-        content: COMPUTER_UNAVAILABLE["policy-none"],
-        deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
-      });
-      return;
-    }
+  if (await deniedDeviceCall(runtime, ctx, call)) {
+    await writeToolResult(runtime, ctx, call.id, call.name, {
+      isError: true,
+      content: COMPUTER_UNAVAILABLE["policy-none"],
+      deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
+    });
+    return;
   }
   const rounds = await runtime.deps.questions.forCall(ctx.runId, call.id);
   const last = rounds.at(-1);
