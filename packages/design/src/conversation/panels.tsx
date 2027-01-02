@@ -177,6 +177,7 @@ export function PropertiesPanel({ children }: { children?: ReactNode }): JSX.Ele
   return (
     // tabIndex -1: the page focuses the area when it opens (m11)
     <aside
+      data-conversation-panel=""
       className="cb-properties"
       data-part="properties"
       data-cap-part="properties-panel"
@@ -646,6 +647,7 @@ export function RightPanel({
     // when the narrow layout puts the pane in a Sheet.
     <BoxScope kind={null}>
       <aside
+        data-conversation-panel=""
         className="cb-rpanel"
         data-part="right-panel"
         data-cap-part="right-panel"

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { isCompositionKey } from "../../controls/activation";
 import { Button } from "../../controls/button";
 import { Avatar } from "../../display/avatar";
@@ -24,8 +24,6 @@ const overlays = [
   '[data-part="composer-picker-panel"]',
   '[data-part="principal-picker-panel"]',
 ].join(",");
-const panels = '[data-part="right-panel"], [data-part="panel-slot"], [data-part="pushed"]';
-
 function visible(element: Element) {
   if (element.closest("[hidden], dialog:not([open])") || element.matches('[data-state="closed"]'))
     return false;
@@ -39,61 +37,67 @@ function visible(element: Element) {
   return true;
 }
 
-function shortcutTarget(event: KeyboardEvent, card: HTMLElement, allow: boolean) {
-  const doc = card.ownerDocument;
+function shortcutAction(event: KeyboardEvent) {
   if (
     event.defaultPrevented ||
     event.repeat ||
-    doc.visibilityState === "hidden" ||
+    isCompositionKey(event) ||
     event.shiftKey ||
     event.altKey ||
     event.ctrlKey
   )
     return;
-  const target = event.target instanceof Element ? event.target : doc.activeElement;
-  if (
-    target?.closest(
-      'input, textarea, select, [contenteditable], [role="textbox"], [role="menu"], [role="dialog"]',
-    )
-  )
-    return;
-  if (card.closest('[inert], [aria-hidden="true"]') || !visible(card)) return;
-  if (Array.from(doc.querySelectorAll(overlays)).some(visible)) return;
-  if (
-    !allow &&
-    !card.contains(doc.activeElement) &&
-    Array.from(doc.querySelectorAll(panels)).some(visible)
-  )
-    return;
-  const focused = target?.closest(pending) ?? doc.activeElement?.closest(pending);
-  if (
-    focused
-      ? focused !== card
-      : Array.from(doc.querySelectorAll(pending)).filter(visible).length !== 1
-  )
-    return;
+  const allow = event.metaKey && event.key === "Enter";
+  if (!allow && (event.metaKey || event.key !== "Escape")) return;
   return allow ? "allow" : "deny";
 }
 
-function useShortcuts() {
+function shortcutTarget(event: KeyboardEvent, card: HTMLElement) {
+  const action = shortcutAction(event);
+  if (!action) return;
+  const doc = card.ownerDocument;
+  if (
+    !card.isConnected ||
+    doc.visibilityState === "hidden" ||
+    card.closest('[inert], [aria-hidden="true"]') ||
+    !visible(card)
+  )
+    return;
+  if (Array.from(doc.querySelectorAll(overlays)).some(visible)) return;
+  const focus = doc.activeElement;
+  if (focus && focus !== doc.body) {
+    if (!card.contains(focus)) return;
+  } else {
+    if (Array.from(doc.querySelectorAll("[data-conversation-panel]")).some(visible)) return;
+    if (Array.from(doc.querySelectorAll(pending)).filter(visible).length !== 1) return;
+  }
+  const button = card.querySelector<HTMLButtonElement>(`button[data-local-key="${action}"]`);
+  if (!button || button.disabled || !visible(button)) return;
+  return { action, button, focus, content: card.textContent };
+}
+
+function useShortcuts(review: ApprovalBlockProps["externalReview"]) {
   const ref = useRef<HTMLDivElement>(null);
+  // Even identical-looking text may belong to different verified evidence.
+  const revision = useRef({ id: review?.id, text: review?.text });
+  useLayoutEffect(() => {
+    revision.current = { id: review?.id, text: review?.text };
+  }, [review?.id, review?.text]);
   useEffect(() => {
     const card = ref.current;
-    if (!card) return;
-    const doc = card.ownerDocument;
-    const win = doc.defaultView;
-    if (!win) return;
-    // Snapshot before an overlay can unmount, then let its own handlers run first.
-    const targets = new WeakMap<KeyboardEvent, "allow" | "deny">();
+    const win = card?.ownerDocument.defaultView;
+    if (!card || !win) return;
+    const targets = new WeakMap<
+      KeyboardEvent,
+      NonNullable<ReturnType<typeof shortcutTarget>> & { revision: typeof revision.current }
+    >();
     function capture(event: KeyboardEvent) {
       if (!card || isCompositionKey(event)) return;
-      const allow = event.metaKey && event.key === "Enter";
-      if (!allow && (event.metaKey || event.key !== "Escape")) return;
-      const action = shortcutTarget(event, card, allow);
-      if (action) targets.set(event, action);
-      // A focused button also has native Enter activation, independent of the shortcut.
+      const target = shortcutTarget(event, card);
+      if (target) targets.set(event, { ...target, revision: revision.current });
       else if (
-        allow &&
+        event.metaKey &&
+        event.key === "Enter" &&
         event.target instanceof Element &&
         card.contains(event.target) &&
         event.target.closest("button")
@@ -101,13 +105,23 @@ function useShortcuts() {
         event.preventDefault();
     }
     function key(event: KeyboardEvent) {
-      const action = targets.get(event);
-      if (!card || !action || event.defaultPrevented) return;
-      const button = card.querySelector<HTMLButtonElement>(`button[data-local-key="${action}"]`);
-      // Suppress the browser's Enter on a focused reject/expand control too.
+      const before = targets.get(event);
+      if (!card || !before) return;
+      const after = shortcutTarget(event, card);
+      // Block native Enter activation on a focused button even when a layer
+      // opened or the evidence changed during this key press.
+      if (before.action === "allow") event.preventDefault();
+      if (
+        !after ||
+        before.revision !== revision.current ||
+        before.action !== after.action ||
+        before.button !== after.button ||
+        before.focus !== after.focus ||
+        before.content !== after.content
+      )
+        return;
       event.preventDefault();
-      // Use the actual control so replacement and stale gesture guards still apply.
-      button?.click();
+      after.button.click();
     }
     win.addEventListener("keydown", capture, true);
     win.addEventListener("keydown", key);
@@ -129,7 +143,7 @@ export function LocalApproval({
   busy: boolean;
 }) {
   const t = useDesignT();
-  const root = useShortcuts();
+  const root = useShortcuts(approval.externalReview);
   const wide = useClassForm() === "wide";
   const haptics = useHaptics();
   const { local, externalReview, tool, summary } = approval;

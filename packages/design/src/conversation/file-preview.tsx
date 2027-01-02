@@ -170,7 +170,13 @@ export function FilePreviewFrame({
     // A full-height pane like RightPanel (spec §1): what it previews is on a page again, also
     // when the narrow layout puts it in the properties sheet.
     <BoxScope kind={null}>
-      <aside className="cb-rpanel" data-part="right-panel" tabIndex={-1} aria-label={h.name}>
+      <aside
+        data-conversation-panel=""
+        className="cb-rpanel"
+        data-part="right-panel"
+        tabIndex={-1}
+        aria-label={h.name}
+      >
         <header className="cb-rpanel-head" data-part="panel-head">
           <TypeBadge label={h.badge} />
           {title}
