@@ -92,6 +92,9 @@ export async function beginInstallTx(
   await lockHostDevice(host.db, host.authority, k);
   const p = await readPlacement(host, k, true);
   if (!p || p.placement_id !== k.placementId) throw restarting();
+  // Publish waiting together with the possible-send marker. A failed acquisition of
+  // the device before this point must leave an ordinary installation retryable.
+  await recordHostStart(host.db, k, k.placementId, "waiting");
   // Advance even on retries so an overlapping send invalidates a first-attempt rollback.
   const row = await host.db
     .updateTable("device_service_placements")
@@ -119,7 +122,7 @@ export async function skipFirstInstallTx(
   first: FirstInstallAttempt,
 ): Promise<void> {
   await lockHostDevice(host.db, host.authority, k);
-  await host.db
+  const cleared = await host.db
     .updateTable("device_service_placements")
     .set({ install_dispatched_at: null })
     .where("org_id", "=", k.orgId)
@@ -130,7 +133,18 @@ export async function skipFirstInstallTx(
     .where("generation", "=", first.generation)
     .where("status", "in", ["installing", "sealed", "retiring"])
     .where("install_dispatched_at", "=", sql<Date>`${first.attempt}::timestamptz`)
-    .execute();
+    .returning("status")
+    .executeTakeFirst();
+  if (cleared?.status === "installing")
+    await host.db
+      .deleteFrom("device_host_service_starts")
+      .where("org_id", "=", k.orgId)
+      .where("device_id", "=", k.deviceId)
+      .where("extension", "=", k.extension)
+      .where("service", "=", k.service)
+      .where("placement_id", "=", k.placementId)
+      .where("state", "=", "waiting")
+      .execute();
 }
 
 export async function changeStatusTx(
@@ -218,13 +232,6 @@ export async function placeTx(
       .onConflict((oc) => oc.columns(["device_id", "extension", "service"]).doNothing())
       .execute();
     await requireIntent(host, a, extension, service, placementId);
-    // The machine is asked next and may ask its owner: this start is waiting
-    await recordHostStart(
-      host.db,
-      { orgId: a.orgId, deviceId: a.deviceId, extension, service },
-      placementId,
-      "waiting",
-    );
     return;
   }
   // Completion may only update an existing live intent. Detachment retains

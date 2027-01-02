@@ -25,6 +25,7 @@ import {
   PERSON_SCOPE_TIMEOUT_MS,
   requireHostServices,
 } from "./errors.js";
+import { isHostRotation } from "./state.js";
 import {
   type Admitted,
   authorityFits,
@@ -325,18 +326,14 @@ export async function listPersonalDevices(
       restartingHostServices: (
         await host.db
           .selectFrom("device_service_placements")
-          .select(["service", "generation", "status"])
+          .select(["service", "rotation_from", "status"])
           .where("org_id", "=", args.orgId)
           .where("device_id", "=", d.id)
           .where("extension", "=", caller.extension)
           .where("status", "in", ["sealed", "retiring", "retired", "installing"])
           .execute()
       )
-        .filter(
-          (r) =>
-            (r.status !== "installing" || r.generation > 1) &&
-            caller.hostServices?.includes(r.service),
-        )
+        .filter((r) => isHostRotation(r) && caller.hostServices?.includes(r.service))
         .map((r) => r.service),
       // Only this extension's declared host services, on this person's own device
       hostServiceStarts: (

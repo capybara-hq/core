@@ -18,6 +18,7 @@ import { FormError } from "../../form-error";
 import { useSession } from "../../shell/session";
 import { ComposerBar, type ComposerControl, type ComposerMessage } from "../ComposerBar";
 import type { useLocalMode } from "../LocalMode";
+import { LocalServiceNotice } from "../LocalServiceNotice";
 import type { useComposerUsage } from "../useComposerUsage";
 import type { SendResult, useConversation } from "../useConversation";
 import { cloudSelection, type useRecordedSelection, type useSelection } from "../useSelection";
@@ -118,6 +119,7 @@ export function ConversationComposer({
     <Stack gap={8}>
       {error !== undefined && <FormError message={error} />}
       {permissionNotice}
+      {local.device?.serviceState === "not_started" && <LocalServiceNotice device={local.device} />}
       <StopNotice
         conversation={conversation}
         uncertain={uncertain}

@@ -10,7 +10,7 @@ import {
 import { lockHostDevice } from "../../../device-access/host-gate.js";
 import { endLocalTree } from "../../../device-access/local-admissions.js";
 import { enrollmentKey } from "../../../device-access/local-send-claim.js";
-import { readEnrollment } from "../../../devices/owner-consent.js";
+import { readEnrollment, serverAllows } from "../../../devices/owner-consent.js";
 import { ApiError } from "../../../errors.js";
 import type { ExtensionPointDefaults } from "../../../extensions/point-defaults.js";
 import { audit } from "../../../identity/audit.js";
@@ -254,6 +254,7 @@ export async function confirmLocalModeTx(
   } catch {
     throw new ApiError("validation_failed", "Invalid local agent mode.");
   }
+  if (!(await serverAllows(deps.db.db, who, "hostServices"))) throw closed();
   const active = await deps.db
     .selectFrom("device_work_bindings")
     .select(["tree_id", "placement_id", "service"])

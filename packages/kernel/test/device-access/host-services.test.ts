@@ -1561,6 +1561,28 @@ describe("host device services", () => {
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
   });
 
+  it.each(["probe", "install"])("logs only bounded diagnostics on %s failure", async (stage) => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    setFakeHostConsent(deviceId, KEY, true);
+    const gate = k.app.get(HostServiceGate);
+    const real = gate.admit.bind(gate);
+    let checks = 0;
+    vi.spyOn(gate, "admit").mockImplementation(async (...args) => {
+      if (++checks === (stage === "probe" ? 1 : 2))
+        throw new DOMException("/private/key-in-error", "TimeoutError");
+      return real(...args);
+    });
+    const before = logs.length;
+    await expect(
+      access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+    ).rejects.toThrow();
+    const entries = logs.slice(before).filter((row) => row.stage === `host.${stage}`);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ reason: "TRANSPORT_UNAVAILABLE" });
+    expect(JSON.stringify(entries)).not.toContain("/private/key-in-error");
+  });
+
   it.each(["first", "previous", "overlap"])(
     "clears only a proven unsent first install on final gate refusal (%s)",
     async (scenario) => {

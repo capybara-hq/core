@@ -273,8 +273,9 @@ export async function holdRotatingStartTx(
   )
     return "clear";
 
-  // Compare the approved plan in Postgres. A stopped predecessor can also lead to an
-  // install advertised as restarting (generation > 1 even without rotation_from).
+  // Unlike the rotation indicator, this also holds an approved independent install
+  // after an ordinary stop. Only the exact plan can wait, and only until consent expires.
+  // Entering the target before its running record exists can drop the first message.
   const rotation = await db
     .selectFrom("device_service_placements as p")
     .innerJoin("device_host_decisions as c", (join) =>

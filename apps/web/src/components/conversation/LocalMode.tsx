@@ -18,6 +18,7 @@ import { conversationQuery } from "../../lib/query/conversation";
 import { useAppMutation } from "../../lib/query/mutation";
 import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useErrorMessage } from "../../lib/use-error-message";
+import { serviceMessage } from "./LocalServiceNotice";
 
 export function LaunchReview({
   launch,
@@ -133,7 +134,7 @@ function isDeviceReady(
   return (
     managed &&
     device !== undefined &&
-    device.ready !== false &&
+    (device.serviceState === "not_started" || (!device.serviceState && device.ready !== false)) &&
     !device.restarting &&
     !isError &&
     revision !== undefined &&
@@ -196,14 +197,17 @@ function buildModeSelector(params: {
     params;
   if (!managed || !agent) return undefined;
   if (current === undefined && unconfirmed === undefined && !device?.modes.length) return undefined;
-  const disabledReason = device?.restarting ? params.t("restarting") : params.t("waiting");
+  const reason = serviceMessage(device);
+  const disabledReason = reason ? params.chat(reason) : params.t("waiting");
   return {
     kind: "session",
     label: params.chat("pickMode"),
     selectedId: current ?? null,
     selectedLabel: status,
     unavailableReason: unavailableTag,
-    hint: { keys: ["⇧", "Tab"], text: params.chat("permission.modeSwitch") },
+    ...(current !== undefined && {
+      hint: { keys: ["⇧", "Tab"], text: params.chat("permission.modeSwitch") },
+    }),
     ...(!ready ? { disabledReason } : {}),
     options: (device?.modes ?? []).map((option) => {
       const policy = projected(option);
@@ -211,6 +215,8 @@ function buildModeSelector(params: {
         id: option.id,
         label: option.label[locale],
         ...(policy ? { policy, tierLabel: params.chat(`modeTier.${policy.tier}`) } : {}),
+        ...(unconfirmed !== undefined &&
+          policy?.requiresOwnerReview && { detail: params.t("yolo") }),
         ...(!canSwitch(option, agent) ? { disabledReason: unavailableTag } : {}),
       };
     }),
@@ -378,7 +384,10 @@ export function useLocalMode(
       mode,
       expectedRevision: revision as number,
     };
-    if (sending || policy.restarts || policy.requiresOwnerReview) {
+    // An explicit selection replaces a withdrawn choice. Archived draft sends and
+    // changes to an active session retain their separate launch review.
+    const reconfirming = unconfirmed !== undefined && archived === undefined && !sending;
+    if (!reconfirming && (sending || policy.restarts || policy.requiresOwnerReview)) {
       const accepted = await new Promise<boolean>((resolve) =>
         setAsk({ sending, choice, launch, resolve, scope, previous: current ?? unconfirmed }),
       );

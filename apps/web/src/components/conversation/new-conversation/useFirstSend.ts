@@ -36,6 +36,7 @@ import {
   shouldRefreshDevice,
   startFirstMessage,
 } from "../first-message-attempt";
+import { serviceMessage } from "../LocalServiceNotice";
 import type { usePendingSends } from "../PendingBubbles";
 import { PROFILE_KEY, type usePermissionChoice } from "../PermissionPicker";
 import type { SendResult } from "../useConversation";
@@ -277,7 +278,7 @@ export function useFirstSend(opts: {
     const missingReviewPath =
       option?.policy?.requiresOwnerReview && (!launch || (device.project && !device.projectPath));
     if (mismatched || !launchIsCurrent() || missingReviewPath) {
-      setError(t(targetDevice?.restarting ? "restarting" : "noLaunch"));
+      setError(t(serviceMessage(targetDevice) ?? "noLaunch"));
       return { error: { ok: false, error: new Error("No matching local mode") } };
     }
     const request: FirstMessageRequest = {

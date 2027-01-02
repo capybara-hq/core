@@ -93,6 +93,10 @@ export const RUNTIME_ERROR_CODES = {
    * without a choice neither the default device nor any ready device the target lists fits.
    */
   "conversation.target_device": 409,
+  "conversation.local_service_not_started": 409,
+  "conversation.local_service_restarting": 409,
+  "conversation.local_service_pending": 409,
+  "conversation.local_service_stopping": 409,
   /** The local agent never started this external conversation (its `start` was dropped). */
   "conversation.external_ended": 409,
   /**

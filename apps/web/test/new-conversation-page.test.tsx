@@ -2207,6 +2207,27 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
   };
   const localPath = "/?agent=target%3Alocal-agents%3Acodex";
 
+  it("links a cold local target to setup before first send", async () => {
+    const target = managed(elevated, false);
+    await renderRouteWithCache(
+      localPath,
+      withTargets([
+        {
+          ...target,
+          target: {
+            ...target.target,
+            devices: [
+              deviceOptions("e2", false, { serviceState: "not_started", modes: [elevated] }),
+            ],
+          },
+        },
+      ]),
+    );
+    await screen.findByText(en.chat.localServiceNotStarted);
+    expect(
+      (await screen.findByRole("link", { name: en.chat.localServiceSetup })).getAttribute("href"),
+    ).toContain("/p/local-agents/agents?view=setup&deviceId=e2");
+  });
   const locationRef = { locationKey: "a".repeat(64), conversationId: "c1" };
   const locationSearch = new URLSearchParams(locationRef);
   const locationPath = `/?${locationSearch}`;

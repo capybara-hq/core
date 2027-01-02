@@ -5,8 +5,10 @@ import type {
   TargetOption,
 } from "@capybara-hq/plugin-sdk";
 import type { ExternalRef, LocalTitleCandidate } from "../../../db/kernel-schema.js";
+import { agentServiceStates } from "../../../device-access/host-services/state.js";
 import type { ConversationDevices } from "../../../devices/conversation-devices.js";
 import type { DeviceProjectsService } from "../../../devices/device-projects.service.js";
+import { serverAllows } from "../../../devices/owner-consent.js";
 import { ApiError } from "../../../errors.js";
 import type { CapabilityAvailability } from "../../../extensions/capability-availability.js";
 import type { ExtensionPointDefaults, PointProvider } from "../../../extensions/point-defaults.js";
@@ -57,6 +59,7 @@ export interface CreateConversationInput {
   deviceId: string;
   label: string;
   iconKey?: string;
+  targetReady?: boolean | null;
 }
 
 export interface CreateExternalDeps {
@@ -135,7 +138,15 @@ export async function createExternalWithMessage(
   let event: ConversationEvent | undefined;
   try {
     event = await createIn(
-      { id, orgId, accountId, deviceId, label, ...(target.icon && { iconKey: target.icon }) },
+      {
+        id,
+        orgId,
+        accountId,
+        deviceId,
+        label,
+        targetReady: target.devices.find((d) => d.deviceId === deviceId)?.ready ?? null,
+        ...(target.icon && { iconKey: target.icon }),
+      },
       req,
       choice,
     );
@@ -247,14 +258,13 @@ export async function createConversationTx(
 ): Promise<ConversationEvent | undefined> {
   const { id, orgId, accountId, deviceId } = conv;
   let project: { name: string; path: string } | undefined;
-  // The target list may have taken time. Recheck the pin under the device lock.
-  if (req.locationRef || req.projectBinding) {
+  // Recheck the pin and local startup state under the device lock after discovery.
+  if (req.extension === "local-agents" || req.locationRef || req.projectBinding)
     await deps.authority.acquire({ orgId, deviceId }, { kind: "admit" });
+  if (req.locationRef || req.projectBinding) {
     const location = await deps.locations.validatePick(orgId, accountId, { ...req, deviceId });
     project = location.project ?? undefined;
   } else if (req.project !== undefined) {
-    if (req.extension === "local-agents")
-      await deps.authority.acquire({ orgId, deviceId }, { kind: "admit" });
     project = await deps.projects.resolveForBinding(orgId, deviceId, accountId, req.project);
   }
   await checkLocalProject(deps.db.db, conv, req, project?.path);
@@ -262,6 +272,7 @@ export async function createConversationTx(
   const launch = option?.launch;
   const root = project?.path ?? `~/.capybara/workspace/${deviceId}`;
   await checkLocalLaunch(deps.db.db, conv, req, root, option);
+  if (req.extension === "local-agents") await checkServiceForStart(deps.db, conv);
   const title = titleOf(req.text);
   const modeId = randomUUID();
   const turnId = randomUUID();
@@ -413,4 +424,37 @@ async function readExternalView(
       .where("org_id", "=", orgId)
       .executeTakeFirstOrThrow(),
   );
+}
+
+// The provider can list a saved choice even while its host is stopped. Unknown
+// readiness alone (e.g. offline) must not prevent ordinary queueing or first review.
+async function checkServiceForStart(db: KernelDb, conv: CreateConversationInput) {
+  const { orgId, accountId, deviceId } = conv;
+  const states = await agentServiceStates(db.db, orgId, accountId, "local-agents", deviceId);
+  const state = states.get(deviceId);
+  if (state === "stopping" || state === "service_stopping")
+    throw new ApiError(
+      "conversation.local_service_stopping",
+      "Wait for the previous local work and service to stop.",
+    );
+  if (state === "restarting")
+    throw new ApiError(
+      "conversation.local_service_restarting",
+      "Wait for the local agent service to restart.",
+    );
+  if (state === "pending")
+    throw new ApiError(
+      "conversation.local_service_pending",
+      "The local agent service start has not been confirmed.",
+    );
+  if (!(await serverAllows(db.db, conv, "hostServices")))
+    throw new ApiError(
+      "conversation.target_device",
+      "Check the host service permission for this device.",
+    );
+  if (state === "not_started" || conv.targetReady === false)
+    throw new ApiError(
+      "conversation.local_service_not_started",
+      "Start the local agent service in settings first.",
+    );
 }

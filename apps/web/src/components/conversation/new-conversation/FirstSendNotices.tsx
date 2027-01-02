@@ -10,6 +10,7 @@ import { DeviceCreateDialog } from "../../DeviceCreateDialog";
 import { FormError } from "../../form-error";
 import { type FirstMessageAttempt, isRecoverable } from "../first-message-attempt";
 import { LaunchReview } from "../LocalMode";
+import { LocalServiceNotice, serviceMessage } from "../LocalServiceNotice";
 import type { useDraftLocation } from "../useDraftLocation";
 import type { useDeviceChoice, useDraftDiscovery } from "../useSelection";
 import type { ActiveLaunchReview } from "./useLocalLaunchReview";
@@ -110,6 +111,12 @@ export function FirstSendNotices({
   draftSource: "onboarding" | null;
 }) {
   const t = useTranslations("chat");
+  const unavailable =
+    !device.deviceId &&
+    !location.unavailable &&
+    pickedTarget?.target.devices.find(
+      (d) => (!location.picked || d.deviceId === location.picked) && serviceMessage(d),
+    );
   return (
     <>
       {error !== undefined && <FormError message={error} />}
@@ -131,6 +138,7 @@ export function FirstSendNotices({
       {!sent &&
         !location.unavailable &&
         (!local || pickedTarget) &&
+        !unavailable &&
         device.unavailable !== undefined && (
           <Text variant="small" tone="muted">
             {device.unavailable}
@@ -146,9 +154,7 @@ export function FirstSendNotices({
           confirm={() => settleReview(true)}
         />
       )}
-      {pickedTarget?.target.devices.some((d) => d.restarting) && !device.deviceId && (
-        <Text tone="warn">{t("restarting")}</Text>
-      )}
+      {unavailable && <LocalServiceNotice device={unavailable} />}
       {missingAgent && (
         <Stack direction="row" align="center" gap={8} wrap>
           <Text tone="warn">{t("targetNotReady")}</Text>
