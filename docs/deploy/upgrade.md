@@ -36,7 +36,7 @@ cannot enforce a consistent cutover.
 - New direct chats and writes to existing direct threads return HTTP 409
   (`conversation.direct_disabled`). A retry can still retrieve an already committed first
   message receipt without starting work again.
-- People can read, search, rename and archive their threads. A turn already in progress may
+- People can read, search, rename, archive and delete their threads. A turn already in progress may
   finish or be stopped. Pending questions and approvals can still be answered.
 - Queued messages stay in place. Turning the setting back on restores editing, and the
   owner must explicitly choose **Continue sending** to resume a held queue.

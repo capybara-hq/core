@@ -142,7 +142,6 @@ it("keeps committed receipts and history readable during rollback, blocking new 
     denied(await send(direct()));
     denied(await post(`${path}/messages`, { text: "new turn" }));
     denied(await post(`${path}/compact`, {}));
-    denied(await owner({ method: "DELETE", url: `${base}/${path}` }));
     denied(
       await owner({
         method: "PATCH",
@@ -161,6 +160,13 @@ it("keeps committed receipts and history readable during rollback, blocking new 
     toggle.mockReturnValue({ ...off, directChat: true });
     expect((await get(path)).json().conversation.directReadOnly).toBeUndefined();
     expect((await post(`${path}/messages`, { text: "restored" })).statusCode).toBe(202);
+    toggle.mockReturnValue(off);
+    const remove = { method: "DELETE" as const, url: `${base}/${path}` };
+    const stranger = await person("stranger", "member");
+    expect((await stranger.req(remove)).statusCode).toBe(404);
+    expect((await owner(remove)).statusCode).toBe(204);
+    expect((await get(path)).statusCode).toBe(404);
+    expect((await get("readiness")).json()).not.toHaveProperty("directChat");
   } finally {
     toggle.mockRestore();
   }

@@ -97,7 +97,6 @@ export function useConversationRows(
     updatedAt: c.updatedAt,
     href: `/chat/${encodeURIComponent(c.id)}`,
     agent: agentOf(c),
-    ...(c.directReadOnly && { canDelete: false }),
     activity: displayActivity(c),
   }));
 }

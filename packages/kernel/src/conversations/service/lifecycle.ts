@@ -1,5 +1,4 @@
 import { sql } from "kysely";
-import { directDisabled } from "../../agents/direct.js";
 import { unbindConversation } from "../../channels/threads.js";
 import { oweConversationDeletedNotice } from "../../device-access/conversation-notices.js";
 import { archiveLocalAgent } from "../../device-access/local-admissions.js";
@@ -177,8 +176,7 @@ export async function removeConversation(
 ): Promise<void> {
   // an external conversation is deleted by its owner while its target serves the org (local
   // agents spec Part 2)
-  const view = await host.owned(orgId, conversationId, accountId);
-  if (view.entry === "direct" && !host.directChatEnabled) throw directDisabled();
+  await host.owned(orgId, conversationId, accountId);
   const subject = await host.deletionSubject(orgId, conversationId);
   await tombstone(host, orgId, conversationId, accountId, subject);
 }

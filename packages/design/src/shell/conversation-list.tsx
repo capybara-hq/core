@@ -19,7 +19,6 @@ import { DeleteConfirm, type SidebarActivity, untitledLabel } from "./sidebar-co
 /** One row of a conversation list (design spec §6.60). */
 export type ConversationListItem = {
   id: string;
-  canDelete?: boolean;
   /** null until the conversation has a title: shown as `untitledLabel(startedAt)`. */
   title: string | null;
   startedAt: Date;
@@ -110,15 +109,26 @@ export function ConversationList({
   const itemsOf = (x: ConversationListItem): MenuItem[] => {
     if (!actions) return [];
     const archive = (archived: boolean) => void actions.onArchive(x.id, archived).catch(() => {});
-    const items: MenuItem[] = actions.archived
-      ? [{ label: t("sidebar.unarchive"), onSelect: () => archive(false) }]
+    return actions.archived
+      ? [
+          { label: t("sidebar.unarchive"), onSelect: () => archive(false) },
+          {
+            label: t("sidebar.delete"),
+
+            danger: true,
+            onSelect: () => setDeleting(x),
+          },
+        ]
       : [
           { label: t("sidebar.rename"), onSelect: () => setRenaming(x) },
           { label: t("sidebar.archive"), onSelect: () => archive(true) },
+          {
+            label: t("sidebar.delete"),
+
+            danger: true,
+            onSelect: () => setDeleting(x),
+          },
         ];
-    if (x.canDelete !== false)
-      items.push({ label: t("sidebar.delete"), danger: true, onSelect: () => setDeleting(x) });
-    return items;
   };
   const row = (x: ConversationListItem) => (
     <Row

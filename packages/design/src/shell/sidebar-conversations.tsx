@@ -30,7 +30,6 @@ type PendingActions = readonly ("approval" | "question" | "unknown")[];
 
 export type SidebarConversation = {
   id: string;
-  canDelete?: boolean;
   /** null until the conversation has a title: shown as `untitledLabel(startedAt)`. */
   title: string | null;
   startedAt: Date;
@@ -486,7 +485,10 @@ function Row({
     c.onArchive(x.id, to).catch(() => {});
   };
   const items: MenuItem[] = archived
-    ? [{ label: t("sidebar.unarchive"), onSelect: () => archive(false) }]
+    ? [
+        { label: t("sidebar.unarchive"), onSelect: () => archive(false) },
+        { label: t("sidebar.delete"), danger: true, onSelect: onDelete },
+      ]
     : [
         {
           label: t("sidebar.rename"),
@@ -496,9 +498,8 @@ function Row({
           },
         },
         { label: t("sidebar.archive"), onSelect: () => archive(true) },
+        { label: t("sidebar.delete"), danger: true, onSelect: onDelete },
       ];
-  if (x.canDelete !== false)
-    items.push({ label: t("sidebar.delete"), danger: true, onSelect: onDelete });
   const { description, hint, mark } = useSidebarStatus(x, archived);
   const timestamp = formatDateTime(x.updatedAt, "full", timeZone);
   const unread = x.unread ? t("sidebar.unread") : undefined;

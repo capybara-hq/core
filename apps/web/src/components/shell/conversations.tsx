@@ -410,7 +410,6 @@ export function useConversationGroups(
       ...(currentView && actions && { pendingActions: actions }),
       agentName:
         c.entry === "direct" ? t("directChat") : (c.agent?.name ?? c.external?.label ?? ""),
-      ...(c.directReadOnly && { canDelete: false }),
       agentAvatar: c.agent ? avatarValue(c.agent, orgId) : targetAvatar(c.external?.icon ?? null),
       updatedAt: new Date(c.updatedAt),
       id: c.id,
