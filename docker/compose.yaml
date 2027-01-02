@@ -63,6 +63,7 @@ x-engine-guard-env: &engine-guard-env
   CAPYBARA_SANDBOX__ENGINE_GUARD__CALLER_SECRET_FILE: /run/secrets/kernel_caller_secret
 
 x-kernel-env: &kernel-env
+  CAPYBARA_DIRECT_CHAT: "${CAPYBARA_DIRECT_CHAT:-false}"
   # The serving login (no ownership, no RLS bypass); passwords are hex: they go into URLs. No
   # `:?` here, so an override that sets the whole URL needs no password variable: db-roles and
   # init refuse to run with a missing one instead.
