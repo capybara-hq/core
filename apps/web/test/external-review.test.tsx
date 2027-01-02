@@ -148,20 +148,30 @@ it.each([true, false])(
   },
 );
 
-it.each(["legacy", "capture_failed", "truncated", "too_large"])(
-  "keeps %s deniable with no evidence",
-  async (reason) => {
+it.each([
+  ["legacy", "older", "旧版组件"],
+  ["capture_failed", "could not be captured", "未能收全审批内容"],
+  ["truncated", "cut short", "审批内容被截断"],
+  ["too_large", "too large", "审批内容过大"],
+] as const)(
+  "explains %s in both languages and keeps denial available without exposing internal codes",
+  async (reason, en, zh) => {
     const { review, ...item } = fixture().item;
     const calls = stubApi({ [post]: conflict });
-    renderPage(
-      card(
-        reason === "legacy"
-          ? item
-          : { ...item, review: { complete: false, reason, missing: [], digest: null, scopes: {} } },
-      ),
+    const request = card(
+      reason === "legacy"
+        ? item
+        : { ...item, review: { complete: false, reason, missing: [], digest: null, scopes: {} } },
     );
+    const view = renderPage(request, { locale: "zh" });
+    expect(document.body.textContent).toContain(zh);
+    expect(document.body.textContent).toContain("无法批准");
+    expect(document.body.textContent).not.toMatch(/capture_failed|too_large|truncated/);
+    if (reason !== "legacy") expect(document.body.textContent).toContain("拆分操作");
+    view.rerender(pageElement(request, { locale: "en" }));
     expect(document.body.textContent).toContain("Cannot approve");
-    expect(document.body.textContent).toContain(reason === "legacy" ? "older" : reason);
+    expect(document.body.textContent).toContain(en);
+    expect(document.body.textContent).not.toMatch(/capture_failed|too_large|truncated/);
     if (reason !== "legacy") expect(document.body.textContent).toContain("split");
     expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Deny", "Cancel"]);
     fireEvent.click(await waitButton("Deny"));
