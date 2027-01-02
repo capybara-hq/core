@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 import { pageViewport } from "../reference/pages";
 import { observeRender } from "../reference/ready";
 import { compareParts, partBoxes } from "./page-parts";
@@ -86,8 +86,15 @@ export async function compareScreen(page: Page, where: string, expected: Capture
   if (errors.length) throw new Error(errors.join("\n"));
 }
 
-export async function checkPair(page: Page, id: string, theme: Theme, source: "design" | "react") {
-  const other = await page.context().newPage();
+export async function checkPair(
+  context: BrowserContext,
+  id: string,
+  theme: Theme,
+  source: "design" | "react",
+) {
+  // Both tabs start fresh. Reusing only the reference tab across themes can
+  // change Chromium's compositing of the masked lake on the second navigation.
+  const [page, other] = await Promise.all([context.newPage(), context.newPage()]);
   try {
     const [leftReady, rightReady] = await Promise.all([
       openScreen(page, id, theme, "design"),
@@ -123,7 +130,7 @@ export async function checkPair(page: Page, id: string, theme: Theme, source: "d
       }
     }
   } finally {
-    await other.close();
+    await Promise.all([page.close(), other.close()]);
   }
 }
 

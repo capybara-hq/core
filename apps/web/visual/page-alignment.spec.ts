@@ -23,8 +23,8 @@ async function openDesign(page: Page, id: string, theme: "light" | "dark") {
 }
 
 for (const id of PAGE_IDS) {
-  test(`${id} matches an independent render in both themes`, async ({ page }) => {
-    for (const theme of THEMES) await checkPair(page, id, theme, "design");
+  test(`${id} matches an independent render in both themes`, async ({ context }) => {
+    for (const theme of THEMES) await checkPair(context, id, theme, "design");
   });
 }
 
@@ -32,8 +32,8 @@ for (const id of PAGE_IDS) {
 const probe = "page-test-probe";
 for (const id of [probe, ...ACCEPTED_PAGES]) {
   for (const theme of THEMES) {
-    test(`${id} real components match the ${theme} design`, async ({ page }) => {
-      await checkPair(page, id, theme, "react");
+    test(`${id} real components match the ${theme} design`, async ({ context }) => {
+      await checkPair(context, id, theme, "react");
     });
   }
 }
