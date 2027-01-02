@@ -868,3 +868,15 @@ describe("boundaries of a late local stop", () => {
     ]);
   });
 });
+
+it("retains the expiry explanation if the fallback answer also loses its receipt", () => {
+  const notice = (seq: number, code: string) =>
+    ev(seq, "external_notice", { noticeId: "same", requestId: "r1", code });
+  expect(
+    buildExternalTimeline([
+      notice(1, "allow_declined"),
+      notice(2, "answer_uncertain"),
+      notice(3, "answer_uncertain"),
+    ]),
+  ).toMatchObject([{ code: "allow_declined" }, { code: "answer_uncertain" }]);
+});

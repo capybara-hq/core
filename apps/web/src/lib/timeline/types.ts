@@ -204,6 +204,8 @@ export interface ApprovalItem {
  */
 export interface ExternalRequestItem {
   seq?: number;
+  localApproval?: boolean;
+  delivery?: "allow_declined" | "allow_expired" | "answer_uncertain";
   review?: ExternalReview;
   readOnly?: true;
   requestId: string;

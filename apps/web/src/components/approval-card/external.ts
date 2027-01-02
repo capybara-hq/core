@@ -68,6 +68,7 @@ export function useExternalReview(
   const { review } = item;
   const enabled = !!(
     pending &&
+    item.localApproval !== false &&
     !item.readOnly &&
     item.seq &&
     review?.complete === true &&
@@ -97,6 +98,7 @@ export function useExternalReview(
       ? read.data
       : undefined;
   function offered(o: ExternalRequestOption) {
+    if (item.localApproval === false || o.answer?.decision === "choice") return true;
     if (o.answer?.decision === "deny" || o.answer?.decision === "cancel") return true;
     const scope = scopeOf(review, o);
     if (!scope || (review?.missing?.length && scope !== "once")) return false;
@@ -105,6 +107,9 @@ export function useExternalReview(
   return {
     data,
     options: item.options.filter(offered),
+    refresh: () => {
+      if (enabled) void read.refetch();
+    },
     blocked: resume.blocked,
     status: resume.blocked ? { loading: resume.checking, retry: resume.check } : undefined,
     detailStatus:

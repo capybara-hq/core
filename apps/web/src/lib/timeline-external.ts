@@ -209,16 +209,25 @@ function applyExternalNotice(
       });
     return;
   }
-  const { noticeId, code } = e.payload;
-  const existing = notices.get(noticeId);
+  const { noticeId, code, requestId } = e.payload;
+  if (
+    requestId &&
+    (code === "allow_declined" || code === "allow_expired" || code === "answer_uncertain")
+  ) {
+    const request = state.requests.get(requestId);
+    if (request) request.delivery = code;
+  }
+  // Expiry and a lost receipt for the subsequent denial are distinct outcomes.
+  const key = requestId ? JSON.stringify([noticeId, code]) : noticeId;
+  const existing = notices.get(key);
   if (existing) existing.code = code;
   else {
     const entry: ExternalNoticeEntry = {
       kind: "external-notice",
-      key: `ext-notice:${noticeId}`,
+      key: `ext-notice:${key}`,
       code,
     };
-    notices.set(noticeId, entry);
+    notices.set(key, entry);
     out.push(entry);
   }
 }
@@ -269,6 +278,7 @@ function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState):
     case "external_request": {
       const item: ExternalRequestItem = {
         seq: e.seq,
+        localApproval: e.payload.localApproval ?? localAgent !== undefined,
         ...(e.payload.review && { review: e.payload.review }),
         requestId: e.payload.requestId,
         title: e.payload.title,

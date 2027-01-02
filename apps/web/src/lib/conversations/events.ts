@@ -643,6 +643,7 @@ type EventBody =
         title: string;
         detail?: string;
         options: ExternalRequestOption[];
+        localApproval?: boolean;
         review?: ExternalReview;
       };
     }

@@ -2078,6 +2078,8 @@
       "turnEnded": "Turn ended",
       "requestSuperseded": "Request superseded",
       "review": {
+        "expired": "Approval expired",
+        "uncertain": "Delivery unconfirmed",
         "once": "Allow once",
         "agent": "The local agent",
         "reject": "Reject",

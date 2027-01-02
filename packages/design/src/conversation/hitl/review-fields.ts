@@ -424,6 +424,7 @@ export type ReviewRow = {
   value: string;
   depth: number;
   prose?: boolean;
+  scalar?: boolean;
 };
 
 const bodyFields = new Set(["command", "path", "diff", "content"]);
@@ -579,7 +580,14 @@ export function reviewFields(
     // A title or a location alone cannot stand in for the entire request.
     facts.hidden.clear();
     rows = rowsOf(doc, t, facts);
-    if (!rows.length) rows.push({ offset: 0, label: "", value: fieldValue(doc, t), depth: 0 });
+    if (!rows.length)
+      rows.push({
+        offset: 0,
+        label: "",
+        value: fieldValue(doc, t),
+        depth: 0,
+        scalar: !!doc.quoted,
+      });
   }
   const network = networkOf(doc);
   if (network && !child(network, "port"))

@@ -458,3 +458,12 @@ it("accounts for every generated leaf independently of presentation (seed 3085)"
     }
   }
 });
+
+it("makes nonbreaking spaces and decoded top-level line breaks visible", () => {
+  const text = JSON.stringify("echo\u00a0ok\nPath: /other\r\nTool: shell\u2028end\u2029");
+  render(<Card text={text} />);
+  expect(body()).toContain("echo⟦U+00A0⟧ok⟦U+000A⟧");
+  expect(body()).toContain("/other⟦U+000D⟧⟦U+000A⟧");
+  expect(body()).toContain("⟦U+2028⟧");
+  expect(body()).toContain("⟦U+2029⟧");
+});

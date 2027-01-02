@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ExternalRequestCard } from "../src/components/ExternalRequestCard";
+import type { ConversationEvent } from "../src/lib/conversations";
+import { buildExternalTimeline } from "../src/lib/timeline-external";
 import { bodyOf, json, stubApi } from "./support/api";
 import { pageElement, renderPage, testQueryClient } from "./support/render";
 
@@ -750,4 +752,145 @@ it("distinguishes suggested destinations from applied session permissions", asyn
   renderPage(card(item));
   await waitButton("Allow for session");
   expect(screen.getByText("Project settings")).toBeTruthy();
+});
+
+it.each(["zh", "en"] as const)(
+  "refreshes a blocked grant without closing the request (%s)",
+  async (locale) => {
+    const { item, event } = fixture();
+    let reads = 0;
+    const calls = stubApi({
+      [read]: () =>
+        json(200, {
+          events: [
+            ++reads === 1 ? event : { ...event, payload: { ...item, options: options.slice(3) } },
+          ],
+        }),
+      [post]: () =>
+        json(409, { error: { code: "conversation.allow_unavailable", message: "blocked" } }),
+    });
+    renderPage(card(item), { locale });
+    const label = locale === "zh" ? "允许一次" : "Allow once";
+    fireEvent.click(await waitButton(label));
+    await waitFor(() => expect(reads).toBe(2));
+    expect(document.body.textContent).toContain(
+      locale === "zh" ? "审批已过期" : "This approval has expired",
+    );
+    expect(button(label)).toBeNull();
+    expect(button("Cancel")).toBeTruthy();
+    fireEvent.click(await waitButton("Deny"));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method === "POST").map(bodyOf)).toEqual([
+        { optionId: "__proto__", digest: item.review.digest },
+        { optionId: "no" },
+      ]),
+    );
+  },
+);
+
+it.each([true, false])(
+  "keeps generic detail and opaque option IDs when review is present = %s",
+  async (present) => {
+    const { item } = fixture();
+    const choices = [
+      ...options,
+      {
+        id: "ordinary",
+        label: { en: "Other option", zh: "其他" },
+        answer: { decision: "choice" as const },
+      },
+    ];
+    const calls = stubApi({ [post]: conflict });
+    const generic = {
+      ...item,
+      localApproval: false,
+      options: choices,
+      detail: "Generic approval body",
+    };
+    if (!present) Reflect.deleteProperty(generic, "review");
+    renderPage(card(generic));
+    expect(document.body.textContent).toContain("Generic approval body");
+    expect(button("Other option")).toBeTruthy();
+    expect(button("Deny")).toBeTruthy();
+    fireEvent.click(await waitButton("Allow for session"));
+    await waitFor(() => expect(calls.map(bodyOf)).toEqual([{ optionId: "s" }]));
+  },
+);
+
+it.each(["allow_declined", "allow_expired", "answer_uncertain"] as const)(
+  "replaces approval after %s on replay",
+  (code) => {
+    const { item } = fixture();
+    const logged = (seq: number, type: string, payload: unknown) =>
+      ({
+        seq,
+        type,
+        payload,
+        conversationId: "c1",
+        runId: null,
+        createdAt: "2027-01-02T00:00:00Z",
+      }) as ConversationEvent;
+    const notice = logged(7, "external_notice", {
+      noticeId: "id",
+      code,
+      requestId: item.requestId,
+    });
+    const entries = buildExternalTimeline(
+      [
+        notice,
+        logged(5, "external_request", item),
+        logged(6, "external_request_answered", {
+          requestId: item.requestId,
+          optionId: "__proto__",
+          byAccountId: "a1",
+        }),
+        notice,
+      ],
+      "codex",
+    );
+    expect(entries.filter((e) => e.kind === "external-notice")).toHaveLength(1);
+    const entry = entries.find((e) => e.kind === "external-request");
+    if (entry?.kind !== "external-request") throw Error("missing request");
+    const { container } = renderPage(card(entry.item));
+    expect(container.querySelector('[data-decision="approved"]')).toBeNull();
+    expect(container.textContent).not.toContain("Allow once");
+    expect(container.textContent).toContain(
+      code === "answer_uncertain" ? "Delivery unconfirmed" : "Approval expired",
+    );
+  },
+);
+
+it("keeps a local question's detail and sends a choice alongside negative actions", async () => {
+  const calls = stubApi({ [post]: conflict });
+  const { event } = fixture();
+  const [entry] = buildExternalTimeline(
+    [
+      {
+        ...event,
+        payload: {
+          requestId: "q1",
+          title: "Scope",
+          detail: "Which environment?",
+          options: [
+            {
+              id: "test",
+              label: { en: "Local test", zh: "本地测试" },
+              answer: { decision: "choice" },
+            },
+            ...options.slice(3),
+          ],
+        },
+        runId: null,
+        createdAt: "2027-01-02T00:00:00Z",
+      } as ConversationEvent,
+    ],
+    "codex",
+  );
+  if (entry?.kind !== "external-request") throw Error("missing question");
+  renderPage(card(entry.item));
+  expect(document.body.textContent).toContain("Which environment?");
+  expect(button("Deny")).toBeTruthy();
+  expect(button("Cancel")).toBeTruthy();
+  fireEvent.click(await waitButton("Local test"));
+  await waitFor(() => expect(calls.map(bodyOf)).toEqual([{ optionId: "test" }]));
 });

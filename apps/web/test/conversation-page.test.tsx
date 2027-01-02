@@ -4198,6 +4198,8 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         digest: createHash("sha256").update(text).digest("hex"),
       };
       const payload = {
+        // Exercise identifier display even for an unrecognized source of a reviewed event.
+        localApproval: true,
         review,
         requestId: "q1",
         title: "Run?",

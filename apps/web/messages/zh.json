@@ -2078,6 +2078,8 @@
       "turnEnded": "本轮已结束",
       "requestSuperseded": "请求已被替代",
       "review": {
+        "expired": "允许已过期",
+        "uncertain": "送达情况不明",
         "once": "允许一次",
         "agent": "本地智能体",
         "reject": "拒绝",

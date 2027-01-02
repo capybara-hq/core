@@ -11,8 +11,9 @@ const LINES = 5;
 
 // Match only standardized emoji sequences before escaping format characters.
 // Older engines without Unicode string properties must still expose every control.
-const controls = /([\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}])/u;
-function commandTokens(pattern = controls.source) {
+const controls = /([\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u00a0\u2028\u2029])/u;
+function commandTokens() {
+  const pattern = controls.source;
   try {
     return new RegExp(`\\p{RGI_Emoji}|\\r\\n|${pattern}`, "gv");
   } catch {
@@ -20,14 +21,15 @@ function commandTokens(pattern = controls.source) {
   }
 }
 const tokens = commandTokens();
-const localTokens = commandTokens(`(${controls.source}|[\u2028\u2029])`);
 
-export function visibleCommand(text: string, keepTabs = false) {
+export function visibleCommand(text: string, keepTabs = false, scalar = false) {
   return text.replace(tokens, (token, control: string | undefined) => {
-    // LF and CRLF already have a visible line break. Preserve it for review.
+    // Never present an embedded line break in a JSON string as a field boundary.
+    if (scalar && token === "\r\n") return "⟦U+000D⟧⟦U+000A⟧\n";
+    if (scalar && token === "\n") return "⟦U+000A⟧\n";
     if (control === undefined || token === "\n" || (keepTabs && token === "\t")) return token;
     const point = token.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0");
-    return `⟦U+${point}⟧${token === "\r" ? "\n" : ""}`;
+    return `⟦U+${point}⟧${/[\r\u2028\u2029]/u.test(token) ? "\n" : ""}`;
   });
 }
 
@@ -108,7 +110,7 @@ function reviewLines(rows: ReviewRow[]) {
       const parts = part.split(/(\r\n|[\r\n\u2028\u2029])/u);
       for (let i = 0; i < parts.length; i += 2) {
         const separator = parts[i + 1];
-        const mark = separator && !separator.endsWith("\n") ? separator : "";
+        const mark = separator && (row.scalar || !separator.endsWith("\n")) ? separator : "";
         lines.push({ ...row, label: "", value: "", offset: lines.length, [key]: parts[i] + mark });
       }
     }
@@ -179,22 +181,19 @@ export type ApprovalText = ReturnType<typeof useApprovalText>;
 
 // Chromium counts a literal CRLF as an extra selection position on a triple
 // click. Render one line break and restore the original pair on copy.
-function localText(value: string) {
-  return visibleCommand(value, true)
-    .replaceAll("\r\n", "\n")
-    .replaceAll("\u2028", "⟦U+2028⟧\n")
-    .replaceAll("\u2029", "⟦U+2029⟧\n");
+function localText(value: string, scalar = false) {
+  return visibleCommand(value, true, scalar).replaceAll("\r\n", "\n");
 }
 
 // Map DOM offsets back through generated markers. Literal strings such as
 // "⟦U+200B⟧" are ordinary text. Treat a partially selected marker as one token.
-function originalOffset(value: string, offset: number, end: boolean) {
+function originalOffset(value: string, offset: number, end: boolean, scalar: boolean) {
   let extra = 0;
-  for (const match of value.matchAll(localTokens)) {
+  for (const match of value.matchAll(tokens)) {
     const start = match.index + extra;
     if (offset <= start) break;
     const token = match[0];
-    const width = localText(token).length;
+    const width = localText(token, scalar).length;
     if (width === token.length) continue;
     if (offset < start + width) return match.index + (end ? token.length : 0);
     extra += width - token.length;
@@ -202,7 +201,7 @@ function originalOffset(value: string, offset: number, end: boolean) {
   return offset - extra;
 }
 
-function copySelection(event: ClipboardEvent<HTMLElement>, value: string) {
+function copySelection(event: ClipboardEvent<HTMLElement>, value: string, scalar = false) {
   const selection = event.currentTarget.ownerDocument.getSelection();
   if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
   const range = selection.getRangeAt(0);
@@ -221,8 +220,8 @@ function copySelection(event: ClipboardEvent<HTMLElement>, value: string) {
   const start = prefix.toString().length;
   const end = start + range.toString().length;
   const original = value.slice(
-    originalOffset(value, start, false),
-    originalOffset(value, end, true),
+    originalOffset(value, start, false, scalar),
+    originalOffset(value, end, true, scalar),
   );
   event.clipboardData.setData("text/plain", original);
   event.preventDefault();
@@ -248,8 +247,8 @@ function ExternalText({ rows }: { rows: PreviewPart[] }) {
         {label && <span className="cb-muted">{localText(label)}</span>}
         {value && prose && <div>{localText(value)}</div>}
         {value && !prose && (
-          <pre dir="ltr" onCopy={(event) => copySelection(event, value)}>
-            {localText(value)}
+          <pre dir="ltr" onCopy={(event) => copySelection(event, value, part.scalar)}>
+            {localText(value, part.scalar)}
           </pre>
         )}
       </div>

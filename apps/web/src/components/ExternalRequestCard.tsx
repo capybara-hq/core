@@ -55,6 +55,8 @@ function resolveQuestionState(args: {
   labelOf(id: string): string;
   t: ExternalTranslator;
 }): QuestionState {
+  if (args.item.delivery === "answer_uncertain") return { kind: "cancelled" };
+  if (args.item.delivery) return { kind: "expired" };
   if (args.item.answered !== null) {
     return {
       kind: "answered",
@@ -106,6 +108,11 @@ function approvalActionKind(
 ): "once" | "turn" | "session" | "reject" | "other" {
   const decision = option.answer?.decision;
   if (decision === "deny" || decision === "cancel") return "reject";
+  if (item.localApproval === false) {
+    if (decision === "allow") return "once";
+    if (decision === "allow-session") return "session";
+    return "other";
+  }
   const scope = scopeOf(item.review, option);
   if (scope) return scope;
   return "other";
@@ -118,9 +125,98 @@ function approvalResultLabel(
   labelOf: (id: string) => string,
   t: ExternalTranslator,
 ): string | undefined {
+  if (item.delivery === "answer_uncertain") return t("review.uncertain");
+  if (item.delivery) return t("review.expired");
   if (item.answered) return labelOf(item.answered.optionId);
   if (lateAnswer && state.kind === "answered") return t("answered");
   return undefined;
+}
+
+function approvalProps(
+  item: ExternalRequestItem,
+  state: QuestionState,
+  lateAnswer: boolean,
+  review: ReturnType<typeof useExternalReview>,
+  labelOf: (id: string) => string,
+  answer: (id: string, digest?: string) => Promise<void>,
+  t: ExternalTranslator,
+) {
+  const decision = item.delivery
+    ? undefined
+    : item.options.find((o) => o.id === item.answered?.optionId)?.answer?.decision;
+  const result = approvalResultLabel(item, lateAnswer, state, labelOf, t);
+  return {
+    toolKey: "",
+    input: {},
+    scopes: [],
+    state: approvalStateOf(state, decision),
+    ...(result
+      ? {
+          resultLabel: result,
+          awaitingResult: (!decision && !item.delivery) || decision === "choice",
+        }
+      : {}),
+    actions: review.options.map((o) => {
+      const kind = approvalActionKind(item, o);
+      return {
+        id: o.id,
+        label: labelOf(o.id),
+        kind,
+        deny: o.answer?.decision === "deny",
+        disabled: review.blocked && kind !== "reject",
+        onSelect: () =>
+          void answer(
+            o.id,
+            kind === "reject" || kind === "other" ? undefined : review.data?.digest,
+          ),
+      };
+    }),
+  };
+}
+
+function optionLabels(item: ExternalRequestItem, t: ExternalTranslator, locale: "en" | "zh") {
+  return (id: string) => {
+    const o = item.options.find((x) => x.id === id);
+    const scope = item.localApproval !== false && o && scopeOf(item.review, o);
+    if (scope) return t(`review.${scope}`);
+    return o === undefined ? id : o.label[locale] || o.label.en || id;
+  };
+}
+
+function isPermission(item: ExternalRequestItem) {
+  return (
+    (item.localApproval !== false && !!item.review) ||
+    item.options.some((o) => o.answer && o.answer.decision !== "choice")
+  );
+}
+
+function localWarning(
+  t: ExternalTranslator,
+  locale: "en" | "zh",
+  item: ExternalRequestItem,
+  review: ReturnType<typeof useExternalReview>,
+  agent: string,
+) {
+  const status = review.status ?? review.detailStatus;
+  return status && !status.loading
+    ? t("review.unavailable")
+    : reviewWarning(
+        t,
+        locale,
+        item,
+        review.options.some((o) => scopeOf(item.review, o) === "once"),
+        agent,
+      );
+}
+
+function mixedQuestion(item: ExternalRequestItem) {
+  return (
+    !item.review &&
+    item.options.some((o) => o.answer?.decision === "choice") &&
+    !item.options.some(
+      (o) => o.answer?.decision === "allow" || o.answer?.decision === "allow-session",
+    )
+  );
 }
 
 /**
@@ -190,12 +286,7 @@ function ExternalRequestCardContent({
     // the log has it now; the stream delivers the same event again and is deduplicated by seq
     onSuccess: ({ event }) => appendEvents(qc, orgId, conversationId, [event]),
   });
-  const labelOf = (id: string) => {
-    const o = item.options.find((x) => x.id === id);
-    const scope = o && scopeOf(item.review, o);
-    if (scope) return t(`review.${scope}`);
-    return o === undefined ? id : o.label[locale] || o.label.en || id;
-  };
+  const labelOf = optionLabels(item, t, locale);
   const state = resolveQuestionState({ item, lateAnswer, lateClose, pending, labelOf, t });
 
   async function answer(optionId: string, digest?: string) {
@@ -213,15 +304,18 @@ function ExternalRequestCardContent({
       // the local agent closed it first: the card says closed, the log names the reason
       else if (e instanceof ApiClientError && e.code === "conversation.request_closed")
         setLateClose(true);
-      else toast.error(errorMessage(e));
+      else {
+        if (e instanceof ApiClientError && e.code === "conversation.allow_unavailable")
+          review.refresh();
+        toast.error(errorMessage(e));
+      }
     } finally {
       setPending(false);
     }
   }
 
   // The decision selects the presentation only. The target owns every opaque answer ID.
-  const permission =
-    !!item.review || item.options.some((o) => o.answer && o.answer.decision !== "choice");
+  const permission = isPermission(item);
   useApprovalPresence(permission && state.kind === "pending");
   const review = useExternalReview(
     orgId,
@@ -236,22 +330,25 @@ function ExternalRequestCardContent({
     permission && state.kind === "pending",
   );
   if (permission) {
+    const shared = approvalProps(item, state, lateAnswer, review, labelOf, answer, t);
+    if (item.localApproval === false || mixedQuestion(item)) {
+      return (
+        <>
+          {review.status && <ApprovalReadStatus {...review.status} />}
+          <ApprovalBlock
+            {...shared}
+            tool={item.title}
+            {...(item.detail ? { summary: item.detail } : {})}
+          />
+        </>
+      );
+    }
     const agent = agentName || t("review.agent");
     const status = review.status ?? review.detailStatus;
-    const warning =
-      status && !status.loading
-        ? t("review.unavailable")
-        : reviewWarning(
-            t,
-            locale,
-            item,
-            review.options.some((o) => scopeOf(item.review, o) === "once"),
-            agent,
-          );
-    const decision = item.options.find((o) => o.id === item.answered?.optionId)?.answer?.decision;
-    const result = approvalResultLabel(item, lateAnswer, state, labelOf, t);
+    const warning = localWarning(t, locale, item, review, agent);
     return (
       <ApprovalBlock
+        {...shared}
         tool={agent}
         local={{
           avatar,
@@ -263,28 +360,10 @@ function ExternalRequestCardContent({
           status: status && <ApprovalReadStatus {...status} />,
           ...expansion,
         }}
-        toolKey=""
-        input={{}}
-        scopes={[]}
-        state={approvalStateOf(state, decision)}
         {...(warning && !status?.loading ? { summary: warning } : {})}
         {...(review.data
           ? { externalReview: { id: review.data.digest, text: review.data.text } }
           : {})}
-        {...(result
-          ? { resultLabel: result, awaitingResult: !decision || decision === "choice" }
-          : {})}
-        actions={review.options.map((o) => {
-          const kind = approvalActionKind(item, o);
-          return {
-            id: o.id,
-            label: labelOf(o.id),
-            kind,
-            deny: o.answer?.decision === "deny",
-            disabled: review.blocked && kind !== "reject",
-            onSelect: () => void answer(o.id, kind === "reject" ? undefined : review.data?.digest),
-          };
-        })}
       />
     );
   }

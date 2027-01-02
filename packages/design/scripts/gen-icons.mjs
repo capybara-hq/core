@@ -63,7 +63,6 @@ const ICONS = {
   "arrow-down": "arrow-down",
   "arrow-up-down": "arrow-up-down",
   "circle-alert": "circle-alert",
-  "triangle-alert": "triangle-alert",
   "circle-x": "circle-x",
   "circle-check": "circle-check",
   circle: "circle",
