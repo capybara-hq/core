@@ -2,10 +2,11 @@
 
 import { type ComposerSegment, useToast } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
 import { EFFORTS } from "../../../lib/agents";
 import type { ConversationEvent, MessageToken } from "../../../lib/conversations";
 import type { ComposerMessage } from "../ComposerBar";
+import { blank } from "../composer/draft";
 import { loggedIds } from "../PendingBubbles";
 import type { PendingSwitch } from "../useSelection";
 
@@ -80,7 +81,7 @@ function readDisplay(value: Record<string, unknown>): NonNullable<ComposerMessag
   // Partial segments can hide the original text or associate a token with the wrong words.
   if (Array.isArray(value.segments) && value.segments.length) {
     const segments = value.segments.map(segment);
-    if (segments.every((s) => s !== undefined)) display.segments = segments;
+    if (segments.every((s) => s !== undefined) && !blank(segments)) display.segments = segments;
   }
   return display;
 }
@@ -96,17 +97,17 @@ function readPick(value: unknown): PendingSwitch {
   return pick;
 }
 
+function validMessageId(id: unknown): id is string {
+  return typeof id === "string" && id.length <= 200 && !!id.trim() && !/[\p{Cc}\p{Cs}]/u.test(id);
+}
+
 function readSubmission(item: unknown, copies: string[]): Submission[] {
   if (!record(item) || !record(item.message)) return [];
   const { text, clientMessageId, expectedLocalModeRevision, display, tokens, files, skill } =
     item.message;
   if (expectedLocalModeRevision !== undefined || typeof text !== "string") return [];
   // Without a usable id the original receipt cannot be matched. Never mint a retry id.
-  if (
-    typeof clientMessageId !== "string" ||
-    !clientMessageId.trim() ||
-    /\p{Surrogate}/u.test(clientMessageId)
-  ) {
+  if (!validMessageId(clientMessageId)) {
     if (text) copies.push(text);
     return [];
   }
@@ -141,10 +142,12 @@ export function useMessageRecovery(
   const t = useTranslations("chat");
   const toast = useToast();
   const key = `capybara:pending:${scope}`;
-  const { pending, uncertain } = useMemo(
-    () => ({ pending: new Map<string, Submission>(), uncertain: new Set<string>(), key }),
+  const storage = useMemo(
+    () => ({ pending: new Map<string, Submission>(), uncertain: new Set<string>(), copy: "", key }),
     [key],
   );
+  const { pending, uncertain, copy } = storage;
+  const [, changed] = useReducer((n) => n + 1, 0);
   const finish = useCallback(
     (id: string, received: boolean) => {
       pending.delete(id);
@@ -152,13 +155,16 @@ export function useMessageRecovery(
     },
     [toast, t, pending, uncertain],
   );
-  const [recovered, setRecovered] = useState<{ key: string; text: string }>();
-  const copy = recovered?.key === key ? recovered.text : "";
+  function dismiss() {
+    storage.copy = "";
+    save(key, pending.values(), storage.copy);
+    changed();
+  }
   const loaded = useRef<string | null>(null);
   useEffect(() => {
     // A second reload can happen before the first log read. Leave its saved messages alone.
     const persist = () => {
-      if (loaded.current === key) save(key, pending.values(), copy);
+      if (loaded.current === key) save(key, pending.values(), storage.copy);
     };
     const hide = (e: PageTransitionEvent) => {
       if (!e.persisted) persist();
@@ -168,14 +174,17 @@ export function useMessageRecovery(
       window.removeEventListener("pagehide", hide);
       persist();
     };
-  }, [key, pending, copy]);
+  }, [key, pending, storage]);
   useEffect(() => {
     if (!ready || loaded.current === key) return;
     loaded.current = key;
     const ids = loggedIds(events);
     const copies: string[] = [];
     const submissions = take(key, copies);
-    if (copies.length) setRecovered({ key, text: copies.join("\n\n") });
+    if (copies.length) {
+      storage.copy = copies.join("\n\n");
+      changed();
+    }
     for (const s of submissions) {
       const id = s.message.clientMessageId;
       if (ids.has(id)) {
@@ -187,7 +196,7 @@ export function useMessageRecovery(
       uncertain.add(id);
       restore(s);
     }
-  }, [ready, key, events, restore, toast, t, pending, uncertain]);
+  }, [ready, key, events, restore, toast, t, pending, uncertain, storage]);
   useEffect(() => {
     if (!pending.size) return;
     for (const id of loggedIds(events)) finish(id, true);
@@ -196,6 +205,6 @@ export function useMessageRecovery(
     pending,
     uncertain,
     finish,
-    copyOnly: copy ? { text: copy, dismiss: () => setRecovered(undefined) } : undefined,
+    copyOnly: copy ? { text: copy, dismiss } : undefined,
   };
 }

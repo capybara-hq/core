@@ -1780,8 +1780,9 @@ States: `default`, `untitled`, `rename-menu`, `panel-active`, `overflow`, `long-
     transfer the message and its choices on page exit or navigation, scoped to account, org
     and conversation. Never overwrite an unread transfer during another reload.
     Consume once within 15 minutes. Exclude raw files, draft objects and permission reviews.
-    Ignore damaged display fields and keep readable text. Without a usable ID, show the
-    recovered text for copying or dismissal only. Never create another ID for it.
+    Ignore damaged or blank display segments and keep readable text. If the ID is blank,
+    longer than 200 UTF-16 units or contains controls or unpaired surrogates, keep the text
+    for copying only. Dismissal removes the saved text immediately. Never invent a retry ID.
     A first message with no answer keeps its own retry action apart from any newer draft.
     On creation, carry a newer draft into that conversation once, without sending it.
     A refused first message goes before newer text. Keep both sets of files by server ID,

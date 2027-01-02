@@ -1531,6 +1531,69 @@ describe("the conversation page (ConversationPage)", () => {
     ]);
   });
 
+  const recoveryScope = JSON.stringify(["a1", "o1", "c1"]);
+  const recoveryKey = `capybara:pending:${recoveryScope}`;
+  function storedMessage(id: string, at = Date.now(), segments?: unknown[]) {
+    sessionStorage.setItem(
+      recoveryKey,
+      JSON.stringify({
+        at,
+        items: [
+          {
+            message: {
+              text: "read or copy",
+              clientMessageId: id,
+              display: { files: [], segments },
+            },
+            pick: {},
+          },
+        ],
+      }),
+    );
+  }
+  it("falls back to selectable text for blank recovered segments", async () => {
+    const calls = api({ [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }) });
+    storedMessage("original", Date.now(), ["", " \n", "\t"]);
+    await renderChat();
+    await screen.findByRole("button", { name: "Retry" });
+    const text = screen.getByText("read or copy");
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    expect(range.toString()).toBe("read or copy");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
+  it.each([
+    ["overlong", "x".repeat(201)],
+    ["control character", "a\u0001b"],
+    ["lone surrogate", "a\ud800b"],
+    ["whitespace", "  \u3000 "],
+  ])("recovers text for copying only when the message id is invalid (%s)", async (_, id) => {
+    const calls = api({ [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }) });
+    storedMessage(id);
+    await renderChat();
+    await screen.findByText("read or copy");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Dismiss recovered text" })).toBeTruthy();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
+  it.each([0, 1])("expires recovered sends only after 15 minutes (+%i ms)", (extra) => {
+    const id = "🌙".repeat(100);
+    const now = vi.spyOn(Date, "now").mockReturnValue(2000000);
+    try {
+      storedMessage(id, Date.now() - 15 * 60 * 1000 - extra);
+      const restore = vi.fn();
+      const { result } = renderHook(() => useMessageRecovery(recoveryScope, [], true, restore), {
+        wrapper: ({ children }) => pageElement(children),
+      });
+      expect(result.current.copyOnly).toBeUndefined();
+      expect([...result.current.pending.keys()]).toEqual(extra ? [] : [id]);
+      expect(restore).toHaveBeenCalledTimes(extra ? 0 : 1);
+    } finally {
+      now.mockRestore();
+    }
+  });
   it("keeps readable text without a usable message id for copying only", async () => {
     const calls = api({ [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }) });
     const key = `capybara:pending:${JSON.stringify(["a1", "o1", "c1"])}`;
@@ -1549,6 +1612,7 @@ describe("the conversation page (ConversationPage)", () => {
     expect(sessionStorage.getItem(key)).toContain("only this remains");
     await userEvent.setup().click(screen.getByRole("button", { name: "Dismiss recovered text" }));
     expect(screen.queryByText("only this remains")).toBeNull();
+    expect(sessionStorage.getItem(key)).toBeNull();
     window.dispatchEvent(new Event("pagehide"));
     expect(sessionStorage.getItem(key)).toBeNull();
   });
