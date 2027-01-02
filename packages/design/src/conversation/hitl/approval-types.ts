@@ -121,6 +121,7 @@ export type ApprovalBlockProps = {
     status?: ReactNode;
     avatar?: AvatarValue | undefined;
     place?: string | undefined;
+    projectPath?: string | undefined;
     expanded: boolean;
     onExpand(): void;
   };

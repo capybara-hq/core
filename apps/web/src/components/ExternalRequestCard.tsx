@@ -163,10 +163,12 @@ function ExternalRequestCardContent({
   agentName,
   avatar,
   place,
+  projectPath,
 }: {
   agentName?: string | undefined;
   avatar?: AvatarValue | undefined;
   place?: string | undefined;
+  projectPath?: string | undefined;
   orgId: string;
   conversationId: string;
   item: ExternalRequestItem;
@@ -252,6 +254,7 @@ function ExternalRequestCardContent({
         local={{
           avatar,
           place,
+          projectPath,
           title: item.title,
           status: status && <ApprovalReadStatus {...status} />,
           ...expansion,

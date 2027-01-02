@@ -333,6 +333,15 @@ function metadata(doc: Field, t: Translate) {
 
 export type ReviewRow = { offset: number; label: string; value: string; depth: number };
 
+const bodyFields = new Set(["command", "path", "diff", "content"]);
+
+function literalValue(field: Field) {
+  const { name, value } = field;
+  if (!field.quoted || (value && bodyFields.has(lookup(labels, name) ?? ""))) return value;
+  if (!value.trim() || /^(?:true|false|null|-?\d+(?:\.\d+)?)$/u.test(value)) return `"${value}"`;
+  return value;
+}
+
 function fieldValue(field: Field, t: Translate) {
   const { name, value, children } = field;
   if (children?.length) return "";
@@ -346,9 +355,7 @@ function fieldValue(field: Field, t: Translate) {
     if (value === "add" || value === "update")
       return t(value === "add" ? "local.field.add" : "local.field.edit");
   }
-  if (field.quoted && (!value.trim() || /^(?:true|false|null|-?\d+(?:\.\d+)?)$/u.test(value)))
-    return `"${value}"`;
-  return value;
+  return literalValue(field);
 }
 
 function labelOf(field: Field, parent: Field, t: Translate) {
@@ -360,8 +367,28 @@ function labelOf(field: Field, parent: Field, t: Translate) {
     : fillCopy(t("local.other"), { name: field.name || '""' });
 }
 
-function rowsOf(doc: Field, t: Translate) {
+// Only compare the explicit working directory with the bound project on this
+// computer. A matching basename, a launch directory or a nested path proves nothing.
+function mainField(doc: Field, hidden: Set<Field>, projectPath?: string) {
+  const input = child(doc, "input");
+  const request = child(doc, "request");
+  const subjects: Field[] = [];
+  for (const source of [doc, input, child(input, "rawInput"), request]) {
+    for (const field of source?.children ?? []) {
+      if (!field.quoted) continue;
+      const name = lookup(labels, field.name);
+      if (name === "cwd" && projectPath && field.value === projectPath) hidden.add(field);
+      if (name && bodyFields.has(name)) subjects.push(field);
+    }
+  }
+  if (request?.children?.length && request.children.every((f) => hidden.has(f)))
+    hidden.add(request);
+  return subjects.length === 1 ? subjects[0] : undefined;
+}
+
+function rowsOf(doc: Field, t: Translate, projectPath?: string) {
   const { hidden, translated } = metadata(doc, t);
+  const main = mainField(doc, hidden, projectPath);
   const rows: ReviewRow[] = [];
   const stack = [{ field: doc, parent: doc, depth: 0 }];
   while (stack.length) {
@@ -372,7 +399,7 @@ function rowsOf(doc: Field, t: Translate) {
     const wrapper = field === doc || isWrapper(doc, field, parent);
     if (!wrapper) {
       rows.push({
-        label: labelOf(field, parent, t),
+        label: field === main ? "" : labelOf(field, parent, t),
         value: translated.get(field) ?? fieldValue(field, t),
         offset,
         depth,
@@ -398,10 +425,16 @@ function isWrapper(doc: Field, field: Field, parent: Field) {
   );
 }
 
-export function reviewFields(text: string, title: string, agent: string, t: Translate) {
+export function reviewFields(
+  text: string,
+  title: string,
+  agent: string,
+  t: Translate,
+  projectPath?: string,
+) {
   const doc = parse(text);
   const kind = titleKind(doc, title);
-  const rows = doc ? rowsOf(doc, t) : undefined;
+  const rows = doc ? rowsOf(doc, t, projectPath) : undefined;
   if (doc && !doc.children?.length)
     rows?.push({ offset: 0, label: "", value: fieldValue(doc, t), depth: 0 });
   const network =

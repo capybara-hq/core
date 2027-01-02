@@ -5,6 +5,7 @@ import { Avatar } from "../../display/avatar";
 import { Icon } from "../../icons/icon";
 import { useHaptics } from "../../native";
 import { useDesignT } from "../../provider";
+import { useClassForm } from "../../shell/class-forms";
 import { ApprovalFooter } from "./approval-footer";
 import { ApprovalCode, reviewActions, useApprovalText, visibleCommand } from "./approval-text";
 import type { ApprovalBlockProps } from "./approval-types";
@@ -74,10 +75,11 @@ export function LocalApproval({
 }) {
   const t = useDesignT();
   const root = useShortcuts();
+  const wide = useClassForm() === "wide";
   const haptics = useHaptics();
   const { local, externalReview, tool, summary } = approval;
   const text = externalReview?.text ?? "";
-  const { title, rows } = reviewFields(text, local?.title ?? "", tool, t);
+  const { title, rows } = reviewFields(text, local?.title ?? "", tool, t, local?.projectPath);
   const review = useApprovalText(text, externalReview?.id, local, rows);
   const reject = actions.filter((a) => a.kind === "reject");
   const deny = reject.find((a) => a.deny) ?? reject[0];
@@ -128,7 +130,7 @@ export function LocalApproval({
       {local?.status && <div className="cb-local-warning">{local.status}</div>}
       {summary && (
         <div className="cb-local-warning cb-muted" data-part="summary">
-          <Icon name="circle-alert" size={14} /> <span>{summary}</span>
+          <Icon name="triangle-alert" size={14} /> <span>{summary}</span>
         </div>
       )}
       <ApprovalFooter subject={title} hideSingleContext>
@@ -145,6 +147,7 @@ export function LocalApproval({
             {reject.map((action) => (
               <Button
                 key={action.id}
+                variant={wide && action.deny ? "ghost" : "default"}
                 disabled={busy || action.disabled === true}
                 aria-label={action.label}
                 {...(action === deny

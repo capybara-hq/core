@@ -4086,7 +4086,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     const { container } = await renderChat("zh");
     const session = await screen.findByRole("button", { name: "本次会话允许" });
     const card = session.closest('[data-part="approval-block"]');
-    expect(card?.textContent).toContain("pnpm test");
+    expect(card?.querySelector('[data-part="command-text"]')?.textContent).toBe("pnpm test");
     expect(card?.querySelector('[data-part="card-title"]')?.textContent).toBe(
       "Claude Code 想运行命令",
     );

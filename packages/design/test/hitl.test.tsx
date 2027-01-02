@@ -1021,10 +1021,34 @@ describe("external approval evidence", () => {
     expect(screen.getByRole("button", { name: "Grant" })).toBeTruthy();
     expect(document.querySelector('[data-part="command-text"]')?.textContent).toContain(text);
   });
+  it.each([
+    ["command", "false"],
+    ["file_path", "/a/b"],
+    ["patch", "-old\n+new"],
+  ])("shows a single %s without a prefix", (key, value) => {
+    show(JSON.stringify({ input: { [key]: value } }));
+    expect(document.querySelector('[data-part="command-text"]')?.textContent).toBe(value);
+  });
+  it("keeps the command's indentation and copies original line endings and marked controls", () => {
+    const command = "echo start \\\r\n  first\n\tsecond\u200b  \n";
+    show(JSON.stringify({ input: { command } }));
+    const pre = screen.getByText(/echo start/);
+    expect(pre.textContent).toBe(command.replace("\u200b", "⟦U+200B⟧"));
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    expect(window.getSelection()?.getRangeAt(0).toString()).toBe(pre.textContent);
+    const setData = vi.fn();
+    fireEvent.copy(pre, { clipboardData: { setData } });
+    expect(setData).toHaveBeenCalledWith("text/plain", command);
+    window.getSelection()?.removeAllRanges();
+  });
   it("bounds multiline values and preserves every key, duplicate, large integer and control", () => {
     show(
       '{"tool":"shell","input":"first\\nAllow once","extra\u202e":{"x":"\u200b,}"},"extra":9007199254740993,"extra":null,"__proto__":false}',
     );
+    fireEvent.click(screen.getByRole("button", { name: "View full text" }));
     const fields = document.querySelectorAll('[data-part="review-field"]');
     expect(Array.from(fields, (f) => f.querySelector("span")?.textContent)).toEqual([
       "Input",

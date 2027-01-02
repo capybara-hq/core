@@ -471,6 +471,9 @@ for (const locale of ["en", "zh"] as const) {
       expect(document.querySelector('[data-part="summary"]')?.textContent).toContain(
         sample[locale],
       );
+      expect(
+        document.querySelector('[data-part="summary"] [data-icon="triangle-alert"]'),
+      ).toBeTruthy();
       expect(button(turn)).toBeNull();
       expect(button(zh ? "本次会话允许" : "Allow for session")).toBeNull();
       if (agent === "Codex") {
@@ -626,3 +629,29 @@ it("limits shortcuts to the focused or sole approval and ignores typing, repeats
     expect(calls.filter((c) => c.method === "POST").map(bodyOf)).toEqual([{ optionId: "no" }]),
   );
 });
+
+it.each([undefined, "/another/pay-core", "/repo/pay-core/sub"])(
+  "keeps the execution directory when the project path is %s",
+  async (projectPath) => {
+    const { item, event } = fixture(
+      JSON.stringify({
+        tool: "Bash",
+        input: { command: "pwd", cwd: "/repo/pay-core", grantRoot: "/repo" },
+      }),
+    );
+    stubApi({ [read]: () => json(200, { events: [event] }) });
+    renderPage(
+      <ExternalRequestCard
+        orgId="o1"
+        conversationId="c1"
+        item={item}
+        place="Mac · pay-core"
+        projectPath={projectPath}
+      />,
+      { locale: "zh" },
+    );
+    await waitButton("允许一次");
+    const body = document.querySelector('[data-part="command-text"]');
+    expect(body?.textContent).toBe("pwd执行目录/repo/pay-core授权目录/repo");
+  },
+);

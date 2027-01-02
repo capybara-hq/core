@@ -208,6 +208,13 @@ function ConversationThread({
         localName={external?.label}
         localAvatar={localAvatar}
         localPlace={[deviceLabel, conv.conversation?.project?.name].filter(Boolean).join(" · ")}
+        localProjectPath={
+          deviceLabel &&
+          deviceDataId === conv.conversation?.deviceId &&
+          conv.conversation?.project?.name
+            ? conv.conversation.project.path
+            : undefined
+        }
         entries={tl.threadEntries}
         read={tl.read}
         {...(tl.latestPrompt ? { latestPrompt: tl.latestPrompt } : {})}

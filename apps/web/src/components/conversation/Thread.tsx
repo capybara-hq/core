@@ -58,6 +58,7 @@ export function Thread({
   localName,
   localAvatar,
   localPlace,
+  localProjectPath,
   entries,
   read,
   latestPrompt,
@@ -186,6 +187,7 @@ export function Thread({
       localName,
       localAvatar,
       localPlace,
+      localProjectPath,
       info,
       reasoningOf,
       sizes,
@@ -224,6 +226,7 @@ export function Thread({
       localName,
       localAvatar,
       localPlace,
+      localProjectPath,
       info,
       reasoningOf,
       sizes,
@@ -497,6 +500,7 @@ function EntryNode({
           agentName={c.localName}
           avatar={c.localAvatar}
           place={c.localPlace}
+          projectPath={c.localProjectPath}
         />
       );
     case "external-notice":

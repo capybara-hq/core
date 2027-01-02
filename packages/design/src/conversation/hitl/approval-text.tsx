@@ -21,10 +21,10 @@ function commandTokens() {
 }
 const tokens = commandTokens();
 
-export function visibleCommand(text: string) {
+export function visibleCommand(text: string, keepTabs = false) {
   return text.replace(tokens, (token, control: string | undefined) => {
     // LF and CRLF already have a visible line break. Preserve it for review.
-    if (control === undefined || token === "\n") return token;
+    if (control === undefined || token === "\n" || (keepTabs && token === "\t")) return token;
     const point = token.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0");
     return `⟦U+${point}⟧${token === "\r" ? "\n" : ""}`;
   });
@@ -51,7 +51,7 @@ export function compactCommand(text: string) {
   return `${visibleCommand(head)}…${visibleCommand(tail)}`;
 }
 
-function previewOf(text: string) {
+function previewOf(text: string, keepTabs = false) {
   const chars = Array.from(text);
   const breaks = Array.from(text.matchAll(/\r\n|[\r\n\u2028\u2029]/gu));
   if (chars.length <= HALF * 2 && breaks.length < LINES * 2) return undefined;
@@ -65,8 +65,8 @@ function previewOf(text: string) {
       .join(""),
   );
   return {
-    head: visibleCommand(head),
-    tail: visibleCommand(tail),
+    head: visibleCommand(head, keepTabs),
+    tail: visibleCommand(tail, keepTabs),
     omitted: chars.length - Array.from(head).length - Array.from(tail).length,
   };
 }
@@ -86,12 +86,14 @@ export function useApprovalText(
   // The original threshold still gates the action. Never use a raw JSON slice
   // for the visible preview, and count decoded newlines in edits as well.
   const preview = previewOf(
-    rows ? rows.map((r) => [r.label, r.value].filter(Boolean).join("  ")).join("\n") : text,
+    rows ? rows.map((r) => [r.label, r.value].filter(Boolean).join("\n")).join("\n") : text,
+    !!local || !!rows,
   );
   const long = preview !== undefined || (!!rows && !!previewOf(text));
   const collapsed = long && !expanded;
   return {
     text,
+    keepTabs: !!local,
     preview: collapsed ? preview : undefined,
     focus,
     long,
@@ -114,7 +116,24 @@ function ExternalText({ rows }: { rows: ReviewRow[] }) {
   return rows.map(({ offset, label, value, depth }) => (
     <div data-part="review-field" key={offset} data-depth={depth}>
       {label && <span className="cb-muted">{visibleCommand(label)}</span>}
-      {value && <pre dir="ltr">{visibleCommand(value)}</pre>}
+      {value && (
+        <pre
+          dir="ltr"
+          onCopy={(event) => {
+            // Keep visible control markers for review, but copy a fully selected value verbatim.
+            const selection = window.getSelection();
+            if (
+              selection?.rangeCount !== 1 ||
+              selection.getRangeAt(0).toString() !== event.currentTarget.textContent
+            )
+              return;
+            event.clipboardData.setData("text/plain", value);
+            event.preventDefault();
+          }}
+        >
+          {visibleCommand(value, true)}
+        </pre>
+      )}
     </div>
   ));
 }
@@ -166,7 +185,7 @@ export function ApprovalCode({
           <span className="cb-muted cb-small">{t("hitl.emptyCommand")}</span>
         ) : (
           <CodeBlock
-            text={preview?.head ?? visibleCommand(review.text)}
+            text={preview?.head ?? visibleCommand(review.text, review.keepTabs)}
             framed={false}
             {...(expanded && !incomplete ? { copyable: true, copyText: review.text } : {})}
             {...(title ? { title } : {})}
