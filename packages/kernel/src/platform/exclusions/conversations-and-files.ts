@@ -13,6 +13,16 @@ export const CONVERSATIONS_AND_FILES_EXCLUSIONS: readonly Exclusion[] = [
     reason: "Only the interactive owner's UI can report seeing a reply.",
   },
   {
+    route: "GET /api/v1/orgs/:orgId/me/sidebar-pins",
+    category: "human-only",
+    reason: "Personal sidebar pin list for an interactive session.",
+  },
+  {
+    route: "PUT /api/v1/orgs/:orgId/me/sidebar-pins/:kind/:id",
+    category: "human-only",
+    reason: "Personal sidebar pin toggle for an interactive session.",
+  },
+  {
     route: "GET /api/v1/orgs/:orgId/conversations/:id/permissions",
     category: "human-only",
     reason: "Interactive owner session permission selection and device-bound consent",

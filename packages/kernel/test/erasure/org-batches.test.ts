@@ -839,3 +839,43 @@ it("detects late decisions before parent deletion and final receipts", async () 
     [{ id: "relogin-late-org-device" }],
   );
 });
+
+it("erases the deleted org's sidebar pins before memberships and preserves another org's pins", async () => {
+  const db = kernelDb(pool);
+  await sql`
+    INSERT INTO capybara.orgs (id, slug, name, deleted_at) VALUES
+      ('pins-target', 'pins-target', 'Target', now()),
+      ('pins-survivor', 'pins-survivor', 'Survivor', null);
+    INSERT INTO capybara.accounts (id, display_name) VALUES ('pins-alice', 'Alice');
+    INSERT INTO capybara.memberships (org_id, account_id, role) VALUES
+      ('pins-target', 'pins-alice', 'owner'),
+      ('pins-survivor', 'pins-alice', 'owner');
+    INSERT INTO capybara.sidebar_pins (org_id, account_id, kind, target_id) VALUES
+      ('pins-target', 'pins-alice', 'bot', 'bot-target'),
+      ('pins-survivor', 'pins-alice', 'bot', 'bot-survivor');
+  `.execute(db);
+
+  await withOrgScope("pins-target", async () => {
+    expect(await orgResidual(db, "pins-target")).toBe("sidebar_pins");
+    expect(
+      await db.transaction().execute((tx) => eraseOrgBatch(tx, "pins-target", "rows")),
+    ).toEqual({
+      removed: 1,
+    });
+    expect(await orgResidual(db, "pins-target")).toBe("memberships");
+    expect(
+      await db.transaction().execute((tx) => eraseOrgBatch(tx, "pins-target", "rows")),
+    ).toEqual({
+      removed: 1,
+    });
+    expect(await orgResidual(db, "pins-target")).toBeUndefined();
+  });
+
+  expect(
+    await db
+      .selectFrom("sidebar_pins")
+      .select(["org_id", "target_id"])
+      .where("account_id", "=", "pins-alice")
+      .execute(),
+  ).toEqual([{ org_id: "pins-survivor", target_id: "bot-survivor" }]);
+});

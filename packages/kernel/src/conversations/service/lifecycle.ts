@@ -385,6 +385,12 @@ export async function markDeletedTx(
     .deleteFrom("conversation_queue")
     .where("conversation_id", "=", conversationId)
     .execute();
+  await host.db
+    .deleteFrom("sidebar_pins")
+    .where("org_id", "=", orgId)
+    .where("kind", "=", "conversation")
+    .where("target_id", "=", conversationId)
+    .execute();
   await unbindConversation(host.db.db, conversationId);
   // its shares stop with it and their snapshots are owed for deletion (file sharing spec §9);
   // a share being created waits on the row lock above (`FOR SHARE`) and then finds it deleted

@@ -502,6 +502,9 @@
       "name_taken": "该组织已有同名的智能体模板，同一名称不能在一个组织中出现两次。请换一个名称。",
       "version_conflict": "你编辑期间有人保存了这个模板。请刷新页面后重新修改。"
     },
+    "sidebar_pin": {
+      "limit_reached": "侧栏置顶数量已达上限，请先取消置顶一些项目。"
+    },
     "conversation": {
       "not_found": "会话不存在或你无权访问。",
       "output_not_found": "完整输出已过期或不存在。",

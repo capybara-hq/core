@@ -107,6 +107,7 @@ const direct: readonly [OrgTable, string][] = [
   ["runs", "trigger_account_id"],
   ["sandbox_operation_intents", "account_id"],
   ["sessions", "account_id"],
+  ["sidebar_pins", "account_id"],
   ["skill_change_requests", "decided_by requested_by_account"],
   ["skill_versions", "created_by"],
   ["skills", "created_by maintainer_account_id"],

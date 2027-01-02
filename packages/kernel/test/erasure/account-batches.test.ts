@@ -1726,3 +1726,44 @@ it("rejects incoming and outgoing foreign ownership links", async () => {
   expect(await orgPurge(safe.orgId)).toEqual({ removed: 1 });
   expect(await hashesIn(safe.orgId)).toEqual([]);
 });
+
+it("erases an account's sidebar pins before memberships while preserving other accounts' pins", async () => {
+  const db = kernelDb(pool);
+  const orgId = "pins-acct-org";
+  const subject = "pins-acct-subject";
+  const other = "pins-acct-other";
+  await sql`
+    INSERT INTO capybara.orgs (id, slug, name) VALUES ('pins-acct-org', 'pins-acct-org', 'Pins');
+    INSERT INTO capybara.accounts (id, display_name, status, erasure_requested) VALUES
+      ('pins-acct-subject', 'Erased', 'disabled', true),
+      ('pins-acct-other', 'Preserved', 'active', false);
+    INSERT INTO capybara.memberships (org_id, account_id, role) VALUES
+      ('pins-acct-org', 'pins-acct-subject', 'member'),
+      ('pins-acct-org', 'pins-acct-other', 'owner');
+    INSERT INTO capybara.sidebar_pins (org_id, account_id, kind, target_id) VALUES
+      ('pins-acct-org', 'pins-acct-subject', 'bot', 'bot-1'),
+      ('pins-acct-org', 'pins-acct-other', 'bot', 'bot-1');
+  `.execute(db);
+
+  const residual = () =>
+    asPlatform("verify sidebar pin account cleanup", () => accountResidual(db, subject));
+  expect(await residual()).toBe("account-reference-memberships");
+  await withOrgScope(orgId, async () => {
+    // First batch deletes sidebar_pins (ordered before memberships in account-batches rules).
+    expect(await db.transaction().execute((tx) => accountErasureBatch(tx, subject, orgId))).toEqual(
+      { removed: 1 },
+    );
+    expect(
+      await db
+        .selectFrom("sidebar_pins")
+        .select(["account_id", "target_id"])
+        .where("org_id", "=", orgId)
+        .execute(),
+    ).toEqual([{ account_id: other, target_id: "bot-1" }]);
+    // Second batch deletes membership.
+    expect(await db.transaction().execute((tx) => accountErasureBatch(tx, subject, orgId))).toEqual(
+      { removed: 1 },
+    );
+  });
+  expect(await residual()).toBeUndefined();
+});

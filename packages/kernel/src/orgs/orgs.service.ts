@@ -484,6 +484,7 @@ export class OrgsService {
       .set({ current_org_id: null })
       .where("current_org_id", "=", orgId)
       .execute();
+    await this.db.deleteFrom("sidebar_pins").where("org_id", "=", orgId).execute();
     await audit(this.db.db, {
       actorAccountId: actor.id,
       ...(actorTokenId !== undefined && { actorTokenId }),

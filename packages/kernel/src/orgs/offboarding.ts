@@ -198,6 +198,11 @@ export class Offboarding {
     );
     const devices = owned.filter((d) => d.deleted_at === null);
     await this.ceilings.lock({ orgId }, "org");
+    const sidebarPins = await this.db
+      .deleteFrom("sidebar_pins")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .executeTakeFirst();
     const deleted = await this.db
       .deleteFrom("memberships")
       .where("org_id", "=", orgId)
@@ -501,6 +506,9 @@ export class Offboarding {
         ...(excluded.length > 0 && { directoryExcluded: excluded }),
         ...(devices.length > 0 && { devicesDeleted: devices.length }),
         ...(queued.length > 0 && { queuedMessagesDeleted: queued.length }),
+        ...(Number(sidebarPins.numDeletedRows) > 0 && {
+          sidebarPinsDeleted: Number(sidebarPins.numDeletedRows),
+        }),
         ...(sharesRevoked > 0 && { sharesRevoked }),
       },
     });

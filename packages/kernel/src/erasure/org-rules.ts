@@ -126,6 +126,7 @@ export const rowRules: OrgRule[] = [
   rule("file_previewers", "org_id, plugin, previewer_id"),
   rule("inbox_items", "id"),
   rule("invitations", "id"),
+  rule("sidebar_pins", "org_id, account_id, kind, target_id"),
   rule("memberships", "org_id, account_id"),
   rule("model_budget_member_usage", "org_id, account_id, period_start, bucket"),
   rule("model_budget_org_usage", "org_id, period_start, bucket, shard"),
@@ -462,6 +463,9 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["device_relogin", "(child.predecessor_id = parent.id OR child.successor_id = parent.id)"],
   ],
   plugin_installs: [["plugin_install_components", "child.install_id = parent.id"]],
+  memberships: [
+    ["sidebar_pins", "child.org_id = parent.org_id AND child.account_id = parent.account_id"],
+  ],
   skills: [
     ["skill_change_requests", "child.skill_id = parent.id"],
     ["skill_versions", "child.skill_id = parent.id"],
