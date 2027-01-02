@@ -110,13 +110,15 @@ for (const name of ["chat", "needs-computer", "first", "new"]) {
       await page.evaluate(async () => {
         await document.fonts.ready;
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        await Promise.all(
-          document
-            .getAnimations()
-            .filter((a) => a instanceof CSSTransition)
-            .map((a) => a.finished),
-        );
       });
+      // A replacement hover transition cancels the old finished promise.
+      // Check each frame so we also wait for the replacement to settle.
+      await page.waitForFunction(
+        () =>
+          !document
+            .getAnimations()
+            .some((a) => a instanceof CSSTransition && (a.pending || a.playState === "running")),
+      );
       const [left, right] = await Promise.all([capture(ref, id), capture(page, id)]);
       for (const [label, snap] of [
         ["reference", left],
@@ -247,6 +249,7 @@ test.describe("compact direct controls", () => {
     await page.getByText("不用电脑", { exact: true }).click();
     const menu = page.getByRole("menu");
     await expect(menu.getByText("Computer 31")).toBeAttached();
+    await expect(menu).toBeInViewport();
     const rect = await box(menu);
     expect.soft(rect.y).toBeGreaterThanOrEqual(0);
     expect.soft(rect.y + rect.height).toBeLessThanOrEqual(844);
