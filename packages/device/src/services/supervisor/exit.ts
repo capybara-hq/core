@@ -18,13 +18,14 @@ function pause(ms: number, signal: AbortSignal) {
   });
 }
 
-const WAITERS = 4;
-const LIMIT = 12;
 const SCAN_MS = 50;
 
-// Four socket waiters share the device's stop budget. A disconnected waiter
-// leaves its job charged until the daemon publishes exact evidence.
+// Each host owns its waiters and outstanding stops for the entire drain.
+// Losing a socket does not release the corresponding daemon job.
 class ExitQueue {
+  private readonly waiters: number;
+  private outstanding = 0;
+  private exhausted = false;
   private confirmed = new Set<string>();
   private detached = new Set<string>();
   private rejected = new Set<string>();
@@ -40,7 +41,9 @@ class ExitQueue {
     private ids: string[],
     private signal: AbortSignal,
     private exit: Exit,
-  ) {}
+  ) {
+    this.waiters = Math.min(4, exit.share);
+  }
 
   private left(retry = false) {
     // Even a saturated queue must leave one bounded opportunity to retry
@@ -62,24 +65,23 @@ class ExitQueue {
 
   private confirm(id: string) {
     this.detached.delete(id);
-    if (this.rejected.delete(id)) this.exit.rejected--;
-    this.exit.outstanding--;
+    this.rejected.delete(id);
+    this.outstanding--;
     this.confirmed.add(id);
     if (this.confirmed.size >= BATCH) this.flush();
   }
 
-  private scan() {
-    if (!this.detached.size || performance.now() - this.lastScan < SCAN_MS) return;
-    this.lastScan = performance.now();
+  private scan(force = false) {
+    if (!this.detached.size || (!force && performance.now() - this.lastScan < SCAN_MS)) return;
     const found = this.ctx.placements.readReceipts(this.name, this.placementId, this.detached);
     for (const id of found) this.confirm(id);
+    this.lastScan = performance.now();
   }
 
   private async attempt(treeId: string, slice: number, retry = false) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), Math.min(slice, this.left(retry)));
     const progress = { sent: false, replied: false };
-    this.exit.waiters++;
     try {
       await exchangeTreeStop(
         this.ctx,
@@ -94,16 +96,12 @@ class ExitQueue {
         treeId,
         ctl.signal.aborted || this.signal.aborted ? "timeout" : "no_verified_reply",
       );
-      if (!progress.sent && !retry) this.exit.outstanding--;
+      if (!progress.sent && !retry) this.outstanding--;
       else {
         this.detached.add(treeId);
-        if (progress.replied && !retry) {
-          this.rejected.add(treeId);
-          this.exit.rejected++;
-        }
+        if (progress.replied) this.rejected.add(treeId);
       }
     } finally {
-      this.exit.waiters--;
       clearTimeout(timer);
     }
   }
@@ -111,18 +109,25 @@ class ExitQueue {
   private async worker(lane: number) {
     while (
       this.next < this.ids.length &&
+      !this.exhausted &&
       !this.signal.aborted &&
-      this.left() > 0 &&
-      !this.exit.failed.has(this.name)
+      this.left() > 0
     ) {
-      if (this.exit.outstanding >= LIMIT) this.scan();
-      // A negative response cannot free a slot, but there is no work left to wait for.
-      if (this.exit.rejected >= LIMIT) return;
-      if (this.exit.outstanding >= LIMIT || this.exit.waiters >= WAITERS) {
+      if (this.outstanding >= this.exit.share) {
+        // Even a negative reply can race with the publication of a valid receipt.
+        this.scan(this.rejected.size >= this.exit.share);
+        if (this.rejected.size >= this.exit.share) {
+          this.exhausted = true;
+          return;
+        }
+      }
+      // Synchronous receipt reads and batch writes consume the same exit budget.
+      if (this.left() <= 0 || this.signal.aborted || this.exit.failed.has(this.name)) return;
+      if (this.outstanding >= this.exit.share) {
         await pause(Math.min(SCAN_MS, this.left()), this.signal);
         continue;
       }
-      this.exit.outstanding++;
+      this.outstanding++;
       await this.attempt(this.ids[this.next++] as string, lane === 0 ? 1500 : SCAN_MS);
     }
   }
@@ -133,8 +138,8 @@ class ExitQueue {
     const earliest = Math.max(this.exit.started + 300, this.lastScan + SCAN_MS);
     while (!this.signal.aborted && this.left(true) > 0) {
       const wait = earliest - performance.now();
-      if (wait <= 0 && this.exit.waiters < WAITERS) break;
-      await pause(Math.min(wait > 0 ? Math.ceil(wait) : SCAN_MS, this.left(true)), this.signal);
+      if (wait <= 0) break;
+      await pause(Math.min(Math.ceil(wait), this.left(true)), this.signal);
     }
     this.scan();
     if (this.detached.has(id) && this.left(true) > 0 && !this.signal.aborted) {
@@ -143,9 +148,12 @@ class ExitQueue {
   }
 
   async run(interrupted?: string) {
-    if (interrupted) this.detached.add(interrupted);
+    if (interrupted) {
+      this.detached.add(interrupted);
+      this.outstanding++;
+    }
     await Promise.all(
-      Array.from({ length: Math.min(WAITERS, this.ids.length) }, (_, i) => this.worker(i)),
+      Array.from({ length: Math.min(this.waiters, this.ids.length) }, (_, i) => this.worker(i)),
     );
     if (
       interrupted &&

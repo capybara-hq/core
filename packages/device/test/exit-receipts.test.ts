@@ -79,30 +79,34 @@ function fixture(count: number, unsent: string[] = []) {
     ctx.placements.confirmExit(service, "a".repeat(32));
   });
   ctx.running.set(service, {
-    spec: { host: true },
+    spec: { host: true, name: service },
     proc: { stop },
     gone: gone.promise,
   } as unknown as Running);
   const calls: string[] = [];
   const slow = new Set<string>();
-  let active = 0,
-    peak = 0;
+  const active = new Map<string, number>();
+  const peaks = new Map<string, number>();
+  const sentBy = new Map<string, string[]>();
   const ack = (id: string, conn: EventEmitter) => {
     processes.delete(id);
     conn.emit("data", encodeServiceMessage(Buffer.from(JSON.stringify(tree(id)))));
   };
   const transport = {
-    send(id: string, conn: EventEmitter) {
+    send(id: string, conn: EventEmitter, _name: string) {
       if (!slow.has(id)) setTimeout(() => ack(id, conn), 1);
     },
   };
-  ctx.dial = async () => {
-    peak = Math.max(peak, ++active);
+  ctx.dial = async (r) => {
+    const name = r.spec.name;
+    const open = (active.get(name) ?? 0) + 1;
+    active.set(name, open);
+    peaks.set(name, Math.max(peaks.get(name) ?? 0, open));
     const conn = new EventEmitter();
     let closed = false;
     return Object.assign(conn, {
       destroy() {
-        if (!closed) active--;
+        if (!closed) active.set(name, (active.get(name) ?? 0) - 1);
         closed = true;
       },
       write(frame: Buffer) {
@@ -110,7 +114,11 @@ function fixture(count: number, unsent: string[] = []) {
         const control = body && parseServiceControlEnvelope(body);
         if (control?.kind !== "stopTree") throw Error("Unexpected dispatch");
         calls.push(control.treeId);
-        transport.send(control.treeId, conn);
+        if (control.service !== name) throw Error("Wrong host");
+        const sent = sentBy.get(name) ?? [];
+        sent.push(control.treeId);
+        sentBy.set(name, sent);
+        transport.send(control.treeId, conn, name);
       },
     }) as unknown as Socket;
   };
@@ -129,11 +137,13 @@ function fixture(count: number, unsent: string[] = []) {
     const elapsed = performance.now();
     const ms = Math.round(wall.now() - start);
     expect(stop).toHaveBeenCalledOnce();
-    expect(peak).toBeLessThanOrEqual(4);
+    for (const peak of peaks.values()) expect(peak).toBeLessThanOrEqual(4);
     expect(elapsed).toBeLessThanOrEqual(10000);
     return { error, elapsed, ms };
   }
   return {
+    peaks,
+    sentBy,
     gone,
     dir,
     file: join(dir, "placements", `${service}.json`),
@@ -431,7 +441,14 @@ it.each([75, 149, 353].flatMap((n) => [0, 4].map((stuck) => [n, stuck] as const)
     expect(current.settled).toBeGreaterThanOrEqual(old.settled);
     expect(current.peak).toBeLessThanOrEqual(12);
     expect(current.failed).toBe(0);
-    expect(current.settled).toBeGreaterThanOrEqual(Math.min(count - stuck, 140));
+    const baseline = new Map([
+      [75, [75, 71]],
+      [149, [149, 144]],
+      [353, [223, 144]],
+    ]);
+    expect(current.settled).toBeGreaterThanOrEqual(
+      baseline.get(count)?.[stuck === 0 ? 0 : 1] ?? count,
+    );
   },
 );
 
@@ -645,29 +662,33 @@ it("rejects a queued control when exit starts before its turn", async () => {
   expect(f.calls).toEqual([]);
 });
 
-it("shares the twelve slots across simultaneous host exits", async () => {
-  const f = fixture(24);
-  const other = "other.agents";
-  const file = join(f.dir, "placements", `${other}.json`);
-  writePrivate(
-    file,
-    JSON.stringify({ ...f.read(), pending: Array.from({ length: 24 }, (_, i) => String(i + 24)) }),
-  );
+type Fixture = ReturnType<typeof fixture>;
+
+function addHost(f: Fixture, name: string, count: number) {
+  const pending = Array.from({ length: count }, (_, i) => String(i));
+  writePrivate(join(f.dir, "placements", `${name}.json`), JSON.stringify({ ...f.read(), pending }));
   const gone = deferred();
   const stop = vi.fn(async () => {
-    f.ctx.running.delete(other);
-    f.ctx.placements.confirmExit(other, "a".repeat(32));
+    f.ctx.running.delete(name);
+    f.ctx.placements.confirmExit(name, "a".repeat(32));
     gone.resolve();
   });
-  f.ctx.running.set(other, {
-    spec: { host: true },
+  f.ctx.running.set(name, {
+    spec: { host: true, name },
     proc: { stop },
     gone: gone.promise,
   } as unknown as Running);
+  return { stop, read: () => f.ctx.placements.read(name) };
+}
+
+it("splits twelve slots evenly across simultaneous host exits", async () => {
+  const f = fixture(24);
+  const other = addHost(f, "other.agents", 24);
   f.transport.send = (_, conn) => conn.emit("error", Error("offline"));
   await f.exit();
   expect(f.calls).toHaveLength(12);
-  expect(stop).toHaveBeenCalledOnce();
+  for (const name of [service, "other.agents"]) expect(f.sentBy.get(name)).toHaveLength(6);
+  expect(other.stop).toHaveBeenCalledOnce();
 });
 
 it("charges the interrupted control while the other slots fill", async () => {
@@ -714,4 +735,244 @@ it("clears the diagnostic on clean exit even if the host has already gone", asyn
   writePrivate(f.diagnostic, "{}");
   expect((await f.exit()).error).toBeUndefined();
   expect(existsSync(f.diagnostic)).toBe(false);
+});
+
+function rejectStop(conn: EventEmitter) {
+  conn.emit("data", encodeServiceMessage(Buffer.from('{"ok":false}')));
+}
+
+function reply(name: string, id: string, conn: EventEmitter) {
+  conn.emit(
+    "data",
+    encodeServiceMessage(Buffer.from(JSON.stringify({ ...tree(id), service: name }))),
+  );
+}
+
+async function interrupt(f: Fixture) {
+  const sent = deferred();
+  f.transport.send = () => sent.resolve();
+  const first = f.supervisor
+    .control({ kind: "stopTree", ...tree("0") }, new AbortController().signal)
+    .catch(() => {});
+  await sent.promise;
+  return { first };
+}
+
+it.each(["disconnect", "reject", "gone", "interrupted"])(
+  "drains the healthy host independently of %s",
+  async (mode) => {
+    const f = fixture(24);
+    const b = addHost(f, "other.agents", 20);
+    const interrupted = mode === "interrupted" ? await interrupt(f) : undefined;
+    f.transport.send = (id, conn, name) => {
+      if (name !== service) setTimeout(() => reply(name, id, conn), 1);
+      else if (mode === "reject") rejectStop(conn);
+      else conn.emit("error", Error("offline"));
+    };
+    if (mode === "gone" || mode === "interrupted") setTimeout(f.gone.resolve, 50);
+    let healthyAt = -1;
+    const finish = b.stop.getMockImplementation();
+    b.stop.mockImplementationOnce(async () => {
+      healthyAt = performance.now();
+      await finish?.();
+    });
+    const result = await f.exit();
+    await interrupted?.first;
+    console.info({ mode, healthy: b.read()?.stopped.length, healthyAt, elapsed: result.elapsed });
+    expect(healthyAt).toBe(5);
+    expect(b.read()?.stopped).toHaveLength(20);
+    expect(b.read()?.pending).toEqual([]);
+    expect(b.stop).toHaveBeenCalledOnce();
+    expect(f.sentBy.get(service)).toHaveLength(6);
+    expect(f.read()?.pending).toHaveLength(24);
+    expect(result.error).toBeInstanceOf(Error);
+  },
+);
+
+it("retries once while a second host fills its waiters until 8000 ms", async () => {
+  const f = fixture(1);
+  const b = addHost(f, "busy.agents", 1000);
+  const { first } = await interrupt(f);
+  let last = 0,
+    retryAt = -1;
+  f.transport.send = (id, conn, name) => {
+    if (name === service) {
+      retryAt = performance.now();
+      f.ack(id, conn);
+    } else {
+      last = performance.now();
+      setTimeout(() => reply(name, id, conn), 40);
+    }
+  };
+  await f.exit();
+  await first;
+  expect(last).toBe(7960);
+  expect(b.read()?.stopped.length).toBeGreaterThan(0);
+  expect(f.sentBy.get(service)).toEqual(["0", "0"]);
+  expect(retryAt).toBe(300);
+  expect(f.read()?.stopped).toEqual(["0"]);
+});
+
+it.each([1, 16])("counts explicit retry failure once among %i trees", async (count) => {
+  const f = fixture(count);
+  const { first } = await interrupt(f);
+  f.transport.send = (_, conn) => rejectStop(conn);
+  const { elapsed, error } = await f.exit();
+  await first;
+  console.info({ count, elapsed, attempts: f.calls.length });
+  expect(error).toBeInstanceOf(Error);
+  expect(f.calls.filter((id) => id === "0")).toHaveLength(2);
+  expect(f.calls).toHaveLength(Math.min(12, count) + 1);
+  expect(elapsed).toBe(count === 1 ? 300 : 7500);
+  expect(f.read()?.pending).toHaveLength(count);
+});
+
+function slowScans(f: Fixture, delay: number) {
+  const now = performance.now.bind(performance);
+  let offset = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now() + offset);
+  onTestFinished(() => clock.mockRestore());
+  const scans: { start: number; end: number }[] = [];
+  const read = f.ctx.placements.readReceipts.bind(f.ctx.placements);
+  vi.spyOn(f.ctx.placements, "readReceipts").mockImplementation((name, placement, ids) => {
+    if (!(ids instanceof Set)) return read(name, placement, ids);
+    const start = performance.now();
+    offset += delay;
+    scans.push({ start, end: performance.now() });
+    return read(name, placement, ids);
+  });
+  return scans;
+}
+
+it("spaces normal scans from the end of a 60 ms disk read", async () => {
+  const f = fixture(24);
+  const scans = slowScans(f, 60);
+  f.transport.send = (_, conn) => conn.emit("error", Error("offline"));
+  await f.exit();
+  const gaps = scans.slice(1).map((scan, i) => scan.start - (scans[i]?.end ?? 0));
+  console.info({ scans: scans.length, minGap: Math.min(...gaps) });
+  expect(scans.length).toBeGreaterThan(2);
+  expect(Math.min(...gaps)).toBeGreaterThanOrEqual(50);
+});
+
+it("forces a final scan when the last rejection fills the window", async () => {
+  const f = fixture(13);
+  let issued = -1;
+  f.transport.send = (id, conn) => {
+    if (id === "11")
+      setTimeout(() => {
+        f.receipt(id);
+        rejectStop(conn);
+      }, 5);
+    else if (id === "12") {
+      issued = performance.now();
+      f.ack(id, conn);
+    } else rejectStop(conn);
+  };
+  await f.exit();
+  expect(issued).toBe(5);
+  expect(f.calls).toHaveLength(13);
+  expect(f.read()?.stopped).toEqual(["11", "12"]);
+});
+
+it("rechecks the dispatch deadline after a slow scan frees a slot", async () => {
+  const f = fixture(13);
+  slowScans(f, 60);
+  const barrier = deferred();
+  const queued = f.ctx.serialize(service, () => barrier.promise);
+  setTimeout(barrier.resolve, 7970);
+  f.transport.send = (id, conn) => {
+    if (id === "0") f.receipt(id);
+    conn.emit("error", Error("offline"));
+  };
+  await f.exit();
+  await queued;
+  expect(f.calls).toHaveLength(12);
+  expect(f.read()?.stopped).toEqual(["0"]);
+});
+
+it.each([
+  [1, 12],
+  [3, 4],
+  [5, 2],
+  [7, 2],
+])("fixes the share for %i pending hosts at %i despite idle hosts", async (n, share) => {
+  const f = fixture(20);
+  for (let i = 1; i < n; i++) addHost(f, `host${i}.agents`, 20);
+  addHost(f, "idle.agents", 0);
+  f.transport.send = (_, conn) => conn.emit("error", Error("offline"));
+  await f.exit();
+  expect(f.sentBy.size).toBe(n);
+  for (const calls of f.sentBy.values()) expect(calls).toHaveLength(share);
+  for (const peak of f.peaks.values()) expect(peak).toBe(Math.min(4, share));
+});
+
+it("performs only one forced scan when every waiter sees a rejected window", async () => {
+  const f = fixture(20);
+  const scans = slowScans(f, 0);
+  f.transport.send = (_, conn) => rejectStop(conn);
+  await f.exit();
+  expect(scans).toHaveLength(1);
+  expect(f.calls).toHaveLength(12);
+});
+
+it("skips the retry when its receipt scan crosses the dispatch deadline", async () => {
+  const f = fixture(1);
+  const { first } = await interrupt(f);
+  slowScans(f, 60);
+  const barrier = deferred();
+  const queued = f.ctx.serialize(service, () => barrier.promise);
+  setTimeout(barrier.resolve, 7970);
+  f.transport.send = (_, conn) => rejectStop(conn);
+  const { error } = await f.exit();
+  await first;
+  await queued;
+  expect(error).toBeInstanceOf(Error);
+  expect(f.calls).toEqual(["0"]);
+  expect(f.read()?.pending).toEqual(["0"]);
+});
+
+it("starts no spare waiters above a two-slot share", async () => {
+  const f = fixture(20);
+  for (let i = 1; i < 5; i++) addHost(f, `host${i}.agents`, 20);
+  f.transport.send = (_, conn) => rejectStop(conn);
+  const { elapsed } = await f.exit();
+  expect(elapsed).toBe(0);
+  expect(f.calls).toHaveLength(10);
+});
+
+it("keeps a second slot for progress beside an interrupted tree with seven hosts", async () => {
+  const f = fixture(4);
+  for (let i = 1; i < 7; i++) addHost(f, `host${i}.agents`, 3);
+  const { first } = await interrupt(f);
+  f.transport.send = (id, conn, name) => reply(name, id, conn);
+  const { error } = await f.exit();
+  await first;
+  expect(error).toBeUndefined();
+  expect(f.sentBy.get(service)).toEqual(["0", "1", "2", "3", "0"]);
+  expect(f.read()?.pending).toEqual([]);
+});
+
+it("isolates rejections while another host refills from disk receipts", async () => {
+  const f = fixture(20);
+  const other = "other.agents";
+  const b = addHost(f, other, 7);
+  f.transport.send = (id, conn, name) => {
+    if (name === service) rejectStop(conn);
+    else if (id === "6") reply(name, id, conn);
+    else {
+      conn.emit("error", Error("offline"));
+      setTimeout(
+        () =>
+          writePrivate(
+            join(f.dir, "svc-host", name, ".cap-tree-stops", hash("p"), hash(id)),
+            JSON.stringify({ ...tree(id), service: name }),
+          ),
+        75,
+      );
+    }
+  };
+  await f.exit();
+  expect(b.read()?.stopped).toHaveLength(7);
+  expect(f.read()?.pending).toHaveLength(20);
 });

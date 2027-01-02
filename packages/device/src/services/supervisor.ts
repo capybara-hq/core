@@ -430,9 +430,7 @@ export class ServiceSupervisor {
     const exit = {
       started: performance.now(),
       failed: new Set<string>(),
-      outstanding: 0,
-      waiters: 0,
-      rejected: 0,
+      share: 12,
     };
     this.ctx.exit = exit;
     this.restartRead?.ctl.abort();
@@ -440,15 +438,19 @@ export class ServiceSupervisor {
     this.admission.abort();
     for (const { ctl } of this.startCtl.values()) ctl.abort();
     // No await between closing admission and publishing the complete fence.
+    let pendingHosts = 0;
     for (const [name, r] of this.running) {
       if (!r.spec.host || r.stopping) continue;
       try {
         const b = this.placements.drain(name, "fence");
-        if (r.activeTreeStop && b.pending.includes(r.activeTreeStop)) exit.outstanding++;
+        if (b.pending.length) pendingHosts++;
       } catch {
         exit.failed.add(name);
       }
     }
+    // Fixed shares bound each daemon and machine load. With many hosts we deliberately
+    // exceed 12 so even a host with one interrupted stop has a second slot for progress.
+    if (pendingHosts) exit.share = Math.max(2, Math.floor(12 / pendingHosts));
   }
 
   assertStopped(): void {

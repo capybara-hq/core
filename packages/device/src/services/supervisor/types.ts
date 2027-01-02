@@ -351,9 +351,7 @@ export interface SupervisorContext {
   exit?: {
     started: number;
     failed: Set<string>;
-    outstanding: number;
-    waiters: number;
-    rejected: number;
+    share: number;
   };
   readonly o: ServiceSupervisorOptions;
   readonly running: Map<string, Running>;
