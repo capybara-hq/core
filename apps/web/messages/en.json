@@ -1937,6 +1937,8 @@
     "deliveryChecking": "Checking whether your message arrived. Please wait.",
     "deliveryReceived": "Message received. No need to resend.",
     "sendAfterStop": "The previous turn is still stopping. Your draft is saved. Send it again in a moment.",
+    "localDeviceUnavailable": "This device is unavailable. Check that it’s still connected to your account before sending again.",
+    "localPermissionRevoked": "This session no longer has permission to send. Review the local agent mode and try again.",
     "localSendClosed": "Your message was declined. Check the local session and its permissions, then send again.",
     "deliveryRejected": "Message not sent. Check the reason before retrying.",
     "dismissRejected": "Dismiss failed message",

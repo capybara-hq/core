@@ -4282,17 +4282,16 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     "keeps the draft on an ordinary local 409 after a stop in %s",
     async (locale) => {
       const messages = locale === "zh" ? zh : en;
-      const calls = apiExternal(
-        "idle",
-        [
-          log[0] as never,
-          x(2, "external_turn", { state: "failed", code: "stopped", turnId: "u1" }),
-        ],
-        {
-          [`POST ${BASE}/messages`]: () =>
-            json(409, { error: { code: "conversation.request_closed", message: "closed" } }),
-        },
-      );
+      const calls = apiExternal("idle", [log[0] as never], {
+        [`POST ${BASE}/messages`]: () =>
+          json(409, {
+            error: {
+              code: "conversation.request_closed",
+              message: "closed",
+              details: [{ reason: "stopping", message: "Stopping" }],
+            },
+          }),
+      });
       await renderChat(locale);
       await screen.findByText("fix the bug");
       sendComposer("next", input(messages));
@@ -4301,6 +4300,34 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
     },
   );
+
+  it.each([
+    ["device_unavailable", "localDeviceUnavailable"],
+    ["permission_revoked", "localPermissionRevoked"],
+    [undefined, "localSendClosed"],
+  ] as const)("does not infer stopping from an older turn for %s", async (reason, key) => {
+    const calls = apiExternal(
+      "idle",
+      [log[0] as never, x(2, "external_turn", { state: "failed", code: "stopped", turnId: "u1" })],
+      {
+        [`POST ${BASE}/messages`]: () =>
+          json(409, {
+            error: {
+              code: "conversation.request_closed",
+              message: "closed",
+              details: reason ? [{ reason, message: "unavailable" }] : [],
+            },
+          }),
+      },
+    );
+    await renderChat("en");
+    await screen.findByText("fix the bug");
+    sendComposer("draft");
+    await waitFor(() => expect(draftText()).toBe("draft"));
+    expect(screen.queryByText(en.chat.sendAfterStop)).toBeNull();
+    expect(await screen.findByText(en.chat[key])).toBeTruthy();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+  });
 
   it("a 409 conversation.request_closed shows the request closed", async () => {
     apiExternal("waiting", log, {

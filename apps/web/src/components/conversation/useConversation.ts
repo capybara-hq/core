@@ -62,7 +62,6 @@ import {
   isDraftError,
   localRefusal,
   type SendAttempt,
-  stopPending,
 } from "./delivery";
 import { useDetailReview } from "./use-detail-review";
 
@@ -586,7 +585,6 @@ export function useConversation(
       ...(m.files !== undefined && m.files.length > 0 ? [keys.org(orgId).filesAll()] : []),
     ],
   });
-  const afterStop = stopPending(row.data, state.events);
   const send = useCallback(
     async (
       m: MessageInput,
@@ -613,7 +611,8 @@ export function useConversation(
         const inline = source === "pending" || (m.retryOf === undefined && unconfirmed);
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
-        const closed = e instanceof ApiClientError && e.code === "conversation.request_closed";
+        const closed =
+          e instanceof ApiClientError && e.code === "conversation.request_closed" ? e : undefined;
         if (closed && external?.extension === "local-agents") {
           void qc.invalidateQueries({
             queryKey: keys.org(orgId).conversation(conversationId).row(),
@@ -624,7 +623,7 @@ export function useConversation(
           m,
           external?.extension,
           unconfirmedRevision,
-          afterStop,
+          source === "pending",
           t,
           owner,
         );
@@ -645,7 +644,6 @@ export function useConversation(
     },
     [
       sendMutation.mutateAsync,
-      afterStop,
       t,
       errorMessage,
       unconfirmedRevision,

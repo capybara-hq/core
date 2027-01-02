@@ -1937,6 +1937,8 @@
     "deliveryChecking": "正在核对消息是否送达，请稍等。",
     "deliveryReceived": "已收到这条消息，不用再发。",
     "sendAfterStop": "上一轮还在停止中。草稿已保留，稍后可以再发。",
+    "localDeviceUnavailable": "这台设备暂时不可用。请确认设备仍绑定在你的账号下，再发送。",
+    "localPermissionRevoked": "这个会话的发送权限已失效。请重新确认本地智能体模式后再发。",
     "localSendClosed": "消息没发出去。请检查本地会话和权限后再发。",
     "deliveryRejected": "消息没发出去。请先查看原因，再决定是否重试。",
     "dismissRejected": "移除失败消息",

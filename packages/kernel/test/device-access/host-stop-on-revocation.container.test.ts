@@ -3344,7 +3344,12 @@ it("accepts a message during authorized dispatch and refuses it once the same tr
       .executeTakeFirstOrThrow();
     const refused = await send("too late");
     expect(refused.statusCode, refused.body).toBe(409);
-    expect(refused.json()).toMatchObject({ error: { code: "conversation.request_closed" } });
+    expect(refused.json()).toMatchObject({
+      error: {
+        code: "conversation.request_closed",
+        details: [{ reason: "stopping", message: expect.any(String) }],
+      },
+    });
     const messages = await db
       .selectFrom("conversation_events")
       .select(sql<string>`payload->>'text'`.as("text"))

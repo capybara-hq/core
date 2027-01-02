@@ -428,6 +428,23 @@ it.each(["before", "after"] as const)(
   },
 );
 
+it("explains reconfirmation on a pending message retry", async () => {
+  let sends = 0;
+  const { user } = await setup({
+    mode: "opaque-4",
+    revoked: "before",
+    send: () => {
+      if (++sends === 1) throw new TypeError("No response");
+      return json(409, { error: { code: "conversation.request_closed", message: "closed" } });
+    },
+  });
+  await screen.findByRole("button", { name: "Mode: Choice 4 (unconfirmed)" });
+  sendComposer("keep this");
+  await user.click(await screen.findByRole("button", { name: en.common.retry }));
+  await screen.findByText(en.chat.reconfirmMode, { exact: false });
+  expect(sends).toBe(2);
+});
+
 it("keeps a refused draft and guides the owner until they reconfirm the local mode", async () => {
   const { user, writes } = await setup({
     mode: "opaque-4",

@@ -12,8 +12,14 @@ import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 
 export const LOCAL_SERVICE = "local-agents.agents";
-export const closed = () =>
-  new ApiError("conversation.request_closed", "The local agent request is no longer active.");
+export function closed(reason?: "stopping" | "device_unavailable" | "permission_revoked") {
+  const message = "The local agent request is no longer active.";
+  return new ApiError(
+    "conversation.request_closed",
+    message,
+    reason ? [{ reason, message }] : undefined,
+  );
+}
 export type LocalOwner = DeviceOwner & { conversationId: string };
 
 /** The mode ledger outlives pruned bindings. Only a later explicit takeover can
