@@ -4,6 +4,7 @@ import {
   formatWorkspaceCopy,
   type MenuItem,
   type SidebarConversations,
+  Spinner,
   useDesignT,
   type WorkspaceMenuEntry,
   type WorkspaceNavItem,
@@ -24,7 +25,7 @@ import { usePathname, useRouter, useSearchParams } from "../../i18n/navigation";
 import type { Conversation } from "../../lib/conversations";
 import { deviceName } from "../../lib/devices";
 import { usePreferences } from "../../lib/preferences";
-import { invalidateLive } from "../../lib/query/client";
+import { invalidateLive, retryOnMountOf } from "../../lib/query/client";
 import { conversationQuery } from "../../lib/query/conversation";
 import { devicesQuery } from "../../lib/query/devices";
 import { keys } from "../../lib/query/keys";
@@ -219,7 +220,13 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
 // transition observer above them so a remount cannot swallow the change.
 function useDirectFrameRow(orgId: string, id: string | undefined, enabled: boolean) {
   const qc = useQueryClient();
-  const row = useQuery({ ...conversationQuery(orgId, id ?? ""), enabled: false }).data;
+  const query = conversationQuery(orgId, id ?? "");
+  const result = useQuery({
+    ...query,
+    enabled: enabled && !!id,
+    retryOnMount: retryOnMountOf(query.queryKey),
+  });
+  const row = result.data;
   const readOnly = row?.entry === "direct" ? !!row.directReadOnly : undefined;
   const previous = useRef({ orgId, id, readOnly, enabled });
   useEffect(() => {
@@ -241,7 +248,7 @@ function useDirectFrameRow(orgId: string, id: string | undefined, enabled: boole
     if (changed) invalidateLive(qc, k.conversation(id).row());
     else invalidateLive(qc, k.readiness());
   }, [qc, orgId, id, readOnly, enabled]);
-  return row;
+  return { row, pending: result.isPending };
 }
 
 // Both frames render the router's children. Explicit legacy destinations stay
@@ -250,29 +257,40 @@ export function DirectGate({
   legacy,
   enabled,
   ...props
-}: Props & { legacy: ReactNode; enabled: boolean }) {
+}: Props & { legacy(body?: ReactNode): ReactNode; enabled: boolean }) {
   const path = usePathname();
   const search = useSearchParams();
   const id = activeIdFrom(path);
-  const row = useDirectFrameRow(props.org.orgId, id, enabled);
+  const { row, pending } = useDirectFrameRow(props.org.orgId, id, enabled);
   const { me } = useSession();
-  if (!enabled) return legacy;
   const key = JSON.stringify([me.account.id, props.org.orgId]);
-  if (
+  const home =
     path === "/" &&
     !["classic", "agent", "deviceId", "locationKey", "files", "draft", "target", "onboarding"].some(
       (k) => search.has(k),
-    )
-  ) {
-    return <DirectFrame {...props} key={key} draft={search.get("new") || "home"} />;
+    );
+  const chat = enabled && !!id && !search.has("classic");
+  const direct =
+    enabled &&
+    (home ||
+      (chat && row?.entry === "direct" && row.accountId === me.account.id && !row.directReadOnly));
+  // Keep the last committed shell until the row selects the destination.
+  // Mounting the route too early opens a second conversation stream.
+  const [previous, setPrevious] = useState<{ key: string; direct: boolean }>();
+  const resolving = chat && pending;
+  useEffect(() => {
+    if (!resolving) setPrevious({ key, direct });
+  }, [key, direct, resolving]);
+  if (resolving) {
+    if (previous?.key !== key) return <Spinner />;
+    if (!previous.direct) return legacy(<Spinner />);
+    return (
+      <DirectFrame {...props} key={key} draft={id}>
+        <Spinner />
+      </DirectFrame>
+    );
   }
-  if (
-    id &&
-    row?.entry === "direct" &&
-    row.accountId === me.account.id &&
-    !row.directReadOnly &&
-    !search.has("classic")
-  )
-    return <DirectFrame {...props} key={key} draft={id} row={row} />;
-  return legacy;
+  if (!direct) return legacy();
+  if (id && row) return <DirectFrame {...props} key={key} draft={id} row={row} />;
+  return <DirectFrame {...props} key={key} draft={search.get("new") || "home"} />;
 }

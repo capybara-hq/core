@@ -222,6 +222,8 @@ function OrgFrame({
   const { orgId } = org;
   const { connected: live } = useInvalidationStream(orgId);
   const readinessQ = readinessQuery(orgId);
+  // The availability query can be collected while the rollout is off.
+  const observedDirect = useRef<string | null>(null);
   // A failed readiness read draws the shell (as the server's `null` did).
   const readiness =
     useQuery({
@@ -231,11 +233,12 @@ function OrgFrame({
       // foreground. Keep a direct workspace current even without another open.
       refetchInterval: (q) => {
         if (live || !isChatSurface(pathname)) return false;
-        return q.state.data?.directChat || qc.getQueryState(keys.org(orgId).directChat())
-          ? 15_000
-          : false;
+        return q.state.data?.directChat || observedDirect.current === orgId ? 15_000 : false;
       },
     }).data ?? null;
+  useEffect(() => {
+    if (readiness?.directChat) observedDirect.current = orgId;
+  }, [orgId, readiness?.directChat]);
   const onError = (e: unknown) =>
     toast.error(e instanceof NoCurrentOrgError ? t("shell.noCurrentOrg") : errorMessage(e));
   const { conversations, recent } = useSidebarLists(orgId, pathname, me.account.id, onError);
@@ -581,7 +584,7 @@ function ShellFrame({
       )}
     </>
   );
-  const legacy = (
+  const legacy = (body: ReactNode = content) => (
     <AppShell
       collapsed={sidebarChoice.collapsed}
       onCollapsedChange={sidebarChoice.choose}
@@ -612,10 +615,10 @@ function ShellFrame({
       singleScheme={singleScheme}
       {...(desktopOnly === undefined ? {} : { desktopOnly })}
     >
-      {content}
+      {body}
     </AppShell>
   );
-  if (!currentOrg || !isChatSurface(pathname)) return legacy;
+  if (!currentOrg) return legacy();
   return (
     <SessionContext.Provider value={session}>
       <DirectGate

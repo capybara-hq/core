@@ -10,6 +10,7 @@ import { RunningContext } from "../src/components/direct/DirectFrame";
 import { firstDraftKey } from "../src/components/direct/use-direct-draft";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { groupProcess } from "../src/lib/process";
+import { keys } from "../src/lib/query/keys";
 import { broadcastSession } from "../src/lib/session-sync";
 import { buildTimeline, type TimelineEntry } from "../src/lib/timeline";
 import { DEFAULT_LIMITS } from "../src/lib/uploads";
@@ -1132,3 +1133,90 @@ it.each(["home", "thread"])(
     }
   },
 );
+
+it("retains the same classic shell across chat and other routes while disabled", () => {
+  api();
+  const shell = shellOf(ME);
+  const view = renderFrame(shell);
+  const root = view.container.querySelector(".cb-shell");
+  expect(root).toBeTruthy();
+  for (const path of ["/conversations", "/chat/c1", "/settings", "/"]) {
+    resetNavigation(path);
+    view.update(shell);
+    expect(view.container.querySelector(".cb-shell")).toBe(root);
+  }
+});
+
+it.each([
+  ["sidebar", "direct"],
+  ["recent", "direct"],
+  ["all", "direct"],
+  ["link", "direct"],
+  ["sidebar", "bot"],
+  ["recent", "target"],
+])("keeps the frame while resolving %s to %s and opens one stream", async (from, entry) => {
+  let resolveRow: (response: Response) => void = () => {};
+  const row = new Promise<Response>((resolve) => {
+    resolveRow = resolve;
+  });
+  const path = `${base}/conversations/c1`;
+  api(accepted, {
+    ...snapshotDefaults(),
+    [`GET ${path}`]: () => row,
+    [`GET ${path}/events`]: () =>
+      json(200, { events: [userMsg(1, "history")], turnsBefore: 0, people: {} }),
+  });
+  const shell = shellOf(ME, { readiness: { ...NOT_READY, directChat: "enabled" } });
+  if (from === "all") resetNavigation("/conversations");
+  if (from === "link") resetNavigation("/chat/c1");
+  const chat = <ChatView conversationId="c1" />;
+  const view = renderFrame(shell, from === "link" ? chat : <div />);
+  const prior = view.container.querySelector(".cb-ws, .cb-shell");
+  if (from !== "link") {
+    resetNavigation("/chat/c1");
+    view.update(shell, chat);
+    expect(view.container.querySelector(".cb-ws, .cb-shell")).toBe(prior);
+  } else expect(prior).toBeNull();
+  const streams = () => FakeEventSource.instances.filter((s) => s.url.includes("/c1/stream"));
+  expect(streams()).toHaveLength(0);
+  resolveRow(
+    json(
+      200,
+      CONV("c1", { entry, ...(entry === "direct" && { agentId: null, devicePolicy: "none" }) }),
+    ),
+  );
+  await screen.findByText("history");
+  expect(!!view.container.querySelector(".cb-ws")).toBe(entry === "direct");
+  expect(streams()).toHaveLength(1);
+});
+
+it("polls for re-enable after the direct query is garbage collected without history", async () => {
+  let enabled = false;
+  api(accepted, {
+    [`GET ${base}/readiness`]: () =>
+      json(
+        200,
+        enabled
+          ? { ...NOT_READY, directChat: "enabled" }
+          : { ...NOT_READY, agents: 1, modelProvider: "ready" },
+      ),
+  });
+  const view = home();
+  await screen.findByText("Fake 1");
+  const stream = FakeEventSource.instances.findLast((s) => s.url.includes("/me/stream"));
+  act(() => stream?.emit("open"));
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    act(() => stream?.giveUp());
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    await waitFor(() => expect(view.container.querySelector(".cb-ws")).toBeNull());
+    view.client.removeQueries({ queryKey: keys.org("o1").directChat() });
+    view.update(shellOf(ME, { readiness: { ...NOT_READY, agents: 1, modelProvider: "ready" } }));
+    await act(async () => vi.advanceTimersByTimeAsync(360000));
+    enabled = true;
+    await act(async () => vi.advanceTimersByTimeAsync(30000));
+    await waitFor(() => expect(view.container.querySelector(".cb-ws")).toBeTruthy());
+  } finally {
+    vi.useRealTimers();
+  }
+});
