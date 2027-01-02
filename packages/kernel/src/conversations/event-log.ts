@@ -196,6 +196,7 @@ function toEvent(r: EventRow, withUsagePricing = false): ConversationEvent {
 
 // Bind the page's conversation ID so PostgreSQL can resolve the target once (an
 // uncorrelated InitPlan), including for INSERT RETURNING and idempotent replays.
+// org-filter: the caller resolved this unique conversation id within the current org.
 const eventColumns = (conversationId: string) =>
   [
     "conversation_id",

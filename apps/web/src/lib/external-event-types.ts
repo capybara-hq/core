@@ -1,4 +1,7 @@
 export type ExternalNoticeCode =
+  | "allow_declined"
+  | "allow_expired"
+  | "answer_uncertain"
   | "mode_change_required"
   | "version_unverified"
   | "version_unknown"
