@@ -10,7 +10,7 @@ import {
   type DisabledToolRef,
   extensionToolDisabled,
 } from "../../agents/definition.js";
-import { deviceRoot } from "../../devices/conversation-policy.js";
+import { COMPUTER_UNAVAILABLE, deviceRoot } from "../../devices/conversation-policy.js";
 import { NEEDS_CONFIG_REASON } from "../../extensions/effective-config.js";
 import type { ExtensionHost } from "../../extensions/host.js";
 import { readOrgSettings } from "../../orgs/settings.service.js";
@@ -88,7 +88,7 @@ async function resolveBuiltins(
   for (const name of AGENT_BUILTIN_NAMES) {
     if (builtinDisabled(disabled, name)) continue;
     if (blocked && SANDBOX_TOOL_NAMES.some((key) => key === name)) {
-      acc.hidden.push({ ref: name, reason: "Start a new chat using a computer." });
+      acc.hidden.push({ ref: name, reason: COMPUTER_UNAVAILABLE["policy-none"] });
       continue;
     }
     const b = builtins.find((x) => x.spec.name === name);

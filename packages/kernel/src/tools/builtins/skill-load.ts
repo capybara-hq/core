@@ -10,6 +10,7 @@ import {
   type ToolSpec,
 } from "@capybara-hq/plugin-sdk";
 import type { DeviceUnusableReason } from "../../devices/conversation-devices.js";
+import { COMPUTER_UNAVAILABLE } from "../../devices/conversation-policy.js";
 import { projectSkillOf } from "../../runtime/context/project-root.js";
 import type { CatalogSkill } from "../../runtime/context/skills.js";
 import { invocationOf } from "../../skills/catalog.js";
@@ -140,6 +141,7 @@ const removedText = (name: string): string =>
 
 /** Why a skill's files cannot reach the device, per {@link DeviceUnusableReason}. */
 const SKILL_NO_DEVICE_CAUSE: Record<DeviceUnusableReason, string> = {
+  ...COMPUTER_UNAVAILABLE,
   "provider-off":
     "This conversation's device runs on a device provider that is off in this organization or not installed",
   "provider-paused": "The platform has paused new devices",
@@ -169,7 +171,7 @@ async function prepareSkillFiles(
       notices: [],
       filesText:
         `Skill files (for reference):\n${fileList(v.manifest.files)}\n` +
-        SKILL_NO_DEVICE_CAUSE[unusable] +
+        SKILL_NO_DEVICE_CAUSE[unusable].replace(/\.$/, "") +
         ", so the skill's scripts and other files are not available; follow the instructions without running them.",
     };
   }

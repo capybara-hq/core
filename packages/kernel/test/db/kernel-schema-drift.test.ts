@@ -518,8 +518,7 @@ it("backfills only bound roots as selected and preserves explicit placement on r
       t,
     );
     const apply = async () => {
-      for (const statement of migration.split(";"))
-        if (statement.trim()) await sql.raw(statement).execute(t);
+      await sql.raw(migration).execute(t);
     };
     await apply();
     await sql`INSERT INTO conversations(id,device_policy) VALUES ('none','none'),('internal',DEFAULT)`.execute(

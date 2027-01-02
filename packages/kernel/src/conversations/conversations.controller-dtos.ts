@@ -215,7 +215,7 @@ export const NOT_EXTERNAL_FIELDS = [
  * `POST /conversations`: `message` creates the conversation with its first message (create on
  * first send; `clientMessageId` is required and makes a retry return the same conversation).
  * Without it the conversation is created empty (API clients; the web never does).
- * `deviceId` binds it to one of the caller's devices; without a pick the conversation has no computer.
+ * `deviceId` binds it to one of the caller's devices; omitting both fields keeps automatic device selection.
  * `project` binds it to one of that device's projects
  * (project root design §4.3; the device's owner only, refused when the device's current mode
  * cannot read it); without it the conversation runs in free mode.

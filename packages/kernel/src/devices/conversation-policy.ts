@@ -3,8 +3,16 @@ import { ApiError } from "../errors.js";
 
 export type ConversationDevicePolicy = "auto" | "selected" | "none";
 
+export const COMPUTER_UNAVAILABLE = {
+  offline: "The selected computer is offline.",
+  deleted: "The selected device was deleted.",
+  "no-access": "You do not have permission to use this computer.",
+  "policy-none": "This conversation does not use a computer. Start a new chat using a computer.",
+  unbound: "The selected computer is no longer bound to this conversation.",
+};
+
 export function computerRequired() {
-  return new ApiError("validation_failed", "Start a new chat using a computer.", [
+  return new ApiError("validation_failed", COMPUTER_UNAVAILABLE["policy-none"], [
     { reason: "device_policy_none", action: "start_new_chat_with_device" },
   ]);
 }

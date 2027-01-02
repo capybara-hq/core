@@ -1593,11 +1593,28 @@ describe("delivery reliability", () => {
     expect(callsOf(id, "start")).toHaveLength(1);
   });
 
+  it("keeps unpicked legacy targets automatic but requires a pick for selected", async () => {
+    const second = await seedTargetDevice(ownerId);
+    setFakeTargetDevices([onDevice(second), onDevice(device)]);
+    const missing = await firstMessage("selected", {
+      deviceId: undefined,
+      devicePolicy: "selected",
+    });
+    expect(errCode(missing)).toBe("conversation.target_device");
+    const legacy = await firstMessage("legacy default", { deviceId: undefined });
+    expect(legacy.statusCode, legacy.body).toBe(201);
+    expect(legacy.json().conversation).toMatchObject({ deviceId: device, devicePolicy: "auto" });
+    setFakeTargetDevices([onDevice(second)]);
+    const fallback = await firstMessage("legacy ready", { deviceId: undefined });
+    expect(fallback.statusCode, fallback.body).toBe(201);
+    expect(fallback.json().conversation.deviceId).toBe(second);
+  });
+
   it("the device is one the target lists", async () => {
     const second = await seedTargetDevice(ownerId);
     const deviceOf = async (r: { json(): unknown }) =>
       (r.json() as { conversation: { deviceId: string | null } }).conversation.deviceId;
-    // A listed device must be explicitly selected.
+    // An explicit pick must match the target listing.
     setFakeTargetDevices([onDevice(second, null)]);
     const firstReady = await firstMessage("on the second", { deviceId: second });
     expect(firstReady.statusCode, firstReady.body).toBe(201);

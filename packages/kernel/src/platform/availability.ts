@@ -1,3 +1,4 @@
+import { COMPUTER_UNAVAILABLE } from "../devices/conversation-policy.js";
 import { ACTION_MIN_ROLE, can, type OrgRole } from "../orgs/roles.js";
 import type { ActorFacts } from "./actor.js";
 import type { PlatformOperation } from "./operation.js";
@@ -24,6 +25,15 @@ export const PLATFORM_UNAVAILABLE_OFF =
 export function requiresComputer(operation: string) {
   return (
     operation.startsWith("devices.") ||
+    // These can dispatch work without knowing the eventual device at approval time.
+    operation === "admin.outbox-retry" ||
+    operation === "automations.create" ||
+    operation === "automations.update" ||
+    operation === "automations.resume" ||
+    operation === "automations.run" ||
+    // Compaction resolves the live tools of the target conversation before summarizing.
+    operation === "conversations.compact" ||
+    operation === "conversations.device" ||
     operation === "conversations.background-tasks" ||
     operation === "conversations.stop-background-task" ||
     operation === "agents.register-skill"
@@ -36,8 +46,7 @@ export function requiresComputer(operation: string) {
  * step (a request operation, the web page, an admin) instead of retrying.
  */
 export function availability(op: PlatformOperation, f: ActorFacts): Availability {
-  if (f.deviceDenied && requiresComputer(op.id))
-    return refuse("Start a new chat using a computer.");
+  if (f.deviceDenied && requiresComputer(op.id)) return refuse(COMPUTER_UNAVAILABLE["policy-none"]);
   if (f.role === null) {
     return refuse(
       "You are not a member of this org any more, or your account is disabled, so no Platform operation is available; ask an org admin to add you back or the super admin to enable your account.",

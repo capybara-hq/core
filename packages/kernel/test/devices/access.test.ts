@@ -679,6 +679,22 @@ describe("dial-in devices", () => {
     await sql`UPDATE capybara.conversations SET device_policy='selected' WHERE id=${bound}`.execute(
       raw,
     );
+    const reason = () => withOrgScope(orgId, () => conversations.unusableReason(orgId, bound));
+    expect(await reason()).toBe("offline");
+    await sql`UPDATE capybara.conversations SET account_id=${ownerId} WHERE id=${bound}`.execute(
+      raw,
+    );
+    expect(await reason()).toBe("no-access");
+    await sql`UPDATE capybara.conversations SET account_id=${me.id} WHERE id=${bound}`.execute(raw);
+    await sql`UPDATE capybara.conversations SET device_policy='none' WHERE id=${unbound}`.execute(
+      raw,
+    );
+    expect(await withOrgScope(orgId, () => conversations.unusableReason(orgId, unbound))).toBe(
+      "policy-none",
+    );
+    await sql`UPDATE capybara.conversations SET device_policy='auto' WHERE id=${unbound}`.execute(
+      raw,
+    );
     expect(await codeOf(withOrgScope(orgId, () => conversations.forTool(orgId, bound)))).toBe(
       "device.offline",
     );
@@ -710,6 +726,7 @@ describe("dial-in devices", () => {
       ),
     ).toBe("device.offline");
     await sql`UPDATE capybara.devices SET deleted_at = now() WHERE id = ${id}`.execute(raw);
+    expect(await reason()).toBe("deleted");
     expect(await codeOf(withOrgScope(orgId, () => conversations.forTool(orgId, bound)))).toBe(
       "device.not_found",
     );

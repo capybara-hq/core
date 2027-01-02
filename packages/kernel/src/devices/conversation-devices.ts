@@ -53,7 +53,16 @@ export const noDeviceToBind = (): ApiError =>
  * (`no-device`), only paused providers (`provider-paused`), or no device provider on in the org
  * (`none`).
  */
-export type DeviceUnusableReason = "provider-off" | "provider-paused" | "no-device" | "none";
+export type DeviceUnusableReason =
+  | "offline"
+  | "deleted"
+  | "no-access"
+  | "policy-none"
+  | "unbound"
+  | "provider-off"
+  | "provider-paused"
+  | "no-device"
+  | "none";
 
 /** How a new conversation picks its device. */
 export interface NewConversationDevice {
@@ -241,6 +250,23 @@ export class ConversationDevices {
   }
 
   /**
+   * The person's default device in the org when they already have one, else null; unlike
+   * {@link forNew}, never makes one (no access check: a caller binding it checks it as a choice).
+   */
+  async existingDefault(orgId: string, accountId: string): Promise<string | null> {
+    const row = await this.db
+      .selectFrom("devices")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("owner_kind", "=", "personal")
+      .where("owner_account_id", "=", accountId)
+      .where("is_default", "=", true)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    return row?.id ?? null;
+  }
+
+  /**
    * The device a sandbox tool call of the conversation tree rooted at `rootConversationId`
    * enters, checked for its owner now. A conversation still unbound (created before
    * devices, or while no provider existed) is bound first, to the owner's IM default when it
@@ -284,7 +310,7 @@ export class ConversationDevices {
 
   /**
    * Whether a sandbox tool call of the tree rooted at `rootConversationId` has a provider to run
-   * on, for tool listings (ruling R8; no binding, no access check): {@link unusableReason} is
+   * on, for tool listings (ruling R8; no binding): {@link unusableReason} is
    * null.
    */
   async usableNow(orgId: string, rootConversationId?: string): Promise<boolean> {
@@ -293,12 +319,11 @@ export class ConversationDevices {
 
   /**
    * Why a sandbox tool call of the tree rooted at `rootConversationId` cannot run now, or null when
-   * it can (no binding, no access check): `provider-off` when the device the conversation is bound
+   * it can (no binding): `provider-off` when the device the conversation is bound
    * to (an unbound IM thread: its owner's IM default; any unbound one: its owner's default device)
    * has its provider off in the org or not installed (its files are kept); `no-device` when there
    * is no device and no default provider to make one (a dial-in default makes none) while device providers are on in the org;
-   * `none` when no device provider is on in the org at all. A forbidden or gone device still counts as usable: the call
-   * then says why.
+   * `none` when no device provider is on in the org at all. Only an explicit selection checks ownership and connectivity here.
    */
   async unusableReason(
     orgId: string,
@@ -309,12 +334,12 @@ export class ConversationDevices {
       return reason === "no-device" ? null : reason;
     }
     const conv = await deviceRoot(this.db.db, orgId, rootConversationId);
-    if (
-      !conv ||
-      conv.device_policy === "none" ||
-      (conv.device_policy === "selected" && !conv.device_id)
-    )
-      return "none";
+    if (!conv) return "no-access";
+    if (conv.device_policy === "none") return "policy-none";
+    if (conv.device_policy === "selected") {
+      if (!conv.device_id) return "unbound";
+      return this.selectedReason(orgId, conv.account_id, conv.device_id);
+    }
     rootConversationId = conv.id;
     const onOrOff = async (deviceId: string) =>
       (await this.providerOn(orgId, deviceId)) ? null : "provider-off";
@@ -349,6 +374,32 @@ export class ConversationDevices {
     const providers = await this.selection.provisioningFor(orgId);
     if (providers.some(({ paused }) => !paused)) return "no-device";
     return providers.length > 0 ? "provider-paused" : "none";
+  }
+
+  // Only inspect an identity read from the trusted root. Arbitrary device IDs
+  // supplied by callers still get the same not-found response for foreign devices.
+  private async selectedReason(
+    orgId: string,
+    accountId: string,
+    deviceId: string,
+  ): Promise<DeviceUnusableReason | null> {
+    const row = await this.db
+      .selectFrom("devices")
+      .select(["owner_kind", "owner_account_id", "deleted_at", "provider"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .executeTakeFirst();
+    if (!row || row.deleted_at) return "deleted";
+    if (row.owner_kind !== "personal" || row.owner_account_id !== accountId) return "no-access";
+    if (!row.provider || !(await this.selection.isOnInOrg(orgId, row.provider)))
+      return "provider-off";
+    try {
+      await this.devices.assertSelectedOnline(deviceId, row.provider);
+    } catch (error) {
+      if (error instanceof ApiError && error.code === "device.offline") return "offline";
+      throw error;
+    }
+    return null;
   }
 
   /** The device of `orgId` has its provider on in the org now. */

@@ -216,6 +216,42 @@ describe("conversations bound to devices", () => {
     expect(await boundTo(conv.id)).toBeNull();
   });
 
+  it("returns structured refusals before automation dispatch, even before a confirmation card", async () => {
+    const m = await member();
+    const conv = await newConversation(m.req, undefined, "none");
+    const result = await call(
+      m.req,
+      conv.id,
+      "Platform",
+      { action: "call", operation: "automations.run", params: { automationId: randomUUID() } },
+      1,
+    );
+    expect(result.deviceRefusal).toEqual({
+      reason: "device_policy_none",
+      action: "start_new_chat_with_device",
+    });
+    expect(await defaultOf(m.id)).toBeUndefined();
+  });
+
+  it("rejects legacy device writes to none and preserves the original selected identity across clear", async () => {
+    const m = await member();
+    const original = await newDevice(m.req, "Chosen");
+    const other = await newDevice(m.req, "Other");
+    const none = await newConversation(m.req, undefined, "none");
+    const selected = await newConversation(m.req, original);
+    const bind = (id: string, device_id: string | null) =>
+      db.updateTable("conversations").set({ device_id }).where("id", "=", id).execute();
+    await expect(bind(none.id, other)).rejects.toMatchObject({ code: "23514" });
+    await bind(selected.id, null);
+    await expect(bind(selected.id, other)).rejects.toMatchObject({ code: "23514" });
+    await bind(selected.id, original);
+    await expect(bind(selected.id, other)).rejects.toMatchObject({ code: "23514" });
+    expect(await boundTo(selected.id)).toBe(original);
+    const legacy = await newConversation(m.req);
+    await bind(legacy.id, other);
+    expect(await boundTo(legacy.id)).toBe(other);
+  });
+
   it("a new conversation is bound to the owner's default device", async () => {
     const m = await member();
     const conv = await newConversation(m.req);

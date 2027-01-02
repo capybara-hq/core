@@ -1,7 +1,7 @@
 import { unattendedRunOf } from "../../automations/unattended.js";
 import type { AppendEvent } from "../../conversations/event-log.js";
 import type { ConversationEvent } from "../../conversations/events.js";
-import { deviceRoot } from "../../devices/conversation-policy.js";
+import { COMPUTER_UNAVAILABLE, deviceRoot } from "../../devices/conversation-policy.js";
 import { requiresComputer } from "../../platform/availability.js";
 import { UNKNOWN_RESULT_TEXT } from "../../runtime/context/pairing.js";
 import type { WaitingFor } from "../../runtime/loop.js";
@@ -267,7 +267,7 @@ export async function processCall(
     if (!root || root.device_policy === "none") {
       await writeToolResult(runtime, ctx, call.id, call.name, {
         isError: true,
-        content: "Start a new chat using a computer.",
+        content: COMPUTER_UNAVAILABLE["policy-none"],
         deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
       });
       return;

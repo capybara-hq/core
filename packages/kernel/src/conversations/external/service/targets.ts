@@ -5,6 +5,7 @@ import {
   localAgentModePolicy,
   type TargetOption,
 } from "@capybara-hq/plugin-sdk";
+import type { ConversationDevices } from "../../../devices/conversation-devices.js";
 import type { CapabilityAvailability } from "../../../extensions/capability-availability.js";
 import type { ExtensionDisplayNames } from "../../../extensions/display-name.js";
 import type { NamedIcon } from "../../../extensions/plugin-icons.js";
@@ -195,15 +196,38 @@ async function findRestartingDevices(
   );
 }
 
-/** The target must still offer the exact computer the person chose. */
-export function resolveTargetDevice(
+/**
+ * The device a new external conversation binds to: always one the target lists. A chosen one
+ * must be listed; without a choice, the person's existing default device when the target lists
+ * it, else the target's first listed device that is not `ready: false` (checked for the person as
+ * a choice would be). None -> `conversation.target_device`. Never makes a device: a default device
+ * is not created as a side effect of choosing a target.
+ */
+export async function resolveTargetDevice(
+  devices: Pick<ConversationDevices, "forNew" | "existingDefault">,
+  orgId: string,
+  accountId: string,
   target: ConversationTargetInfo,
   chosen: string | null | undefined,
-): string {
-  const offered = target.devices.find((d) => d.deviceId === chosen);
-  if (!chosen || !offered || offered.ready === false)
-    throw targetDevice("select a ready computer listed by this target");
-  return chosen;
+): Promise<string> {
+  const listed = (id: string | null) => target.devices.some((d) => d.deviceId === id);
+  if (chosen !== undefined) {
+    const offered = target.devices.find((d) => d.deviceId === chosen);
+    if (chosen && offered && offered.ready !== false) return chosen;
+    if (offered?.ready === false) throw targetDevice("the selected computer is not ready");
+    throw targetDevice("the target is not added on that device");
+  }
+  const fallback = await devices.existingDefault(orgId, accountId);
+  if (fallback !== null && listed(fallback)) {
+    const usable = await devices.forNew(orgId, accountId, { deviceId: fallback });
+    if (usable !== null) return usable;
+  }
+  const ready = target.devices.find((d) => d.ready !== false);
+  if (!ready)
+    throw targetDevice("the target is not ready on any of your devices; add it on one first");
+  const id = await devices.forNew(orgId, accountId, { deviceId: ready.deviceId });
+  if (id === null) throw targetDevice("the target's device cannot be used");
+  return id;
 }
 
 export async function assertCanBind(

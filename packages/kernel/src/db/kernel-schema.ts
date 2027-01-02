@@ -488,6 +488,7 @@ export interface ConversationsTable {
   external_event_day: Generated<number>;
   external_event_count: Generated<number>;
   device_policy: Generated<"none" | "selected" | "auto">;
+  selected_device_id: Generated<string | null>;
   permission_profile: Generated<"request-approval" | "approve-for-me" | "full-access">;
   permission_revision: ColumnType<number, number | undefined, number>;
   permission_consent: ColumnType<unknown | null, string | null | undefined, string | null>;

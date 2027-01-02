@@ -64,7 +64,7 @@ export interface CreateExternalDeps {
   eventLog: Pick<EventLog, "findByIdem" | "notify">;
   points: Pick<ExtensionPointDefaults, "providerOf">;
   availability: Pick<CapabilityAvailability, "platformAllows">;
-  devices: Pick<ConversationDevices, "forNew">;
+  devices: Pick<ConversationDevices, "forNew" | "existingDefault">;
   locations: ConversationLocations;
   targetIcons: Pick<TargetIcons, "resolve">;
   config: KernelConfigService;
@@ -106,7 +106,6 @@ export async function createExternalWithMessage(
   assertTextFits(req.text);
   const prior = await findCreatedExternal(deps, orgId, accountId, req);
   if (prior) return prior;
-  if (!req.deviceId) throw new ApiError("conversation.target_device", "Select a computer.");
   // This switch applies to new bindings. Delivery and mirroring of an existing binding still
   // require the extension to serve the org and keep their owner and device checks.
   await assertCanBind(deps.availability, req.extension);
@@ -128,7 +127,7 @@ export async function createExternalWithMessage(
   );
   const target = listed.find((t) => t.key === req.targetKey);
   if (!target) throw targetUnavailable("its extension does not list it");
-  const deviceId = resolveTargetDevice(target, chosen);
+  const deviceId = await resolveTargetDevice(deps.devices, orgId, accountId, target, chosen);
   assertOptionsFit(target, deviceId, req);
   const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
   const choice = resolveTargetChoice(target, deviceId, req);
@@ -284,7 +283,7 @@ export async function createConversationTx(
       kind: "external",
       agent_id: null,
       account_id: accountId,
-      device_policy: "selected",
+      device_policy: req.deviceId ? "selected" : "auto",
       device_id: deviceId,
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,

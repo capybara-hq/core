@@ -170,6 +170,8 @@ export class PermissionProfilesController {
       );
     if (target !== undefined) {
       if (body.devicePolicy === "none") throw computerRequired();
+      if (body.devicePolicy === "selected" && !deviceId)
+        throw new ApiError("conversation.target_device", "Select a computer.");
       return this.firstForTarget(org.orgId, accountId, target, body, reply);
     }
     const mixed = (["model", "effort", "mode", "confirmedLaunch"] as const).filter(
