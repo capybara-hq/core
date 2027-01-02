@@ -1,4 +1,21 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
+
+interface Overlay {
+  foreground: "sidebar" | "dialog";
+  scrim: string;
+  point: [number, number];
+}
+
+const drawer: Overlay = {
+  foreground: "sidebar",
+  scrim: "sidebar-drawer-scrim",
+  point: [370, 422],
+};
+const overlays: Record<string, Overlay> = {
+  "page-chat-narrow-drawer": drawer,
+  "page-direct-narrow-drawer": drawer,
+  "page-direct-narrow-connect": { foreground: "dialog", scrim: "backdrop", point: [195, 780] },
+};
 
 // Only the dense groups in §9.10 have less than 44 px available. Both dimensions
 // are minima, so an exception cannot shrink as long as it still clears 24 px.
@@ -21,21 +38,43 @@ const dense: Record<string, readonly [number, number]> = {
  * A nested action owns its part of the row. No two sibling regions may intersect.
  */
 export async function checkTargets(page: Page, id: string) {
+  const overlay = overlays[id];
+  // Both drawers use the same row geometry and inline actions.
+  const layout = overlay?.foreground === "sidebar" ? "page-chat-narrow-drawer" : id;
   const errors = await page.evaluate(
-    ({ id, dense }) => {
+    ({ id, dense, overlay, layout }) => {
       if (!navigator.maxTouchPoints || !matchMedia("(pointer: coarse)").matches)
         throw new Error(`${id} expected a touch context`);
       const failures = new Set<string>();
       const controls =
         'button, a[href], textarea, input, select, [role="button"], [role="switch"], [role="slider"], [role="tab"], [data-a]';
-      const drawer = id === "page-chat-narrow-drawer";
-      const scope = document.querySelector(drawer ? '[data-part="sidebar"]' : "[data-ref-block]");
+      const root = document.querySelector("[data-ref-block]");
+      const scope = overlay ? root?.querySelector(`[data-part="${overlay.foreground}"]`) : root;
       if (!scope) throw new Error(`${id} missing touch scope`);
-      if (
-        drawer &&
-        !document.elementFromPoint(370, 422)?.closest('[data-part="sidebar-drawer-scrim"]')
-      )
-        failures.add("scrim: expected drawer dismissal, actual background");
+      const attr = (e: Element) => e.getAttribute("data-part") ?? e.localName;
+      const isVisible = (el: Element) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      if (overlay && root) {
+        const scrim = root.querySelector(`[data-part="${overlay.scrim}"]`);
+        const layer = overlay.foreground === "sidebar" ? "drawer" : "dialog";
+        if (
+          !scrim ||
+          !isVisible(scrim) ||
+          !scrim.contains(document.elementFromPoint(...overlay.point))
+        )
+          failures.add(`scrim: expected ${layer} dismissal, actual background`);
+        // A single successful probe cannot rule out holes elsewhere in the scrim.
+        for (const el of root.querySelectorAll(controls)) {
+          if (scope.contains(el) || scrim?.contains(el) || !isVisible(el)) continue;
+          const box = el.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) continue;
+          const hit = document.elementFromPoint(x, y);
+          if (!scope.contains(hit) && !scrim?.contains(hit))
+            failures.add(`background ${attr(el)} is reachable at ${x},${y}`);
+        }
+      }
       // Keep the iOS zoom check in sync with the text-entry selector in base.css.
       for (const input of document.querySelectorAll(
         'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"],[type="file"],[type="button"],[type="submit"],[type="reset"],[type="image"],[type="hidden"])',
@@ -47,7 +86,6 @@ export async function checkTargets(page: Page, id: string) {
             `${input.getAttribute("data-part") ?? input.localName} font size: expected at least 16px, actual ${size}`,
           );
       }
-      const attr = (e: Element) => e.getAttribute("data-part") ?? e.localName;
       function group(el: Element) {
         const row = el.parentElement?.closest(
           '[data-part="conversation-row"],[data-part="group-label"],[data-part="agent-row"]',
@@ -95,15 +133,11 @@ export async function checkTargets(page: Page, id: string) {
         );
       }
       const targets = [...scope.querySelectorAll(controls)]
-        .filter((el) => {
-          if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
-            return false;
-          return drawer || !el.closest('[data-part="sidebar"]');
-        })
+        .filter((el) => isVisible(el) && (overlay || !el.closest('[data-part="sidebar"]')))
         .map((el, i) => ({ el, name: `${group(el)}#${i}`, box: region(el) }));
       if (!targets.length) throw new Error(`${id} has no touch targets`);
       function checkSize(el: Element, name: string, box: DOMRect) {
-        const [w, h] = dense[`${id}/${group(el)}`] ?? [44, 44];
+        const [w, h] = dense[`${layout}/${group(el)}`] ?? [44, 44];
         if (box.width < Math.max(w, 24) || box.height < Math.max(h, 24))
           failures.add(
             `${name} size: expected at least ${w}x${h}, actual ${box.width}x${box.height}`,
@@ -171,7 +205,12 @@ export async function checkTargets(page: Page, id: string) {
       }
       return [...failures];
     },
-    { id, dense },
+    { id, dense, overlay, layout },
   );
   if (errors.length) throw new Error(errors.map((f) => `${id} ${f}`).join("\n"));
+  if (overlay) {
+    await page.touchscreen.tap(...overlay.point);
+    await expect(page.locator(`[data-part="${overlay.scrim}"]`)).toBeHidden();
+    await expect(page.locator(`[data-part="${overlay.foreground}"]`)).not.toBeInViewport();
+  }
 }

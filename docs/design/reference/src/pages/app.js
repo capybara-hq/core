@@ -1,4 +1,22 @@
-import { S, BOT, SES, ART, AUTO, i, av, g, ib, wave } from "./shared.js";
+import {
+  computer,
+  direct,
+  member,
+  organization,
+  localTool,
+  mark,
+  dot,
+  S,
+  BOT,
+  SES,
+  ART,
+  AUTO,
+  i,
+  av,
+  g,
+  ib,
+  wave,
+} from "./shared.js";
 import { side, main, P, U, V } from "./conversation.js";
 import { PG, AVS, inp } from "./workspace.js";
 // Overlays
@@ -19,7 +37,7 @@ const pal = () => {
         s.p ?? "会话",
       ]),
       ...[
-        ["art", "产物", "layers"],
+        S.direct ? ["over", "收件箱", "inbox"] : ["art", "产物", "layers"],
         ["auto", "自动化", "clock-3"],
         ["plug", "插件", "blocks"],
         ["set", "设置", "settings"],
@@ -36,11 +54,43 @@ const pal = () => {
         .join("")
     : `<p class="t3 none">没找到“${(S.q ?? "").replace(/</g, "&lt;")}”</p>`;
 };
+const stepIcon = (n) => {
+  // Detection failed at step 2, or access was disabled at step 1.
+  const step = { 4: 2, 5: 1 }[S.pcs] ?? S.pcs;
+  if (n < step) return mark("done");
+  if (n > step) return i("circle-dashed", "s");
+  if (S.pcs > 3) return i("triangle-alert", "s");
+  return n === 1 ? dot : wave;
+};
+const connectionSteps = () => {
+  if (!S.direct || !S.pcs) return `<div data-part="status" class="status">${wave}等它登录</div>`;
+  const rows = [
+    ["登录", member + "的 " + computer],
+    ["允许它干活", S.pcs === 5 ? "电脑上已关闭" : ""],
+    ["检测工具", { 3: "找到 2 个", 4: "没找到" }[S.pcs] ?? ""],
+  ];
+  return `<div data-part="connection-steps" class="stp">${rows.map(([label, result], n) => `<div data-part="connection-step"><span data-part="step-icon" class="st">${stepIcon(n)}</span><span data-part="label" class="sp ${n > S.pcs ? "t3" : ""}">${label}</span><span data-part="step-result" class="t3">${result}</span></div>`).join("")}</div>`;
+};
+const connectionNote = () => {
+  const expanded = S.f.pcd === "1";
+  const text = {
+    1: `允许后，Capybara 能在这台电脑上用你的系统账号启动 Codex、Claude Code。随时可以关掉。<button data-part="link" class="lk" data-a="f:pcd:${expanded ? "" : "1"}">${expanded ? "收起" : "详情"}</button>${expanded ? `<br>执行账号 ${direct.account} · 不在沙箱里运行 · 服务 local-agents 1.8.0 · 10 分钟内有效` : ""}`,
+    4: "没找到 Codex 或 Claude Code。在这台电脑上装好并登录后，再检测一次。",
+    5: "这台电脑关掉了远程干活。在它的终端里运行 <code>capybara-device services enable</code>，再检测一次。",
+  }[S.pcs];
+  return text ? `<div data-part="connection-note" class="why">${text}</div>` : "";
+};
+const connectionActions = () => {
+  if (S.pcs === 3)
+    return `<span data-part="label" class="t3 sp">用哪个开始？</span>${direct.tools.map(([name, key]) => `<button data-part="button" class="btn out" data-a="pick:${name}">${g(key, 1)}${name}</button>`).join("")}`;
+  const action = { 1: "允许并检测", 4: "再检测", 5: "再检测" }[S.pcs];
+  return `<span data-part="label" class="t3 sp">先不连也能聊天</span><button data-part="button" class="btn" data-a="nodlg">稍后再说</button>${action ? `<button data-part="button" class="btn pri" data-a="pcok">${action}</button>` : ""}`;
+};
 const DL = {
   search: () =>
     `<div data-part="dialog" class="dlg pal" role="dialog" aria-label="搜索"><input data-part="search" class="pin" data-f="q" aria-label="搜索" placeholder="找会话、Bot 或页面" value="${S.q ?? ""}"><div class="pl">${pal()}</div></div>`,
   pc: () =>
-    `<div data-part="dialog" class="dlg" role="dialog" aria-label="连接电脑"><h2 data-part="heading">连接一台电脑</h2><p class="t3">在那台电脑的终端里粘贴这一行，登录后自动出现在这里。</p><div data-part="command" class="cmd"><code class="cut">npx capybara-device connect</code>${ib("copy", "toast:已复制", "复制")}</div><div data-part="status" class="status">${wave}等它登录</div><div class="fa"><span class="t3 sp">先不连也能聊天</span><button data-part="button" class="btn" data-a="nodlg">稍后再说</button></div></div>`,
+    `<div data-part="dialog" class="dlg" role="dialog" aria-label="连接电脑"><h2 data-part="heading">连接一台电脑</h2><p data-part="prose" class="t3">在那台电脑的终端里粘贴这一行，登录后自动出现在这里。</p><div data-part="command" class="cmd"><code data-part="code-block" class="cut">${S.direct ? "capybara-device login --url https://capy.example.com" : "npx capybara-device connect"}</code>${ib("copy", "toast:已复制", "复制")}</div>${connectionSteps()}${connectionNote()}<div data-part="dialog-actions" class="fa">${connectionActions()}</div></div>`,
   ren: () =>
     `<div data-part="dialog" class="dlg" role="dialog" aria-label="重命名"><h2 data-part="heading">重命名</h2>${inp("ren", "名字", SES[S.id2]?.t)}<div class="fa"><button data-part="button" class="btn" data-a="nodlg">取消</button><button data-part="button" class="btn pri" data-a="doren">保存</button></div></div>`,
   del: () =>
@@ -64,7 +114,8 @@ const draw = () => {
   $("#app").innerHTML =
     `<div class="app ${S.fold ? "fold" : ""} ${S.drawer ? "drawer" : ""}">${side()}<div data-part="sidebar-drawer-scrim" class="scrim" data-a="side"></div>${main()}</div>${S.dlg ? `<div data-part="backdrop" class="veil" data-a="nodlg"></div>${DL[S.dlg]()}` : ""}${S.toast ? `<div class="toast" role="status">${S.toast}${S.undo ? `<button data-part="link" class="lk" data-a="undo">撤销</button>` : ""}</div>` : ""}`;
   // Keep the visible boxes fixed. Only the explicit transparent child extends a target.
-  const targets = ".bar button,.top button,.foot button,.ctl button,.strip button,.ft button,.sets nav button,.side .acts button,.cnt,.ask,.tool,.fold-l,.sw,.selb,.side .row";
+  const targets =
+    ".dlg .cmd button,.dlg .why button,.dlg .fa button,.sent button,.bar button,.top button,.foot button,.ctl button,.strip button,.ft button,.sets nav button,.side .acts button,.cnt,.ask,.tool,.fold-l,.sw,.selb,.side .row";
   for (const control of document.querySelectorAll(targets)) {
     const hit = document.createElement("span");
     hit.dataset.hit = "";
@@ -113,12 +164,12 @@ const mi = (ic, t, a, x = "") =>
   `<button data-part="menu-item" class="mi ${x.includes("del") ? "del" : ""}" data-a="${a}">${ic ? i(ic) : ""}<span class="sp cut">${t}</span>${x === "on" ? i("check", "s") : ""}</button>`;
 const M = {
   org: () =>
-    `<div class="mh">组织</div>${mi("", "示例组织", "noop", "on")}${mi("", "个人空间", "toast:个人空间不在这份样稿里")}<hr>${mi("users", "成员", "open:set:people") + mi("shield", "权限上限", "open:set:limits")}`,
+    `<div class="mh">组织</div>${mi("", organization, "noop", "on")}${mi("", "个人空间", "toast:个人空间不在这份样稿里")}<hr>${mi("users", "成员", "open:set:people") + mi("shield", "权限上限", "open:set:limits")}`,
   me: () =>
     mi(S.theme === "dark" ? "sun" : "moon", S.theme === "dark" ? "换成浅色" : "换成深色", "theme") +
     mi("settings", "设置", "open:set:look"),
   dev: () =>
-    `<div class="mh">电脑</div>${mi("laptop", "MacBook Pro · 在线", "noop", "on")}<hr>${mi("plus", "连接另一台电脑", "dlg:pc")}`,
+    `<div class="mh">电脑</div>${mi("laptop", computer + " · 在线", "noop", "on")}<hr>${mi("plus", "连接另一台电脑", "dlg:pc")}`,
   plug: () =>
     `<div class="mh">这段对话能用</div>${mi("plug", "群聊", "noop", "on")}${mi("plug", "代码库", "noop", "on")}`,
   add: () =>
@@ -132,7 +183,9 @@ const M = {
     `<div class="mh">模型</div>${["Opus 5.6", "Sonnet 5.6", "6.3 Astra"].map((x) => mi("", x, "set:model:" + x, S.model === x ? "on" : "")).join("")}<hr><div class="mh">思考</div><div data-part="segmented" class="seg" style="margin:2px 4px 4px">${["低", "中", "高"].map((x) => `<button data-part="segment" class="${S.effort === x ? "on" : ""}" data-a="set:effort:${x}">${x}</button>`).join("")}</div>`,
   who: () =>
     mi("message-square", "直接聊", "set:who:直接聊", S.who === "直接聊" ? "on" : "") +
-    "<hr>" +
+    (S.direct
+      ? `<hr><div class="mh">${computer} 上的</div>${direct.tools.map(([name, key]) => `<button data-part="menu-item" class="mi" data-a="set:who:${name}">${g(key, 1)}<span class="sp">${name}</span>${S.who === name ? i("check", "s") : ""}</button>`).join("")}<hr><div class="mh">Bot</div>`
+      : "<hr>") +
     Object.values(BOT)
       .map(
         (b) =>
@@ -141,7 +194,7 @@ const M = {
       .join(""),
   where: () =>
     mi("circle-dashed", "不用电脑", "set:dev:不用电脑", S.dev === "不用电脑" ? "on" : "") +
-    mi("laptop", "MacBook Pro", "set:dev:MacBook Pro", S.dev !== "不用电脑" ? "on" : ""),
+    mi("laptop", computer, "set:dev:" + computer, S.dev !== "不用电脑" ? "on" : ""),
   bot: (k) =>
     mi("external-link", "打开 Bot 页", "page:" + k) +
     mi("plus", "新对话", "newin:" + k) +
@@ -158,7 +211,7 @@ const M = {
     "<hr>" +
     mi("archive", "归档", "arch:" + k),
   proj: (k) =>
-    mi("external-link", "在电脑上打开", "toast:会在 MacBook Pro 上打开这个文件夹") +
+    mi("external-link", "在电脑上打开", `toast:会在 ${computer} 上打开这个文件夹`) +
     mi("plus", "新会话", "new:" + k),
   pc: () =>
     mi("pause", "暂停接活", "toast:已暂停，正在做的会做完") +
@@ -183,7 +236,7 @@ const M = {
                 quiet: ["22:00 到 8:00", "不设"],
                 dm: ["Opus 5.6", "Sonnet 5.6", "6.3 Astra"],
                 cap: ["只看不改", "先问我", "自动", "完全访问"],
-                bpc: ["MacBook Pro", "不用电脑"],
+                bpc: [computer, "不用电脑"],
                 bpj: ["pay-core", "pay-web"],
                 bwho: ["只有我", "全部成员"],
               }[k] ?? ["全部成员", "只有管理员"]);
@@ -197,6 +250,31 @@ const M = {
     ).join("");
   },
 };
+if (S.direct) {
+  M.bot = (k) =>
+    mi("plus", "新对话", "newin:" + k) +
+    mi("pin", S.pins.includes(k) ? "取消置顶" : "置顶", "pin:" + k) +
+    mi("pencil", "编辑", "open:botf:" + k);
+  M.ses = (k) =>
+    mi("pencil", "重命名", "dlg:ren:" + k) +
+    mi("pin", S.pins.includes(k) ? "取消置顶" : "置顶", "pin:" + k) +
+    "<hr>" +
+    mi("archive", "归档", "arch:" + k);
+  M.proj = (k) => mi("plus", "新会话", "new:" + k);
+  M.org = () =>
+    `<div class="mh">组织</div>${mi("", organization, "noop", "on")}<hr>${mi("users", "成员", "open:set:people")}`;
+  M.dev = () =>
+    `<div class="mh">电脑</div>${mi("laptop", computer + " · " + (S.off ? "离线" : "在线"), "noop", "on")}<hr>${mi("plus", "连接另一台电脑", "dlg:pc")}`;
+  M.plug = () =>
+    `<div class="mh">这段对话能用</div>${mi("plug", "Slack", "noop", "on")}${mi("plug", "GitHub", "noop", "on")}`;
+  M.pj = () =>
+    `<div class="mh">${computer} 上的项目</div>` +
+    [SES.codex.p, SES.slow.p]
+      .map((x) => mi("folder-git-2", x, "set:proj:" + x, (S.proj ?? SES.codex.p) === x ? "on" : ""))
+      .join("") +
+    "<hr>" +
+    mi("plus", "添加文件夹", `toast:会列出 ${computer} 上找到的文件夹，也可以粘贴路径`);
+}
 const menu = (el, k, arg) => {
   close();
   const r = el.getBoundingClientRect(),
@@ -226,7 +304,7 @@ const send = () => {
   const h = t;
   if (v === "new") {
     const id = "n" + Date.now();
-    if (S.who !== "直接聊") {
+    if (S.who !== "直接聊" && !localTool()) {
       const k = Object.keys(BOT).find((k) => BOT[k].n === S.who);
       S.view = k;
       add(k, U(h));
@@ -235,6 +313,8 @@ const send = () => {
       let go = 1;
       SES[id] = {
         t: h.slice(0, 18),
+        g: localTool() || undefined,
+        p: S.direct && S.dev !== "不用电脑" ? (S.proj ?? SES.codex.p) : undefined,
         i: "message-square",
         time: "刚刚",
         st: () => (go ? "run" : ""),
@@ -248,7 +328,10 @@ const send = () => {
         add(id, P("（样稿里的示意回复）好，我来处理。"));
       }, 1400);
     }
-  } else if (v === "xiaoli" && (S.code === "run" || S.doc === "run")) S.queue.push(h);
+  } else if (
+    S.direct ? v === S.qv && !S.halt : v === "xiaoli" && (S.code === "run" || S.doc === "run")
+  )
+    S.queue.push(h);
   else {
     add(v, U(h));
     later(() => add(v, P("（样稿里的示意回复）收到。")), 900);
@@ -290,7 +373,7 @@ const act = (a, el) => {
         S.who = "直接聊";
         S.drawer = 0;
         if (x && x !== "direct") {
-          S.dev = "MacBook Pro";
+          S.dev = computer;
           S.proj = x;
         } else S.dev = "不用电脑";
       },
@@ -310,6 +393,8 @@ const act = (a, el) => {
       },
       set() {
         S[x] = y;
+        if (x === "who" && localTool()) S.dev = computer;
+        if (x === "dev" && y === "不用电脑" && localTool()) S.who = "直接聊";
       },
       full() {
         S.full = 1;
@@ -336,18 +421,55 @@ const act = (a, el) => {
       },
       send,
       stop() {
+        if (S.direct && S.view === S.qv) S.halt = 1;
+        if (S.direct && S.off) toast("已请求停止，电脑上线后先停下");
         S.view === "xiaoli" || S.view === "codex"
           ? (S.code === "run" && (S.code = "no"), S.doc === "run" && (S.doc = "no"))
           : 0;
       },
       now() {
-        add("xiaoli", U(S.queue.splice(x, 1)[0]));
+        add(S.direct ? S.qv : "xiaoli", U(S.queue.splice(x, 1)[0]));
+      },
+      qsave() {
+        const text = $(".qed input").value.trim();
+        if (text) S.queue[x] = escapeInput(text);
+        S.qe = null;
+      },
+      qcancel() {
+        S.qe = null;
       },
       edit() {
-        S.drafts.xiaoli = S.queue.splice(x, 1)[0];
+        if (S.direct) {
+          S.qe = +x;
+          later(() => $(".qed input")?.focus(), 0);
+        } else S.drafts.xiaoli = S.queue.splice(x, 1)[0];
       },
       unq() {
-        S.queue.splice(x, 1);
+        const text = S.queue.splice(x, 1)[0];
+        if (S.direct && !S.drafts[S.view]) S.drafts[S.view] = text;
+      },
+      newpc() {
+        S.drafts.new = SES[S.view].m[0];
+        S.view = "new";
+        S.who = "直接聊";
+        S.dev = computer;
+        S.drawer = 0;
+      },
+      unarch() {
+        S.un = [...(S.un ?? []), +x];
+        toast("已放回列表");
+      },
+      pcok() {
+        S.pcs = 2;
+        later(() => {
+          S.pcs = 3;
+        }, 1200);
+      },
+      pick() {
+        S.dlg = null;
+        S.dev = computer;
+        S.who = x;
+        S.empty = 0;
       },
       arch() {
         S.gone[x] = 1;

@@ -24,9 +24,14 @@ Every HTML file in [src/pages](src/pages) is a separate entry point with its ini
 `data-start`. Set `?theme=light` or `?theme=dark` to override it. Reload to reset interactions.
 Use a 1440 × 900 window or 390 × 844 for states beginning with `narrow`.
 
+For the first delivery of direct chat, check the 19 `page-direct-*` states first.
+The original 27 pages, including `page-chat-*`, remain the approved target for the final
+experience. Where the two cover the same state, each milestone uses its own reference.
+
 The server builds `/pages/assets.js` in memory from `PAGE_FIXTURE` in
 `@capybara-hq/design/fixtures`, the design avatar presets, logo bitmap and the design package’s
-pinned Lucide source. The pages load generated tokens and crop the lake originals directly.
+pinned Lucide source. The pages load generated tokens and crop the lake originals directly
+except on the direct chat pages, which use the approved WebP crops in `src/pages/lake`.
 The approved system font, measurements and reference-only colors stay local to this set.
 All interactions are simulated and use no account or device service.
 
