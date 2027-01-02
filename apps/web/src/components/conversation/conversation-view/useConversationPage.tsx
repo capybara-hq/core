@@ -11,7 +11,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import type { ReactNode, RefObject } from "react";
-import { useContext } from "react";
+import { useContext, useMemo } from "react";
 import { type Agent, avatarValue } from "../../../lib/agents";
 import { targetAvatar } from "../../../lib/conversation-targets";
 import type { ExternalConversationView, ExternalDisplayState } from "../../../lib/conversations";
@@ -168,19 +168,31 @@ function coveredRefusal(block: ProcessEntry, index: number, answers: ReadonlyMap
 // Keep the optimistic row inside the same keyed list as its receipt. The
 // event log stays authoritative for read positions, prompts and process grouping.
 function workspaceRows(
-  tl: ReturnType<typeof useConversationTimeline>,
+  entries: ReturnType<typeof useConversationTimeline>["threadEntries"],
+  pending: ReturnType<typeof useConversationTimeline>["pending"]["shown"],
   answers: ReadonlyMap<string, number>,
 ) {
   // The title's conversation details retain the full run ledger. Keep
   // limits, compaction outcomes, errors and stops in the conversation.
-  const visible = tl.threadEntries.filter((e, index) => {
-    if (e.kind === "process") return !coveredRefusal(e, index, answers);
+  const positions = new Map<string, number>();
+  if (answers.size)
+    entries.forEach((e, i) => {
+      if (
+        e.kind === "prose" &&
+        e.step &&
+        e.responseSeq !== undefined &&
+        answers.get(e.step.runId) === e.responseSeq
+      )
+        positions.set(e.step.runId, i);
+    });
+  const visible = entries.filter((e, index) => {
+    if (e.kind === "process") return !coveredRefusal(e, index, positions);
     return e.kind !== "run" || e.status !== "ok" || e.compact || e.limit !== undefined;
   });
-  if (!tl.pending.shown.length) return visible;
+  if (!pending.length) return visible;
   return [
     ...visible,
-    ...tl.pending.shown.map((p) => ({
+    ...pending.map((p) => ({
       kind: "user" as const,
       key: `client:${p.clientMessageId}`,
       clientMessageId: p.clientMessageId,
@@ -235,6 +247,11 @@ function ConversationThread({
   slotThread: RightAreaSlot["thread"] | undefined;
 }) {
   const workspace = useContext(WorkspaceActions);
+  const answers = workspace?.handoffAnswers;
+  const entries = useMemo(
+    () => (answers ? workspaceRows(tl.threadEntries, tl.pending.shown, answers) : tl.threadEntries),
+    [answers, tl.threadEntries, tl.pending.shown],
+  );
   return (
     <>
       <StartedBy orgId={orgId} taskId={conv.conversation?.automationId ?? null} />
@@ -258,7 +275,7 @@ function ConversationThread({
       <Thread
         orgId={orgId}
         conversationId={conversationId}
-        entries={workspace ? workspaceRows(tl, workspace.handoffAnswers) : tl.threadEntries}
+        entries={entries}
         read={tl.read}
         {...(tl.latestPrompt ? { latestPrompt: tl.latestPrompt } : {})}
         info={tl.info}

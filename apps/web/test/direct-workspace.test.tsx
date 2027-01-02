@@ -1,4 +1,4 @@
-import { workspaceTimeFormatter } from "@capybara-hq/design";
+import { Reply, UserBubble, workspaceTimeFormatter } from "@capybara-hq/design";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useContext, useEffect } from "react";
@@ -29,6 +29,10 @@ import { resetNavigation, router } from "./support/navigation";
 import { ME, renderPage } from "./support/render";
 import { locationHistory, NOT_READY, renderFrame, shellOf } from "./support/shell";
 
+vi.mock("@capybara-hq/design", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@capybara-hq/design")>();
+  return { ...real, UserBubble: vi.fn(real.UserBubble), Reply: vi.fn(real.Reply) };
+});
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 const base = "/api/v1/orgs/o1";
 const model = { provider: "model-fake", model: "fake-1" };
@@ -1219,4 +1223,40 @@ it("polls for re-enable after the direct query is garbage collected without hist
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("does not render settled history again for typing or streaming tokens", async () => {
+  thread(
+    history(
+      userMsg(1, "past question"),
+      runStarted(2),
+      ev(3, "assistant_message", {
+        step: 0,
+        content: [{ type: "text", text: "past answer" }],
+        stopReason: "end_turn",
+      }),
+      ev(4, "run_finished", { consumedUpToSeq: 1 }),
+      userMsg(5, "next question"),
+      runStarted(6, "r2"),
+    ),
+  );
+  await screen.findByText("past answer");
+  await screen.findByText("Fake 1");
+  const stream = FakeEventSource.instances.findLast((s) => s.url.includes("/c1/stream"));
+  const delta = async (text: string) =>
+    act(async () => stream?.emit("delta", { runId: "r2", step: 0, delta: "text", text }));
+  await delta("streaming");
+  await screen.findByText("streaming");
+  const counts = () => [
+    vi.mocked(UserBubble).mock.calls.length,
+    vi.mocked(Reply).mock.calls.length,
+  ];
+  const before = counts();
+  expect(before.every((n) => n > 0)).toBe(true);
+  fireEvent.change(input(), { target: { value: "t" } });
+  fireEvent.change(input(), { target: { value: "ty" } });
+  expect.soft(counts()).toEqual(before);
+  await delta(" more");
+  await screen.findByText("streaming more");
+  expect(counts()).toEqual(before);
 });

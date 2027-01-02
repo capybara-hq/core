@@ -1,11 +1,11 @@
 "use client";
 import { useDesignT, useToast, WorkspaceHandoff, WorkspaceThread } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
-import { useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { readDirectDraft, saveDirectDraft } from "../../lib/direct-draft";
-import type { ThreadEntry } from "../../lib/process";
-import type { TimelineEntry } from "../../lib/timeline";
+
+import type { FailedRun, TimelineEntry } from "../../lib/timeline";
 import { type ComposerControl, newClientMessageId } from "../conversation/ComposerBar";
 import { useConversationPage } from "../conversation/ConversationView";
 import { WorkspaceActions } from "../conversation/thread/WorkspaceActions";
@@ -49,38 +49,11 @@ function refusalMessages(events: ConversationState["events"]) {
   }
   return { refused, replies };
 }
-function useHandoff(orgId: string, conv: ConversationState, entries: readonly ThreadEntry[]) {
+function useHandoff(orgId: string, conv: ConversationState, entries: readonly TimelineEntry[]) {
   const labels = useTranslations();
   const toast = useToast();
   const account = useSession().me.account.id;
   const router = useRouter();
-  const { refused, replies } = refusalMessages(conv.events);
-  const users = new Map<number, Extract<TimelineEntry, { kind: "user" }>>();
-  // A process can close on prose before the run itself succeeds.
-  const finished = new Set(
-    conv.events.filter((e) => e.type === "run_finished").map((e) => e.runId),
-  );
-  const placed = new Set<number>();
-  const handoffAnswers = new Map<string, number>();
-  const eligible = (e: Extract<TimelineEntry, { kind: "user" }>) =>
-    conv.conversation?.devicePolicy === "none" && e.authorAccountId === account;
-  for (const [index, e] of entries.entries()) {
-    if (e.kind === "user") users.set(e.seq, e);
-    if (
-      e.kind !== "prose" ||
-      e.responseSeq === undefined ||
-      e.streaming ||
-      e.narration ||
-      e.at === undefined ||
-      !e.text.trim()
-    )
-      continue;
-    const original = replies.get(e.responseSeq);
-    const user = original === undefined ? undefined : users.get(original);
-    if (!user || !eligible(user)) continue;
-    placed.add(user.seq);
-    if (e.step && finished.has(e.step.runId)) handoffAnswers.set(e.step.runId, index);
-  }
   function handoff(e: Extract<TimelineEntry, { kind: "user" }>) {
     const next = newClientMessageId();
     const draftKey = firstDraftKey(account, orgId, next);
@@ -100,21 +73,54 @@ function useHandoff(orgId: string, conv: ConversationState, entries: readonly Th
     router.push(`/?new=${encodeURIComponent(next)}&computer=1${refs ? "&references=1" : ""}`);
   }
 
-  function button(e: Extract<TimelineEntry, { kind: "user" }>) {
-    return eligible(e) ? (
-      <WorkspaceHandoff needsComputer={refused.has(e.seq)} onComputer={() => handoff(e)} />
-    ) : null;
-  }
-  return {
-    handoffAnswers,
-    afterUser: (e: Extract<TimelineEntry, { kind: "user" }>) =>
-      placed.has(e.seq) ? null : button(e),
-    afterReply: (seq: number) => {
-      const original = replies.get(seq);
-      const e = original === undefined ? undefined : users.get(original);
-      return e ? button(e) : null;
-    },
-  };
+  const open = useRef(handoff);
+  useLayoutEffect(() => {
+    open.current = handoff;
+  });
+  const events = conv.events;
+  const policy = conv.conversation?.devicePolicy;
+  return useMemo(() => {
+    const { refused, replies } = refusalMessages(events);
+    const users = new Map<number, Extract<TimelineEntry, { kind: "user" }>>();
+    // A process can close on prose before the run itself succeeds.
+    const finished = new Set(events.filter((e) => e.type === "run_finished").map((e) => e.runId));
+    const placed = new Set<number>();
+    const handoffAnswers = new Map<string, number>();
+    const eligible = (e: Extract<TimelineEntry, { kind: "user" }>) =>
+      policy === "none" && e.authorAccountId === account;
+    for (const e of entries) {
+      if (e.kind === "user") users.set(e.seq, e);
+      if (
+        e.kind !== "prose" ||
+        e.responseSeq === undefined ||
+        e.streaming ||
+        e.narration ||
+        e.at === undefined ||
+        !e.text.trim()
+      )
+        continue;
+      const original = replies.get(e.responseSeq);
+      const user = original === undefined ? undefined : users.get(original);
+      if (!user || !eligible(user)) continue;
+      placed.add(user.seq);
+      if (e.step && finished.has(e.step.runId)) handoffAnswers.set(e.step.runId, e.responseSeq);
+    }
+    function button(e: Extract<TimelineEntry, { kind: "user" }>) {
+      return eligible(e) ? (
+        <WorkspaceHandoff needsComputer={refused.has(e.seq)} onComputer={() => open.current(e)} />
+      ) : null;
+    }
+    return {
+      handoffAnswers,
+      afterUser: (e: Extract<TimelineEntry, { kind: "user" }>) =>
+        placed.has(e.seq) ? null : button(e),
+      afterReply: (seq: number) => {
+        const original = replies.get(seq);
+        const e = original === undefined ? undefined : users.get(original);
+        return e ? button(e) : null;
+      },
+    };
+  }, [events, entries, account, policy]);
 }
 
 function visibleMessage(e: Extract<TimelineEntry, { kind: "user" }>) {
@@ -133,7 +139,23 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
     picker: conv.conversation?.deviceId ? permission.picker : undefined,
   });
   const reply = useDirectReply(orgId, id, conv, options, tl);
-  const handoff = useHandoff(orgId, conv, tl.threadEntries);
+  const handoff = useHandoff(orgId, conv, tl.base.entries);
+  const retry = useRef({ actions, pick: options.pick });
+  useLayoutEffect(() => {
+    retry.current = { actions, pick: options.pick };
+  });
+  const blocked = options.blocked;
+  const pending = tl.pending.shown;
+  const workspace = useMemo(
+    () => ({
+      blocked,
+      pending,
+      conversationId: id,
+      ...handoff,
+      retry: (run: FailedRun) => retry.current.actions.retry(run, retry.current.pick),
+    }),
+    [id, blocked, pending, handoff],
+  );
   const noComputer = conv.conversation?.devicePolicy === "none";
 
   const extras = [
@@ -148,15 +170,7 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
     ...options.extras,
   ];
   return (
-    <WorkspaceActions.Provider
-      value={{
-        blocked: options.blocked,
-        pending: tl.pending.shown,
-        conversationId: id,
-        ...handoff,
-        retry: (run) => actions.retry(run, options.pick),
-      }}
-    >
+    <WorkspaceActions.Provider value={workspace}>
       <WorkspaceThread
         conversation={page}
         above={permission.notice}
