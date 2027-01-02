@@ -459,7 +459,19 @@ it("transfers a direct identity to the earliest active owner with a stable tie b
     INSERT INTO capybara.agents(id,org_id,visibility,owner_account_id,current_version,is_direct)
       VALUES('direct-reserved','direct','org','direct-removed',1,true)`.execute(db);
   await withOrgScope("direct", () =>
-    db.transaction().execute((tx) => accountErasureBatch(tx, "direct-removed", "direct")),
+    db.transaction().execute(async (tx) => {
+      await accountErasureBatch(tx, "direct-removed", "direct");
+      // Probe from another connection while the transfer still holds its successor lock.
+      const unlocked = await db
+        .selectFrom("accounts")
+        .select("id")
+        .where("id", "in", ["direct-b", "direct-c", "direct-d"])
+        .orderBy("id")
+        .forUpdate()
+        .skipLocked()
+        .execute();
+      expect(unlocked).toEqual([{ id: "direct-b" }, { id: "direct-d" }]);
+    }),
   );
   expect(
     await db

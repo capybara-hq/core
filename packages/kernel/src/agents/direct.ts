@@ -12,7 +12,8 @@ export function directOwner(db: KernelSchemaDb, orgId: string, lock = false) {
     .where("accounts.status", "=", "active")
     .select("memberships.account_id")
     .orderBy("memberships.created_at")
-    .orderBy("memberships.account_id");
+    .orderBy("memberships.account_id")
+    .limit(1);
   return (lock ? owners.forUpdate() : owners).executeTakeFirst();
 }
 
