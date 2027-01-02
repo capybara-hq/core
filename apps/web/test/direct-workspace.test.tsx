@@ -1535,3 +1535,44 @@ it("uses the morning greeting for a locale reporting midnight as 24", async () =
     Object.defineProperty(proto, "format", descriptor);
   }
 });
+
+it("blocks replies while the bound computer permission picker is saving", async () => {
+  const request = delayedResponse();
+  const path = `${base}/conversations/c1`;
+  const { calls } = thread({
+    [`GET ${path}`]: () =>
+      json(
+        200,
+        CONV("c1", { entry: "direct", agentId: null, devicePolicy: "selected", deviceId: "pc" }),
+      ),
+    [`GET ${path}/permissions`]: () =>
+      json(
+        200,
+        permissionsView({
+          deviceId: "pc",
+          allowedProfiles: ["request-approval", "approve-for-me"],
+        }),
+      ),
+    [`PATCH ${path}/permissions`]: () => request.promise,
+  });
+  await type("next");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Approve for me"));
+  await user.click(await screen.findByText("Request approval"));
+  await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
+  expect(send().disabled).toBe(true);
+  request.finish(json(200, { revision: 1 }));
+});
+it("shows the stored effort when switching away and back before sending", async () => {
+  const selection = { model: { ...model, model: "fake-2" }, effort: "high" };
+  thread({
+    [`GET ${base}/conversations/c1`]: () =>
+      json(200, CONV("c1", { entry: "direct", agentId: null, devicePolicy: "none", selection })),
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Fake 2"));
+  await user.click(await screen.findByText("Fake 1"));
+  await user.click(await screen.findByText("Fake 1"));
+  await user.click(await screen.findByText("Fake 2"));
+  expect(screen.getByText("High")).toBeTruthy();
+});

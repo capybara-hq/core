@@ -89,7 +89,9 @@ function useDirectModel(orgId: string, defaultModel: ModelRef | null, row?: Conv
   );
   const found = choices.find((m) => same(m.ref, selected));
   const efforts = declaredEfforts(found?.info);
-  const current = choice ? choice.effort : row?.selection?.effort;
+  const stored = row?.selection;
+  const current =
+    choice?.effort ?? (stored?.model && same(stored.model, selected) ? stored.effort : undefined);
   const effort = efforts.find((e) => e === current);
   const copy = useDesignT();
   let effortLabel = effort ? t(`chat.effort.${effort}`) : undefined;

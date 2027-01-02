@@ -296,6 +296,7 @@ export function useConversationPermission(o: {
   deviceLabel: string | undefined;
 }): {
   picker: PickerProps | undefined;
+  saving: boolean;
   dialog: ReactNode;
   /** The unconfirmed read's error and Refresh, or the last change's failure; null: nothing. */
   notice: ReactNode;
@@ -405,6 +406,7 @@ export function useConversationPermission(o: {
 
   return {
     picker: editable ? choice.picker : locked,
+    saving: patch.isPending || unknown,
     dialog: editable ? choice.dialog : null,
     notice,
     inheritedRootId: owner && child ? rootId : undefined,

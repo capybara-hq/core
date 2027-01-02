@@ -137,6 +137,7 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
     useConversationPage(orgId, id, composer);
   const options = useDirectOptions(orgId, conv.conversation, {
     picker: conv.conversation?.deviceId ? permission.picker : undefined,
+    blocked: permission.saving || conv.stopping,
   });
   const reply = useDirectReply(orgId, id, conv, options, tl);
   const handoff = useHandoff(orgId, conv, tl.base.entries);
