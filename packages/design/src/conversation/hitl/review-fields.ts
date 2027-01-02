@@ -370,6 +370,23 @@ function sameMissing(field: Field, missing: readonly string[] | undefined) {
   );
 }
 
+function protocolMetadata(doc: Field, network: Field | undefined, hidden: Set<Field>) {
+  const input = unique(doc, "input");
+  for (const f of input?.children ?? []) {
+    if (tracking.has(f.name) && f.quoted && unique(input, f.name) === f) hidden.add(f);
+  }
+  const context = object(unique(input, "networkApprovalContext"));
+  if (
+    context?.children?.length === 2 &&
+    ["host", "protocol"].every((name) => {
+      const supplied = unique(context, name);
+      const shown = unique(network, name);
+      return supplied?.quoted && shown?.quoted && supplied.value === shown.value;
+    })
+  )
+    hidden.add(context);
+}
+
 function metadata(
   doc: Field,
   t: Translate,
@@ -381,12 +398,8 @@ function metadata(
   const translated = new Map<Field, string>();
   const tool = unique(doc, "tool");
   if (tool && operation(tool.value) === kind) hidden.add(tool);
-  if (tool && envelopes.has(tool.value)) {
-    const input = unique(doc, "input");
-    for (const f of input?.children ?? []) {
-      if (tracking.has(f.name) && f.quoted && unique(input, f.name) === f) hidden.add(f);
-    }
-  }
+  const network = object(unique(doc, "networkApproval"));
+  if (tool && envelopes.has(tool.value)) protocolMetadata(doc, network, hidden);
   for (const field of doc.children ?? []) {
     const { name } = field;
     if (name === "missing" && field === unique(doc, name) && sameMissing(field, missing))
@@ -398,20 +411,6 @@ function metadata(
         if (representedOption(doc, option, actions)) hidden.add(option);
     }
   }
-  const network = object(unique(doc, "networkApproval"));
-  const context = object(unique(unique(doc, "input"), "networkApprovalContext"));
-  if (
-    tool &&
-    envelopes.has(tool.value) &&
-    context &&
-    context.children?.length === 2 &&
-    ["host", "protocol"].every((name) => {
-      const supplied = unique(context, name);
-      const shown = unique(network, name);
-      return supplied?.quoted && shown?.quoted && supplied.value === shown.value;
-    })
-  )
-    hidden.add(context);
   const note = unique(network, "note");
   if (note?.value === networkNote) translated.set(note, t("local.batch"));
   const launch = unique(unique(doc, "launchCwd"), "note");
@@ -444,7 +443,7 @@ function fieldValue(field: Field, t: Translate) {
   if (children?.length) return "";
   if (children) return t(field.array ? "local.emptyList" : "local.emptyObject");
   if (!field.quoted && value === "null" && name === "port") return t("local.noPort");
-  if (name === "kind" || name === "type") {
+  if (name === "type") {
     const op = operation(value);
     if (op) return t(`local.field.${op}`);
     if (value === "diff" || value === "content" || value === "text")

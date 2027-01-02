@@ -39,20 +39,17 @@ function visible(element: Element) {
   return true;
 }
 
-function shortcutTarget(event: KeyboardEvent, card: HTMLElement) {
+function shortcutTarget(event: KeyboardEvent, card: HTMLElement, allow: boolean) {
   const doc = card.ownerDocument;
   if (
     event.defaultPrevented ||
     event.repeat ||
-    isCompositionKey(event) ||
     doc.visibilityState === "hidden" ||
     event.shiftKey ||
     event.altKey ||
     event.ctrlKey
   )
     return;
-  const allow = event.metaKey && event.key === "Enter";
-  if (!allow && (event.metaKey || event.key !== "Escape")) return;
   const target = event.target instanceof Element ? event.target : doc.activeElement;
   if (
     target?.closest(
@@ -89,13 +86,14 @@ function useShortcuts() {
     // Snapshot before an overlay can unmount, then let its own handlers run first.
     const targets = new WeakMap<KeyboardEvent, "allow" | "deny">();
     function capture(event: KeyboardEvent) {
-      if (!card) return;
-      const action = shortcutTarget(event, card);
+      if (!card || isCompositionKey(event)) return;
+      const allow = event.metaKey && event.key === "Enter";
+      if (!allow && (event.metaKey || event.key !== "Escape")) return;
+      const action = shortcutTarget(event, card, allow);
       if (action) targets.set(event, action);
       // A focused button also has native Enter activation, independent of the shortcut.
       else if (
-        event.metaKey &&
-        event.key === "Enter" &&
+        allow &&
         event.target instanceof Element &&
         card.contains(event.target) &&
         event.target.closest("button")

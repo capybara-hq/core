@@ -26,6 +26,7 @@
 }
 .cb-local-approval .cb-code[data-framed="false"] {
   background: transparent;
+  font-family: var(--cb-font-code);
 }
 .cb-local-approval [data-part="review-field"] {
   white-space: break-spaces;
@@ -50,9 +51,6 @@
   max-height: none;
   overflow-wrap: anywhere;
   overflow: visible;
-}
-.cb-local-approval pre[data-prose] {
-  font-family: var(--cb-font-prose);
 }
 .cb-local-approval [data-part="review-field"]:empty {
   min-height: var(--cb-type-body-line);
@@ -91,6 +89,9 @@
   justify-content: flex-end;
   gap: var(--cb-pad-default-y);
   max-width: 100%;
+}
+.cb-local-approval .cb-btn {
+  font-family: var(--cb-font-prose);
 }
 .cb-local-bar .cb-btn {
   max-width: 100%;

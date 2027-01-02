@@ -1034,7 +1034,7 @@ describe("external approval evidence", () => {
     const command = "echo start \\\r\n  first\n\tsecond\u200b  \n";
     show(JSON.stringify({ input: { command } }));
     const pre = screen.getByText(/echo start/);
-    expect(pre.textContent).toBe(command.replace("\u200b", "⟦U+200B⟧"));
+    expect(pre.textContent).toBe(command.replace("\r\n", "\n").replace("\u200b", "⟦U+200B⟧"));
     const range = document.createRange();
     range.selectNodeContents(pre);
     window.getSelection()?.removeAllRanges();
@@ -1069,7 +1069,7 @@ describe("external approval evidence", () => {
     show('[1,2,{},[],""]');
     expect(
       Array.from(
-        document.querySelectorAll('[data-part="review-field"] pre'),
+        document.querySelectorAll('[data-part="review-field"] > :last-child'),
         (node) => node.textContent,
       ),
     ).toEqual(["1", "2", "Empty object", "Empty list", '""']);
@@ -1133,6 +1133,7 @@ describe("local approval disclosure", () => {
       '{"input":{"command":"pwd"},"options":[{"id":"yes","decision":"allow","scope":"once","scope":"session"}]}',
       "session",
     ],
+    ['{"options":[{"id":"yes","kind":"Bash"}]}', "Bash"],
     ['{"tool":"delete","input":{"command":"echo ok"}}', "delete"],
     ['{"tool":"Read","tool":"Bash","input":{"path":"here"}}', "Bash"],
     ['{"tool":"execCommandApproval","input":{"callId":"alone"}}', "alone"],
@@ -1188,17 +1189,32 @@ describe("local approval disclosure", () => {
     );
   });
   it("counts omitted characters without splitting a grapheme on a single line", () => {
-    show("x".repeat(149) + "🧑‍💻" + "y".repeat(150));
+    show(`${"x".repeat(149)}🧑‍💻${"y".repeat(150)}`);
     expect(screen.getByText("3 characters omitted")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Once" })).toBeNull();
   });
+  it("copies a triple-clicked last line ending just outside its pre", () => {
+    show(JSON.stringify({ input: { command: "first\nlast\u200b" } }));
+    const pre = screen.getByText(/first/);
+    const range = document.createRange();
+    range.setStart(pre.firstChild as Text, 6);
+    range.setEndAfter(pre);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    const copy = vi.fn();
+    fireEvent.copy(pre, { clipboardData: { setData: copy } });
+    expect(copy).toHaveBeenCalledWith("text/plain", "last\u200b");
+    selection?.removeAllRanges();
+  });
   it("maps partial selections and lines back to the original, preserving literal markers", () => {
     const second = "  a⟦U+200B⟧b\u200bc\u202ed\r\n";
-    show(JSON.stringify({ input: { command: "first\r\n" + second + "last" } }));
+    show(JSON.stringify({ input: { command: `first\r\n${second}last` } }));
     const pre = screen.getByText(/first/);
     const node = pre.firstChild as Text;
     const range = document.createRange();
-    range.setStart(node, 7);
+    expect(node.data).not.toContain("\r");
+    range.setStart(node, 6);
     range.setEnd(node, node.length - 4);
     const selection = window.getSelection();
     selection?.removeAllRanges();
@@ -1207,7 +1223,7 @@ describe("local approval disclosure", () => {
     fireEvent.copy(pre, { clipboardData: { setData: copy } });
     expect(copy).toHaveBeenLastCalledWith("text/plain", second);
     range.setStart(node, node.data.indexOf("b⟦"));
-    range.setEnd(node, node.data.indexOf("d\r"));
+    range.setEnd(node, node.data.indexOf("d\n"));
     fireEvent.copy(pre, { clipboardData: { setData: copy } });
     expect(copy).toHaveBeenLastCalledWith("text/plain", "b\u200bc\u202e");
     selection?.removeAllRanges();

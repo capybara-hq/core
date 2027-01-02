@@ -158,6 +158,12 @@ export function useApprovalText(
 
 export type ApprovalText = ReturnType<typeof useApprovalText>;
 
+// Chromium counts a literal CRLF as an extra selection position on a triple
+// click. Render one line break and restore the original pair on copy.
+function localText(value: string) {
+  return visibleCommand(value, true).replaceAll("\r\n", "\n");
+}
+
 // Map DOM offsets back through generated markers. Literal strings such as
 // "⟦U+200B⟧" are ordinary text. Treat a partially selected marker as one token.
 function originalOffset(value: string, offset: number, end: boolean) {
@@ -166,7 +172,7 @@ function originalOffset(value: string, offset: number, end: boolean) {
     const start = match.index + extra;
     if (offset <= start) break;
     const token = match[0];
-    const width = visibleCommand(token, true).length;
+    const width = localText(token).length;
     if (width === token.length) continue;
     if (offset < start + width) return match.index + (end ? token.length : 0);
     extra += width - token.length;
@@ -179,7 +185,14 @@ function copySelection(event: ClipboardEvent<HTMLElement>, value: string) {
   if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
   const range = selection.getRangeAt(0);
   const pre = event.target instanceof Element ? event.target.closest("pre") : null;
-  if (!pre?.contains(range.startContainer) || !pre.contains(range.endContainer)) return;
+  if (!pre?.contains(range.startContainer)) return;
+  // Chromium can finish a triple click just after the last line's block.
+  // Leave selections that include text from another field to the browser.
+  if (!pre.contains(range.endContainer)) {
+    const rest = range.cloneRange();
+    rest.setEndAfter(pre);
+    if (rest.toString() !== range.toString()) return;
+  }
   const prefix = range.cloneRange();
   prefix.selectNodeContents(pre);
   prefix.setEnd(range.startContainer, range.startOffset);
@@ -197,13 +210,10 @@ function ExternalText({ rows }: { rows: ReviewRow[] }) {
   return rows.map(({ offset, label, value, depth, prose }) => (
     <div data-part="review-field" key={offset} data-depth={depth}>
       {label && <span className="cb-muted">{visibleCommand(label)}</span>}
-      {value && (
-        <pre
-          dir="ltr"
-          data-prose={prose || undefined}
-          onCopy={(event) => copySelection(event, value)}
-        >
-          {visibleCommand(value, true)}
+      {value && prose && <div>{visibleCommand(value)}</div>}
+      {value && !prose && (
+        <pre dir="ltr" onCopy={(event) => copySelection(event, value)}>
+          {localText(value)}
         </pre>
       )}
     </div>
@@ -225,6 +235,7 @@ export function ApprovalCode({
   const root = useRef<HTMLDivElement>(null);
   const preview = incomplete ? undefined : review.preview;
   const content = preview?.head ?? external;
+  const renderText = review.keepTabs ? localText : visibleCommand;
   const expanded = review.long && (incomplete || !review.collapsed);
   const focus = review.focus;
   function omission(p: Preview) {
@@ -267,7 +278,7 @@ export function ApprovalCode({
           <span className="cb-muted cb-small">{t("hitl.emptyCommand")}</span>
         ) : (
           <CodeBlock
-            text={content ?? visibleCommand(review.text, review.keepTabs)}
+            text={content ?? renderText(review.text)}
             framed={false}
             {...(expanded && !incomplete ? { copyable: true, copyText: review.text } : {})}
             {...(title ? { title } : {})}
