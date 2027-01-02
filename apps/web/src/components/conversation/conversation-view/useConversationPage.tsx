@@ -57,6 +57,7 @@ import {
   useProjectInspect,
 } from "./useConversationActions";
 import { useConversationTimeline, useLastRunParts } from "./useConversationTimeline";
+import { useExternalRequestLink } from "./useExternalRequestLink";
 
 function titlePathTail(agent: Agent | undefined, external: ExternalConversationView | null) {
   if (agent) return [{ label: agent.definition.name, href: `/agents/${agent.id}` }];
@@ -332,6 +333,7 @@ export function useConversationPage(
   const session = useSession();
   const viewerId = session.me.account.id;
   const conv = useConversation(orgId, conversationId, viewerId);
+  useExternalRequestLink(conversationId, conv);
   const agentsQ = agentsQuery(orgId);
   const agents = useQuery({ ...agentsQ, retryOnMount: retryOnMountOf(agentsQ.queryKey) }).data
     ?.agents;

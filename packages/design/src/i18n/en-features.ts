@@ -86,6 +86,7 @@ export const enFeatures = {
   "hitl.position": "{index} of {total}",
   "hitl.backRequest": "Back to request",
   "hitl.backList": "Back to list",
+  "hitl.fullReview": "Full approval text expanded",
   "hitl.fullCommand": "Full command expanded",
   "hitl.emptyCommand": "Empty command",
   "hitl.incompleteCommand":

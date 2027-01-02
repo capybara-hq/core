@@ -2,6 +2,7 @@ import type {
   ExternalNoticeCode,
   ExternalRequestCloseReason,
   ExternalRequestOption,
+  ExternalReview,
   ExternalTurnFailureCode,
 } from "../external-event-types";
 import type { OrgRole } from "../members";
@@ -642,6 +643,7 @@ type EventBody =
         title: string;
         detail?: string;
         options: ExternalRequestOption[];
+        review?: ExternalReview;
       };
     }
   | {

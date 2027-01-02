@@ -1718,6 +1718,36 @@ describe("personal inbox items", () => {
   });
 
   it.each(LOCALES)(
+    "opens the exact local request without previewing its body (%s)",
+    async (locale) => {
+      const link = "/chat/c1?seq=99&requestId=q%3A9";
+      const title = {
+        zh: "本地智能体在等你做决定",
+        en: "A local agent is waiting for your decision",
+      };
+      const item = pluginItem({
+        source: "kernel",
+        kind: "external_request",
+        plugin: null,
+        pluginName: null,
+        title,
+        body: "private arguments",
+        link,
+        actions: [],
+      });
+      const { calls } = await renderInbox({ [LIST]: () => json(200, listed([item])) }, { locale });
+      expect(
+        await screen.findByText(title[locale], { selector: '[data-part="list-title"]' }),
+      ).toBeTruthy();
+      const open = await screen.findByRole("button", { name: msgs[locale].inbox.item.open });
+      expect(document.body.textContent).not.toContain("private arguments");
+      expect(calls.some((c) => c.url.includes("/events"))).toBe(false);
+      await userEvent.setup().click(open);
+      expect(router.push).toHaveBeenCalledWith(link);
+    },
+  );
+
+  it.each(LOCALES)(
     "a platform item reads its kind's own copy and opens its link (%s)",
     async (locale) => {
       const m = msgs[locale];

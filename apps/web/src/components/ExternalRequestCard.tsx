@@ -15,12 +15,12 @@ import { useState } from "react";
 import { ApiClientError } from "../lib/api";
 import { answerExternalRequest } from "../lib/conversations";
 import { invalidateLive } from "../lib/query/client";
-import { appendEvents, catchUpEvents } from "../lib/query/conversation";
+import { appendEvents } from "../lib/query/conversation";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import type { ExternalRequestItem } from "../lib/timeline";
 import { useErrorMessage } from "../lib/use-error-message";
-import { useApprovalResume } from "./approval-card/resume";
+import { reviewWarning, scopeOf, useExternalReview } from "./approval-card/external";
 import { ApprovalReadStatus } from "./approval-card/review";
 
 type ExternalTranslator = ReturnType<typeof useTranslations<"chat.external">>;
@@ -60,7 +60,11 @@ function resolveQuestionState(args: {
       pairs: [[args.item.title, args.labelOf(args.item.answered.optionId)]],
     };
   }
-  if (args.item.readOnly && !args.item.closed)
+  if (
+    args.item.readOnly &&
+    !args.item.closed &&
+    !args.item.options.some((o) => o.answer?.decision === "deny" || o.answer?.decision === "cancel")
+  )
     return { kind: "cancelled", label: args.t("deviceUnavailable") };
   if (args.item.closed !== null || args.lateClose) {
     return closedQuestionState(args.item.closed, args.t);
@@ -81,12 +85,28 @@ function approvalDecisionOf(
   return "cancelled";
 }
 
-function approvalActionKind(
+function approvalStateOf(
+  state: QuestionState,
   decision: OptionDecision | undefined,
+): ApprovalState {
+  if (state.kind === "pending") return state;
+  return {
+    kind: "decided",
+    who: "",
+    when: "",
+    decision: approvalDecisionOf(state, decision),
+    ...(state.kind === "cancelled" && state.label ? { reason: state.label } : {}),
+  };
+}
+
+function approvalActionKind(
+  item: ExternalRequestItem,
+  option: ExternalRequestItem["options"][number],
 ): "once" | "session" | "reject" | "other" {
-  if (decision === "allow") return "once";
-  if (decision === "allow-session") return "session";
+  const decision = option.answer?.decision;
   if (decision === "deny" || decision === "cancel") return "reject";
+  const scope = scopeOf(item.review, option);
+  if (scope === "once" || scope === "session") return scope;
   return "other";
 }
 
@@ -114,9 +134,24 @@ function approvalResultLabel(
  */
 export function ExternalRequestCard(props: Parameters<typeof ExternalRequestCardContent>[0]) {
   return (
-    <ApprovalGuard id={props.item.requestId}>
-      <ExternalRequestCardContent {...props} />
-    </ApprovalGuard>
+    <div
+      data-role="external-request"
+      data-conversation-id={props.conversationId}
+      data-request-id={props.item.requestId}
+      data-seq={props.item.seq}
+    >
+      <ApprovalGuard
+        id={JSON.stringify([
+          props.orgId,
+          props.conversationId,
+          props.item.seq,
+          props.item.requestId,
+          props.item.review?.digest,
+        ])}
+      >
+        <ExternalRequestCardContent {...props} />
+      </ApprovalGuard>
+    </div>
   );
 }
 
@@ -138,22 +173,24 @@ function ExternalRequestCardContent({
   const [lateClose, setLateClose] = useState(false);
   const [pending, setPending] = useState(false);
   const { mutateAsync: post } = useAppMutation({
-    fn: (optionId: string) =>
-      answerExternalRequest(orgId, conversationId, item.requestId, optionId),
+    fn: ({ optionId, digest }: { optionId: string; digest: string | undefined }) =>
+      answerExternalRequest(orgId, conversationId, item.requestId, optionId, digest),
     invalidates: () => [],
     // the log has it now; the stream delivers the same event again and is deduplicated by seq
     onSuccess: ({ event }) => appendEvents(qc, orgId, conversationId, [event]),
   });
   const labelOf = (id: string) => {
     const o = item.options.find((x) => x.id === id);
+    const scope = o && scopeOf(item.review, o);
+    if (scope) return t(`review.${scope}`);
     return o === undefined ? id : o.label[locale] || o.label.en || id;
   };
   const state = resolveQuestionState({ item, lateAnswer, lateClose, pending, labelOf, t });
 
-  async function answer(optionId: string) {
+  async function answer(optionId: string, digest?: string) {
     setPending(true);
     try {
-      const { held } = await post(optionId);
+      const { held } = await post({ optionId, digest });
       toast.success(held ? t("answerQueued") : t("answered"));
     } catch (e) {
       // A success appends the answer to the log, which already refreshes the sidebar.
@@ -172,46 +209,53 @@ function ExternalRequestCardContent({
   }
 
   // The decision selects the presentation only. The target owns every opaque answer ID.
-  const permission = item.options.some((o) => o.answer && o.answer.decision !== "choice");
+  const permission =
+    !!item.review || item.options.some((o) => o.answer && o.answer.decision !== "choice");
   useApprovalPresence(permission && state.kind === "pending");
-  const resume = useApprovalResume(
-    permission && state.kind === "pending" ? item.requestId : undefined,
-    () => catchUpEvents(qc, orgId, conversationId),
+  const review = useExternalReview(
+    orgId,
+    conversationId,
+    item,
+    permission && state.kind === "pending",
   );
   if (permission) {
+    const status = review.status ?? review.detailStatus;
+    const warning =
+      status && !status.loading
+        ? t("review.unavailable")
+        : reviewWarning(
+            t,
+            locale,
+            item,
+            review.options.some((o) => scopeOf(item.review, o) === "once"),
+          );
     const decision = item.options.find((o) => o.id === item.answered?.optionId)?.answer?.decision;
     const result = approvalResultLabel(item, lateAnswer, state, labelOf, t);
-    const approval: ApprovalState =
-      state.kind === "pending"
-        ? state
-        : {
-            kind: "decided",
-            who: "",
-            when: "",
-            decision: approvalDecisionOf(state, decision),
-            ...(state.kind === "cancelled" && state.label ? { reason: state.label } : {}),
-          };
     return (
       <>
-        {resume.blocked && <ApprovalReadStatus loading={resume.checking} retry={resume.check} />}
+        {status && <ApprovalReadStatus {...status} />}
         <ApprovalBlock
           tool={item.title}
           toolKey=""
           input={{}}
           scopes={[]}
-          state={approval}
-          {...(item.detail ? { summary: item.detail } : {})}
+          state={approvalStateOf(state, decision)}
+          {...(warning && !status?.loading ? { summary: warning } : {})}
+          {...(review.data
+            ? { externalReview: { id: review.data.digest, text: review.data.text } }
+            : {})}
           {...(result
             ? { resultLabel: result, awaitingResult: !decision || decision === "choice" }
             : {})}
-          actions={item.options.map((o) => {
-            const kind = approvalActionKind(o.answer?.decision);
+          actions={review.options.map((o) => {
+            const kind = approvalActionKind(item, o);
             return {
               id: o.id,
               label: labelOf(o.id),
               kind,
-              disabled: resume.blocked && kind !== "reject",
-              onSelect: () => void answer(o.id),
+              disabled: review.blocked && kind !== "reject",
+              onSelect: () =>
+                void answer(o.id, kind === "reject" ? undefined : review.data?.digest),
             };
           })}
         />
@@ -219,26 +263,24 @@ function ExternalRequestCardContent({
     );
   }
   return (
-    <div data-role="external-request" data-request-id={item.requestId}>
-      <QuestionBlock
-        title={item.title}
-        {...(item.detail !== undefined && item.detail !== "" ? { body: item.detail } : {})}
-        fields={[
-          {
-            key: "option",
-            label: item.title,
-            kind: "enum",
-            required: true,
-            options: item.options.map((o) => o.id),
-            choices: item.options.map((o) => ({ value: o.id, label: labelOf(o.id) })),
-          },
-        ]}
-        state={state}
-        onAnswer={(a) => {
-          const id = a.option;
-          if (typeof id === "string") void answer(id);
-        }}
-      />
-    </div>
+    <QuestionBlock
+      title={item.title}
+      {...(item.detail !== undefined && item.detail !== "" ? { body: item.detail } : {})}
+      fields={[
+        {
+          key: "option",
+          label: item.title,
+          kind: "enum",
+          required: true,
+          options: item.options.map((o) => o.id),
+          choices: item.options.map((o) => ({ value: o.id, label: labelOf(o.id) })),
+        },
+      ]}
+      state={state}
+      onAnswer={(a) => {
+        const id = a.option;
+        if (typeof id === "string") void answer(id);
+      }}
+    />
   );
 }

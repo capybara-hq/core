@@ -13,6 +13,7 @@ import type {
   ExternalNoticeCode,
   ExternalRequestCloseReason,
   ExternalRequestOption,
+  ExternalReview,
   ExternalTurnFailureCode,
   HandoffTarget,
   InputForm,
@@ -202,6 +203,8 @@ export interface ApprovalItem {
  * (`external_request_closed`): one button per option while neither.
  */
 export interface ExternalRequestItem {
+  seq?: number;
+  review?: ExternalReview;
   readOnly?: true;
   requestId: string;
   title: string;

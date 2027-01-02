@@ -80,6 +80,7 @@ export const zhFeatures = {
   "hitl.position": "第 {index} 件，共 {total} 件",
   "hitl.backRequest": "回到请求",
   "hitl.backList": "返回列表",
+  "hitl.fullReview": "审批全文已展开",
   "hitl.fullCommand": "命令全文已展开",
   "hitl.emptyCommand": "空命令",
   "hitl.incompleteCommand": "命令太长，可能没显示完整，只能拒绝。",

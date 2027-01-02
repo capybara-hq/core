@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { QueryObserver } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -3870,11 +3871,73 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
+  it.each([
+    ["6", "q1", true],
+    ["5", "q1", false],
+    ["6", "q2", false],
+  ] as const)("locates only the exact inbox event %s with request %s", async (seq, id, match) => {
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView");
+    const before = location.href;
+    try {
+      history.replaceState(null, "", `/chat/c1?seq=${seq}&requestId=${id}`);
+      apiExternal("waiting", log);
+      await renderChat("en");
+      await screen.findByText("fix the bug");
+      await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+      const targets = () =>
+        reveal.mock.contexts.filter(
+          (e) => e instanceof HTMLElement && e.dataset.requestId === "q1",
+        );
+      if (match) await waitFor(() => expect(targets()).toHaveLength(1));
+      else expect(targets()).toHaveLength(0);
+    } finally {
+      history.replaceState(null, "", before);
+      reveal.mockRestore();
+    }
+  });
+
+  it("loads earlier history to reveal an inbox request outside the last page", async () => {
+    const before = location.href;
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView");
+    try {
+      history.replaceState(null, "", "/chat/c1?seq=6&requestId=q1");
+      const calls = apiExternal("waiting", log, {
+        [`GET ${BASE}/events`]: ({ url }) =>
+          json(200, {
+            people: {},
+            events: url.includes("before=7")
+              ? log
+              : [x(7, "external_message", { messageId: "m2", role: "assistant", text: "later" })],
+          }),
+      });
+      await renderChat("en");
+      await waitFor(() =>
+        expect(
+          reveal.mock.contexts.some(
+            (e) => e instanceof HTMLElement && e.dataset.requestId === "q1",
+          ),
+        ).toBe(true),
+      );
+      expect(calls.filter((c) => c.url.includes("before=7"))).toHaveLength(1);
+    } finally {
+      history.replaceState(null, "", before);
+      reveal.mockRestore();
+    }
+  });
+
   it("uses the ordinary approval and returns opaque option IDs, including session grants", async () => {
-    const request = x(6, "external_request", {
+    const text = "pnpm test";
+    const review = {
+      complete: true,
+      reason: null,
+      missing: [],
+      scopes: { o1: "once", o2: "session" },
+      digest: createHash("sha256").update(text).digest("hex"),
+    };
+    const payload = {
+      review,
       requestId: "q1",
       title: "Run tests?",
-      detail: "pnpm test",
       options: [
         { id: "o3", label: { zh: "拒绝", en: "Deny" }, answer: { decision: "deny" } },
         {
@@ -3884,8 +3947,13 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         },
         { id: "o1", label: { zh: "允许一次", en: "Allow once" }, answer: { decision: "allow" } },
       ],
-    });
+    };
+    const request = x(6, "external_request", payload);
     const calls = apiExternal("waiting", [...log.slice(0, -1), request], {
+      [`GET ${BASE}/events?after=5&limit=1`]: () =>
+        json(200, {
+          events: [x(6, "external_request", { ...payload, review: { ...review, text } })],
+        }),
       [`POST ${BASE}/external-requests/q1`]: () =>
         json(202, {
           event: x(7, "external_request_answered", {
@@ -3909,6 +3977,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
     expect(bodyOf(posts(calls, `${BASE}/external-requests/q1`)[0] as Call)).toEqual({
       optionId: "o2",
+      digest: review.digest,
     });
   });
 

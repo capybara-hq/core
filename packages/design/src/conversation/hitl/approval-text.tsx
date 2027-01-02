@@ -3,6 +3,7 @@ import { Button } from "../../controls/button";
 import { CodeBlock } from "../../display/chat";
 import { useDesignT } from "../../provider";
 import { fillCopy } from "../tool-copy";
+import { reviewFields } from "./review-fields";
 
 const HALF = 150;
 const LINES = 5;
@@ -98,13 +99,34 @@ export function useApprovalText(text: string, id = "") {
 
 export type ApprovalText = ReturnType<typeof useApprovalText>;
 
+function ExternalText({ text }: { text: string }) {
+  const fields = reviewFields(text);
+  if (!fields) return <CodeBlock text={visibleCommand(text)} framed={false} />;
+  return (
+    <>
+      {fields.map(({ offset, name, value }) => (
+        <div data-part="review-field" key={offset}>
+          <pre className="cb-code-pre" dir="ltr">
+            <code>{visibleCommand(name)}</code>
+          </pre>
+          <pre className="cb-hcard-json" dir="ltr">
+            {visibleCommand(value)}
+          </pre>
+        </div>
+      ))}
+    </>
+  );
+}
+
 export function ApprovalCode({
   review,
   title,
+  external = false,
   incomplete = false,
 }: {
   review: ApprovalText;
   title?: string | undefined;
+  external?: boolean;
   incomplete?: boolean;
 }) {
   const t = useDesignT();
@@ -125,7 +147,11 @@ export function ApprovalCode({
       data-part="command-text"
       data-expanded={expanded || undefined}
       {...(expanded && !incomplete
-        ? { role: "group", tabIndex: -1, "aria-label": t("hitl.fullCommand") }
+        ? {
+            role: "group",
+            tabIndex: -1,
+            "aria-label": t(external ? "hitl.fullReview" : "hitl.fullCommand"),
+          }
         : {})}
     >
       {incomplete && (
@@ -133,16 +159,18 @@ export function ApprovalCode({
           {t("hitl.incompleteCommand")}
         </div>
       )}
-      {review.text === "" ? (
-        <span className="cb-muted cb-small">{t("hitl.emptyCommand")}</span>
-      ) : (
-        <CodeBlock
-          text={preview?.head ?? visibleCommand(review.text)}
-          framed={false}
-          {...(expanded && !incomplete ? { copyable: true, copyText: review.text } : {})}
-          {...(title ? { title } : {})}
-        />
-      )}
+      {external && !preview && <ExternalText text={review.text} />}
+      {(!external || preview) &&
+        (review.text === "" ? (
+          <span className="cb-muted cb-small">{t("hitl.emptyCommand")}</span>
+        ) : (
+          <CodeBlock
+            text={preview?.head ?? visibleCommand(review.text)}
+            framed={false}
+            {...(expanded && !incomplete ? { copyable: true, copyText: review.text } : {})}
+            {...(title ? { title } : {})}
+          />
+        ))}
       {preview && (
         <>
           <div className="cb-small cb-approval-omission" data-part="command-omission">
@@ -157,8 +185,12 @@ export function ApprovalCode({
   );
 }
 
-export function reviewActions(review: ApprovalText, grants: ReactNode[]): ReactNode[] {
-  if (!review.collapsed || grants.length === 0) return grants;
+export function reviewActions(
+  review: ApprovalText,
+  grants: ReactNode[],
+  expandWithoutGrants = false,
+): ReactNode[] {
+  if (!review.collapsed || (!expandWithoutGrants && grants.length === 0)) return grants;
   return [
     <Button
       data-approval-expand=""

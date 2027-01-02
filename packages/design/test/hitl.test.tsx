@@ -991,3 +991,59 @@ describe("a decider as a person (§6.16.11, §6.16.12)", () => {
     expect(container.textContent).toContain("system");
   });
 });
+
+describe("external approval evidence", () => {
+  const show = (text: string) =>
+    wrap(
+      <ApprovalBlock
+        {...pending({
+          input: {},
+          scopes: [],
+          externalReview: { text, id: "e" },
+          actions: [
+            { id: "yes", label: "Grant", kind: "once", onSelect: vi.fn() },
+            { id: "no", label: "Reject", kind: "reject", onSelect: vi.fn() },
+          ],
+        })}
+      />,
+      "en",
+    );
+  it.each([
+    ["🧪".repeat(300), false],
+    ["🧪".repeat(301), true],
+    [`${"line\r\n".repeat(9)}end`, false],
+    [`${"line\n".repeat(10)}end`, true],
+  ] as const)("gates explicit actions at the text boundary %#", (text, long) => {
+    show(text);
+    expect(!!screen.queryByRole("button", { name: "Grant" })).toBe(!long);
+    expect(screen.getByRole("button", { name: "Reject" })).toBeTruthy();
+    if (long) fireEvent.click(screen.getByRole("button", { name: "View full text" }));
+    expect(screen.getByRole("button", { name: "Grant" })).toBeTruthy();
+    expect(document.querySelector('[data-part="command-text"]')?.textContent).toContain(text);
+  });
+  it("bounds multiline values and preserves every key, duplicate, large integer and control", () => {
+    show(
+      '{"tool":"shell","input":"first\\nAllow once","extra\u202e":{"x":"\u200b,}"},"extra":9007199254740993,"extra":null,"__proto__":false}',
+    );
+    const fields = document.querySelectorAll('[data-part="review-field"]');
+    expect(Array.from(fields, (f) => f.querySelector("code")?.textContent)).toEqual([
+      "tool",
+      "input",
+      "extra⟦U+202E⟧",
+      "extra",
+      "extra",
+      "__proto__",
+    ]);
+    expect(fields[1]?.querySelector("pre.cb-hcard-json")?.textContent).toContain(
+      "first\nAllow once",
+    );
+    expect(fields[2]?.textContent).toContain("⟦U+200B⟧,}");
+    expect(fields[3]?.textContent).toContain("9007199254740993");
+    expect(fields[4]?.textContent).toContain("null");
+    expect(fields[5]?.textContent).toContain("false");
+  });
+  it.each(["{invalid\nraw", "[1,2]", "null", "{}"])("shows verbatim fallback for %s", (text) => {
+    show(text);
+    expect(document.querySelector('[data-part="command-text"]')?.textContent).toBe(text);
+  });
+});

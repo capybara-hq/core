@@ -268,6 +268,8 @@ function applyExternalEvent(e: ConversationEvent, state: ExternalTimelineState):
       return;
     case "external_request": {
       const item: ExternalRequestItem = {
+        seq: e.seq,
+        ...(e.payload.review && { review: e.payload.review }),
         requestId: e.payload.requestId,
         title: e.payload.title,
         ...(e.payload.detail !== undefined ? { detail: e.payload.detail } : {}),

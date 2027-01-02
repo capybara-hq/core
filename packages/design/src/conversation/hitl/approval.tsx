@@ -160,9 +160,11 @@ function ToolArgsSection({
 }
 
 function ToolExplicitActions({
+  review,
   actions,
   busy,
 }: {
+  review: ApprovalText;
   actions: NonNullable<ApprovalBlockProps["actions"]>;
   busy: boolean;
 }): JSX.Element {
@@ -181,16 +183,20 @@ function ToolExplicitActions({
   return (
     <div className="cb-hcard-actions" data-stack={stackActions(actions.length)}>
       {actionOrder(
-        accept.map((o) => (
-          <ScopeChoice
-            key={o.id}
-            primary={o === primary}
-            disabled={busy || o.disabled === true}
-            label={o.label}
-            hint={undefined}
-            onClick={o.onSelect}
-          />
-        )),
+        reviewActions(
+          review,
+          accept.map((o) => (
+            <ScopeChoice
+              key={o.id}
+              primary={o === primary}
+              disabled={busy || o.disabled === true}
+              label={o.label}
+              hint={undefined}
+              onClick={o.onSelect}
+            />
+          )),
+          true,
+        ),
         reject,
         reject,
       )}
@@ -260,7 +266,10 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
   const [showInput, setShowInput] = useState(false);
   const inputId = useId();
   const s = p.state;
-  const review = useApprovalText(typeof p.input.command === "string" ? p.input.command : "");
+  const review = useApprovalText(
+    p.externalReview?.text ?? (typeof p.input.command === "string" ? p.input.command : ""),
+    p.externalReview?.id,
+  );
 
   if (s.kind === "decided") {
     return (
@@ -281,7 +290,7 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
   const title = t("hitl.approvalNeeded");
   let actions: ReactNode;
   if (p.actions) {
-    actions = <ToolExplicitActions actions={p.actions} busy={busy} />;
+    actions = <ToolExplicitActions review={review} actions={p.actions} busy={busy} />;
   } else if (denying) {
     actions = (
       <ApprovalDenyForm
@@ -334,7 +343,8 @@ function ToolApproval(p: ApprovalBlockProps): JSX.Element {
       ) : null}
       {p.facts ? <ApprovalFacts facts={p.facts} /> : null}
       {p.workingRoot !== undefined ? <WorkingRoot path={p.workingRoot} /> : null}
-      {hasCommand && <ApprovalCode review={review} title="command" />}
+      {p.externalReview && <ApprovalCode review={review} external />}
+      {hasCommand && !p.externalReview && <ApprovalCode review={review} title="command" />}
       <ToolArgsSection
         args={args}
         input={p.input}

@@ -112,6 +112,8 @@ export type ApprovalBlockProps = {
   keyArgs?: string[];
   /** The scopes the request allows; one approve button each, the first is the primary one. */
   scopes: ApprovalScope[];
+  /** Verified text from the single pending external request. */
+  externalReview?: { id: string; text: string };
   /** An explicit set of actions when the caller owns the decision vocabulary and IDs.
    * No implicit scope or free-text rejection can be submitted in this case. */
   actions?: readonly {
