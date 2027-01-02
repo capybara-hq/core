@@ -1482,6 +1482,90 @@ describe("the conversation page (ConversationPage)", () => {
     expect(posts(calls, `${BASE}/messages`)).toHaveLength(2);
   });
 
+  it("isolates damaged fields and rows without losing valid attachments or picks", () => {
+    const scope = JSON.stringify(["a1", "o1", "c1"]);
+    const restore = vi.fn();
+    const file = { kind: "file", name: "memo.pdf" };
+    sessionStorage.setItem(
+      `capybara:pending:${scope}`,
+      JSON.stringify({
+        at: Date.now(),
+        items: [
+          null,
+          {},
+          {
+            message: {
+              clientMessageId: "m1",
+              text: "memo",
+              files: [null, "f1"],
+              skill: { name: 3 },
+              tokens: {},
+              display: {
+                files: [false, { ...file, type: 42 }],
+                skill: "Note",
+                segments: [{ kind: "file", id: 1 }],
+              },
+            },
+            pick: { model: { model: 1 }, effort: "high" },
+          },
+          { message: { clientMessageId: "m2", text: "later" }, pick: null },
+        ],
+      }),
+    );
+    renderHook(() => useMessageRecovery(scope, [], true, restore), {
+      wrapper: ({ children }) => pageElement(children),
+    });
+    expect(restore.mock.calls).toEqual([
+      [
+        {
+          message: {
+            clientMessageId: "m1",
+            text: "memo",
+            files: ["f1"],
+            display: { files: [file], skill: "Note" },
+          },
+          pick: { effort: "high" },
+        },
+      ],
+      [{ message: { clientMessageId: "m2", text: "later" }, pick: {} }],
+    ]);
+  });
+
+  it("keeps the text and id of a damaged display without resending on restore", async () => {
+    const calls = api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: () =>
+        json(202, {
+          event: userMsg(2, "keep this", { clientMessageId: "original" }),
+        }),
+    });
+    sessionStorage.setItem(
+      `capybara:pending:${JSON.stringify(["a1", "o1", "c1"])}`,
+      JSON.stringify({
+        at: Date.now(),
+        items: [
+          {
+            message: {
+              clientMessageId: "original",
+              text: "keep this",
+              display: { files: "broken", skill: {}, segments: [null] },
+            },
+            pick: {},
+          },
+        ],
+      }),
+    );
+    await renderChat();
+    await screen.findByText("keep this");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText(en.chat.deliveryReceived);
+    expect(bodyOf(posts(calls, `${BASE}/messages`)[0])).toMatchObject({
+      clientMessageId: "original",
+      text: "keep this",
+    });
+  });
+
   it.each(["refresh", "fast reload", "switch"])(
     "reconciles an unconfirmed message on %s before any manual retry",
     async (action) => {

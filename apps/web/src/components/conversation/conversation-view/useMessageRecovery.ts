@@ -1,9 +1,10 @@
 "use client";
 
-import { useToast } from "@capybara-hq/design";
+import { type ComposerSegment, useToast } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import type { ConversationEvent } from "../../../lib/conversations";
+import { EFFORTS } from "../../../lib/agents";
+import type { ConversationEvent, MessageToken } from "../../../lib/conversations";
 import type { ComposerMessage } from "../ComposerBar";
 import { loggedIds } from "../PendingBubbles";
 import type { PendingSwitch } from "../useSelection";
@@ -27,6 +28,92 @@ function save(key: string, submissions: Iterable<Submission>) {
   }
 }
 
+function record(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function messageToken(value: unknown): value is MessageToken {
+  if (!record(value)) return false;
+  switch (value.type) {
+    case "connector":
+      return typeof value.connectorId === "string";
+    case "resource":
+      return typeof value.connectorId === "string" && typeof value.uri === "string";
+    case "file":
+    case "conversation":
+      return typeof value.id === "string";
+    case "projectFile":
+      return typeof value.path === "string";
+    default:
+      return false;
+  }
+}
+
+function segment(value: unknown): ComposerSegment | undefined {
+  if (typeof value === "string") return value;
+  if (!record(value)) return;
+  const { kind, id, label } = value;
+  if (typeof id !== "string" || typeof label !== "string") return;
+  switch (kind) {
+    case "connector":
+    case "resource":
+    case "file":
+    case "conversation":
+    case "projectFile":
+    case "skill":
+      return { kind, id, label };
+  }
+}
+
+function readDisplay(value: Record<string, unknown>): NonNullable<ComposerMessage["display"]> {
+  const display: NonNullable<ComposerMessage["display"]> = { files: [] };
+  if (typeof value.skill === "string") display.skill = value.skill;
+  if (Array.isArray(value.files)) {
+    for (const file of value.files) {
+      if (!record(file)) continue;
+      const { kind, name, type } = file;
+      if (typeof name !== "string" || (kind !== "file" && kind !== "image")) continue;
+      display.files.push({ kind, name, ...(typeof type === "string" ? { type } : {}) });
+    }
+  }
+  // Partial segments can hide the original text or associate a token with the wrong words.
+  if (Array.isArray(value.segments) && value.segments.length) {
+    const segments = value.segments.map(segment);
+    if (segments.every((s) => s !== undefined)) display.segments = segments;
+  }
+  return display;
+}
+
+function readPick(value: unknown): PendingSwitch {
+  const pick: PendingSwitch = {};
+  if (!record(value)) return pick;
+  const { model } = value;
+  if (record(model) && typeof model.provider === "string" && typeof model.model === "string")
+    pick.model = { provider: model.provider, model: model.model };
+  const effort = EFFORTS.find((e) => e === value.effort);
+  if (effort) pick.effort = effort;
+  return pick;
+}
+
+function readSubmission(item: unknown): Submission[] {
+  if (!record(item) || !record(item.message)) return [];
+  const { text, clientMessageId, expectedLocalModeRevision, display, tokens, files, skill } =
+    item.message;
+  if (
+    typeof text !== "string" ||
+    typeof clientMessageId !== "string" ||
+    !clientMessageId ||
+    expectedLocalModeRevision !== undefined
+  )
+    return [];
+  const message: ComposerMessage = { text, clientMessageId };
+  if (record(display)) message.display = readDisplay(display);
+  if (Array.isArray(tokens) && tokens.every(messageToken)) message.tokens = tokens;
+  if (Array.isArray(files)) message.files = files.filter((id) => typeof id === "string");
+  if (record(skill) && typeof skill.name === "string") message.skill = { name: skill.name };
+  return [{ message, pick: readPick(item.pick) }];
+}
+
 function take(key: string): Submission[] {
   try {
     const raw = sessionStorage.getItem(key);
@@ -34,14 +121,7 @@ function take(key: string): Submission[] {
     sessionStorage.removeItem(key);
     const { at, items } = JSON.parse(raw);
     if (!Number.isFinite(at) || Date.now() - at > MAX_AGE_MS || !Array.isArray(items)) return [];
-    return items.filter(
-      ({ message, pick }) =>
-        typeof message?.text === "string" &&
-        typeof message.clientMessageId === "string" &&
-        message.expectedLocalModeRevision === undefined &&
-        pick &&
-        typeof pick === "object",
-    );
+    return items.flatMap(readSubmission);
   } catch {
     return [];
   }
