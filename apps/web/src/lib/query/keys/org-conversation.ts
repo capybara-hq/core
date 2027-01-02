@@ -37,6 +37,11 @@ export function orgConversationKeys(all: OrgPrefix) {
         all: c as readonly unknown[],
         row: (): readonly unknown[] => [...c, "row"],
         events: (): readonly unknown[] => [...c, "events"],
+        externalReview: (
+          seq: number,
+          requestId: string,
+          digest: string | null,
+        ): readonly unknown[] => [...c, "externalReview", seq, requestId, digest],
         queue: (): readonly unknown[] => [...c, "queue"],
         files: (): readonly unknown[] => [...c, "files"],
         device: (): readonly unknown[] => [...c, "device"],

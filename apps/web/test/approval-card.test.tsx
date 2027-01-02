@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1724,6 +1725,29 @@ it("discloses the exact command and bundled server switch before a one-call deci
   expect(screen.getByText(/in \/work/)).toBeTruthy();
 });
 
+const externalReview = {
+  complete: true,
+  reason: null,
+  digest: createHash("sha256").update("external").digest("hex"),
+  missing: [],
+  scopes: { go: "turn" as const },
+};
+const openExternal = () =>
+  json(200, {
+    events: [
+      {
+        conversationId: "c1",
+        seq: 2,
+        type: "external_request",
+        payload: {
+          requestId: "q1",
+          options: [{ id: "go", answer: { decision: "allow" } }],
+          review: { ...externalReview, text: "external" },
+        },
+      },
+    ],
+  });
+
 describe("approval review regressions", () => {
   afterEach(() => vi.useRealTimers());
   function seeded(command: string) {
@@ -1740,6 +1764,7 @@ describe("approval review regressions", () => {
       const calls = stubApi({
         "POST /api/v1/orgs/o1/approvals/ap1/decision": () =>
           json(200, { approval: APPROVAL_COMMAND({ status: "approved", scope: "once" }) }),
+        "GET /api/v1/orgs/o1/conversations/c1/events?after=1&limit=1": openExternal,
         "POST /api/v1/orgs/o1/conversations/c1/external-requests/q1": () =>
           json(409, { error: { code: `conversation.${source}`, message: "conflict" } }),
       });
@@ -1753,6 +1778,8 @@ describe("approval review regressions", () => {
                 conversationId="c1"
                 item={{
                   requestId: "q1",
+                  seq: 2,
+                  review: externalReview,
                   title: "External",
                   options: [
                     {
@@ -1772,12 +1799,13 @@ describe("approval review regressions", () => {
         </div>
       );
       const { rerender } = renderPage(cards(true), { client });
+      if (external) await screen.findByRole("button", { name: "Allow for this turn" });
       vi.useFakeTimers({ toFake: ["performance"] });
       if (source === "unmount") rerender(pageElement(cards(false), { client }));
       else if (external || source === "local")
         fireEvent.click(
           screen.getAllByRole("button", {
-            name: external ? "Allow external" : "Allow once",
+            name: external ? "Allow for this turn" : "Allow once",
           })[0] as HTMLButtonElement,
         );
       else
@@ -1856,6 +1884,7 @@ describe("approval review regressions", () => {
     const client = testQueryClient();
     client.setQueryData(keys.org("o1").conversation("c1").events(), { events: [], turnsBefore: 0 });
     const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/c1/events?after=1&limit=1": openExternal,
       "GET /api/v1/orgs/o1/conversations/c1/events": () =>
         mode === "failure" ? json(503, {}) : new Promise<Response>(() => {}),
       "POST /api/v1/orgs/o1/conversations/c1/external-requests/q1": () =>
@@ -1867,6 +1896,8 @@ describe("approval review regressions", () => {
         conversationId="c1"
         item={{
           requestId: "q1",
+          seq: 2,
+          review: externalReview,
           title: "External",
           answered: null,
           closed: null,
@@ -1878,6 +1909,7 @@ describe("approval review regressions", () => {
       />,
       { client },
     );
+    await screen.findByRole("button", { name: "Allow for this turn" });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     fireEvent(document, new Event("visibilitychange"));
     expect(screen.getByRole("button", { name: "Reject" })).toHaveProperty("disabled", false);
@@ -1886,7 +1918,10 @@ describe("approval review regressions", () => {
     });
     vi.useRealTimers();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Allow" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Allow for this turn" })).toHaveProperty(
+      "disabled",
+      true,
+    );
     const reject = screen.getByRole("button", { name: "Reject" });
     expect(reject).toHaveProperty("disabled", false);
     fireEvent.click(reject);

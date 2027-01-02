@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import type { AvatarValue } from "../../display/avatar";
 import type { PersonLike } from "../../display/person-name";
 
 export type ApprovalScope = "once" | "session" | "always";
@@ -112,12 +114,27 @@ export type ApprovalBlockProps = {
   keyArgs?: string[];
   /** The scopes the request allows; one approve button each, the first is the primary one. */
   scopes: ApprovalScope[];
+  /** Verified text from the single pending external request. */
+  externalReview?: { id: string; text: string };
+  local?: {
+    title: string;
+    status?: ReactNode;
+    avatar?: AvatarValue | undefined;
+    place?: string | undefined;
+    /** Server-recorded local-agents target, never inferred from tool text or label. */
+    targetKey?: string | undefined;
+    projectPath?: string | undefined;
+    missing?: readonly string[] | undefined;
+    expanded: boolean;
+    onExpand(): void;
+  };
   /** An explicit set of actions when the caller owns the decision vocabulary and IDs.
    * No implicit scope or free-text rejection can be submitted in this case. */
   actions?: readonly {
     id: string;
     label: string;
-    kind: "once" | "session" | "other" | "reject";
+    kind: "once" | "turn" | "session" | "other" | "reject";
+    deny?: boolean;
     disabled?: boolean;
     onSelect(): void;
   }[];

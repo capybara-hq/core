@@ -101,6 +101,7 @@ export function RightAreaPanelSlot({
       ref={slotRef}
       className="cb-conv-panel"
       data-part="panel-slot"
+      data-conversation-panel=""
       data-full={full ? "true" : undefined}
       style={{ "--cb-conv-panel-w": `${shown}px` } as CSSProperties}
     >
@@ -150,6 +151,7 @@ export function RightAreaPushed({
     <section
       className="cb-conv-pushed"
       data-part="pushed"
+      data-conversation-panel=""
       data-shell={inShell ? "true" : undefined}
       aria-label={t("panel.label")}
     >

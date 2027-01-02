@@ -2077,6 +2077,30 @@
       "sessionStopped": "Session stopped",
       "turnEnded": "Turn ended",
       "requestSuperseded": "Request superseded",
+      "review": {
+        "expired": "Approval expired",
+        "declined": "Approval expired and was treated as a denial",
+        "uncertain": "Delivery unconfirmed",
+        "once": "Allow once",
+        "agent": "The local agent",
+        "reject": "Reject",
+        "cancel": "Cancel",
+        "changesTooLong": "Cannot approve because the changes were too large to receive in full. {action} this request and ask the agent to split the changes.",
+        "turn": "Allow for this turn",
+        "session": "Allow for session",
+        "unavailable": "Cannot approve. The request may have changed or come from an older component.",
+        "capture_failed": "Cannot approve because the full request could not be captured. {action} it and ask the agent to split the action.",
+        "too_large": "Cannot approve because the request was too large. {action} it and ask the agent to split the action.",
+        "truncated": "Cannot approve because the request was cut short. {action} it and ask the agent to split the action.",
+        "missing": "{agent} did not provide {fields}. You can only allow this action once.",
+        "missingNoGrant": "{agent} did not provide {fields}. Cannot approve because there is no one-time option.",
+        "command": "the command",
+        "cwd": "the execution directory",
+        "target": "the target",
+        "diff": "the changes",
+        "scope": "the approval scope",
+        "unknown": "other information ({field})"
+      },
       "answerQueued": "Answer saved. Delivery pending.",
       "answered": "Answered",
       "notices": {
@@ -3307,6 +3331,10 @@
       "someone": "Someone",
       "theirAgent": "their agent",
       "kinds": {
+        "external_request": {
+          "label": "Waiting for your decision",
+          "hint": "Open the request in the conversation to review the details and reply."
+        },
         "automation_depth_stopped": {
           "label": "Automation chain stopped",
           "hint": "An event was not delivered: the chain of automations it came from reached your organization's limit on automations triggering each other. Check this automation so it does not keep triggering itself."

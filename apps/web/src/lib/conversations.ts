@@ -121,6 +121,7 @@ export type {
   ExternalNoticeCode,
   ExternalRequestCloseReason,
   ExternalRequestOption,
+  ExternalReview,
   ExternalTurnFailureCode,
 } from "./external-event-types";
 
@@ -262,9 +263,16 @@ export const listConversations = (
 export const getConversation = (orgId: string, id: string, signal?: AbortSignal) =>
   apiFetch<{ conversation: Conversation }>(one(orgId, id), signal ? { signal } : {});
 
-export const listEvents = (orgId: string, id: string, after: number, limit = EVENTS_PAGE) =>
+export const listEvents = (
+  orgId: string,
+  id: string,
+  after: number,
+  limit = EVENTS_PAGE,
+  signal?: AbortSignal,
+) =>
   apiFetch<{ events: ConversationEvent[]; people: Record<string, PersonRef> }>(
     `${one(orgId, id)}/events?after=${after}&limit=${limit}`,
+    signal ? { signal } : {},
   );
 
 /**
@@ -381,10 +389,11 @@ export const answerExternalRequest = (
   id: string,
   requestId: string,
   optionId: string,
+  digest?: string,
 ) =>
   apiFetch<{ event: ConversationEvent; held: boolean }>(
     `${one(orgId, id)}/external-requests/${encodeURIComponent(requestId)}`,
-    { method: "POST", body: JSON.stringify({ optionId }) },
+    { method: "POST", body: JSON.stringify({ optionId, digest }) },
   );
 
 /** Conversation event stream URL (SSE, via same-origin proxy). */

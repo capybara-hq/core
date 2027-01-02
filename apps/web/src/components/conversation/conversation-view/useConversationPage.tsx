@@ -10,7 +10,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import type { ReactNode, RefObject } from "react";
+import { type ReactNode, type RefObject, useMemo } from "react";
 import { type Agent, avatarValue } from "../../../lib/agents";
 import { targetAvatar } from "../../../lib/conversation-targets";
 import type { ExternalConversationView, ExternalDisplayState } from "../../../lib/conversations";
@@ -57,6 +57,7 @@ import {
   useProjectInspect,
 } from "./useConversationActions";
 import { useConversationTimeline, useLastRunParts } from "./useConversationTimeline";
+import { useExternalRequestLink } from "./useExternalRequestLink";
 
 function titlePathTail(
   agent: Agent | undefined,
@@ -189,6 +190,8 @@ function ConversationThread({
   onRetry: ReturnType<typeof useConversationActions>["retry"];
   slotThread: RightAreaSlot["thread"] | undefined;
 }) {
+  const icon = external?.icon;
+  const localAvatar = useMemo(() => (icon ? targetAvatar(icon) : null), [icon]);
   return (
     <>
       <StartedBy orgId={orgId} taskId={conv.conversation?.automationId ?? null} />
@@ -212,6 +215,18 @@ function ConversationThread({
       <Thread
         orgId={orgId}
         conversationId={conversationId}
+        localName={external?.label}
+        localTargetKey={external?.extension === "local-agents" ? external.targetKey : undefined}
+        localAvatar={localAvatar}
+        localPlace={[deviceLabel, conv.conversation?.project?.name].filter(Boolean).join(" · ")}
+        localProjectPath={
+          deviceLabel &&
+          deviceDataId === conv.conversation?.deviceId &&
+          !(conv.conversation?.projectState && "unavailable" in conv.conversation.projectState) &&
+          conv.conversation?.project?.name
+            ? conv.conversation.project.path
+            : undefined
+        }
         entries={tl.threadEntries}
         read={tl.read}
         {...(tl.latestPrompt ? { latestPrompt: tl.latestPrompt } : {})}
@@ -351,6 +366,7 @@ export function useConversationPage(
   const session = useSession();
   const viewerId = session.me.account.id;
   const conv = useConversation(orgId, conversationId, viewerId);
+  useExternalRequestLink(conversationId, conv);
   const agentsQ = agentsQuery(orgId);
   const agents = useQuery({ ...agentsQ, retryOnMount: retryOnMountOf(agentsQ.queryKey) }).data
     ?.agents;

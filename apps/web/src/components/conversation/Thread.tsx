@@ -55,6 +55,11 @@ export type { ThreadProps } from "./thread/types";
 export function Thread({
   orgId,
   conversationId,
+  localName,
+  localAvatar,
+  localPlace,
+  localTargetKey,
+  localProjectPath,
   entries,
   read,
   latestPrompt,
@@ -180,6 +185,11 @@ export function Thread({
     () => ({
       orgId,
       conversationId,
+      localName,
+      localAvatar,
+      localPlace,
+      localTargetKey,
+      localProjectPath,
       info,
       reasoningOf,
       sizes,
@@ -215,6 +225,11 @@ export function Thread({
     [
       orgId,
       conversationId,
+      localName,
+      localAvatar,
+      localPlace,
+      localTargetKey,
+      localProjectPath,
       info,
       reasoningOf,
       sizes,
@@ -480,7 +495,18 @@ function EntryNode({
         />
       );
     case "external-request":
-      return <ExternalRequestCard orgId={orgId} conversationId={conversationId} item={e.item} />;
+      return (
+        <ExternalRequestCard
+          orgId={orgId}
+          conversationId={conversationId}
+          item={e.item}
+          agentName={c.localName}
+          avatar={c.localAvatar}
+          place={c.localPlace}
+          targetKey={c.localTargetKey}
+          projectPath={c.localProjectPath}
+        />
+      );
     case "external-notice":
       return (
         <RunRow

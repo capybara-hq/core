@@ -126,6 +126,7 @@ describe("Dialog on compact (390)", () => {
     await userEvent.click(screen.getByText("open"));
     const dialog = screen.getByRole("dialog", { name: "重命名" });
     expect(dialog).toBe(modal());
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.querySelector(".cb-dialog-title")?.textContent).toBe("重命名");
     expect(dialog.querySelector('[data-part="sheet-handle"]')).toBeNull();
     const body = dialog.querySelector(".cb-dialog-body");
@@ -539,6 +540,7 @@ describe("Dialog from 600 up", () => {
     expect(dialog?.querySelector(".cb-dialog-title")?.textContent).toBe("重命名");
     expect(dialog?.querySelector(".cb-dialog-foot")?.textContent).toBe("保存");
     expect(dialog).toBe(modal());
+    expect(dialog?.getAttribute("aria-modal")).toBe("true");
     expect(document.querySelector('[data-part="sheet-head"]')).toBeNull();
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     container.remove();

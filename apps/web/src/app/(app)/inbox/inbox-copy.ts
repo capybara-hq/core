@@ -38,7 +38,12 @@ export function personalItemTexts(
 ): { source: string; label: string | null; hint: string | null } {
   const source =
     i.source === "kernel" ? ti("platform") : (i.pluginName?.[localeKey(locale)] ?? i.plugin ?? "");
-  const known = i.source === "kernel" && KERNEL_ITEM_KINDS.has(i.kind);
+  const known =
+    i.source === "kernel" &&
+    (KERNEL_ITEM_KINDS.has(i.kind) ||
+      (i.kind === "external_request" &&
+        i.link?.startsWith("/chat/") === true &&
+        new URLSearchParams(i.link.split("?")[1]).has("seq")));
   return {
     source,
     label: known ? ti(`kinds.${i.kind}.label`) : null,

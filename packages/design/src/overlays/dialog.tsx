@@ -133,6 +133,7 @@ export function Dialog({
           data-compact-form={fullscreen ? "fullscreen" : undefined}
           data-part="dialog"
           data-danger={danger ? "true" : undefined}
+          aria-modal="true"
           aria-describedby={describedBy}
           {...overlayKeys}
           onCloseAutoFocus={focusReturn.restore}

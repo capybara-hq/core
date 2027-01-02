@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { QueryObserver } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -4123,47 +4124,179 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     );
   });
 
-  it("uses the ordinary approval and returns opaque option IDs, including session grants", async () => {
-    const request = x(6, "external_request", {
-      requestId: "q1",
-      title: "Run tests?",
-      detail: "pnpm test",
-      options: [
-        { id: "o3", label: { zh: "拒绝", en: "Deny" }, answer: { decision: "deny" } },
-        {
-          id: "o2",
-          label: { zh: "本次会话允许", en: "Allow for session" },
-          answer: { decision: "allow-session" },
-        },
-        { id: "o1", label: { zh: "允许一次", en: "Allow once" }, answer: { decision: "allow" } },
-      ],
-    });
-    const calls = apiExternal("waiting", [...log.slice(0, -1), request], {
-      [`POST ${BASE}/external-requests/q1`]: () =>
-        json(202, {
-          event: x(7, "external_request_answered", {
-            requestId: "q1",
-            optionId: "o2",
-            byAccountId: "a1",
-          }),
-        }),
-    });
-    const { container } = await renderChat("zh");
-    const session = await screen.findByRole("button", { name: "本次会话允许" });
-    const card = session.closest('[data-part="approval-block"]');
-    expect(card?.textContent).toContain("pnpm test");
-    expect(card?.querySelectorAll("button")).toHaveLength(3);
-    expect(card?.querySelector('[data-stack="true"]')).toBeTruthy();
-    await userEvent.setup().click(session);
-    await vi.waitFor(() =>
-      expect(container.querySelector('[data-decision="approved"]')?.textContent).toContain(
-        "本次会话允许",
-      ),
-    );
-    expect(bodyOf(posts(calls, `${BASE}/external-requests/q1`)[0] as Call)).toEqual({
-      optionId: "o2",
-    });
+  it.each([
+    ["6", "q1", true],
+    ["5", "q1", false],
+    ["6", "q2", false],
+  ] as const)("locates only the exact inbox event %s with request %s", async (seq, id, match) => {
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView");
+    const before = location.href;
+    try {
+      history.replaceState(null, "", `/chat/c1?seq=${seq}&requestId=${id}`);
+      apiExternal("waiting", log);
+      await renderChat("en");
+      await screen.findByText("fix the bug");
+      await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+      const targets = () =>
+        reveal.mock.contexts.filter(
+          (e) => e instanceof HTMLElement && e.dataset.requestId === "q1",
+        );
+      if (match) await waitFor(() => expect(targets()).toHaveLength(1));
+      else expect(targets()).toHaveLength(0);
+    } finally {
+      history.replaceState(null, "", before);
+      reveal.mockRestore();
+    }
   });
+
+  it("loads earlier history to reveal an inbox request outside the last page", async () => {
+    const before = location.href;
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView");
+    try {
+      history.replaceState(null, "", "/chat/c1?seq=6&requestId=q1");
+      const calls = apiExternal("waiting", log, {
+        [`GET ${BASE}/events`]: ({ url }) =>
+          json(200, {
+            people: {},
+            events: url.includes("before=7")
+              ? log
+              : [x(7, "external_message", { messageId: "m2", role: "assistant", text: "later" })],
+          }),
+      });
+      await renderChat("en");
+      await waitFor(() =>
+        expect(
+          reveal.mock.contexts.some(
+            (e) => e instanceof HTMLElement && e.dataset.requestId === "q1",
+          ),
+        ).toBe(true),
+      );
+      expect(calls.filter((c) => c.url.includes("before=7"))).toHaveLength(1);
+    } finally {
+      history.replaceState(null, "", before);
+      reveal.mockRestore();
+    }
+  });
+
+  it.each([
+    ["local-agents", "codex", true],
+    ["local-agents", "claude-code", false],
+    ["local-agents", "acp", false],
+    ["other", "codex", false],
+  ] as const)(
+    "uses only the registered source %s/%s for protocol IDs",
+    async (extension, targetKey, omit) => {
+      const text = JSON.stringify({
+        tool: "item/commandExecution/requestApproval",
+        input: { command: "pwd", threadId: "private-id" },
+      });
+      const review = {
+        complete: true,
+        reason: null,
+        missing: [],
+        scopes: { o1: "once" },
+        digest: createHash("sha256").update(text).digest("hex"),
+      };
+      const payload = {
+        // Exercise identifier display even for an unrecognized source of a reviewed event.
+        localApproval: true,
+        review,
+        requestId: "q1",
+        title: "Run?",
+        options: [
+          { id: "o1", label: { zh: "允许一次", en: "Allow once" }, answer: { decision: "allow" } },
+        ],
+      };
+      apiExternal("waiting", [...log.slice(0, -1), x(6, "external_request", payload)], {
+        [`GET ${BASE}`]: () => json(200, external("waiting", targetKey, extension)),
+        [`GET ${BASE}/events?after=5&limit=1`]: () =>
+          json(200, {
+            events: [x(6, "external_request", { ...payload, review: { ...review, text } })],
+          }),
+      });
+      const { container } = await renderChat("en");
+      await screen.findByText("pwd");
+      expect(
+        container.querySelector('[data-part="command-text"]')?.textContent?.includes("private-id"),
+      ).toBe(!omit);
+    },
+  );
+
+  it.each([true, false])(
+    "binds the working directory only to an available project (available: %s)",
+    async (available) => {
+      const text = JSON.stringify({ tool: "Bash", input: { command: "pnpm test", cwd: "/repo" } });
+      const review = {
+        complete: true,
+        reason: null,
+        missing: [],
+        scopes: { o1: "once", o2: "session" },
+        digest: createHash("sha256").update(text).digest("hex"),
+      };
+      const payload = {
+        review,
+        requestId: "q1",
+        title: "Run tests?",
+        options: [
+          { id: "o3", label: { zh: "拒绝", en: "Deny" }, answer: { decision: "deny" } },
+          {
+            id: "o2",
+            label: { zh: "本次会话允许", en: "Allow for session" },
+            answer: { decision: "allow-session" },
+          },
+          { id: "o1", label: { zh: "允许一次", en: "Allow once" }, answer: { decision: "allow" } },
+        ],
+      };
+      const request = x(6, "external_request", payload);
+      const calls = apiExternal("waiting", [...log.slice(0, -1), request], {
+        [`GET ${BASE}`]: () =>
+          json(200, {
+            conversation: {
+              ...external("waiting").conversation,
+              project: { name: "pay-core", path: "/repo" },
+              projectState: available ? null : { unavailable: "gone" },
+            },
+          }),
+        [`GET ${BASE}/device`]: () => json(200, { device: envView("d1", "Mac", { dialIn: true }) }),
+        [`GET ${BASE}/events?after=5&limit=1`]: () =>
+          json(200, {
+            events: [x(6, "external_request", { ...payload, review: { ...review, text } })],
+          }),
+        [`POST ${BASE}/external-requests/q1`]: () =>
+          json(202, {
+            event: x(7, "external_request_answered", {
+              requestId: "q1",
+              optionId: "o2",
+              byAccountId: "a1",
+            }),
+          }),
+      });
+      const { container } = await renderChat("zh");
+      const session = await screen.findByRole("button", { name: "本次会话允许" });
+      const card = session.closest('[data-part="approval-block"]');
+      expect(card?.querySelector('[data-part="command-text"]')?.textContent).toBe(
+        available ? "pnpm test" : "pnpm test执行目录/repo",
+      );
+      expect(card?.querySelector('[data-part="card-title"]')?.textContent).toBe(
+        "Claude Code 想运行命令",
+      );
+      expect(card?.querySelector('[data-part="command-location"]')?.textContent).toBe(
+        "Mac · pay-core",
+      );
+      expect(card?.querySelectorAll("button")).toHaveLength(3);
+      expect(card?.querySelector('[data-stack="true"]')).toBeTruthy();
+      await userEvent.setup().click(session);
+      await vi.waitFor(() =>
+        expect(container.querySelector('[data-decision="approved"]')?.textContent).toContain(
+          "本次会话允许",
+        ),
+      );
+      expect(bodyOf(posts(calls, `${BASE}/external-requests/q1`)[0] as Call)).toEqual({
+        optionId: "o2",
+        digest: review.digest,
+      });
+    },
+  );
 
   it.each(["deny", "cancel"] as const)(
     "renders a %s decision without inventing an allow action",
@@ -4365,6 +4498,38 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     ]);
     await renderChat(locale);
     expect(await screen.findByText(label)).toBeTruthy();
+  });
+  it.each([
+    ["en", "Delivery unconfirmed", "Could not confirm whether the agent received your answer"],
+    ["zh", "送达情况不明", "无法确认智能体是否收到回答"],
+  ] as const)(
+    "shows an uncertain question answer once with guidance in %s",
+    async (locale, label, explanation) => {
+      apiExternal("waiting", [
+        ...log,
+        x(7, "external_request_answered", { requestId: "q1", optionId: "yes", byAccountId: "a1" }),
+        x(8, "external_notice", { noticeId: "a", requestId: "q1", code: "answer_uncertain" }),
+      ]);
+      await renderChat(locale);
+      expect(await screen.findByText(explanation, { exact: false })).toBeTruthy();
+      expect(screen.getAllByText(explanation, { exact: false })).toHaveLength(1);
+      const card = document.querySelector('[data-part="question-done"]');
+      expect(card?.getAttribute("data-state")).toBe("unconfirmed");
+      expect(card?.textContent).toContain(label);
+      expect(card?.textContent).not.toMatch(/已取消|Cancelled|Canceled/);
+    },
+  );
+  it("replaces the expiry explanation on confirmed denial", async () => {
+    const payload = { noticeId: "expired", requestId: "q", code: "allow_declined" };
+    apiExternal("waiting", [
+      log[0] as never,
+      x(2, "external_notice", { ...payload, code: "allow_expired" }),
+      x(3, "external_notice", payload),
+    ]);
+    await renderChat("zh");
+    expect(await screen.findByText(/已按拒绝处理/)).toBeTruthy();
+    expect(screen.getAllByText(/允许没有及时送到/)).toHaveLength(1);
+    expect(screen.queryByText(/没有生效/)).toBeNull();
   });
   it("keeps a confirmed denial on replay of the earlier expiry", async () => {
     const payload = { noticeId: "expired", requestId: "q" };

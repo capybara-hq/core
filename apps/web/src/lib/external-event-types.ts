@@ -48,3 +48,15 @@ export type ExternalRequestCloseReason =
   | "restarted"
   | "stopped"
   | "turn_ended";
+
+export type ExternalReviewScope = "once" | "turn" | "session";
+
+export interface ExternalReview {
+  complete: boolean;
+  reason: string | null;
+  digest: string | null;
+  missing: string[];
+  scopes: Record<string, ExternalReviewScope>;
+  /** Present only on the owner's exact pending event read. */
+  text?: string | null;
+}

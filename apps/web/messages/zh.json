@@ -2077,6 +2077,30 @@
       "sessionStopped": "会话已停止",
       "turnEnded": "本轮已结束",
       "requestSuperseded": "请求已被替代",
+      "review": {
+        "expired": "允许已过期",
+        "declined": "允许已过期，已按拒绝处理",
+        "uncertain": "送达情况不明",
+        "once": "允许一次",
+        "agent": "本地智能体",
+        "reject": "拒绝",
+        "cancel": "取消",
+        "changesTooLong": "改动太长，没有收全，不能允许。{action}后可以让它分几次改。",
+        "turn": "本轮允许",
+        "session": "本次会话允许",
+        "unavailable": "无法批准。请求可能已变更，或由旧版组件发出。",
+        "capture_failed": "没有收全这次操作的内容，不能允许。{action}后可以让它分几次做。",
+        "too_large": "内容太长，没有收全，不能允许。{action}后可以让它分几次做。",
+        "truncated": "内容被截断了，不能允许。{action}后可以让它分几次做。",
+        "missing": "{agent} 没给出{fields}，所以只能允许这一次。",
+        "missingNoGrant": "{agent} 没给出{fields}，也没有只允许一次的选项，不能允许。",
+        "command": "命令",
+        "cwd": "执行目录",
+        "target": "操作目标",
+        "diff": "改动内容",
+        "scope": "授权范围",
+        "unknown": "其他信息（{field}）"
+      },
       "answerQueued": "已保存回答，等待送达。",
       "answered": "已回答",
       "notices": {
@@ -3295,6 +3319,10 @@
       "someone": "有人",
       "theirAgent": "其智能体",
       "kinds": {
+        "external_request": {
+          "label": "等你决定",
+          "hint": "打开会话中的这条请求，查看详情并答复。"
+        },
         "automation_depth_stopped": {
           "label": "自动化链已停止",
           "hint": "有一个事件未送达：它所在的自动化链达到了本组织允许自动化相互触发的层数上限。请检查这个自动化，避免它不断触发自身。"

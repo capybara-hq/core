@@ -127,7 +127,12 @@ export async function sha256Hex(blob: Blob, signal?: AbortSignal): Promise<strin
 /** Pin a project read to this exact binding without putting an absolute path in the URL.
  * Same UTF-8 JSON tuple as the kernel. The owner checks are independent of this identifier. */
 export function projectBindingKey(deviceId: string, name: string, path: string): string {
+  return sha256Text(JSON.stringify([deviceId, name, path]));
+}
+
+/** Digest the original UTF-8 string before any formatting or control markers. */
+export function sha256Text(text: string): string {
   const hash = new Sha256();
-  hash.update(new TextEncoder().encode(JSON.stringify([deviceId, name, path])));
+  hash.update(new TextEncoder().encode(text));
   return hash.digest();
 }

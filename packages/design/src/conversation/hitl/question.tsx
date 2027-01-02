@@ -21,6 +21,7 @@ type NonPendingQuestionState = Exclude<QuestionState, { kind: "pending" }>;
 type ClosedQuestionState = Exclude<NonPendingQuestionState, { kind: "answered" }>;
 
 function closedQuestionLabel(state: ClosedQuestionState, t: ReturnType<typeof useDesignT>): string {
+  if (state.kind === "unconfirmed") return state.label;
   if (state.kind === "cancelled") {
     return state.label !== undefined ? state.label : t("hitl.cancelledQuestion");
   }
