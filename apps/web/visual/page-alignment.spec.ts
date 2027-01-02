@@ -1,13 +1,15 @@
 import { expect, type Page } from "@playwright/test";
-import { PAGE_IDS, pageBlockIds } from "../reference/pages";
+import { PAGE_IDS, pageBlockIds, pageOptions } from "../reference/pages";
 import { ACCEPTED_PAGES, UNIMPLEMENTED_PAGES } from "./page-acceptance";
 import { capture, checkPair, compareScreen, hoverSidebar, openScreen } from "./page-comparison";
 import { compareParts, partBoxes } from "./page-parts";
 import { checkTargets } from "./page-targets";
-import { THEMES } from "./reference-page";
+import { openWholePage, THEMES } from "./reference-page";
 import { test } from "./test";
 
-test.use({ reducedMotion: "reduce" });
+// Hover repaints can split rounded edges across dirty tiles. Rasterize whole
+// tiles in Chromium so both tabs compare the same full pixels at zero tolerance.
+test.use({ reducedMotion: "reduce", launchOptions: { args: ["--disable-partial-raster"] } });
 
 test("every page block has exactly one acceptance status", () => {
   const listed = [...ACCEPTED_PAGES, ...UNIMPLEMENTED_PAGES].sort();
@@ -23,19 +25,25 @@ async function openDesign(page: Page, id: string, theme: "light" | "dark") {
 }
 
 for (const id of PAGE_IDS) {
-  test(`${id} matches an independent render in both themes`, async ({ context }) => {
-    for (const theme of THEMES) await checkPair(context, id, theme, "design");
+  test.describe(id, () => {
+    test.use(pageOptions(id));
+    test(`${id} matches an independent render in both themes`, async ({ context }) => {
+      for (const theme of THEMES) await checkPair(context, id, theme, "design");
+    });
   });
 }
 
 // The React control takes the very same path as every accepted catalog page.
 const probe = "page-test-probe";
 for (const id of [probe, ...ACCEPTED_PAGES]) {
-  for (const theme of THEMES) {
-    test(`${id} real components match the ${theme} design`, async ({ context }) => {
-      await checkPair(context, id, theme, "react");
-    });
-  }
+  test.describe(id, () => {
+    test.use(pageOptions(id));
+    for (const theme of THEMES) {
+      test(`${id} real components match the ${theme} design`, async ({ context }) => {
+        await checkPair(context, id, theme, "react");
+      });
+    }
+  });
 }
 test("a state change in the hydrated React control fails the page comparison", async ({ page }) => {
   await openScreen(page, probe, "dark", "design");
@@ -142,18 +150,21 @@ for (const [name, id, selector, style, diagnostic] of [
     /changed pixels: expected 0, actual 1\b/,
   ],
 ] as const) {
-  test(`detects ${name}`, async ({ page }) => {
-    await openScreen(page, id, "dark", "design");
-    const expected = await capture(page, id);
-    await page.addStyleTag({ content: `${selector}{${style}!important}` });
-    const actual = await capture(page, id);
-    if (name === "clipped label") {
-      const box = (screen: typeof expected) => screen.parts.find((p) => p.key === "label#0");
-      const original = box(expected);
-      if (!original || original.hidden) throw new Error("Expected visible label");
-      expect(box(actual)).toMatchObject({ width: original.width, height: original.height });
-    }
-    await expect(compareScreen(page, id, expected, actual)).rejects.toThrow(diagnostic);
+  test.describe(id, () => {
+    test.use(pageOptions(id));
+    test(`detects ${name}`, async ({ page }) => {
+      await openScreen(page, id, "dark", "design");
+      const expected = await capture(page, id);
+      await page.addStyleTag({ content: `${selector}{${style}!important}` });
+      const actual = await capture(page, id);
+      if (name === "clipped label") {
+        const box = (screen: typeof expected) => screen.parts.find((p) => p.key === "label#0");
+        const original = box(expected);
+        if (!original || original.hidden) throw new Error("Expected visible label");
+        expect(box(actual)).toMatchObject({ width: original.width, height: original.height });
+      }
+      await expect(compareScreen(page, id, expected, actual)).rejects.toThrow(diagnostic);
+    });
   });
 }
 
@@ -219,7 +230,7 @@ for (const part of ["conversation-row", "agent-row", "convlist-section-label"]) 
 }
 
 test.describe("mobile hit testing", () => {
-  test.use({ hasTouch: true });
+  test.use({ hasTouch: true, isMobile: true });
   for (const [name, id, selector, rule, diagnostic] of [
     ["small send", "page-chat-narrow", ".send", "width:42px;height:42px", "actual 42x42"],
     ["short switch", "page-plugins-narrow", ".sw", "height:40px", "actual 52x40"],
@@ -263,4 +274,115 @@ test.describe("mobile hit testing", () => {
     await expect(page.getByRole("menu")).toBeVisible();
     await expect(page.locator(".drawer")).toBeVisible();
   });
+});
+
+test("both light and dark are required", () => {
+  expect([...THEMES].sort()).toEqual(["dark", "light"]);
+});
+
+test("rejects console errors during comparison", async ({ page }) => {
+  const ready = await openScreen(page, sample, "dark", "design");
+  await page.evaluate(() => console.error("broken page"));
+  await expect(ready()).rejects.toThrow("broken page");
+});
+
+test("rejects running infinite animations before capture", async ({ page }) => {
+  await openScreen(page, sample, "dark", "design");
+  await page
+    .locator('[data-part="send"]')
+    .evaluate((el) =>
+      el.animate([{ opacity: 1 }, { opacity: 0.9 }], { duration: 1000, iterations: Infinity }),
+    );
+  await expect(capture(page, sample)).rejects.toThrow(/infinite animation.*send/);
+});
+
+test("the route owns hydration and the V2 root", async ({ page }) => {
+  await openScreen(page, probe, "dark", "react");
+  expect(await page.getByTestId("whole-page-ready").count()).toBe(1);
+  const root = page.locator("[data-ref-block]");
+  await expect(root).toHaveCSS("font-kerning", "auto");
+  await expect(root).toHaveCSS("font-variant-numeric", "normal");
+  expect(await root.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe(
+    "rgba(0, 0, 0, 0)",
+  );
+});
+
+test("rejects a catalog response without hydration", async ({ page }) => {
+  await page.route("**/dev/ui/whole/**", (r) =>
+    r.fulfill({ contentType: "text/html", body: "<main>Server only</main>" }),
+  );
+  await expect(
+    openWholePage(page, probe, "dark", String(test.info().project.use.baseURL)),
+  ).rejects.toThrow(/whole-page-ready/);
+});
+
+for (const [state, style, error] of [
+  ["hover", "button:hover{background:red!important}", /hover send.*changed pixels/],
+  ["focus", "button:focus-visible{outline:none!important}", /send.*focus/],
+] as const) {
+  test(`rejects a broken React ${state} state`, async ({ context }) => {
+    await context.addInitScript((css) => {
+      if (!location.pathname.startsWith("/dev/ui/whole/")) return;
+      window.addEventListener("load", () => {
+        const tag = document.createElement("style");
+        tag.textContent = css;
+        document.head.append(tag);
+      });
+    }, style);
+    await expect(checkPair(context, probe, "light", "react")).rejects.toThrow(error);
+  });
+}
+
+test.describe("phone controls", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("compares text overflow, white space and scroll offsets", async ({ page }) => {
+    await openScreen(page, drawer, "dark", "design");
+    const before = await partBoxes(page, drawer);
+    await page
+      .locator(".scroll")
+      .first()
+      .evaluate((el) => {
+        el.scrollTop = 5;
+        el.style.whiteSpace = "pre";
+        el.style.textOverflow = "ellipsis";
+      });
+    const after = await partBoxes(page, drawer);
+    for (const property of ["textOverflow", "whiteSpace", "scrollTop"])
+      expect(() => compareParts(drawer, before, after)).toThrow(`sidebar-scroll#0 ${property}`);
+  });
+
+  test("phone inputs are at least 16px", async ({ page }) => {
+    await openScreen(page, "page-chat-narrow", "dark", "design");
+    await expect(page.locator("textarea")).toHaveCSS("font-size", "16px");
+    await page.addStyleTag({ content: "textarea{font-size:14px!important}" });
+    await expect(checkTargets(page, "page-chat-narrow")).rejects.toThrow(
+      "font size: expected at least 16px, actual 14px",
+    );
+  });
+  test("unknown inline actions cannot borrow dense targets", async ({ page }) => {
+    await openScreen(page, drawer, "dark", "design");
+    await page
+      .locator(".bot .acts .x1")
+      .first()
+      .evaluate((el) => el.setAttribute("aria-label", "Other"));
+    await expect(checkTargets(page, drawer)).rejects.toThrow(
+      /icon-button.*expected at least 44x44/,
+    );
+  });
+});
+test("rejects desktop emulation for phone hit tests", async ({ page }) => {
+  await openScreen(page, drawer, "dark", "design");
+  await expect(checkTargets(page, drawer)).rejects.toThrow(/touch/);
+});
+
+test("checks a revealed action on another desktop page", async ({ context }) => {
+  await context.addInitScript(() => {
+    document.addEventListener("mouseover", (event) => {
+      if (event.target instanceof Element && event.target.closest(".acts button"))
+        console.error("revealed action hovered");
+    });
+  });
+  await expect(checkPair(context, "page-plugins-list", "dark", "design")).rejects.toThrow(
+    "revealed action hovered",
+  );
 });

@@ -23,6 +23,8 @@ const dense: Record<string, readonly [number, number]> = {
 export async function checkTargets(page: Page, id: string) {
   const errors = await page.evaluate(
     ({ id, dense }) => {
+      if (!navigator.maxTouchPoints || !matchMedia("(pointer: coarse)").matches)
+        throw new Error(`${id} expected a touch context`);
       const failures = new Set<string>();
       const controls =
         'button, a[href], textarea, input, select, [role="button"], [role="switch"], [role="tab"], [data-a]';
@@ -34,6 +36,15 @@ export async function checkTargets(page: Page, id: string) {
         !document.elementFromPoint(370, 422)?.closest('[data-part="sidebar-drawer-scrim"]')
       )
         failures.add("scrim: expected drawer dismissal, actual background");
+      for (const input of document.querySelectorAll(
+        'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
+      )) {
+        const size = getComputedStyle(input).fontSize;
+        if (Number.parseFloat(size) < 16)
+          failures.add(
+            `${input.getAttribute("data-part") ?? input.localName} font size: expected at least 16px, actual ${size}`,
+          );
+      }
       const attr = (e: Element) => e.getAttribute("data-part") ?? e.localName;
       function group(el: Element) {
         const row = el.parentElement?.closest(
@@ -41,8 +52,15 @@ export async function checkTargets(page: Page, id: string) {
         );
         if (!row || attr(el) !== "icon-button") return attr(el);
         const paired = row.querySelector('[data-part="agent-toggle"]') ? "paired-" : "";
-        const action = el.getAttribute("aria-label") === "更多" ? "menu" : "new";
-        return `${attr(row)}/${paired}${action}`;
+        const label = el.getAttribute("aria-label");
+        if (label === "更多") return `${attr(row)}/${paired}menu`;
+        if (
+          (label === "新会话" && attr(row) === "group-label") ||
+          (label === "新对话" && attr(row) === "agent-row") ||
+          label === "新建"
+        )
+          return `${attr(row)}/${paired}new`;
+        return attr(el);
       }
       function region(el: Element) {
         return (el.querySelector(":scope > [data-hit]") ?? el).getBoundingClientRect();

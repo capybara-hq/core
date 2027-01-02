@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from "@playwright/test";
 import { pageViewport } from "../reference/pages";
-import { observeRender } from "../reference/ready";
+import { checkReducedMotion, observeRender } from "../reference/ready";
 import { compareParts, partBoxes } from "./page-parts";
 import { checkTargets } from "./page-targets";
 import { blockIds, openWholePage, type Theme } from "./reference-page";
@@ -36,11 +36,21 @@ export async function capture(page: Page, id: string, pointer: "rest" | "hover" 
   // Chromium can retain the pointer at (0, 0) across navigations. On phones that
   // pixel belongs to the sidebar toggle. Leave the viewport before measuring rest.
   if (pointer === "rest") await page.mouse.move(-1, -1);
+  if (pointer === "hover")
+    await page.evaluate(async () => {
+      await Promise.all(
+        document
+          .getAnimations()
+          .filter((a) => a instanceof CSSTransition)
+          .map((a) => a.finished),
+      );
+    });
   const parts = await partBoxes(page, id);
   for (const key of ["sidebar#0", "panel#0", "title-bar#0"]) {
     if (!parts.some((part) => part.key === key))
       throw new Error(`${id} ${key} presence: expected present, actual missing`);
   }
+  await checkReducedMotion(page, id);
   const pixels = await page.screenshot({ animations: "disabled", caret: "hide", scale: "css" });
   return { parts, pixels };
 }
@@ -123,12 +133,9 @@ export async function checkPair(
     }
     await match();
     if (pageViewport(id).width === 390) await checkTargets(other, id);
-    if (id === "page-chat-running") {
-      for (const part of ["conversation-row", "agent-row", "convlist-section-label"]) {
-        await Promise.all([page, other].map((p) => hoverSidebar(p, part)));
-        await match(part);
-      }
-    }
+    else await checkHovers(page, other, match);
+    if (source === "react") await checkFocus(other, id);
+    await Promise.all([leftReady(), rightReady()]);
   } finally {
     await Promise.all([page.close(), other.close()]);
   }
@@ -138,4 +145,96 @@ export async function hoverSidebar(page: Page, part: string) {
   const selector = `[data-part="sidebar"] [data-part="${part}"]`;
   const row = page.locator(selector).nth(part === "conversation-row" ? 1 : 0);
   await row.hover();
+}
+
+// Use the reference hit points on both sides. A modal or scroller can cover a
+// control even when it still has a layout box. Section headings expose actions.
+function hoverTargets(page: Page) {
+  return page.evaluate(() => {
+    const selector =
+      'button, a[href], input, textarea, select, [contenteditable="true"], [data-a], [role="button"], [role="switch"], [role="tab"], [role="menuitem"], [data-part="convlist-section-label"]';
+    const visible = (el: Element) =>
+      el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    return [...document.querySelectorAll(selector)].flatMap((el, index) => {
+      if (!visible(el)) return [];
+      const part = el.getAttribute("data-part") ?? el.localName;
+      const box = el.getBoundingClientRect();
+      const x = Math.floor((Math.max(0, box.left) + Math.min(innerWidth, box.right)) / 2);
+      const y = Math.floor((Math.max(0, box.top) + Math.min(innerHeight, box.bottom)) / 2);
+      if (!el.contains(document.elementFromPoint(x, y))) return [];
+      const reveals = [...el.querySelectorAll(selector)].some((child) => !visible(child));
+      return [{ part, x, y, index, reveals }];
+    });
+  });
+}
+
+async function checkHovers(page: Page, other: Page, match: (part: string) => Promise<void>) {
+  const initial = await hoverTargets(page);
+  const seen = new Set<string>();
+  async function hover(target: (typeof initial)[number]) {
+    const { part, x, y } = target;
+    await Promise.all([page.mouse.move(x, y), other.mouse.move(x, y)]);
+    await match(part);
+  }
+  for (const target of initial) {
+    const kind = target.part + (target.reveals ? "/actions" : "");
+    if (seen.has(kind)) continue;
+    seen.add(kind);
+    await hover(target);
+    // A revealed button has its own hover style even when another button
+    // with that data-part was already visible at rest.
+    for (const action of await hoverTargets(page)) {
+      if (!initial.some((el) => el.index === action.index)) await hover(action);
+    }
+  }
+}
+
+async function checkFocus(page: Page, id: string) {
+  await page.mouse.move(-1, -1);
+  const seen = await page.evaluateHandle(() => new Set<Element>());
+  try {
+    // Follow the browser's tab order, including focus traps, until it cycles.
+    for (;;) {
+      await page.keyboard.press("Tab");
+      const result = await page.evaluate(async (visited) => {
+        const el = document.activeElement;
+        if (!el || visited.has(el)) return "done";
+        visited.add(el);
+        if (
+          el === document.body ||
+          !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
+        )
+          return;
+        // base.css keeps a 0.01ms transition on reduced-motion controls.
+        await Promise.all(
+          el
+            .getAnimations()
+            .filter((a) => a instanceof CSSTransition)
+            .map((a) => a.finished),
+        );
+        const css = getComputedStyle(el);
+        const row = el.matches('[role="row"], [role="option"], [role="listitem"], tr, li');
+        const probe = document.createElement("span");
+        probe.style.color = "var(--cb-accent)";
+        document.body.append(probe);
+        const accent = getComputedStyle(probe).color;
+        probe.remove();
+        const width = row ? "1px" : "2px";
+        const offset = row ? "-1px" : "2px";
+        if (
+          el.matches(":focus-visible") &&
+          css.outlineStyle === "solid" &&
+          css.outlineWidth === width &&
+          css.outlineColor === accent &&
+          css.outlineOffset === offset
+        )
+          return;
+        return `${el.getAttribute("data-part") ?? el.localName} focus: expected ${width} solid ${accent} offset ${offset}, actual ${css.outline} offset ${css.outlineOffset}`;
+      }, seen);
+      if (result === "done") return;
+      if (result) throw new Error(`${id} ${result}`);
+    }
+  } finally {
+    await seen.dispose();
+  }
 }

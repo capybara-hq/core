@@ -27,3 +27,9 @@ export function pageBlockIds() {
   }
   return ids.sort();
 }
+
+export function pageOptions(id: string) {
+  const viewport = pageViewport(id);
+  const mobile = viewport.width === 390;
+  return { viewport, isMobile: mobile, hasTouch: mobile };
+}

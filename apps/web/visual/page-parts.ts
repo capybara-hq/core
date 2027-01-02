@@ -63,6 +63,10 @@ export async function partBoxes(page: Page, id: string) {
         role: el.getAttribute("role"),
         covered: hit !== null && !el.contains(hit),
         ...overflow(el, css),
+        textOverflow: css.textOverflow,
+        whiteSpace: css.whiteSpace,
+        scrollTop: el.scrollTop,
+        scrollLeft: el.scrollLeft,
         surface: background(el),
         borderColor: css.borderColor,
         borderWidth: css.borderWidth,
@@ -115,6 +119,8 @@ export function compareParts(id: string, expected: Parts, actual: Parts) {
       if (want === got) continue;
       if (
         prop !== "index" &&
+        prop !== "scrollTop" &&
+        prop !== "scrollLeft" &&
         typeof want === "number" &&
         typeof got === "number" &&
         Math.abs(want - got) <= 1

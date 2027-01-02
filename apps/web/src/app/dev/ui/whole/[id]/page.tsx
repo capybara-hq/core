@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
+import { WholePageRoot } from "../../../../../../test/fixtures/whole/page-root";
 import { devUiEnabled } from "../../../../../dev/catalog/routes";
 import { WHOLE_PAGES } from "../../../../../dev/catalog/whole-pages";
 
@@ -11,5 +12,9 @@ export default async function WholePage({ params }: { params: Promise<{ id: stri
   const { id } = await params;
   const Screen = WHOLE_PAGES.get(id);
   if (!Screen) notFound();
-  return <Screen />;
+  return (
+    <WholePageRoot id={id}>
+      <Screen />
+    </WholePageRoot>
+  );
 }

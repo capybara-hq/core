@@ -4,8 +4,8 @@ import { expect, type Page, test } from "@playwright/test";
 import * as fixtures from "../../../packages/design/src/fixtures/index";
 import { ICON_PATHS } from "../../../packages/design/src/icons/markup";
 
-import { PAGE_IDS, pageViewport } from "./pages";
-import { observeRender } from "./ready";
+import { PAGE_IDS, pageOptions } from "./pages";
+import { checkReducedMotion, observeRender } from "./ready";
 
 // One PNG per [data-ref-block] per theme: docs/design/reference/<block id>-<theme>.png.
 const OUT = fileURLToPath(new URL("../../../docs/design/reference/", import.meta.url));
@@ -210,19 +210,23 @@ for (const name of PAGES) {
 
 // Whole pages use the platform UI font. Keep the component font checks above independent.
 for (const id of PAGE_IDS) {
-  for (const theme of THEMES) {
-    test(`${id} (${theme})`, async ({ page }) => {
-      const ready = observeRender(page);
-      await page.setViewportSize(pageViewport(id));
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      await page.goto(`/pages/${id}.html?theme=${theme}`);
-      await expect(page.locator("body")).toHaveAttribute("data-ready", "1");
-      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await ready();
-      await page.locator(`[data-ref-block="${id}"]`).screenshot({
-        path: `${OUT}${id}-${theme}.png`,
-        animations: "disabled",
+  test.describe(id, () => {
+    test.use(pageOptions(id));
+    for (const theme of THEMES) {
+      test(`${id} (${theme})`, async ({ page }) => {
+        const ready = observeRender(page);
+
+        await page.emulateMedia({ reducedMotion: "reduce" });
+        await page.goto(`/pages/${id}.html?theme=${theme}`);
+        await expect(page.locator("body")).toHaveAttribute("data-ready", "1");
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        await ready();
+        await checkReducedMotion(page, id);
+        await page.locator(`[data-ref-block="${id}"]`).screenshot({
+          path: `${OUT}${id}-${theme}.png`,
+          animations: "disabled",
+        });
       });
-    });
-  }
+    }
+  });
 }

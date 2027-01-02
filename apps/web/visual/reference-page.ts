@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 export const THEMES = ["dark", "light"] as const;
 export type Theme = (typeof THEMES)[number];
@@ -16,8 +16,10 @@ export async function openReference(page: Page, component: string, theme: Theme,
   return res;
 }
 
-export function openWholePage(page: Page, id: string, theme: Theme, origin: string) {
-  return openCatalogPath(page, `/dev/ui/whole/${id}`, theme, origin);
+export async function openWholePage(page: Page, id: string, theme: Theme, origin: string) {
+  const res = await openCatalogPath(page, `/dev/ui/whole/${id}`, theme, origin);
+  await expect(page.getByTestId("whole-page-ready")).toBeAttached();
+  return res;
 }
 
 async function openCatalogPath(page: Page, path: string, theme: Theme, origin: string) {

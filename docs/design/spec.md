@@ -5194,7 +5194,11 @@ edge. Standard rows are 30 px high with a 2 px gap. Use the system sans serif at
 for interface text and reserve monospace for code. The corner radii are 8, 12 and 16 px. Reserve
 orange for work in progress, waiting for the user and the primary action requiring user approval.
 
-**Touch.** Give every independent control at least 44 × 44 CSS px without changing its visible
+**Touch.** Use the same 16 px minimum as `base.css` for editable text on phones, including
+inputs, textareas, selects and editable content. This prevents iPhone focus zoom. Keep the
+control geometry, button labels and surrounding text at their approved sizes.
+
+Give every independent control at least 44 × 44 CSS px without changing its visible
 size or position. For instance the phone send button has a 44 × 44 target and the switch 52 × 44.
 A transparent extension is a direct child marked `data-hit`. The full row occupies the row pitch.
 Inline actions own their share of the row up to the midpoint between neighboring buttons. The row
@@ -5240,15 +5244,22 @@ implementer and maintainer sign-off. Review both themes side by side (§9.6) and
 before updating screenshot baselines (§9.7).
 
 [page-alignment.spec.ts](../../apps/web/visual/page-alignment.spec.ts) loads every reference twice in
-each theme at 1440 × 900 or 390 × 844 (`narrow` states). For every accepted id it also measures the
+both dark and light at 1440 × 900 or 390 × 844 (`narrow` states). Use a mobile browser context
+with touch enabled for both sides of every narrow comparison and for hit testing. For every accepted id it also measures the
 live reference against its real catalog block. Match all `data-part` occurrences in document order.
 Missing, extra or reordered parts fail. For hidden parts compare only whether both are hidden.
 For visible parts measure x, y, width, height, right edge and first text start
 relative to the block within ±1 CSS px. Compare computed font family, size, weight, line height,
 foreground, background, underlying surface, borders, shadow and corner radius exactly. Also compare
-the tag, role, label, clipping, scrollability and center hit. Diagnostics name the page, part,
-property and both values. Repeat the comparison while hovering a conversation, a Bot and a
-section heading in `page-chat-running`.
+the tag, role, label, clipping, text overflow, white space, scrollability, scroll offsets and
+center hit. Diagnostics name the page, part, property and both values.
+
+On desktop, hover the first visible control of each part kind on both pages and compare again.
+Include actions revealed on hover. Skip hover on touch screens. On the React page, follow Tab
+through the visible controls and check the design focus ring (§2.5). The catalog root applies
+the V2 background, kerning and numeral settings and signals hydration. Wait for that signal
+before measuring. Console errors fail the comparison. With reduced motion enabled, check for
+running infinite animations before screenshot capture can cancel them.
 
 Independently compare all viewport pixels in the same browser run. The threshold is zero changed
 RGBA pixels. The ±1 CSS px allowance applies only to geometry diagnostics for layout rounding.
@@ -5259,8 +5270,10 @@ This gate never reads or updates screenshot baselines.
 
 For V2, obtain maintainer approval before any reference change (§9.10). Submit reference and
 comparison rule or threshold changes in a separate PR from product implementation.
-`check:page-standards` enforces this separation. Shared fictional fixtures, the full-screen catalog
-route and registry, and moving reviewed ids between acceptance lists are exempt. Correct the
-implementation when it differs from an approved page.
+`check:page-standards` protects the full-screen route, the page fixtures and the logo and avatar
+sources injected into the references. Removing an accepted id or deleting any line from generated
+`tokens.css` also counts as a standards change. Product PRs may register pages in `whole-pages.ts`,
+add accepted ids and add tokens without changing existing lines. Correct the implementation when
+it differs from an approved page.
 
 Adding or changing a component, template or token: change this spec first (the rule, the state list and the size table), change `tokens.json` and the reference set (`docs/design/reference/src`) to match, and get the spec diff reviewed → implement in `packages/design` with `data-part` attributes and the `/dev/ui` reference blocks with the same ids → `pnpm --filter @capybara-hq/web compare` and side-by-side acceptance (§9.6) → re-render the reference PNGs (`reference-update`) and the screenshot baselines (`visual-update`). Pages must not invent new patterns ad hoc.
