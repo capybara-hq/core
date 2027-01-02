@@ -246,7 +246,7 @@ export function WorkspaceConnectDialog({
         {t("ws.dialog.connectBody")}
       </p>
       <div data-part="command" className="cb-ws-cmd">
-        <code data-part="code-block" className="cb-ws-cut">
+        <code data-part="code-block" className="cb-ws-cut cb-ws-mono">
           {command}
         </code>
         <button

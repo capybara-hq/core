@@ -21,7 +21,9 @@ function InlineProse({ text }: { text: string }) {
     <p data-part="prose" className="cb-ws-p">
       {parts.map((part) =>
         part.code ? (
-          <code key={part.offset}>{part.text}</code>
+          <code key={part.offset} className="cb-ws-mono">
+            {part.text}
+          </code>
         ) : (
           <Fragment key={part.offset}>{part.text}</Fragment>
         ),
@@ -63,7 +65,7 @@ function ThreadEntryItem({ entry }: { entry: WorkspaceThreadEntry }) {
             {tool.steps.map((step) => (
               <div key={step.id}>
                 <WorkspaceIcon name={step.icon} size={14} />
-                <code className="cb-ws-cut">{step.code}</code>
+                <code className="cb-ws-cut cb-ws-mono">{step.code}</code>
                 {step.meta ? <span className="cb-ws-hide">{step.meta}</span> : null}
               </div>
             ))}

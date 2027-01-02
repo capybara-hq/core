@@ -13,6 +13,8 @@ test.use({ reducedMotion: "reduce", launchOptions: { args: ["--disable-partial-r
 const DIRECT_PAGES = [
   "page-direct-first",
   "page-direct-new",
+  "page-direct-chat",
+  "page-direct-needs-computer",
   "page-direct-no-model-admin",
   "page-direct-no-model-member",
 ] as const;
@@ -98,3 +100,78 @@ for (const id of DIRECT_PAGES) {
     }
   });
 }
+
+test.describe("direct pages interactions", () => {
+  test.use(pageOptions("page-direct-chat"));
+
+  test("Escape closes menus and search dialog and restores focus", async ({ page }) => {
+    const ready = await openScreen(page, "page-direct-new", "dark", "react");
+    const searchBtn = page.getByRole("button", { name: "搜索 ⌘K" });
+    await searchBtn.click();
+    await expect(page.getByRole("dialog", { name: "搜索" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "搜索" })).toBeHidden();
+    await expect(searchBtn).toBeFocused();
+
+    const modeChip = page.locator('[data-part="composer-bar"] [data-part="chip"]').first();
+    await modeChip.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toBeHidden();
+    await expect(modeChip).toBeFocused();
+    await ready();
+  });
+
+  test("IME keyCode 229 Enter does not submit composer input", async ({ page }) => {
+    const ready = await openScreen(page, "page-direct-chat", "light", "react");
+    const input = page.locator('[data-part="composer-input"]');
+    await input.fill("测试输入法");
+    await input.evaluate((el) => {
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Enter",
+          code: "Enter",
+          keyCode: 229,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await expect(input).toHaveValue("测试输入法");
+    await input.press("Enter");
+    await expect(input).toHaveValue("");
+    await expect(page.locator('[data-part="bubble"]').last()).toHaveText("测试输入法");
+    await ready();
+  });
+
+  test("tool steps toggle and needs-computer action seeds a new computer draft", async ({
+    page,
+  }) => {
+    const readyChat = await openScreen(page, "page-direct-chat", "dark", "react");
+    const toolRow = page.locator('[data-part="tool-row"]');
+    await expect(toolRow).toHaveAttribute("aria-expanded", "false");
+    await toolRow.click();
+    await expect(toolRow).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByText("#pay-release")).toBeVisible();
+    await readyChat();
+
+    const readyNeeds = await openScreen(page, "page-direct-needs-computer", "dark", "react");
+    await page.getByRole("button", { name: "用电脑新开一段" }).click();
+    await expect(page.locator('[data-part="composer-input"]')).toHaveValue(
+      "帮我看看 pay-web 的首屏为什么变慢。",
+    );
+    await expect(page.locator('[data-part="composer-extras"]')).toContainText("MacBook Pro");
+    await readyNeeds();
+  });
+
+  test("no-model pages disable native send", async ({ page }) => {
+    const ready = await openScreen(page, "page-direct-no-model-member", "dark", "react");
+    const send = page.locator('[data-part="send"]');
+    await expect(send).toBeDisabled();
+    const input = page.locator('[data-part="composer-input"]');
+    await input.fill("试着发一条");
+    await input.press("Enter");
+    await expect(input).toHaveValue("试着发一条");
+    await ready();
+  });
+});

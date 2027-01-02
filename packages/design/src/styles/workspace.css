@@ -50,7 +50,7 @@
   font-weight: 600;
 }
 
-:where(.cb-ws code) {
+.cb-ws-mono {
   font: 12px / 18px var(--cb-ws-mono);
 }
 
@@ -768,7 +768,7 @@
   color: var(--cb-subtle);
 }
 
-.cb-ws-steps code {
+.cb-ws-steps .cb-ws-mono {
   color: var(--cb-muted);
 }
 
@@ -1236,7 +1236,7 @@
   margin: 4px 0;
 }
 
-.cb-ws-cmd code {
+.cb-ws-cmd .cb-ws-mono {
   font:
     12px / 18px ui-monospace,
     "SF Mono",
@@ -1536,6 +1536,17 @@
     right: -12px;
     height: 27px;
     top: 0;
+  }
+}
+
+@media (hover: none) {
+  .cb-ws-row:not([data-kind="nav"]) .cb-ws-acts,
+  .cb-ws-bot .cb-ws-acts {
+    display: flex;
+  }
+
+  .cb-ws-sec .cb-ws-acts {
+    opacity: 1;
   }
 }
 
