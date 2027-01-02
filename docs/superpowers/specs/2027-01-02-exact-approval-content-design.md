@@ -3,17 +3,16 @@
 [#2410](https://github.com/capybara-hq/core/issues/2410) · P10 · 2027-01-02 ·
 [Four-PR plan](../plans/2027-01-02-exact-approval-content.md)
 
-Prevent two mistakes. Capybara must never silently shorten what the tool supplied
-and then accept approval. A reply must reach only the unchanged, still-pending
-request the person reviewed. Trust installed adapters. The boundary ends when
-the driver answers the vendor callback. No claim about subsequent tool behavior.
+Prevent approval of silently shortened content and delivery to a different,
+changed or stale request. Trust installed adapters. The guarantee ends when
+the driver answers the vendor callback.
 
 ## Evidence and scope
 
-Checked core `af051c501`, plugins `origin/main` at `22264375d` and Web
-`kettu/1-p02-p03-m04` at `2672850ba`. Kernel paths start at `packages/kernel/src`.
-Driver paths start at `plugins/local-agents/daemon`. Fixtures illustrate possible
-inputs. They do not establish what every installed CLI version sends.
+Core baseline `7ad0e8c44` includes [#3067](https://github.com/capybara-hq/core/pull/3067).
+Kernel paths start at `packages/kernel/src`. Driver paths start at
+`plugins/local-agents/daemon` (plugins `origin/main` at `22264375d`).
+Fixtures illustrate possible inputs, with no guarantee across CLI versions.
 
 - `drivers/process/format.ts` selects the first familiar field and slices it.
   Claude calls `summarize(input, 4000)`. ACP also slices command and fallback
@@ -28,42 +27,42 @@ inputs. They do not establish what every installed CLI version sends.
 
 ## One saved string
 
-At each permission callback, before any summary, freeze the offered options and
-build one readable text string. Keep the original command or individually quoted
-argv including empty entries, actual cwd when supplied, all paths, replacement
-text, flags, supplied patches, network destinations, descriptions and requested
-permission changes. Keep raw structured input as readable JSON where necessary
-to preserve unfamiliar fields. Label sections unambiguously. Keep original
-whitespace, Unicode and line endings. Label launch cwd separately if known.
-Never infer a diff from later activity or a working directory from the project.
+Before summarizing, freeze the options and build one readable string from
+the command or quoted argv (including empty entries), supplied cwd, all paths,
+replacements, flags, patches, destinations, descriptions and permission changes.
+Preserve unfamiliar fields as readable JSON. Keep whitespace, Unicode and line
+endings. Label launch cwd separately. Never infer a diff or execution cwd.
 
-Add optional `payload.review` to the SDK event and its kernel schema. A new
-permission request carries `{text, complete, reason, digest, missing, scopes}`.
-`scopes` maps each positive option ID to its actual `once`, `turn` or `session`
-effect. Require exact agreement with offered IDs and driver result mappings.
-`digest` is lowercase hex SHA-256 of the UTF-8 bytes of that exact saved,
-displayed string. Never reserialize an object to verify it. Hash before adding
-localized UI annotations. Always check authority separately.
-A complete review has nonempty text, `complete: true`, `reason: null`, a valid
-digest and an explicit array of missing field names (possibly empty).
-A failed capture has `complete: false`, a reason and no approvable text or digest.
-Reserve title for a fixed short tool/action summary. Omit duplicate `detail`.
-Keep real option IDs, decisions and scope labels. Preserve any longer original
-explanation inside the text. Ordinary questions keep their current format.
+## SDK contract
 
-**Byte limit.** Let `B = byteLength(JSON.stringify(text), "utf8") - 2`, excluding
-only the enclosing quotes. Accept `B <= 65,536`. Raw UTF-8 length cannot exceed
-B. With an empty text field the rest of the serialized event must also fit
-65,536 bytes. Even eight 64-character IDs with two 200-unit labels each use at
-most 19,200 bytes for escaped label contents (8 × 2 × 200 × 6). A boundary
-fixture with those labels, eight session scopes and a 200-unit title measured
-22,808 bytes of overhead, or 88,344 bytes with a full body. Check against 131,072
-bytes and keep the existing batch and frame checks. Split batches between events.
-Never split one approval. For example, 32,768 LF characters use the full budget.
-Reject invalid Unicode before encoding. On overflow send a small `too_large`
-request with negative options. Never send a prefix as complete.
+Follow [#3073](https://github.com/capybara-hq/core/pull/3073). A new local
+permission request carries its own `payload.review` of type `ExternalReview`.
+Reject an inherited property. Absence indicates an unknown legacy capture.
+Require all six fields. Omit duplicate `detail`. Leave questions unchanged.
 
-## One rule for positive options
+- `missing` lists up to seven distinct keys matching `^[a-z][a-z0-9_]{0,31}$`. The SDK
+  exports `EXTERNAL_REVIEW_KNOWN_MISSING` (`command`, `cwd`, `target`, `diff`,
+  `scope`). Accept future keys and show a generic explanation naming the key.
+  Limit the JSON-encoded review excluding `text` to 1 KiB. With eight maximal
+  session options, seven maximal keys cost 991 bytes and eight cost 1,026.
+  Report `too_large` on overflow. Never silently drop a key.
+- `scopes` maps exactly the positive IDs to their actual effects. An `allow`
+  can mean `once` or `turn`. An `allow-session` means `session`. Write missing
+  facts and real effects into `text` before computing `externalReviewDigest(text)`,
+  lowercase SHA-256 hex over only the exact UTF-8 text before UI annotations.
+- `complete: true` requires visible text, `reason: null` and a matching `digest`.
+  Reject whitespace, controls and default-ignorable characters alone.
+- `complete: false` requires `text: null`, `digest: null`, empty `scopes` and an
+  `ExternalReviewFailure` reason. Offer only actual deny/cancel options because
+  older core drops `review`. Every request needs at least one option.
+
+`externalReviewTextBytes(text)` counts JSON-escaped UTF-8 bytes excluding the
+two enclosing quotes. Reject invalid Unicode. Accept up to 65,536 bytes.
+The remainder of the event must separately fit 65,536 bytes. Enforce the full
+131,072-byte ceiling. Batch by encoded size and count, splitting only between
+events. On overflow report `too_large` without a partial body.
+
+## Maintainer decision of 2027-01-02
 
 Implement `permittedApprovalOptions(review, options)` once in core. Use its result
 for the actionable Web view and again under the decision lock. The stored options
@@ -74,18 +73,20 @@ when `purpose` is absent. Preserve genuine question choices and existing IM rule
 | --- | --- |
 | Any supplied data lost, malformed, clipped, unsupported or over budget | No approval. Show `capture_failed`, `truncated` or `too_large` and suggest rejecting and splitting the request. |
 | Missing review, required field absent, `complete !== true`, invalid or mismatching digest | No approval. Explain an old component or changed request. Never infer completeness from length or punctuation. |
-| All supplied bytes preserved, but the tool omitted relevant facts | **Proposed product choice.** Name each omission (“This tool did not provide the command”). Permit only an actual one-shot option, without another confirmation. A description alone follows this row, including a command request without command text. |
+| All supplied bytes preserved, but the tool omitted relevant facts | Name every omission. Offer only a genuine “Allow once” without another confirmation. A description alone follows this rule, including a command request without command text. |
 | All supplied bytes preserved, no relevant omissions | Keep every currently offered scope and show its actual effect. |
 
-Use `missing` only for source omissions applicable to that operation. An edit
-without a diff differs from a read that needs none. Include the omission names
-and the effective scope descriptions in the saved text as well. An empty request
-without even a description cannot qualify. To prohibit source omissions later,
-change only the third row in the core function. Web renders the server's allowed
-IDs. Never reinterpret a turn or session grant as a single action. Deny and
-cancel bypass all content checks. Keep actual negative options usable even on
-load failure. If none exists use protocol cancellation or the existing stop
-action. A closed request stays closed.
+Use `missing` only for relevant source omissions. A read may need no diff.
+With omissions, never offer a turn, session or persistent grant. If no real
+one-shot option exists, offer only denial or cancellation. Web renders only the
+server's allowed IDs. Keep negative actions available even when loading fails.
+
+If no usable option remains, the plugin sends no `external_request`. Cancel
+through the protocol if supported. Otherwise wait for the user to stop the
+conversation. In both cases emit `external_notice` immediately with only
+`noticeId` and `code: "approval_unavailable"`. Include no tool name, arguments
+or other parameters. Show a localized explanation in the conversation.
+A closed request stays closed.
 
 ## Six callback paths
 
@@ -129,20 +130,16 @@ Secure input stays separate. The device transcript, pending outbox and PG event
 retain the body under their existing retention rules. This increases exposure
 to anyone with storage access. Do not duplicate it in decision rows.
 
-A full review adds at most 64 KiB of encoded text to an event. Ten such requests
-add 640 KiB, 500 add 31.25 MiB before compression. Unfiltered replay could
-exhaust the 4 MiB SSE backlog in about 64 stalled writes. Strip text before
-framing and paged serialization, preferably in the query. Budget at most 1 KiB
-of extra summary metadata per event. Opening one request costs one existing
-HTTP read. The event bus already sends sequence hints. Storage and internal
-reads still pay for the larger events.
+Ten full reviews add 640 KiB and 500 add 31.25 MiB before compression.
+About 64 stalled writes could exhaust the 4 MiB SSE backlog. Strip text
+before framing and paging, preferably in SQL. Opening one request costs one
+HTTP read. The bus sends sequence hints. Storage still pays for larger events.
 
-Reuse the P02/P03/M04 controls in chat and inbox. Expand before allowing when
-over 300 code points **or** 10 lines. Preserve visible bidi/zero-width markers,
-gesture binding and foreground revalidation. Reset expansion on ID or digest
-change. A digest detects substitution. It cannot prove the person read the text.
-The inspected `approval-text.tsx` only checks code points. Verify the
-line and marker changes on the integrated Web branch before relying on them.
+Main's `packages/design/src/conversation/hitl/approval-text.tsx` gates approval
+above 300 code points or 10 lines. `previewOf` counts CRLF as one break and
+`reviewActions` replaces positive buttons until expansion. Reuse these controls,
+`visibleCommand` markers for bidi and zero-width controls, P03 gesture binding
+and M04 foreground checks. Reset expansion on ID or digest change.
 
 ## Decision and delivery
 
@@ -153,14 +150,15 @@ line and marker changes on the integrated Web branch before relying on them.
   A withdrawn or changed request closes the old occurrence before reissue.
 - Web sends `optionId` and digest to the existing answer route. In `answerInTx`
   under the conversation lock, read the saved request, recompute its digest,
-  compare the submitted value and check the selected effect against the rule.
+  compare the submitted digest and derive the effect from saved options only.
+  Reject client-supplied content, omissions, scope claims and labels.
   `decideAnswer` locks the open owner decision, checks the current placement,
   machine/epoch, service authority, tree, active dispatched turn and ten-minute
   expiry. Save digest in existing decision JSON. Keep one resolution key, inbox
   update and transactional outbox. A second replica loses with the existing 409.
 - `delivery-local.ts` and `local-admission-actions.ts` recheck eligibility and
-  claim once. Forward stored digest and absolute expiry via `ConversationTarget.answer`
-  and the plugin's answer body. Validate both against the decision at admission.
+  claim once. Send `digest` and `expiresAt` (Unix ms) via `ConversationTarget.answer`
+  and the plugin answer body. Verify both against the decision at admission.
   Leave `ServiceAdmission` and device wire unchanged. Keep the device stop barrier,
   dispatch generation and `answer_not_sent` semantics. No retry on uncertain delivery.
 - Under `sessions/dispatch.ts`'s exclusive section check active turn and pending
@@ -176,7 +174,7 @@ line and marker changes on the integrated Web branch before relying on them.
 The result may be 1,999 near a surrogate pair. `requests.ts` saves empty input.
 Remove that clip. Store the full original command in `approvals.detail`
 with the same completeness, reason and digest over the command. Apply the same
-Web size ceiling. Missing command here is internal loss. Keep the existing host,
+Web size ceiling. Missing command here is internal loss. Keep host,
 port, device and scope checks. The command already ran. `once` grants access for
 this run and `always` remembers the host on the device. Neither reruns it.
 Use the existing single-approval GET for the owner session. Strip command and

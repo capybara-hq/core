@@ -3,11 +3,10 @@
 [#2410](https://github.com/capybara-hq/core/issues/2410) · P10 · 2027-01-02 ·
 [Design and single omission policy](../specs/2027-01-02-exact-approval-content-design.md)
 
-Four independently mergeable PRs after design review. Paths use `K` for
+Four independently mergeable PRs on main `7ad0e8c44` (#3067). Paths use `K` for
 `packages/kernel/src`, `S` for `packages/plugin-sdk/src` and `L` for
 `plugins/local-agents` in plugins. M and L indicate relative effort.
-Each owner writes failing fixtures first and gets independent review of the
-approval boundary. No new database tables, device protocol or read endpoint.
+Write failing fixtures first. No new tables, device protocol or read endpoint.
 
 ## 1. Core private network command · M · tools and Web owner
 
@@ -23,8 +22,8 @@ approval boundary. No new database tables, device protocol or read endpoint.
   a browser digest. Missing, legacy or incomplete evidence cannot authorize.
 - [ ] Update Web approval parsing, network card and inbox-to-chat link. Replace
   the 1,999-unit guess with verified review state. Send the digest, label the
-  actual scope and explain the command already ran. Coordinate the P02 helper
-  if still in flight. This PR can ship without SDK, plugins or external work.
+  actual scope and explain the command already ran. Reuse the merged P02
+  controls. Ship independently of SDK and plugin changes.
 - [ ] Extend `packages/kernel/test/tools/{private-host-ask,private-host-ask.dual,network-approvals}.test.ts`
   and Web approval/inbox tests. Check genuine 1,999/2,000/2,001-unit originals,
   surrogate boundary, dangerous suffix, digest swap, deny on legacy, no
@@ -32,30 +31,32 @@ approval boundary. No new database tables, device protocol or read endpoint.
 
 ## 2. Core SDK contract · M · SDK owner
 
-- [ ] In `S/conversation-target/{external-events,contract}.ts` add optional
-  `external_request.payload.review` and optional `digest` and `expiresAt`
-  on `ConversationTarget.answer`. Preserve missing-field information and
-  each positive option's actual scope. No change to `ServiceAdmission`.
-- [ ] Share strict review parsing and encoded byte checks. Test in
-  `packages/plugin-sdk/test/conversation-target.test.ts` with old events,
-  malformed fields, Unicode and escaped characters, 65,536 and 65,537
-  encoded bytes, full 128 KiB event and batch boundaries.
-- [ ] Run `pnpm gen:sdk-api`, add the SDK changeset and check the report.
-  Bundle every required public field in this release. Keep old callers
-  compiling. Contract availability grants no permission.
+- [ ] In `S/conversation-target/{external-events,external-review,contract}.ts`
+  expose optional `payload.review`, `externalReviewDigest(text)`, `ExternalReviewFailure`,
+  `EXTERNAL_REVIEW_KNOWN_MISSING` and answer `digest` and `expiresAt` (Unix ms).
+  Include the `approval_unavailable` notice in [#3073](https://github.com/capybara-hq/core/pull/3073).
+  Keep `ServiceAdmission` unchanged. Reject extra notice parameters.
+- [ ] In `packages/plugin-sdk/test/conversation-target.test.ts` accept seven keys
+  including future ones. Reject eight and duplicates. Test 1 KiB metadata, inherited review, invisible-only
+  text, negative-only failures, nonempty options, escaped 65,536/65,537 bytes,
+  128 KiB events and batch boundaries. Only text contributes to the digest.
+- [ ] Run `pnpm gen:sdk-api` and check the report and SDK changeset.
 
 ## 3. Plugins capture and final reply · L · local-agents owner
 
 - [ ] Pin the approved SDK release. In `L/daemon/drivers/{claude,codex,codex-protocol,acp/permissions,acp/driver}.ts`
-  capture before formatting. Generate fresh public IDs. Retain the original
-  callback, immutable review and exact option mapping until answer or closure.
-  Build the short summary separately in `L/daemon/events.ts`.
+  capture before formatting. Assign a fresh public `requestId` per callback.
+  Include omissions and actual option effects in `text` before hashing.
+  Retain the original callback, review and option mapping. In `L/daemon/events.ts`
+  batch by serialized bytes and count. Never split one review. On capture loss
+  keep only deny/cancel and empty scopes. If no usable option remains, send no request.
+  Cancel by protocol or await user stop. Test both paths for an immediate
+  `external_notice` with only `noticeId` and `code: "approval_unavailable"`.
 - [ ] Preserve review through `L/src/mirror.ts`. Forward digest and absolute
   expiry from `L/src/target.ts` in the existing answer body. Update
   `L/daemon/{protocol,main,sessions/driver-events,sessions/guards,sessions/dispatch}.ts`.
-  Bind to the original live callback immediately before the driver replies.
-  Reject missing evidence on allows. Keep old negative body shape. No local
-  handoff promise. Add a local-agents changeset.
+  Verify the live callback and evidence before allowing. Preserve negative
+  replies. Add a local-agents changeset.
 - [ ] Extend `L/test/daemon/drivers/*.test.ts`, daemon session and target tests
   using the pairs below. Simulate same-ID replacement after approval, colliding
   native IDs, changed input or option effect, expired delivery, stop and restart
@@ -68,16 +69,18 @@ approval boundary. No new database tables, device protocol or read endpoint.
   JSON. Project summaries for inbox, history, Platform reads and SSE. Add the
   owner-only single-event exception in `conversations.controller.ts`.
 - [ ] In `external.schemas.ts`, `external-conversations.service.ts`, `service/writes.ts`
-  and `K/device-access/host-decisions.ts` apply the single policy to the saved
-  event and compare digests inside the existing transaction. Load evidence by
+  and `K/device-access/host-decisions.ts` trust only the saved event under lock.
+  Reject client-supplied text, labels, `missing` and scopes. Compare the submitted
+  digest to stored and recomputed digests in the same transaction. Load evidence by
   decision ID in `service/delivery-local.ts` and `delivery.ts`. Extend isolated
   `target-wire.ts` and the strict `local-admissions.ts` answer body. Compare
   fields to decision and expiry in `local-admission-actions.ts` before dispatch.
-- [ ] Update Web timeline, `ExternalRequestCard.tsx`, inbox, design controls
-  and both locales. Verify full text before enabling permitted buttons.
+- [ ] Update Web timeline, `ExternalRequestCard.tsx`, inbox and design controls.
+  Localize `approval_unavailable` in both languages. Verify full text before enabling approval.
   Preserve P02/P03/M04, test 300/301 code points, 10/11 lines, bidi, zero-width,
   stale gestures, foreground restore and identity-specific inbox navigation.
-  Verify that Codex `grant-turn` never passes as a one-time action.
+  Enforce the 2027-01-02 decision. Name omissions, allow once without another
+  prompt and refuse broader options even if only turn/session grants exist.
 - [ ] Add kernel external answer HTTP and container tests, isolated codec,
   Web and design tests. Race two approvals and approval against denial on
   separate replicas. Expect one resolution and at most one delivery. Forge
@@ -111,9 +114,7 @@ real session scope and Codex turn scope. Use inert strings and fake peers.
    that device only. Old plugin or missing review means deny/cancel only.
    A new daemon refuses old unbound allows. Old Web must refresh. Keep other
    tools and questions usable. Never temporarily trust a summary to bridge
-   versions. A working older device program can still relay the opaque answer
-   body. Test it with the new daemon. Never replay across versions on rollback.
+   versions. Test opaque replies on older devices. Never replay on rollback.
 
-Run focused suites, typecheck, lint, SDK and Web checks and normal repository
-CI per PR. Register unit/container tests in their checked-in lists. Include
-changesets for published packages and images. No live release in this plan.
+Run focused suites, typecheck, lint, SDK/Web checks and CI per PR. Register unit/container
+tests in their lists. Include changesets for published packages and images.
