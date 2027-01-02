@@ -365,6 +365,7 @@ async function agentName(db: KernelSchemaDb, orgId: string, agentId: string): Pr
     )
     .select("agent_versions.definition")
     .where("agents.id", "=", agentId)
+    .where("agents.is_direct", "=", false)
     .where("agents.org_id", "=", orgId)
     .executeTakeFirst();
   const name = (row?.definition as { name?: unknown } | null | undefined)?.name;

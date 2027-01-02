@@ -87,7 +87,7 @@ async function readableConversation(
     .executeTakeFirst();
   if (!row) return readableExternal(host, orgId, conversationId, viewerAccountId);
   try {
-    await host.agents.get(orgId, agentIdOf(row), viewerAccountId);
+    await host.agents.forConversation(orgId, agentIdOf(row), viewerAccountId);
   } catch (e) {
     if (e instanceof ApiError && e.code === "agent.not_found") throw notFound();
     throw e;
@@ -187,7 +187,8 @@ export async function ownedConversation(
   if (row.kind === "subagent") {
     throw new ApiError("conversation.read_only", "A sub-agent's conversation takes no messages");
   }
-  return toTargetView(host.targetIcons, row);
+  // Only the internal write path needs the execution ID.
+  return { ...(await toTargetView(host.targetIcons, row)), agentId: row.agent_id };
 }
 
 export async function getWithOwnerTx(

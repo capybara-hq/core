@@ -15,6 +15,7 @@ export const DOWNLOAD_AS = z.enum(["url"]);
 
 /** Shared by the list and groups queries: title search, run activity and the archived list. */
 const searchFields = {
+  entry: z.enum(["bot", "direct", "target"]).optional(),
   q: z.string().min(1).max(100).optional(),
   state: z.enum(["running", "waiting"]).optional(),
   archived: z.enum(["1"]).optional(),

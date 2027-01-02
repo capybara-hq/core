@@ -23,6 +23,7 @@ export async function agentNames(deps: ApprovalsDeps, ids: string[]): Promise<Ma
   if (ids.length === 0) return new Map();
   const rows = await deps.db
     .selectFrom("agents")
+    .where("agents.is_direct", "=", false)
     .innerJoin("agent_versions", (j) =>
       j
         .onRef("agent_versions.agent_id", "=", "agents.id")
@@ -143,7 +144,8 @@ export async function buildApprovalViews(
         connector: app ? { id: app.id, name: app.name, slug: app.slug } : null,
         extension:
           p === null ? null : { name: p, displayName: displayNames.get(p) ?? { zh: p, en: p } },
-        agent: { id: c.agent_id, name: names.get(c.agent_id) ?? "" },
+        // The inbox requires a non-null label object. Direct approvals carry no Bot data.
+        agent: { id: names.has(c.agent_id) ? c.agent_id : "", name: names.get(c.agent_id) ?? "" },
         device: deviceRow ? { id: deviceRow.id, name: deviceRow.name } : null,
         ...(c.parent_conversation_id !== null
           ? {

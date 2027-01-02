@@ -1,6 +1,6 @@
 import type { Logger } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
-import { visibleTo } from "../../agents/agent-lookup.js";
+import { conversationVisibleTo } from "../../agents/agent-lookup.js";
 import { wakeDecisionIn } from "../../background/wake-rules.js";
 import { conversationTree } from "../../conversations/tree.js";
 import type { ConversationKind, KernelSchemaDb } from "../../db/kernel-schema.js";
@@ -94,7 +94,7 @@ export async function authorCanSend(
             .whereRef("agents.id", "=", "conversations.agent_id")
             .whereRef("agents.org_id", "=", "conversations.org_id")
             .where("agents.deleted_at", "is", null)
-            .where(visibleTo(accountId)),
+            .where(conversationVisibleTo(accountId)),
         ),
       ]),
     )

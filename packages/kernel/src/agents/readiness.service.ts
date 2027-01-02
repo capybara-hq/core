@@ -10,8 +10,11 @@ import {
   type OrgExtensionView,
   providesOf,
 } from "../extensions/org-config.js";
+import { KernelDb } from "../infra/database/kernel-db.js";
+import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { type ListErrorKind, ProviderRegistry } from "../runtime/providers.js";
 import { AgentsService } from "./agents.service.js";
+import { directOwner, firstChatModel } from "./direct.js";
 import { OnboardingChecklist, type OnboardingStatus } from "./onboarding-checklist.js";
 
 /**
@@ -106,12 +109,38 @@ export function fixOf(v: OrgExtensionView): OrgFixableProvider["reason"] | null 
 @Injectable()
 export class ReadinessService {
   constructor(
+    @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(ProviderRegistry) private readonly registry: ProviderRegistry,
     @Inject(OrgExtensionConfigs) private readonly configs: OrgExtensionConfigs,
     @Inject(AgentsService) private readonly agents: AgentsService,
     @Inject(ExtensionDisplayNames) private readonly displayNames: ExtensionDisplayNames,
     @Inject(OnboardingChecklist) private readonly checklist: OnboardingChecklist,
   ) {}
+
+  async direct(orgId: string, role: OrgRole, account: { id: string; isSuperAdmin: boolean }) {
+    const model = await firstChatModel(this.registry, orgId);
+    if (model) {
+      const existing = await this.db
+        .selectFrom("agents")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("is_direct", "=", true)
+        .executeTakeFirst();
+      if (!existing && !(await directOwner(this.db.db, orgId)))
+        return { available: false, reason: "no_owner", model, repair: "contact_super_admin" };
+      return { available: true, reason: null, model, repair: null };
+    }
+    const state = await this.get(orgId, account.id);
+    const retry =
+      state.unusableProviders.some((p) => p.reason === "list_failed") ||
+      state.modelProvider === "ready";
+    const fixable =
+      state.orgFixableProviders.length > 0 || state.unusableProviders.some((p) => p.orgCanFix);
+    let repair = fixable ? "contact_org_admin" : "contact_super_admin";
+    if (account.isSuperAdmin) repair = "/admin/capabilities/models";
+    else if (fixable && roleAtLeast(role, "admin")) repair = "/capabilities/models";
+    return { available: false, reason: retry ? "list_failed" : "no_model", model: null, repair };
+  }
 
   async get(orgId: string, viewer: string | null): Promise<OrgReadiness> {
     const [gate, visible, checklist] = await Promise.all([

@@ -1,7 +1,8 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 
-// PostgreSQL 17 after 0329. Re-review the ownership map before updating this fingerprint.
+// PostgreSQL 17 after 0330. Re-review the ownership map before updating this fingerprint.
+// 0330 marks existing org-owned agent rows without adding any ownership references.
 // 0234 adds extension_grant_epoch: deployment state with no org or account reference, so it
 // needs no erasure rule. 0235 adds extension_revision_grants (approver columns cleared by account
 // erasure, deployment scope) and extension_revision_grant_orgs (an org row rule; the org FK
@@ -204,5 +205,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "4414b4bc1bb9fb9da1e20e8129041d0a" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "32fa3dc2561e33edbbe78b7806d30206" ? undefined : "schema-drift";
 }

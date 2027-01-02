@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import { directChatSql } from "../../agents/direct.js";
 import { projectFilePath } from "../../devices/project-paths.js";
 import { clipped } from "../../devices/project-rules.js";
 import { ApiError } from "../../errors.js";
@@ -317,6 +318,16 @@ async function readConversationRefs(
   return read;
 }
 
+async function referenceAgentName(
+  host: ConversationsHost,
+  orgId: string,
+  accountId: string,
+  row: { agent_id: string | null; is_direct: boolean },
+) {
+  const agent = await host.agents.forConversation(orgId, agentIdOf(row), accountId);
+  return row.is_direct ? null : agent.definition.name;
+}
+
 /** One referenced conversation's block and metadata, or why it cannot be referenced. */
 export async function readSingleConversationRef(
   host: ConversationsHost,
@@ -326,7 +337,16 @@ export async function readSingleConversationRef(
 ): Promise<{ text: string; meta: ConversationRefMeta } | "unavailable" | "empty"> {
   const row = await host.db
     .selectFrom("conversations")
-    .select(["id", "kind", "title", "agent_id", "external", "external_state", "updated_at"])
+    .select([
+      "id",
+      "kind",
+      "title",
+      "agent_id",
+      "external",
+      "external_state",
+      "updated_at",
+      directChatSql.as("is_direct"),
+    ])
     .select(activitySql("conversations").as("activity"))
     .where("id", "=", id)
     .where("org_id", "=", orgId)
@@ -337,7 +357,7 @@ export async function readSingleConversationRef(
     .executeTakeFirst();
   if (!row) return "unavailable";
   const external = row.kind === "external";
-  let agentName: string;
+  let agentName: string | null;
   if (external) {
     // an external conversation is named by its target (local agents spec Part 2, call 10a), and
     // referenced while its extension serves the org
@@ -349,7 +369,7 @@ export async function readSingleConversationRef(
     agentName = row.external.label;
   } else {
     try {
-      agentName = (await host.agents.get(orgId, agentIdOf(row), accountId)).definition.name;
+      agentName = await referenceAgentName(host, orgId, accountId, row);
     } catch (e) {
       if (e instanceof ApiError && e.code === "agent.not_found") return "unavailable";
       throw e;

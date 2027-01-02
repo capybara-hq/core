@@ -20,7 +20,7 @@ export const approvalRow = (a: ApprovalView) => ({
   name: a.toolKey,
   state: a.status,
   summary: a.summary?.en ?? null,
-  agent: a.agent.name,
+  agent: a.agent.id ? a.agent.name : null,
   expiresAt: a.expiresAt,
   ...(a.status === "pending" && { next: DECIDE_ON_WEB }),
 });
@@ -36,7 +36,7 @@ const detail = (a: ApprovalView) => ({
   toolName: a.toolName,
   connector: a.connector === null ? null : { id: a.connector.id, name: a.connector.name },
   extension: a.extension,
-  agent: a.agent,
+  agent: a.agent.id ? a.agent : null,
   conversationId: a.conversationId,
   conversationPath: a.conversationPath,
   ...(a.parentConversationId !== undefined && { parentConversationId: a.parentConversationId }),

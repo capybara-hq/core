@@ -136,10 +136,11 @@ export function conversationsFor(
     },
     h.db,
     d.eventLog,
-    d.agents,
+    { lockAndAuthorize: refuse("organization lock"), precheck: refuse("membership") },
+    { get: d.agents.get.bind(d.agents), forConversation: d.agents.get.bind(d.agents) },
     { isAccessible: async () => true },
     d.runs ?? noRuns,
-    { resolve: refuse("providers") },
+    { resolve: refuse("providers"), list: refuse("providers") },
     { readResources: refuse("readResources") },
     {
       attachForMessage: d.bindFiles ?? refuse("bindFiles"),

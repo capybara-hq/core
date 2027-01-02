@@ -308,6 +308,16 @@ export async function processCall(
   call: ToolCall,
   resolve: () => Promise<Resolved>,
 ): Promise<WaitingFor | undefined> {
+  if (call.name.startsWith("plugin__memory__")) {
+    const root = await deviceRoot(runtime.deps.db, ctx.orgId, ctx.conversationId);
+    if (!root || root.is_direct) {
+      await writeToolResult(runtime, ctx, call.id, call.name, {
+        isError: true,
+        content: "Memory is unavailable in this conversation. Use only the current conversation.",
+      });
+      return;
+    }
+  }
   if (await deniedDeviceCall(runtime, ctx, call)) {
     await writeToolResult(runtime, ctx, call.id, call.name, {
       isError: true,

@@ -1,5 +1,5 @@
 import { expressionBuilder, sql, WithSchemaPlugin } from "kysely";
-import { visibleTo } from "../agents/agent-lookup.js";
+import { conversationVisibleTo } from "../agents/agent-lookup.js";
 import type { KernelDatabase } from "../db/kernel-schema.js";
 import { ORG_ROLES } from "../orgs/roles.js";
 
@@ -16,7 +16,7 @@ export function nativeActionsSql(orgId: string, accountId: string) {
     .select("agents.id")
     .where("agents.org_id", "=", orgId)
     .where("agents.deleted_at", "is", null)
-    .where(visibleTo(accountId))
+    .where(conversationVisibleTo(accountId))
     .withPlugin(new WithSchemaPlugin("capybara"));
   // Walk up only from actual asks. As in parentReachable, a broken chain cannot establish
   // a root. Recheck the viewer at every hop and bound the walk even for malformed cycles.

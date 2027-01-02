@@ -10,6 +10,7 @@ import { can, type OrgRole } from "../orgs/roles.js";
 import { ProviderRegistry } from "../runtime/providers.js";
 import { AgentsService, type AgentView, type AgentVisibility } from "./agents.service.js";
 import type { ModelRef } from "./definition.js";
+import { firstChatModel } from "./direct.js";
 import {
   type ModelSource,
   type PlanItem,
@@ -94,13 +95,7 @@ export class AgentsFromTemplate {
           throw e;
         }
       },
-      defaultModel: async () => {
-        for (const p of await this.providers.list(orgId)) {
-          const m = p.models.find((x) => x.kind === "chat");
-          if (m) return { provider: p.provider, model: m.id };
-        }
-        return null;
-      },
+      defaultModel: () => firstChatModel(this.providers, orgId),
       ...(model !== undefined && { model }),
     };
     return planFromTemplate(this.db.db, orgId, row, opts);

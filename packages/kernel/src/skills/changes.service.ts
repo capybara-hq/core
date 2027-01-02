@@ -223,6 +223,7 @@ export class SkillChangesService {
     await this.orgLock.lockAndAuthorize(orgId, accountId, "skills.manage");
     const agent = await this.db
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .select(["owner_account_id", "deleted_at"])
       .where("id", "=", head.agent_id)
       .where("org_id", "=", orgId)
@@ -571,6 +572,7 @@ export class SkillChangesService {
     // org-filter: the agent ids come from request rows the callers read with their org filter
     const agents = await this.db
       .selectFrom("agents")
+      .where("agents.is_direct", "=", false)
       .innerJoin("agent_versions", (j) =>
         j
           .onRef("agent_versions.agent_id", "=", "agents.id")

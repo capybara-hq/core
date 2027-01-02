@@ -6,6 +6,7 @@ import type {
 } from "@capybara-hq/plugin-sdk";
 import type { ExternalRef, LocalTitleCandidate } from "../../../db/kernel-schema.js";
 import type { ConversationDevices } from "../../../devices/conversation-devices.js";
+import { lockSelectedDevice } from "../../../devices/conversation-policy.js";
 import type { DeviceProjectsService } from "../../../devices/device-projects.service.js";
 import { ApiError } from "../../../errors.js";
 import type { CapabilityAvailability } from "../../../extensions/capability-availability.js";
@@ -106,34 +107,34 @@ export async function createExternalWithMessage(
   assertTextFits(req.text);
   const prior = await findCreatedExternal(deps, orgId, accountId, req);
   if (prior) return prior;
-  // This switch applies to new bindings. Delivery and mirroring of an existing binding still
-  // require the extension to serve the org and keep their owner and device checks.
-  await assertCanBind(deps.availability, req.extension);
-  const provider = await deps.points.providerOf<ConversationTarget>(
-    orgId,
-    TARGET_POINT,
-    req.extension,
-  );
-  if (!provider) throw targetUnavailable("its extension does not serve the organization");
-  const chosen = await resolveChosenDevice(deps, orgId, accountId, req);
-  const listed = await listTargetsForCreate(
-    deps,
-    provider,
-    orgId,
-    accountId,
-    req,
-    chosen,
-    authority,
-  );
-  const target = listed.find((t) => t.key === req.targetKey);
-  if (!target) throw targetUnavailable("its extension does not list it");
-  const deviceId = await resolveTargetDevice(deps.devices, orgId, accountId, target, chosen);
-  assertOptionsFit(target, deviceId, req);
-  const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
-  const choice = resolveTargetChoice(target, deviceId, req);
   const id = randomUUID();
   let event: ConversationEvent | undefined;
   try {
+    // This switch applies to new bindings. Delivery and mirroring of an existing binding still
+    // require the extension to serve the org and keep their owner and device checks.
+    await assertCanBind(deps.availability, req.extension);
+    const provider = await deps.points.providerOf<ConversationTarget>(
+      orgId,
+      TARGET_POINT,
+      req.extension,
+    );
+    if (!provider) throw targetUnavailable("its extension does not serve the organization");
+    const chosen = await resolveChosenDevice(deps, orgId, accountId, req);
+    const listed = await listTargetsForCreate(
+      deps,
+      provider,
+      orgId,
+      accountId,
+      req,
+      chosen,
+      authority,
+    );
+    const target = listed.find((t) => t.key === req.targetKey);
+    if (!target) throw targetUnavailable("its extension does not list it");
+    const deviceId = await resolveTargetDevice(deps.devices, orgId, accountId, target, chosen);
+    assertOptionsFit(target, deviceId, req);
+    const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
+    const choice = resolveTargetChoice(target, deviceId, req);
     event = await createIn(
       { id, orgId, accountId, deviceId, label, ...(target.icon && { iconKey: target.icon }) },
       req,
@@ -141,7 +142,6 @@ export async function createExternalWithMessage(
     );
   } catch (e) {
     // a concurrent first send with this id created it while this one resolved the binding
-    if (!(e instanceof ApiError)) throw e;
     const raced = await findCreatedExternal(deps, orgId, accountId, req);
     if (!raced) throw e;
     return raced;
@@ -246,6 +246,7 @@ export async function createConversationTx(
 ): Promise<ConversationEvent | undefined> {
   const { id, orgId, accountId, deviceId } = conv;
   let project: { name: string; path: string } | undefined;
+  if (req.deviceId) await lockSelectedDevice(deps.db.db, orgId, accountId, deviceId);
   // The target list may have taken time. Recheck the pin under the device lock.
   if (req.locationRef || req.projectBinding) {
     await deps.authority.acquire({ orgId, deviceId }, { kind: "admit" });
@@ -375,11 +376,12 @@ async function findCreatedExternal(
     .select(viewColumns())
     .where("org_id", "=", orgId)
     .where("account_id", "=", accountId)
-    .select("create_request_hash")
+    .select(["create_request_hash", "deleted_at"])
     .where("create_request_id", "=", req.clientMessageId)
     .executeTakeFirst();
   if (!row) return null;
   if (
+    row.deleted_at !== null ||
     row.kind !== "external" ||
     row.external?.extension !== req.extension ||
     row.external.targetKey !== req.targetKey ||
@@ -390,7 +392,7 @@ async function findCreatedExternal(
       "This clientMessageId was already used for another conversation",
     );
   const event = await deps.eventLog.findByIdem(row.id, userMessageIdemKey(req.clientMessageId));
-  if (!event) return null;
+  if (!event) throw new ApiError("conflict", "This first message is no longer available.");
   return {
     conversation: await toTargetView(deps.targetIcons, row),
     event,

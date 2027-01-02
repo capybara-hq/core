@@ -520,6 +520,15 @@ async function findGrant(
   if (session?.spec_hash === tool.specHash) return "session";
   const always = await db
     .selectFrom("tool_grants")
+    .where(({ exists, selectFrom }) =>
+      exists(
+        selectFrom("agents")
+          .select("id")
+          .where("id", "=", ctx.agentId)
+          .where("org_id", "=", ctx.orgId)
+          .where("is_direct", "=", false),
+      ),
+    )
     .select("spec_hash")
     .where("org_id", "=", ctx.orgId)
     .where("account_id", "=", ctx.accountId)

@@ -117,7 +117,7 @@ export async function postUserMessageFlow(
     input.skill !== undefined ||
     namesConnectors;
   const agent = needsAgent
-    ? (await host.agents.get(orgId, agentIdOfView(conv), accountId)).definition
+    ? (await host.agents.forConversation(orgId, agentIdOfView(conv), accountId)).definition
     : undefined;
   const extra = await host.resolveExtra(
     orgId,
@@ -152,7 +152,10 @@ export async function postUserMessageFlow(
   let posted: { event: ConversationEvent; skipped: ReplySkips; toSeq: number } | undefined;
   let next: Selection | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
-    next = agent === undefined ? null : await host.planSwitch(orgId, agent, current, input);
+    next =
+      agent === undefined
+        ? null
+        : await host.planSwitch(orgId, agent, current, input, conv.entry === "direct");
     const result = await host.postIn(
       orgId,
       conversationId,
@@ -261,8 +264,9 @@ export async function planModelSwitch(
   agent: AgentDefinition,
   current: Selection,
   input: Pick<UserMessageInput, "model" | "effort">,
+  direct = false,
 ): Promise<Selection | null> {
-  const next = planSelection(agent.model, current, input);
+  const next = planSelection(direct ? null : agent.model, current, input);
   if (next === null) return null;
   const { model, effort } = next;
   const { info } = await host.providers.resolve(orgId, model ?? agent.model);
@@ -286,8 +290,8 @@ export async function checkPickFlow(
   pick: Pick<UserMessageInput, "model" | "effort">,
 ): Promise<void> {
   if (pick.model === undefined && pick.effort === undefined) return;
-  const agent = await host.agents.get(orgId, agentIdOfView(conv), accountId);
-  await host.planSwitch(orgId, agent.definition, conv.selection, pick);
+  const agent = await host.agents.forConversation(orgId, agentIdOfView(conv), accountId);
+  await host.planSwitch(orgId, agent.definition, conv.selection, pick, conv.entry === "direct");
 }
 
 export async function skipWaitsInTx(
@@ -447,7 +451,7 @@ export async function prepareQueuedSkillFlow(
 ): Promise<RenderedInvocation | undefined> {
   if (input.skill === undefined) return undefined;
   if (conv.devicePolicy === "none" && projectSkillOf(input.skill.name)) throw computerRequired();
-  const agent = await host.agents.get(orgId, agentIdOfView(conv), accountId);
+  const agent = await host.agents.forConversation(orgId, agentIdOfView(conv), accountId);
   return host.prepareSkill(
     orgId,
     accountId,
