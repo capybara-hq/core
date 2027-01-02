@@ -804,3 +804,33 @@ it("keeps failed history readable without offering a run retry when no model is 
   await screen.findByText("question");
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
+
+it("explains a computer refusal next to the error dot without opening the process", async () => {
+  const { container } = thread(
+    history(
+      userMsg(1, "request"),
+      runStarted(2),
+      ev(3, "assistant_message", {
+        step: 1,
+        stopReason: "tool_use",
+        content: [{ type: "tool_call", id: "call", name: "Bash", input: { command: "pwd" } }],
+      }),
+      ev(4, "tool_result", {
+        step: 1,
+        callId: "call",
+        toolKey: "Bash",
+        content: "Internal instruction",
+        isError: true,
+        deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
+      }),
+      ev(5, "run_finished", { reason: "completed", consumedUpToSeq: 1 }),
+    ),
+  );
+  await screen.findByText("Fake 1");
+  await waitFor(() =>
+    expect(
+      container.querySelector('[data-part="process-head"] [data-part="tool-errors"]')?.textContent,
+    ).toMatch(/computer/i),
+  );
+  expect(container.textContent).not.toContain("Internal instruction");
+});

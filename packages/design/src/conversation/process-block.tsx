@@ -38,6 +38,7 @@ export type ProcessBlockProps = {
     thoughts: number;
     tools: number;
     errors: number;
+    needsComputer?: boolean;
     /** False when an ended run includes pending, cancelled or interrupted calls. */
     allDone?: boolean;
     pinned?: { title: string; badge?: string };
@@ -435,6 +436,7 @@ export function ProcessBlock({
       <span className="cb-tool-errors" data-part="tool-errors">
         <ErrorDot label={errorLabel} />
         <span aria-hidden="true">{summary.errors}</span>
+        {summary.needsComputer && <span>{t("tool.computerRequired")}</span>}
       </span>
     ) : null;
 

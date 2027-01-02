@@ -124,6 +124,7 @@ export type Waiter = { kind: "account"; accountId: string } | { kind: "role"; ro
 
 /** A tool row plus what the container needs to act on it. */
 export interface TimelineTool {
+  needsComputer?: true;
   /** Decided before result cards and actions leave the rail. Other known kinds keep their live renderer. */
   preview?: "command" | "manual";
   row: ToolRowData;

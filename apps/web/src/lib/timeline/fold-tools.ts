@@ -363,6 +363,7 @@ export function applyToolResult(
   }
   const c = state.calls.get(callKey(e.runId, e.payload.callId));
   if (!c) return;
+  if (e.payload.deviceRefusal?.reason === "device_policy_none") c.tool.needsComputer = true;
   const { failed, unconfirmed } = applyToolResultOutcome(state, c, e);
   applyToolViewFields(c, e.payload.view);
   applyToolResultDetails(state, c, e.payload, failed, unconfirmed);

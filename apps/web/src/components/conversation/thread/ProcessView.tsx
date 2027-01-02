@@ -231,6 +231,9 @@ export function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): Rea
         tools: summary.tools,
         allDone: summary.allDone,
         errors: summary.errors,
+        needsComputer: items.some(
+          (item) => item.kind === "tool" && item.tools.some((tool) => tool.needsComputer),
+        ),
         ...(pinnedSummary !== undefined ? { pinned: pinnedSummary } : {}),
       }}
       kinds={summary.kinds.slice(0, MAX_PROCESS_CHIPS)}

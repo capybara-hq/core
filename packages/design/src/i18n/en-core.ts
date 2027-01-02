@@ -286,6 +286,7 @@ export const enCore = {
   "tool.exitCode": "exit {code}",
   "tool.doneCount": " · {n} done",
   "tool.failed": "Failed",
+  "tool.computerRequired": "Computer required",
   "tool.needsComputer":
     "This step requires a computer. Start a new chat with a computer to run it.",
   "tool.errorMark": "The call returned an error",
