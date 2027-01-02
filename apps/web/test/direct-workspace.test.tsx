@@ -1,12 +1,14 @@
 import { workspaceTimeFormatter } from "@capybara-hq/design";
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChatView from "../src/app/(app)/chat/[conversationId]/view";
 import NewChatView from "../src/app/(app)/view";
 import { Thread } from "../src/components/conversation/Thread";
+import { firstDraftKey } from "../src/components/direct/use-direct-draft";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { groupProcess } from "../src/lib/process";
+import { broadcastSession } from "../src/lib/session-sync";
 import { buildTimeline, type TimelineEntry } from "../src/lib/timeline";
 import { DEFAULT_LIMITS } from "../src/lib/uploads";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
@@ -42,7 +44,7 @@ function api(
     [`GET ${base}/files/limits`]: () => json(200, { ...DEFAULT_LIMITS, available: false }),
     [`GET ${base}/files`]: () => json(200, { files: [], next: null }),
     [`GET ${base}/agents`]: () => json(200, { agents: [] }),
-    [`GET ${base}/devices`]: () => json(200, { items: [] }),
+    [`GET ${base}/devices`]: () => json(200, { items: [], providers: [] }),
     [`GET ${base}/direct-chat`]: () => json(200, ready),
     [`GET ${base}/models`]: () => json(200, MODELS),
     [`GET ${base}/conversation-permission-preview`]: () =>
@@ -183,9 +185,6 @@ it("keeps new drafts separate across accounts and organizations", async () => {
   const first = home();
   await type("private");
   first.unmount();
-  const other = home({ ...ME, account: { ...ME.account, id: "someoneElse" } });
-  expect(input().value).toBe("");
-  other.unmount();
   const org = home({
     ...ME,
     currentOrgId: "other",
@@ -193,8 +192,14 @@ it("keeps new drafts separate across accounts and organizations", async () => {
   });
   expect(input().value).toBe("");
   org.unmount();
-  home();
+  const same = home();
   expect(input().value).toBe("private");
+  same.unmount();
+  const other = home({ ...ME, account: { ...ME.account, id: "someoneElse" } });
+  expect(input().value).toBe("");
+  other.unmount();
+  home();
+  expect(input().value).toBe("");
 });
 
 it("uses server totals even with no rows loaded and hides Bot creation from guests", async () => {
@@ -833,4 +838,125 @@ it("explains a computer refusal next to the error dot without opening the proces
     ).toMatch(/computer/i),
   );
   expect(container.textContent).not.toContain("Internal instruction");
+});
+
+it("keeps new, initial delivery and reply keys only through same-account sign-in", () => {
+  api();
+  const account = ME.account.id;
+  const start = firstDraftKey(account, "o1", "home");
+  const keys = [
+    start,
+    firstDraftKey(account, "o2", "other"),
+    `${start}:first`,
+    `${directDraftKey(account, "o1", "c1")}:reply`,
+  ];
+  const seed = () => {
+    for (const key of keys) sessionStorage.setItem(key, "private");
+  };
+  const values = () => keys.map((k) => sessionStorage.getItem(k));
+  seed();
+  broadcastSession("signed-in");
+  const same = home();
+  expect(values()).toEqual(keys.map(() => "private"));
+  same.unmount();
+  const other = home({ ...ME, account: { ...ME.account, id: `${account}2` } });
+  expect(values()).toEqual(keys.map(() => null));
+  other.unmount();
+  seed();
+  broadcastSession("signed-out");
+  expect(values()).toEqual(keys.map(() => null));
+});
+
+it("refreshes the direct frame, sidebar and held queue on silent off/on and a refused resume", async () => {
+  let locked = false;
+  let held = false;
+  const path = `${base}/conversations/c1`;
+  const { calls, client, container } = thread({
+    [`GET ${path}`]: () =>
+      json(
+        200,
+        CONV("c1", {
+          entry: "direct",
+          agentId: null,
+          devicePolicy: "none",
+          title: "History",
+          lastSeq: 4,
+          ...(locked && { directReadOnly: true }),
+        }),
+      ),
+    [`GET ${base}/readiness`]: () =>
+      json(200, { ...NOT_READY, directChat: locked ? "history" : "enabled" }),
+    [`GET ${base}/direct-chat`]: () => json(200, { ...ready, enabled: !locked }),
+    [`GET ${path}/queue`]: () =>
+      json(200, {
+        items: [{ id: "q", text: "held", files: [], clientMessageId: "queued" }],
+        paused: held,
+        ...(held && { pauseReason: "direct_disabled" }),
+      }),
+    [`POST ${path}/queue/resume`]: () => {
+      locked = true;
+      return json(409, { error: { code: "conversation.direct_disabled", message: "disabled" } });
+    },
+  });
+  const groups = () => calls.filter((c) => c.url.includes("/conversations/groups")).length;
+  const resume = () => screen.queryByRole("button", { name: "Continue sending" });
+  const reconnect = async () => {
+    const s = FakeEventSource.instances.findLast(
+      (x) => x.url.includes("/conversations/c1/") && x.readyState === 1,
+    );
+    expect(s).toBeTruthy();
+    act(() => s?.emit("open"));
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+  };
+  await screen.findByText("held");
+  await type("draft survives");
+  await reconnect();
+  const initial = groups();
+  locked = held = true;
+  await reconnect();
+  await screen.findByText(/Direct chat is off/);
+  expect(resume()).toBeNull();
+  expect(groups()).toBeGreaterThan(initial);
+  const off = groups();
+  locked = false;
+  await reconnect();
+  await screen.findByRole("button", { name: "Continue sending" });
+  expect(groups()).toBeGreaterThan(off);
+  await waitFor(() => expect(container.querySelector("textarea")?.value).toBe("draft survives"));
+  expect(calls.some((c) => c.url.endsWith("/queue/resume"))).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Continue sending" }));
+  await screen.findByText(/Direct chat is off/);
+  expect(resume()).toBeNull();
+  locked = false;
+  await reconnect();
+  await screen.findByRole("button", { name: "Continue sending" });
+  expect(calls.filter((c) => c.url.endsWith("/queue/resume"))).toHaveLength(1);
+  expect(calls.some((c) => c.url.endsWith("/messages"))).toBe(false);
+});
+
+it("restores an unsent home draft after the account stream reconnects through off and on", async () => {
+  let locked = false;
+  const calls = api(accepted, {
+    [`GET ${base}/readiness`]: () =>
+      json(200, { ...NOT_READY, directChat: locked ? "history" : "enabled" }),
+    [`GET ${base}/direct-chat`]: () => json(200, { ...ready, enabled: !locked }),
+  });
+  const { container } = home();
+  await type("unsent");
+  const stream = FakeEventSource.instances.findLast((s) => s.url.includes("/me/stream"));
+  expect(stream).toBeDefined();
+  act(() => stream?.emit("open"));
+  const reconnect = (off: boolean) => {
+    locked = off;
+    act(() => stream?.emit("error"));
+    act(() => stream?.emit("open"));
+  };
+  const editor = () =>
+    container.querySelector<HTMLTextAreaElement>('textarea[data-part="composer-input"]');
+  expect(editor()?.value).toBe("unsent");
+  reconnect(true);
+  await waitFor(() => expect(editor()).toBeNull());
+  reconnect(false);
+  await waitFor(() => expect(editor()?.value).toBe("unsent"));
+  expect(posts(calls)).toHaveLength(0);
 });

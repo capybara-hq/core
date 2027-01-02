@@ -204,7 +204,10 @@ export function useInvalidationStream(orgId: string): { connected: boolean } {
         }
         const all = keysOf(orgId, HINT_KINDS);
         if (opened) {
-          invalidate(qc, all);
+          // The rollout may have changed while disconnected. Home has no
+          // conversation stream to signal a change to the active frame.
+          const k = keys.org(orgId);
+          invalidate(qc, [...all, k.readiness(), k.directChat()]);
           details.refresh();
         } else
           for (const queryKey of all)

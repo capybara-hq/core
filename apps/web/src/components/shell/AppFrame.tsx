@@ -605,10 +605,11 @@ function ShellFrame({
       {content}
     </AppShell>
   );
-  if (!currentOrg || readiness?.directChat !== "enabled" || !isChatSurface(pathname)) return legacy;
+  if (!currentOrg || !isChatSurface(pathname)) return legacy;
   return (
     <SessionContext.Provider value={session}>
       <DirectGate
+        enabled={readiness?.directChat === "enabled"}
         legacy={legacy}
         org={currentOrg}
         lists={conversations}

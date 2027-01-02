@@ -9,15 +9,17 @@ import {
   type WorkspaceNavItem,
   WorkspaceShell,
 } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { createContext, type ReactNode, useContext, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "../../i18n/navigation";
 import type { Conversation } from "../../lib/conversations";
 import { deviceName } from "../../lib/devices";
 import { usePreferences } from "../../lib/preferences";
+import { invalidateLive } from "../../lib/query/client";
 import { conversationQuery } from "../../lib/query/conversation";
 import { devicesQuery } from "../../lib/query/devices";
+import { keys } from "../../lib/query/keys";
 import type { Membership } from "../../lib/session";
 import { newClientMessageId } from "../conversation/ComposerBar";
 import { activeIdFrom } from "../shell/conversations";
@@ -181,14 +183,47 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
   );
 }
 
+// The direct and classic trees replace one another on rollback. Keep the
+// transition observer above them so a remount cannot swallow the change.
+function useDirectFrameRow(orgId: string, id: string | undefined) {
+  const qc = useQueryClient();
+  const row = useQuery({ ...conversationQuery(orgId, id ?? ""), enabled: false }).data;
+  const readOnly = row?.entry === "direct" ? !!row.directReadOnly : undefined;
+  const previous = useRef({ orgId, id, readOnly });
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = { orgId, id, readOnly };
+    if (
+      !id ||
+      before.id !== id ||
+      before.orgId !== orgId ||
+      readOnly === undefined ||
+      before.readOnly === undefined ||
+      before.readOnly === readOnly
+    )
+      return;
+    const k = keys.org(orgId);
+    invalidateLive(qc, k.conversationGroupsAll());
+    invalidateLive(qc, k.conversation(id).queue());
+    invalidateLive(qc, k.readiness());
+    invalidateLive(qc, k.directChat());
+  }, [qc, orgId, id, readOnly]);
+  return row;
+}
+
 // Both frames render the router's children. Explicit legacy destinations stay
 // bookmarkable and browser Back always reconstructs the matching frame.
-export function DirectGate({ legacy, ...props }: Props & { legacy: ReactNode }) {
+export function DirectGate({
+  legacy,
+  enabled,
+  ...props
+}: Props & { legacy: ReactNode; enabled: boolean }) {
   const path = usePathname();
   const search = useSearchParams();
   const id = activeIdFrom(path);
-  const row = useQuery({ ...conversationQuery(props.org.orgId, id ?? ""), enabled: false }).data;
+  const row = useDirectFrameRow(props.org.orgId, id);
   const { me } = useSession();
+  if (!enabled) return legacy;
   const key = JSON.stringify([me.account.id, props.org.orgId]);
   if (
     path === "/" &&
