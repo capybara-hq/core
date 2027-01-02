@@ -16,7 +16,14 @@
     "restore": "Restore",
     "model": "Choose a model",
     "connectors": "Connectors",
-    "details": "Conversation details"
+    "details": "Conversation details",
+    "steps": "{count, plural, one {# tool step} other {# tool steps}}",
+    "copyFailed": "Could not copy this reply.",
+    "earlier": "Show earlier messages",
+    "unknown": "Delivery unconfirmed. Retry “{text}” with the original message ID.",
+    "computer": "Computer",
+    "stopped": "Stopped",
+    "runError": "The reply failed. Open details to check the error and retry."
   },
   "owner": {
     "identity": "You own {device}",

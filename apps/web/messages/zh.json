@@ -16,7 +16,14 @@
     "restore": "放回输入框",
     "model": "选择模型",
     "connectors": "连接器",
-    "details": "会话详情"
+    "details": "会话详情",
+    "steps": "{count} 个工具步骤",
+    "copyFailed": "回复复制失败。",
+    "earlier": "查看更早的消息",
+    "unknown": "暂时无法确认“{text}”是否发出，可用原消息编号重试。",
+    "computer": "电脑",
+    "stopped": "已停止",
+    "runError": "回复失败。可打开会话详情查看原因并重试。"
   },
   "owner": {
     "identity": "你拥有设备 {device}",

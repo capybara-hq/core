@@ -29,6 +29,8 @@ export function useAppMutation<V, R>(o: {
   onError?: (e: ApiClientError, v: V) => void;
   /** Mutations sharing a scope id run one after another (TanStack `scope`). */
   scope?: string;
+  /** A draft with explicit retry must fail offline instead of posting on reconnect. */
+  failOffline?: boolean;
 }) {
   const qc = useQueryClient();
   const forgotten = useRef<(readonly unknown[])[]>([]);
@@ -41,6 +43,7 @@ export function useAppMutation<V, R>(o: {
   );
   return useMutation<R, ApiClientError, V>({
     mutationFn: o.fn,
+    ...(o.failOffline && { networkMode: "always" as const }),
     ...(o.scope !== undefined && { scope: { id: o.scope } }),
     onSuccess: async (r, v) => {
       await Promise.all(o.invalidates(v, r).map((queryKey) => qc.invalidateQueries({ queryKey })));

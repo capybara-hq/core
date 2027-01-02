@@ -25,6 +25,10 @@
   transition: grid-template-columns 0.2s var(--cb-ws-ease);
 }
 
+.cb-ws[data-viewport="true"] {
+  height: 100dvh;
+}
+
 .cb-ws[data-collapsed="true"] {
   grid-template-columns: 0 minmax(0, 1fr);
 }

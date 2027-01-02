@@ -50,6 +50,7 @@ export function useDirectFirst(
   const [navigating, setNavigating] = useState(false);
   useLayoutEffect(() => setPending(recover(key)), [key]);
   const send = useAppMutation({
+    failOffline: true,
     fn: (body: string) => submitFirstMessage(orgId, body),
     invalidates: () => [],
   });

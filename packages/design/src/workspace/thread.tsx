@@ -1,11 +1,15 @@
-import { Fragment } from "react";
+import { Fragment, useLayoutEffect, useRef } from "react";
 import { guardActivation } from "../controls/activation";
 import { useDesignT } from "../provider";
 import { WorkspaceComposer } from "./composer";
 import { HitArea, WaitingMark, WorkingMark, WorkspaceIcon } from "./glyphs";
+import { WorkspaceNotice } from "./home";
 import type { WorkspaceThreadEntry, WorkspaceThreadProps } from "./types";
 
-function InlineProse({ text }: { text: string }) {
+function InlineProse({
+  text,
+  replyRef,
+}: Pick<WorkspaceThreadEntry, "replyRef"> & { text: string }) {
   const parts: { offset: number; text: string; code: boolean }[] = [];
   let cursor = 0;
   for (const segment of text.split(/(`[^`]+`)/g)) {
@@ -18,7 +22,7 @@ function InlineProse({ text }: { text: string }) {
     cursor += segment.length;
   }
   return (
-    <p data-part="prose" className="cb-ws-p">
+    <p ref={replyRef} data-part="prose" className="cb-ws-p">
       <span className="cb-ws-msg-text">
         {parts.map((part) =>
           part.code ? (
@@ -35,6 +39,7 @@ function InlineProse({ text }: { text: string }) {
 }
 
 function ThreadEntryItem({ entry }: { entry: WorkspaceThreadEntry }) {
+  if (entry.content) return <>{entry.content}</>;
   if (entry.kind === "user") {
     return (
       <div data-part="bubble" className="cb-ws-u">
@@ -43,7 +48,12 @@ function ThreadEntryItem({ entry }: { entry: WorkspaceThreadEntry }) {
     );
   }
   if (entry.kind === "assistant") {
-    return <InlineProse text={entry.text ?? ""} />;
+    return (
+      <>
+        <InlineProse text={entry.text ?? ""} replyRef={entry.replyRef} />
+        {entry.onCopy && <ThreadFooter onCopy={entry.onCopy} footerTime={entry.footerTime} />}
+      </>
+    );
   }
   if (entry.kind === "tool" && entry.tool) {
     const { tool } = entry;
@@ -63,14 +73,15 @@ function ThreadEntryItem({ entry }: { entry: WorkspaceThreadEntry }) {
           <HitArea />
         </button>
         {tool.expanded ? (
-          <div className="cb-ws-steps">
-            {tool.steps.map((step) => (
-              <div key={step.id}>
-                <WorkspaceIcon name={step.icon} size={14} />
-                <code className="cb-ws-cut cb-ws-mono">{step.code}</code>
-                {step.meta ? <span className="cb-ws-hide">{step.meta}</span> : null}
-              </div>
-            ))}
+          <div className={tool.details ? "cb-ws-details" : "cb-ws-steps"}>
+            {tool.details ??
+              tool.steps.map((step) => (
+                <div key={step.id}>
+                  <WorkspaceIcon name={step.icon} size={14} />
+                  <code className="cb-ws-cut cb-ws-mono">{step.code}</code>
+                  {step.meta ? <span className="cb-ws-hide">{step.meta}</span> : null}
+                </div>
+              ))}
           </div>
         ) : null}
       </>
@@ -139,17 +150,39 @@ export function WorkspaceThread({
   onCopy,
   status,
   composer,
+  above,
+  below,
+  notice,
+  follow,
 }: WorkspaceThreadProps) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const tracking = useRef(true);
+  const tail = entries.at(-1);
+  useLayoutEffect(() => {
+    const node = viewport.current;
+    if (follow && node && tracking.current && tail) node.scrollTop = node.scrollHeight;
+  }, [tail, follow]);
   return (
     <>
-      <div data-part="thread" className="cb-ws-thread">
+      <div
+        data-part="thread"
+        className="cb-ws-thread"
+        ref={viewport}
+        onScroll={(e) => {
+          const node = e.currentTarget;
+          tracking.current = node.scrollHeight - node.clientHeight - node.scrollTop < 48;
+        }}
+      >
         <div className="cb-ws-col">
+          {above}
           {entries.map((entry) => (
             <ThreadEntryItem key={entry.id} entry={entry} />
           ))}
+          {below}
           <ThreadFooter status={status} footerTime={footerTime} onCopy={onCopy} />
         </div>
       </div>
+      {notice && <WorkspaceNotice modelNotice={notice} />}
       <WorkspaceComposer {...composer} />
     </>
   );

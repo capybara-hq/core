@@ -246,6 +246,7 @@ type EventBody =
   | {
       type: "tool_result";
       payload: {
+        deviceRefusal?: { reason: "device_policy_none"; action: "start_new_chat_with_device" };
         step: number;
         callId: string;
         toolKey: string;

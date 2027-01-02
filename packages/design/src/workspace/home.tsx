@@ -28,26 +28,7 @@ export function WorkspaceHome({
       <div data-part="greeting" className="cb-ws-home">
         <h1 data-part="heading">{greeting}</h1>
         <WorkspaceComposer {...composer} />
-        {modelNotice ? (
-          <div className="cb-ws-col">
-            <div data-part="model-notice" className="cb-ws-tip">
-              <WorkspaceIcon name="triangle-alert" size={14} />
-              <span className="cb-ws-sp">{modelNotice.message}</span>
-              {modelNotice.actionLabel && modelNotice.onAction ? (
-                <button
-                  type="button"
-                  data-part="button"
-                  className="cb-ws-btn"
-                  onKeyDownCapture={guardActivation}
-                  onClick={modelNotice.onAction}
-                >
-                  {modelNotice.actionLabel}
-                  <HitArea />
-                </button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
+        {modelNotice ? <WorkspaceNotice modelNotice={modelNotice} /> : null}
         <div className="cb-ws-col">
           <div className="cb-ws-rec">
             {recentItems && recentItems.length > 0 ? (
@@ -105,5 +86,32 @@ export function WorkspaceHome({
         </div>
       </div>
     </>
+  );
+}
+
+export function WorkspaceNotice({
+  modelNotice,
+}: {
+  modelNotice: NonNullable<WorkspaceHomeProps["modelNotice"]>;
+}) {
+  return (
+    <div className="cb-ws-col">
+      <div data-part="model-notice" className="cb-ws-tip">
+        <WorkspaceIcon name="triangle-alert" size={14} />
+        <span className="cb-ws-sp">{modelNotice.message}</span>
+        {modelNotice.actionLabel && modelNotice.onAction ? (
+          <button
+            type="button"
+            data-part="button"
+            className="cb-ws-btn"
+            onKeyDownCapture={guardActivation}
+            onClick={modelNotice.onAction}
+          >
+            {modelNotice.actionLabel}
+            <HitArea />
+          </button>
+        ) : null}
+      </div>
+    </div>
   );
 }

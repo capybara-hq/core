@@ -197,6 +197,7 @@ export interface WorkspaceToolStep {
 }
 
 export interface WorkspaceToolSummary {
+  details?: ReactNode;
   id: string;
   label: string;
   meta?: string | undefined;
@@ -213,6 +214,10 @@ export interface WorkspaceThreadAction {
 }
 
 export interface WorkspaceThreadEntry {
+  content?: ReactNode;
+  replyRef?: React.RefCallback<HTMLElement> | undefined;
+  footerTime?: string | undefined;
+  onCopy?: (() => void) | undefined;
   id: string;
   kind: "user" | "assistant" | "tool" | "action";
   text?: string | undefined;
@@ -221,6 +226,10 @@ export interface WorkspaceThreadEntry {
 }
 
 export interface WorkspaceThreadProps {
+  follow?: boolean;
+  above?: ReactNode;
+  below?: ReactNode;
+  notice?: WorkspaceModelNotice | undefined;
   entries: WorkspaceThreadEntry[];
   footerTime?: string | undefined;
   onCopy?: (() => void) | undefined;
@@ -253,6 +262,7 @@ export interface WorkspaceTitleBarProps {
 }
 
 export interface WorkspaceShellProps {
+  fillViewport?: boolean;
   sidebar: WorkspaceSidebarProps;
   titleBar?: WorkspaceTitleBarProps | undefined;
   collapsed?: boolean | undefined;

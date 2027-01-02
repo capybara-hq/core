@@ -158,6 +158,7 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
   return (
     <DirectContext.Provider value={draft}>
       <WorkspaceShell
+        fillViewport
         collapsed={collapsed}
         drawerOpen={drawer}
         onDrawerOpenChange={setDrawer}

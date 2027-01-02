@@ -143,6 +143,7 @@ export function useDirectOptions(orgId: string, row?: Conversation) {
     });
   return {
     notice,
+    providers: models.data?.providers,
     profile: mode.profile,
     pick,
     blocked: !!notice || !mode.profile || mode.write.isPending,

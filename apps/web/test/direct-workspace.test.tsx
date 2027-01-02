@@ -1,9 +1,20 @@
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import ChatView from "../src/app/(app)/chat/[conversationId]/view";
 import NewChatView from "../src/app/(app)/view";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
-import { CONV, FakeEventSource, MODELS, userMsg } from "./support/conversation";
+import {
+  CONV,
+  ev,
+  FakeEventSource,
+  MODELS,
+  permissionsView,
+  runStarted,
+  snapshotDefaults,
+  userMsg,
+} from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
 import { ME } from "./support/render";
 import { NOT_READY, renderFrame, shellOf } from "./support/shell";
@@ -109,4 +120,51 @@ it("replays only the frozen first message on explicit retry after reload", async
   await waitFor(() => expect(router.push).toHaveBeenCalledWith("/chat/c1"));
   expect(posts(calls)).toHaveLength(2);
   expect(posts(calls)[1]?.body).toEqual(posts(calls)[0]?.body);
+});
+
+function thread(extra: Parameters<typeof stubApi>[0] = {}) {
+  resetNavigation("/chat/c1");
+  const path = `${base}/conversations/c1`;
+  const events = [
+    userMsg(1, "original"),
+    runStarted(2),
+    ev(3, "assistant_message", {
+      step: 0,
+      content: [{ type: "text", text: "answer" }],
+      stopReason: "end_turn",
+    }),
+    ev(4, "run_finished", { consumedUpToSeq: 1 }),
+  ];
+  const calls = api(accepted, {
+    ...snapshotDefaults(),
+    [`GET ${path}`]: () =>
+      json(200, CONV("c1", { entry: "direct", agentId: null, devicePolicy: "none", lastSeq: 4 })),
+    [`GET ${path}/events`]: () => json(200, { events, turnsBefore: 0, people: {} }),
+    [`GET ${path}/permissions`]: () =>
+      json(200, permissionsView({ allowedProfiles: ["request-approval", "approve-for-me"] })),
+    ...extra,
+  });
+  const view = renderFrame(
+    shellOf(ME, { readiness: { ...NOT_READY, directChat: "enabled" } }),
+    <ChatView conversationId="c1" />,
+    { locale: "en" },
+  );
+  return { calls, ...view };
+}
+it("shows the conversation log and sends the selected model on the next turn", async () => {
+  const path = `${base}/conversations/c1/messages`;
+  const { calls } = thread({
+    [`POST ${path}`]: () => json(201, { event: userMsg(5, "follow-up") }),
+  });
+  await screen.findByText("answer");
+  await type("follow-up");
+  const user = userEvent.setup();
+  await user.click(screen.getByText("Fake 1"));
+  await user.click(await screen.findByText("Fake 2"));
+  fireEvent.click(send());
+  await waitFor(() => expect(calls.some((c) => c.url.endsWith("/messages"))).toBe(true));
+  expect(bodyOf(calls.find((c) => c.url.endsWith("/messages")) as Call)).toMatchObject({
+    text: "follow-up",
+    model: { ...model, model: "fake-2" },
+  });
 });
