@@ -937,7 +937,7 @@
   color: inherit;
 }
 
-.cb-ws-chip[data-connectors] .cb-ws-s,
+.cb-ws-strip .cb-ws-chip > .cb-ws-s:has(+ .cb-ws-cut:last-child),
 .cb-ws-chip .cb-ws-s:last-child {
   color: var(--cb-subtle);
   width: 12px;
