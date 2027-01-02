@@ -141,6 +141,31 @@ function waitingForLocalStart(conv: ReturnType<typeof useConversation>) {
   );
 }
 
+// A detail snapshot can predate both a new input and its live activity.
+// This only exposes Stop. It never settles a request or proves a turn ended.
+function newerRunningTurn(conv: ReturnType<typeof useConversation>) {
+  const through = conv.conversation?.lastSeq;
+  if (!through) return false;
+  const latest = conv.events.findLast(
+    (e) => e.type === "external_user_message" || e.type === "external_turn",
+  );
+  if (latest?.type !== "external_user_message" || latest.seq <= through) return false;
+  const activity = conv.events.findLast((e) => e.type === "external_activity");
+  return activity && activity.seq > latest.seq && activity.payload.status === "running";
+}
+
+function externalDisplayState(
+  conv: ReturnType<typeof useConversation>,
+  reviewing: boolean,
+): ExternalDisplayState {
+  if (reviewing) return "waiting";
+  const turn = conv.conversation?.localTurn?.state;
+  const state = conv.conversation?.external?.state ?? "idle";
+  if (turn !== "stopped") return turn ?? state;
+  if (newerRunningTurn(conv)) return "running";
+  return conv.stopping || conv.stopNotice ? state : turn;
+}
+
 function ConversationThread({
   orgId,
   conversationId,
@@ -362,9 +387,7 @@ export function useConversationPage(
   const isExternal = conv.conversation?.kind === "external";
   const external = conv.conversation?.external ?? null;
   const reviewing = waitingForLocalStart(conv);
-  const externalState = reviewing
-    ? "waiting"
-    : (conv.conversation?.localTurn?.state ?? external?.state ?? "idle");
+  const externalState = externalDisplayState(conv, reviewing);
   const path = usePagePath("org", ...titlePathTail(agent, external));
   // The agent's segment leads with its avatar (16, spec §6.30), from the cached agents.
   const avatar = titleAvatar(agent, external, orgId);

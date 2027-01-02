@@ -5197,6 +5197,77 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     }
   });
 
+  it("offers Stop for a running turn newer than the previous stopped detail", async () => {
+    const old = projected("stopped");
+    old.conversation.lastSeq = 2;
+    const calls = apiExternal(
+      "running",
+      [
+        ...log.slice(0, 1),
+        x(2, "external_turn", { treeId: "old", turnId: "u1", state: "failed", code: "stopped" }),
+      ],
+      {
+        [`GET ${BASE}`]: () => json(200, old),
+        [`POST ${BASE}/abort`]: () => json(202, { runId: null }),
+      },
+    );
+    await renderChat("en");
+    await screen.findByText(/Claude Code .*Stopped/);
+    expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+    const stream = FakeEventSource.instances[0];
+    if (!stream) throw new Error("Missing conversation stream");
+    await act(async () => {
+      stream.emit("event", x(3, "external_user_message", followUp.payload));
+    });
+    await screen.findByText("Next");
+    expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+    await act(async () => {
+      stream.emit(
+        "event",
+        x(4, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
+      );
+    });
+    await screen.findByText("Next");
+    const stop = screen.getByRole("button", { name: en.chat.stop });
+    await userEvent.setup().click(stop);
+    await screen.findByText(en.chat.stopRequested);
+    expect(screen.getByRole("button", { name: en.chat.stop })).toHaveProperty("disabled", true);
+    expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+  });
+
+  it("keeps the stop control and notice when a stale stopped row is pushed mid-request", async () => {
+    let stale = false;
+    const calls = apiExternal(
+      "running",
+      [
+        ...log.slice(0, 1),
+        x(2, "external_turn", { treeId: "old", turnId: "u1", state: "failed", code: "stopped" }),
+        x(3, "external_user_message", followUp.payload),
+        x(4, "external_activity", { activityId: "a2", title: "Build", status: "running" }),
+      ],
+      {
+        [`GET ${BASE}`]: () => json(200, projected(stale ? "stopped" : "running")),
+        [`POST ${BASE}/abort`]: () => new Promise<Response>(() => {}),
+      },
+    );
+    await renderChat("en");
+    await userEvent.setup().click(await screen.findByRole("button", { name: en.chat.stop }));
+    await screen.findByText(en.chat.stopRequested);
+    const client = currentPageClient();
+    const queryKey = keys.org("o1").conversation("c1").row();
+    stale = true;
+    await act(async () =>
+      FakeEventSource.instances[0]?.emit("changed", { what: "external_state" }),
+    );
+    await waitFor(() =>
+      expect(client.getQueryData(queryKey)).toMatchObject({ localTurn: { state: "stopped" } }),
+    );
+    expect(screen.getByText(en.chat.stopRequested)).toBeTruthy();
+    expect(screen.getByRole("button", { name: en.chat.stop })).toHaveProperty("disabled", true);
+    expect(screen.queryByText(/Claude Code .*Stopped/)).toBeNull();
+    expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+  });
+
   it("Stop posts the abort route", async () => {
     const calls = apiExternal("running", [log[0] as never], {
       [`POST ${BASE}/abort`]: () => json(202, { runId: null }),

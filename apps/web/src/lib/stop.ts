@@ -66,6 +66,7 @@ export function useStopUnderWay(
   const [attempt, setAttempt] = useState<Attempt>();
   const current = useRef<symbol | undefined>(undefined);
   const reading = useRef<symbol | undefined>(undefined);
+  const sawLocalStop = useRef(false);
   const fallbackRef = useRef(fallback);
   const seq = useRef(0);
   useLayoutEffect(() => {
@@ -78,26 +79,28 @@ export function useStopUnderWay(
   }, []);
   const expired =
     attempt &&
-    (scope !== attempt.scope ||
-      boundary > attempt.seq ||
-      localStatus === "stopped" ||
-      (attempt.restored && !localPending));
+    (scope !== attempt.scope || boundary > attempt.seq || (attempt.restored && !localPending));
+  // A stopped detail has no turn ID. Record only a transition to a pending
+  // status after this click, never an online status left over from a retry.
   useLayoutEffect(() => {
-    if (expired) release();
-  }, [expired, release]);
-  // Retire checks from before the disconnect. Reconnecting starts a full interval
-  // on the same turn without submitting a second stop.
+    if (localStatus === "online" || localStatus === "offline") sawLocalStop.current = true;
+  }, [localStatus]);
   useLayoutEffect(() => {
-    if (!attempt || expired || attempt.offline === offline) return;
+    if (!attempt) return;
+    if (expired || (localStatus === "stopped" && sawLocalStop.current)) return release();
+    // Retire checks from before the disconnect. Reconnecting starts a full
+    // interval on the same turn without submitting a second stop.
+    if (attempt.offline === offline) return;
     const token = Symbol();
     current.current = token;
     setAttempt({ ...attempt, token, offline, unconfirmed: false });
-  }, [attempt, expired, offline]);
+  }, [attempt, expired, localStatus, offline, release]);
   const begin = useCallback(
     (submit?: (token: symbol) => void, restored = false) => {
       if (current.current) return;
       const token = Symbol();
       current.current = token;
+      sawLocalStop.current = restored;
       setAttempt({ scope, seq: seq.current, token, restored, offline, unconfirmed: false });
       submit?.(token);
     },

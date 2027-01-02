@@ -108,6 +108,81 @@ describe("useStopUnderWay", () => {
   });
 
   const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  const secondTurn = [
+    ev(1, "external_user_message", { messageId: "m1" }, null),
+    ev(2, "external_turn", { turnId: "m1", state: "failed", code: "stopped" }, null),
+    ev(3, "external_user_message", { messageId: "m2" }, null),
+    ev(4, "external_activity", { activityId: "a2", status: "running" }, null),
+  ];
+  const oldDetail = localStopStatus(
+    { accountId: "a1", localTurn: { state: "stopped" } },
+    "a1",
+    true,
+  );
+
+  it("keeps Stop locked when a new turn starts under stale stopped detail", async () => {
+    const fallback = vi.fn(async () => {});
+    const { result, rerender } = renderHook(
+      (events) => useStopUnderWay("c1", events, fallback, oldDetail),
+      { initialProps: secondTurn.slice(0, 2) },
+    );
+    rerender(secondTurn);
+    const submit = vi.fn();
+    act(() => result.current.begin(submit));
+    expect(result.current.requested).toBe(true);
+    act(() => result.current.begin(submit));
+    expect(submit).toHaveBeenCalledOnce();
+    await tick(STOP_FALLBACK_MS - 1);
+    expect(result.current.requested).toBe(true);
+    await tick(1);
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(result.current.unconfirmed).toBe(true);
+    rerender([
+      ...secondTurn,
+      ev(5, "external_turn", { turnId: "m2", state: "failed", code: "stopped" }, null),
+    ]);
+    expect(result.current.unconfirmed).toBe(false);
+  });
+
+  it("ignores replayed stopped detail during a stop until this request has a pending status", async () => {
+    const fallback = vi.fn(async () => {});
+    const { result, rerender } = renderHook(
+      (status: ReturnType<typeof localStopStatus>) =>
+        useStopUnderWay("c1", secondTurn, fallback, status),
+      { initialProps: undefined as ReturnType<typeof localStopStatus> },
+    );
+    act(() => result.current.begin());
+    await tick(8000);
+    rerender(oldDetail);
+    rerender(oldDetail);
+    expect(result.current.requested).toBe(true);
+    await tick(7000);
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(result.current.unconfirmed).toBe(true);
+    rerender("online");
+    rerender("stopped");
+    expect(result.current.unconfirmed).toBe(false);
+  });
+
+  it("does not reuse the previous attempt's online status on retry", async () => {
+    const { result, rerender } = renderHook(
+      (status: ReturnType<typeof localStopStatus>) =>
+        useStopUnderWay("c1", secondTurn, async () => {}, status),
+      { initialProps: "online" as ReturnType<typeof localStopStatus> },
+    );
+    await tick(STOP_FALLBACK_MS);
+    expect(result.current.unconfirmed).toBe(true);
+    act(() => result.current.begin());
+    rerender("stopped");
+    expect(result.current.requested).toBe(true);
+    rerender("offline");
+    await tick(STOP_FALLBACK_MS);
+    expect(result.current.requested).toBe(true);
+    rerender("stopped");
+    expect(result.current.requested).toBe(false);
+    expect(result.current.unconfirmed).toBe(false);
+  });
+
   function localStop(fallback = vi.fn(async () => {})) {
     const initialProps: { status?: "online" | "offline"; events: ConversationEvent[] } = {
       events: running,

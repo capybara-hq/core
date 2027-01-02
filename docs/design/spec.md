@@ -1767,8 +1767,13 @@ States: `default`, `untitled`, `rename-menu`, `panel-active`, `overflow`, `long-
     A keyboard send or persistent listbox never blocks a click. Ignore held keys. The first deliberate
     press needs no confirmation. Announce the request in a polite status and disable repeat stops
     until a terminal event or an inconclusive re-read. A pending local stop survives refresh.
-    Only a recorded end can say Stopped. After 15 seconds or a lost response, read again and
-    allow up to 5 seconds for that read. If still unresolved, show missing confirmation and
+    Only a recorded end can say Stopped. A local stopped detail has no turn ID. For a new
+    stop, accept it only after observing a pending local stop since that click. A repeated
+    detail from an earlier turn cannot release Stop. A new terminal event still resolves
+    the request independently. Show Stop when the log has a new input and running activity
+    beyond the stopped detail's snapshot. A queued input alone does not establish activity.
+    After 15 seconds or a lost response, read again and allow up to 5 seconds for that read.
+    If still unresolved, show missing confirmation and
     allow another stop even if the local stop is still online. When the server reports
     an offline local stop, replace any warning with a single wait for the computer. There is
     no deadline while offline. On reconnect start a fresh 15 seconds without repeating Stop.
