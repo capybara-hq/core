@@ -74,6 +74,8 @@ export interface ConversationView {
   localTurn?: { state: "idle" | "failed" | "stopped" | "unknown" | "waiting" };
   /** The personal device has signed out or been deleted. History remains readable. */
   localReadOnly?: true;
+  /** Direct history stays accessible when the deployment turns off direct chat. */
+  directReadOnly?: true;
   accountId: string;
   title: string | null;
   /** Who wrote `title`: the title job, a rename, or nobody yet (UI refresh B). */
@@ -517,6 +519,7 @@ export interface ListMineOptions extends SidebarOptions {
  * boundaries and `vi.spyOn` / prototype test seams without circular imports.
  */
 export interface ConversationsHost {
+  readonly directChatEnabled: boolean;
   readonly permissions: Pick<
     PermissionProfilesService,
     "preflightInitial" | "initialize" | "lockInitial" | "defaultProfile"

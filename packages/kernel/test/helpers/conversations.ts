@@ -176,6 +176,7 @@ export function conversationsFor(
     { resolveKernelItems: async () => {} },
     { resolve: async () => [] },
     { scope: refuse("location scope"), validatePick: refuse("location validation") },
+    { get: () => ({ directChat: false }) },
   );
 }
 

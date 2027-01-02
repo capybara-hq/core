@@ -510,6 +510,7 @@
       "artifact_removed": "This file is no longer available.",
       "queue_full": "The queue is full. Wait for queued messages to go out, or remove some.",
       "queue_item_not_found": "The queued message has already been sent or removed.",
+      "direct_disabled": "Direct chat is disabled on this platform. Existing direct chats are read-only.",
       "read_only": "This is a sub-agent's conversation; it doesn't take messages.",
       "external_read_only": "This conversation is with a local agent; it does not run here.",
       "project_file_unavailable": {

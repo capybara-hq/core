@@ -14,7 +14,7 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { type OrgRole, roleAtLeast } from "../orgs/roles.js";
 import { type ListErrorKind, ProviderRegistry } from "../runtime/providers.js";
 import { AgentsService } from "./agents.service.js";
-import { directOwner, firstChatModel } from "./direct.js";
+import { directChatSql, directOwner, firstChatModel } from "./direct.js";
 import { OnboardingChecklist, type OnboardingStatus } from "./onboarding-checklist.js";
 
 /**
@@ -56,6 +56,8 @@ export type UnusableProvider = {
 
 /** What `GET /orgs/:orgId/readiness` and the `agents.readiness` operation answer. */
 export interface OrgReadiness extends OnboardingStatus {
+  /** Web sessions only. History bypasses setup without enabling direct sends. */
+  directChat?: "enabled" | "history";
   /**
    * `ready`: the org has a chat model an agent can pick (the agent form's list:
    * `GET /orgs/:orgId/models?kind=chat`); `no_models`: existing providers were paused by the platform
@@ -116,6 +118,18 @@ export class ReadinessService {
     @Inject(ExtensionDisplayNames) private readonly displayNames: ExtensionDisplayNames,
     @Inject(OnboardingChecklist) private readonly checklist: OnboardingChecklist,
   ) {}
+
+  async hasDirectHistory(orgId: string, accountId: string) {
+    return !!(await this.db
+      .selectFrom("conversations")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("kind", "=", "chat")
+      .where("deleted_at", "is", null)
+      .where(directChatSql)
+      .executeTakeFirst());
+  }
 
   async direct(orgId: string, role: OrgRole, account: { id: string; isSuperAdmin: boolean }) {
     const model = await firstChatModel(this.registry, orgId);

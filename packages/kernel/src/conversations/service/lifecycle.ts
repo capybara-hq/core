@@ -1,4 +1,5 @@
 import { sql } from "kysely";
+import { directDisabled } from "../../agents/direct.js";
 import { unbindConversation } from "../../channels/threads.js";
 import { oweConversationDeletedNotice } from "../../device-access/conversation-notices.js";
 import { archiveLocalAgent } from "../../device-access/local-admissions.js";
@@ -17,7 +18,7 @@ import { revokeSharesIn } from "../../shares/revoke.js";
 import { externalCallJob, requestItemKey } from "../external/external-calls.js";
 import { archiveSendWindows } from "../external/service/send-window.js";
 import { conversationTree } from "../tree.js";
-import { toTargetView, viewColumns } from "./sql-helpers.js";
+import { conversationView, viewColumns } from "./sql-helpers.js";
 import {
   type ConversationsHost,
   type ConversationView,
@@ -42,7 +43,7 @@ export async function renameConversation(
     .returning(viewColumns())
     .executeTakeFirstOrThrow();
   await host.eventLog.publishChanged(conversationId, "title");
-  return toTargetView(host.targetIcons, row);
+  return conversationView(host, row);
 }
 
 export async function setArchivedConversation(
@@ -125,7 +126,7 @@ export async function writeArchiveTx(
     await host.ceilings.publishLocked({ orgId, deviceId }, "device", false);
     await host.grantNetworks.invalidate(orgId, deviceId, conversationId);
   }
-  return toTargetView(host.targetIcons, row);
+  return conversationView(host, row);
 }
 
 async function tombstone(
@@ -176,7 +177,8 @@ export async function removeConversation(
 ): Promise<void> {
   // an external conversation is deleted by its owner while its target serves the org (local
   // agents spec Part 2)
-  await host.owned(orgId, conversationId, accountId);
+  const view = await host.owned(orgId, conversationId, accountId);
+  if (view.entry === "direct" && !host.directChatEnabled) throw directDisabled();
   const subject = await host.deletionSubject(orgId, conversationId);
   await tombstone(host, orgId, conversationId, accountId, subject);
 }
