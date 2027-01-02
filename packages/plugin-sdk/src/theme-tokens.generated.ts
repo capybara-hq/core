@@ -71,6 +71,11 @@ export const THEME_TOKENS = {
     "avatar-whale": { dark: "#5A92D6", light: "#3A72B5" },
     "avatar-whale-belly": { dark: "#DCEAF5", light: "#FFFFFF" },
     "avatar-whale-spout": { dark: "#8EC3E8", light: "#8EC3E8" },
+    "subtle": { dark: "#8C8C86", light: "#75756F" },
+    "code-bg": { dark: "#121211", light: "#F4F3EF" },
+    "brand-codex": { dark: "#8E9BFF", light: "#4C5BD4" },
+    "brand-cc": { dark: "#E0845F", light: "#C15A33" },
+    "bubble-user": { dark: "#252523", light: "#F0EFEB" },
   },
   shadow: {
     "shadow-dialog-near": { dark: "0 0 0 rgba(0,0,0,0)", light: "0 1px 3px rgba(0,0,0,.047)" },
@@ -133,6 +138,11 @@ export const THEME_OVERRIDABLE = {
     "float-line",
     "diff-add",
     "diff-del",
+    "subtle",
+    "code-bg",
+    "brand-codex",
+    "brand-cc",
+    "bubble-user",
   ],
   shadow: [
     "shadow-dialog-near",

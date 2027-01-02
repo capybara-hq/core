@@ -49,3 +49,4 @@ export * from "./table/index";
 export * from "./templates/index";
 export { applyTheme, parseTheme, THEME_COOKIE, type Theme } from "./theme";
 export { PAGE_BACKGROUND, SIZES, TOKEN_NAMES, type TokenName } from "./tokens";
+export * from "./workspace/index";

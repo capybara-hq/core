@@ -7737,7 +7737,7 @@ export const THEME_LIMITS: {
 
 // @public
 export const THEME_OVERRIDABLE: {
-    readonly color: readonly ["segment-active", "dialog-edge", "dialog-scrim", "bg", "panel", "panel-2", "sidebar", "sidebar-active", "raised", "field", "selected", "hover", "line-soft", "line", "line-strong", "line-card", "scroll-thumb", "ink", "muted", "faint", "disabled", "accent", "accent-hover", "accent-press", "on-accent", "focus-ring", "ok", "fail", "warn", "scrim", "lightbox", "float-ground", "float-line", "diff-add", "diff-del"];
+    readonly color: readonly ["segment-active", "dialog-edge", "dialog-scrim", "bg", "panel", "panel-2", "sidebar", "sidebar-active", "raised", "field", "selected", "hover", "line-soft", "line", "line-strong", "line-card", "scroll-thumb", "ink", "muted", "faint", "disabled", "accent", "accent-hover", "accent-press", "on-accent", "focus-ring", "ok", "fail", "warn", "scrim", "lightbox", "float-ground", "float-line", "diff-add", "diff-del", "subtle", "code-bg", "brand-codex", "brand-cc", "bubble-user"];
     readonly shadow: readonly ["shadow-dialog-near", "shadow-dialog", "shadow-segment", "shadow-1", "shadow-2", "shadow-sheet", "shadow-float", "shadow-float-touch"];
     readonly radius: readonly ["sm", "md", "bubble"];
 };
@@ -8015,6 +8015,26 @@ export const THEME_TOKENS: {
         readonly "avatar-whale-spout": {
             readonly dark: "#8EC3E8";
             readonly light: "#8EC3E8";
+        };
+        readonly subtle: {
+            readonly dark: "#8C8C86";
+            readonly light: "#75756F";
+        };
+        readonly "code-bg": {
+            readonly dark: "#121211";
+            readonly light: "#F4F3EF";
+        };
+        readonly "brand-codex": {
+            readonly dark: "#8E9BFF";
+            readonly light: "#4C5BD4";
+        };
+        readonly "brand-cc": {
+            readonly dark: "#E0845F";
+            readonly light: "#C15A33";
+        };
+        readonly "bubble-user": {
+            readonly dark: "#252523";
+            readonly light: "#F0EFEB";
         };
     };
     readonly shadow: {
