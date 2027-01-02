@@ -145,7 +145,7 @@ export const subagentsQuery = (orgId: string, id: string) =>
 export const agentTreeQuery = (orgId: string, id: string) =>
   defineQuery({
     key: keys.org(orgId).conversation(id).agentTree(),
-    fn: () => getAgentTree(orgId, id).then((r) => r.root),
+    fn: ({ signal }) => getAgentTree(orgId, id, signal).then((r) => r.root),
     freshness: "live",
   });
 

@@ -100,6 +100,7 @@ export function useRightAreaSlot(p: {
   subagents?: SubagentView[] | undefined;
   /** The Context section's tokens-with-sub-agents line. */
   total?: string | undefined;
+  streamOpens: number;
   /** The stream's sub-agent progress by agent id (any depth): the agent map reads again on it. */
   progress: Readonly<Record<string, { step: number; lastToolKey?: string }>>;
   /** The conversation's name while it has no title (the agent map's root). */
@@ -165,7 +166,7 @@ export function useRightAreaSlot(p: {
     shown: target,
     open,
   });
-  const subtree = useSubtreeStops(p.orgId, p.conversationId, p.events);
+  const subtree = useSubtreeStops(p.orgId, p.conversationId, p.events, p.streamOpens);
   const background = useBackgroundTasks(p.orgId, p.conversationId, p.events);
   /** The finish events' last lines by task (the panel's text when the output is unreadable). */
   const lastLines = useMemo(() => {

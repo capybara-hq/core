@@ -499,6 +499,7 @@ export function useConversationPage(
     ...(tl.stats.turns > 0 ? { rounds: <RunStatsText stats={tl.stats} /> } : {}),
     subagents: tl.subagents.views,
     total: totalContext,
+    streamOpens: conv.streamOpens,
     progress: conv.state.progress,
     untitled,
     eventsLoaded: !conv.loading,

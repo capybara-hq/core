@@ -199,6 +199,7 @@ export type ConversationState = {
   state: ChatState;
   /** The cached window of the log (its latest part; earlier pages once loaded). */
   events: ConversationEvent[];
+  streamOpens: number;
   /** How many runs started before the window's first event (the Turns row's count). */
   turnsBefore: number;
   /** The accounts the events name, by id; an id it lacks has left the platform. */
@@ -279,6 +280,7 @@ export function useConversation(
   const peopleOfWindow = log.data?.people ?? NO_PEOPLE;
   /** The deltas since the log last changed in a way that drops them (applied per frame). */
   const [deltas, setDeltas] = useState<readonly StreamDelta[]>([]);
+  const [streamOpens, opened] = useReducer((n) => n + 1, 0);
   const [progress, dispatchProgress] = useReducer(reduceProgress, {});
   // the running compaction's progress (ephemeral, not in the log); the row follows the stream
   const [compaction, setCompaction] = useState<CompactionProgress | null>(null);
@@ -441,6 +443,7 @@ export function useConversation(
       catchingUp.current = !seeded;
       close = openConversationStream(orgId, conversationId, resumeAt(), {
         onOpen: () => {
+          opened();
           failures = 0;
           // The browser's own reconnect: its catch-up follows the same rule.
           catchingUp.current = !seeded;
@@ -771,6 +774,7 @@ export function useConversation(
   return {
     state,
     events: state.events,
+    streamOpens,
     turnsBefore: log.data?.turnsBefore ?? 0,
     people: peopleOfWindow,
     history,
