@@ -107,7 +107,6 @@ const posts = (calls: Call[], path: string) =>
   calls.filter((c) => c.method === "POST" && c.url.split("?")[0] === path);
 
 beforeEach(() => {
-  sessionStorage.clear();
   vi.mocked(navigateBrowser).mockReset();
   params.conversationId = "c1";
   for (const k of [...search.keys()]) search.delete(k);
@@ -117,6 +116,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // A deliberately pending send survives unmount. Only mounts within one test share a tab.
+  sessionStorage.removeItem(`capybara:pending:${JSON.stringify(["a1", "o1", "c1"])}`);
   vi.unstubAllGlobals();
   FakeEventSource.instances = [];
 });
