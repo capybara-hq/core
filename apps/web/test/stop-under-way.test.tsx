@@ -4,7 +4,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationEvent } from "../src/lib/conversations";
-import { STOP_FALLBACK_MS, useStopUnderWay } from "../src/lib/stop";
+import { localStopStatus, STOP_FALLBACK_MS, useStopUnderWay } from "../src/lib/stop";
 import { ev, runStarted, userMsg } from "./support/conversation";
 
 const running = [userMsg(1, "go"), runStarted(2)];
@@ -80,7 +80,7 @@ describe("useStopUnderWay", () => {
   it("bounds a pending stop restored from detail and never adopts it twice on a new turn", async () => {
     const first = [ev(1, "external_user_message", { messageId: "m1" }, null)];
     const { result, rerender } = renderHook(
-      (events) => useStopUnderWay("c1", events, async () => {}, true),
+      (events) => useStopUnderWay("c1", events, async () => {}, "online"),
       { initialProps: first },
     );
     expect(result.current.requested).toBe(true);
@@ -90,6 +90,117 @@ describe("useStopUnderWay", () => {
     rerender([...first, ev(2, "external_user_message", { messageId: "m2" }, null)]);
     expect(result.current.unconfirmed).toBe(false);
     expect(result.current.requested).toBe(false);
+  });
+
+  it("uses only the owner's loaded stop detail, never browser connectivity", () => {
+    const row = { accountId: "a1", localStop: "offline" as const };
+    expect(localStopStatus(row, "a2", true)).toBeUndefined();
+    expect(localStopStatus(row, "a1", false)).toBeUndefined();
+    expect(localStopStatus(row, "a1", true)).toBe("offline");
+    expect(localStopStatus({ ...row, localStop: "online" }, "a1", true)).toBe("online");
+    const connectivity = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    try {
+      expect(localStopStatus({ accountId: "a1" }, "a1", true)).toBeUndefined();
+      expect(localStopStatus({ ...row, localStop: "online" }, "a1", true)).toBe("online");
+    } finally {
+      connectivity.mockRestore();
+    }
+  });
+
+  const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+  function localStop(fallback = vi.fn(async () => {})) {
+    const initialProps: { status?: "online" | "offline"; events: ConversationEvent[] } = {
+      events: running,
+    };
+    const hook = renderHook(
+      ({ events, status }) => useStopUnderWay("c1", events, fallback, status),
+      { initialProps },
+    );
+    const submit = vi.fn();
+    act(() => hook.result.current.begin(submit));
+    const status = (status: "online" | "offline") => hook.rerender({ events: running, status });
+    return { ...hook, status, submit, fallback };
+  }
+
+  it("waits indefinitely after an offline stop without checking the clock", async () => {
+    const { status, result, fallback, submit } = localStop();
+    status("offline");
+    await tick(10 * STOP_FALLBACK_MS);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(result.current.requested).toBe(true);
+    expect(result.current.unconfirmed).toBe(false);
+    act(() => result.current.begin(submit));
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
+  it("replaces a timed-out online warning with an offline wait", async () => {
+    const { status, result, fallback } = localStop();
+    status("online");
+    await tick(STOP_FALLBACK_MS);
+    expect(result.current.unconfirmed).toBe(true);
+    status("offline");
+    expect(result.current.unconfirmed).toBe(false);
+    expect(result.current.requested).toBe(true);
+    await tick(2 * STOP_FALLBACK_MS);
+    expect(fallback).toHaveBeenCalledOnce();
+  });
+
+  it("accepts a confirmed end after reconnect without another stop", async () => {
+    const { status, result, fallback, rerender, submit } = localStop();
+    status("online");
+    await tick(STOP_FALLBACK_MS - 1);
+    status("offline");
+    await tick(2 * STOP_FALLBACK_MS);
+    status("online");
+    await tick(STOP_FALLBACK_MS - 1);
+    expect(result.current.requested).toBe(true);
+    rerender({ events: [...running, aborted(3)] });
+    await tick(STOP_FALLBACK_MS);
+    expect(result.current.requested).toBe(false);
+    expect(result.current.unconfirmed).toBe(false);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
+  it("starts a full online interval on reconnect and clears a warning on late evidence", async () => {
+    const { status, result, fallback, rerender } = localStop();
+    status("online");
+    await tick(14000);
+    status("offline");
+    await tick(60000);
+    status("online");
+    await tick(STOP_FALLBACK_MS - 1);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(result.current.requested).toBe(true);
+    await tick(1);
+    expect(fallback).toHaveBeenCalledOnce();
+    expect(result.current.unconfirmed).toBe(true);
+    expect(result.current.requested).toBe(false);
+    rerender({ events: [...running, aborted(3)] });
+    expect(result.current.unconfirmed).toBe(false);
+  });
+
+  it("ignores a pre-disconnect read that completes after reconnect", async () => {
+    let settle = () => {};
+    const fallback = vi.fn(async () => {});
+    fallback.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    const { status, result } = localStop(fallback);
+    status("online");
+    await tick(STOP_FALLBACK_MS);
+    expect(fallback).toHaveBeenCalledOnce();
+    status("offline");
+    status("online");
+    await act(async () => settle());
+    expect(result.current.requested).toBe(true);
+    expect(result.current.unconfirmed).toBe(false);
+    await tick(STOP_FALLBACK_MS);
+    expect(fallback).toHaveBeenCalledTimes(2);
+    expect(result.current.unconfirmed).toBe(true);
   });
 
   it("never carries over to another conversation", async () => {

@@ -41,6 +41,7 @@ import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { currentPageClient, ME, pageElement } from "./support/render";
 import { expectNoFirstPaintFetch, onServer } from "./support/server";
 import { NOT_READY, renderFrame, shellOf } from "./support/shell";
+import { stubPointer } from "./support/width";
 
 const params = { conversationId: "c1" };
 const search = new URLSearchParams();
@@ -5008,7 +5009,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
   });
 
   it.each(["success", "fallback"])(
-    "refreshes the local stop detail on %s without a stream event",
+    "refreshes the online stop detail on %s without a stream event",
     async (phase) => {
       let pending = false;
       apiExternal("running", [log[0] as never], {
@@ -5016,7 +5017,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
           json(200, {
             conversation: {
               ...external("running").conversation,
-              ...(pending && { localStop: "offline" }),
+              ...(pending && { localStop: "online" }),
             },
           }),
         [`POST ${BASE}/abort`]: () => {
@@ -5040,7 +5041,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         }
         if (phase === "success") {
           await vi.waitFor(() =>
-            expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy(),
+            expect(screen.getByText(en.chat.external.send.stopOnline)).toBeTruthy(),
           );
           await act(async () => vi.advanceTimersByTimeAsync(15000));
         }
@@ -5051,12 +5052,150 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
           await vi.advanceTimersByTimeAsync(50);
         });
         expect(stop.hasAttribute("disabled")).toBe(true);
-        expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy();
+        expect(screen.getByText(en.chat.external.send.stopOnline)).toBeTruthy();
       } finally {
         vi.useRealTimers();
       }
     },
   );
+
+  it.each(["desktop", "phone", "fallback"] as const)(
+    "keeps an offline local stop visible past 15 seconds without errors (%s)",
+    async (mode) => {
+      const phone = mode === "phone";
+      if (phone) stubPointer(true, 390);
+      let offline = false;
+      const calls = apiExternal("running", log.slice(0, 1), {
+        [`GET ${BASE}`]: () =>
+          json(200, {
+            conversation: {
+              ...external("running").conversation,
+              ...(offline && { localStop: "offline" }),
+              ...(offline && phone && { localTurn: { state: "unknown" } }),
+            },
+          }),
+        [`POST ${BASE}/abort`]: () => {
+          offline = mode !== "fallback";
+          return json(202, { runId: null });
+        },
+      });
+      const { container } = await renderChat("zh");
+      const stop = () => screen.getByRole("button", { name: zh.chat.stop });
+      await screen.findByText("fix the bug");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      try {
+        await act(async () => {
+          stop().click();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        if (mode === "fallback") offline = true;
+        await act(async () => vi.advanceTimersByTimeAsync(30000));
+        const notice = screen.getByText(zh.chat.external.send.stopOffline);
+        expect(notice.closest('[role="status"]')).toBeTruthy();
+        expect(stop()).toHaveProperty("disabled", true);
+        expect(container.textContent).not.toContain(zh.chat.external.stopUnconfirmed);
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(document.querySelector(".cb-toast-msg")).toBeNull();
+        expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps one cancellable follow-up on a phone during a restored offline stop", async () => {
+    stubPointer(true, 390);
+    const url = `${BASE}/local-sends/u2/cancel`;
+    let cancelled = false;
+    const calls = apiExternal("running", [...log.slice(0, 1), followUp], {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            localStop: "offline",
+            ...(!cancelled && { localSendWaits: waitingDetail().conversation.localSendWaits }),
+          },
+        }),
+      [`GET ${BASE}/events`]: () =>
+        json(200, {
+          events: cancelled
+            ? [x(3, "external_send_result", { messageId: "u2", outcome: "cancelled" })]
+            : [log[0], followUp],
+        }),
+      [`POST ${url}`]: () => {
+        cancelled = true;
+        return json(200, { result: "cancelled" });
+      },
+    });
+    await renderChat("zh");
+    await screen.findByText(zh.chat.external.send.stopOffline);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(60000));
+      expect(screen.getByText("等待电脑上线").closest('[data-part="bubble-details"]')).toBeTruthy();
+      expect(screen.getByText(zh.chat.external.send.stopOffline)).toBeTruthy();
+      expect(screen.queryByText(zh.chat.external.stopUnconfirmed)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    await userEvent.setup().click(screen.getByRole("button", { name: "取消发送" }));
+    await screen.findByText("已取消发送");
+    expect(screen.queryByText("等待电脑上线")).toBeNull();
+    expect(screen.getByText(zh.chat.external.send.stopOffline)).toBeTruthy();
+    expect(posts(calls, url)).toHaveLength(1);
+    expect(posts(calls, `${BASE}/abort`)).toHaveLength(0);
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+  });
+
+  it("replaces a stop warning on disconnect and retires it on a confirmed local turn", async () => {
+    let status: "online" | "offline" | "stopped" | undefined;
+    const calls = apiExternal("running", log.slice(0, 1), {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...external("running").conversation,
+            localTurn: { state: status === "stopped" ? "stopped" : "unknown" },
+            ...(status !== "stopped" && { localStop: status }),
+          },
+        }),
+      [`POST ${BASE}/abort`]: () => {
+        status = "online";
+        return json(202, { runId: null });
+      },
+    });
+    await renderChat("en");
+    const stop = await screen.findByRole("button", { name: en.chat.stop });
+    const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+    const change = async (next: typeof status) => {
+      status = next;
+      act(() => FakeEventSource.instances[0]?.emit("changed", { what: "external_state" }));
+      await tick(20);
+    };
+    const warning = () => screen.queryByText(/Cannot confirm whether the task has stopped/);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      act(() => stop.click());
+      await tick(15050);
+      expect(warning()).toBeTruthy();
+      await change("offline");
+      expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy();
+      expect(warning()).toBeNull();
+      await tick(60000);
+      await change("online");
+      await tick(14000);
+      expect(screen.getByText(en.chat.external.send.stopOnline)).toBeTruthy();
+      expect(warning()).toBeNull();
+      await tick(1000);
+      expect(warning()).toBeTruthy();
+      await change("stopped");
+      expect(screen.getByText(/Claude Code .*Stopped/)).toBeTruthy();
+      expect(warning()).toBeNull();
+      expect(screen.queryByText(en.chat.external.send.stopOnline)).toBeNull();
+      expect(posts(calls, `${BASE}/abort`)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("Stop posts the abort route", async () => {
     const calls = apiExternal("running", [log[0] as never], {

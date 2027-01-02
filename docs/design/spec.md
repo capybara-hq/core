@@ -1769,8 +1769,12 @@ States: `default`, `untitled`, `rename-menu`, `panel-active`, `overflow`, `long-
     until a terminal event or an inconclusive re-read. A pending local stop survives refresh.
     Only a recorded end can say Stopped. After 15 seconds or a lost response, read again and
     allow up to 5 seconds for that read. If still unresolved, show missing confirmation and
-    allow another stop even if local status still says stopping. A new run or local message
-    clears the previous request and any warning. Keep all feedback static.
+    allow another stop even if the local stop is still online. When the server reports
+    an offline local stop, replace any warning with a single wait for the computer. There is
+    no deadline while offline. On reconnect start a fresh 15 seconds without repeating Stop.
+    Keep the follow-up message's own wait and Cancel in its bubble. Hide brief online waits
+    for the first 1.5 seconds. A new run or local message clears the previous request and
+    any warning. Keep all feedback static.
   - **Message receipts**. A timeout, including HTTP 408, starts a check for the matching
     client message ID in an existing conversation. Show a polite checking line without Retry.
     If still unconfirmed, explain that a manual retry uses the original ID. A refusal gives

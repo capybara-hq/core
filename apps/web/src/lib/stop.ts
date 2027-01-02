@@ -37,16 +37,20 @@ type Attempt = {
   seq: number;
   token: symbol;
   restored: boolean;
+  offline: boolean;
   unconfirmed: boolean;
 };
 
-/** Only the owner sees a pending local stop after refresh. */
-export function pendingLocalStop(
-  row: Conversation | undefined,
+type LocalStop = Conversation["localStop"] | "stopped";
+
+/** Only server detail for the owner can suspend the timer or confirm a local stop. */
+export function localStopStatus(
+  row: Pick<Conversation, "accountId" | "localStop" | "localTurn"> | undefined,
   accountId: string | undefined,
   loaded: boolean,
-) {
-  return Boolean(loaded && accountId && row?.accountId === accountId && row.localStop);
+): LocalStop {
+  if (!loaded || !accountId || row?.accountId !== accountId) return;
+  return row.localStop ?? (row.localTurn?.state === "stopped" ? "stopped" : undefined);
 }
 
 /** Bind a request to its run. An end or another start retires the request, not the new run. */
@@ -54,8 +58,10 @@ export function useStopUnderWay(
   scope: string,
   events: readonly ConversationEvent[],
   fallback: () => Promise<unknown>,
-  localPending = false,
+  localStatus?: LocalStop,
 ) {
+  const offline = localStatus === "offline";
+  const localPending = offline || localStatus === "online";
   const boundary = useMemo(() => stopBoundary(events)?.seq ?? 0, [events]);
   const [attempt, setAttempt] = useState<Attempt>();
   const current = useRef<symbol | undefined>(undefined);
@@ -72,19 +78,30 @@ export function useStopUnderWay(
   }, []);
   const expired =
     attempt &&
-    (scope !== attempt.scope || boundary > attempt.seq || (attempt.restored && !localPending));
+    (scope !== attempt.scope ||
+      boundary > attempt.seq ||
+      localStatus === "stopped" ||
+      (attempt.restored && !localPending));
   useLayoutEffect(() => {
     if (expired) release();
   }, [expired, release]);
+  // Retire checks from before the disconnect. Reconnecting starts a full interval
+  // on the same turn without submitting a second stop.
+  useLayoutEffect(() => {
+    if (!attempt || expired || attempt.offline === offline) return;
+    const token = Symbol();
+    current.current = token;
+    setAttempt({ ...attempt, token, offline, unconfirmed: false });
+  }, [attempt, expired, offline]);
   const begin = useCallback(
     (submit?: (token: symbol) => void, restored = false) => {
       if (current.current) return;
       const token = Symbol();
       current.current = token;
-      setAttempt({ scope, seq: seq.current, token, restored, unconfirmed: false });
+      setAttempt({ scope, seq: seq.current, token, restored, offline, unconfirmed: false });
       submit?.(token);
     },
-    [scope],
+    [scope, offline],
   );
   // Adopt a server-side wait once. A stale detail must not renew the lock on timeout or restart.
   const adopted = useRef<string | undefined>(undefined);
@@ -101,7 +118,7 @@ export function useStopUnderWay(
     setAttempt((a) => (a?.token === token ? { ...a, unconfirmed: true } : a));
   }, []);
   useEffect(() => {
-    if (!attempt || attempt.unconfirmed) return;
+    if (!attempt || attempt.offline || attempt.unconfirmed) return;
     const timer = setTimeout(() => void check(attempt.token), STOP_FALLBACK_MS);
     return () => clearTimeout(timer);
   }, [attempt, check]);

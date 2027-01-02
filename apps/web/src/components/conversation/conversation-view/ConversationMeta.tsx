@@ -35,17 +35,19 @@ export function ExternalMeta({
   external,
   deviceLabel,
   externalState,
+  hasStopNotice,
 }: {
   external: ExternalConversationView;
   deviceLabel: string | null;
   externalState: ExternalDisplayState;
+  hasStopNotice: boolean;
 }) {
   const t = useTranslations("chat");
   const stateLabel = externalState === "ended" ? t("external.ended") : t(`status.${externalState}`);
   return (
     <Text variant="small" tone="muted" data-part="external-meta">
       {[external.label, deviceLabel, stateLabel].filter((x) => x !== null).join(" · ")}
-      {externalState === "unknown" && ` · ${t("external.stopUnconfirmed")}`}
+      {externalState === "unknown" && !hasStopNotice && ` · ${t("external.stopUnconfirmed")}`}
     </Text>
   );
 }

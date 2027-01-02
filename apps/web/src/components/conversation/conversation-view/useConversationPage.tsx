@@ -193,6 +193,7 @@ function ConversationThread({
           external={external}
           deviceLabel={deviceLabel ?? null}
           externalState={externalState}
+          hasStopNotice={conv.stopping || !!conv.stopNotice}
         />
       ) : null}
       <div ref={projectNotice}>
