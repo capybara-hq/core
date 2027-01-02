@@ -1,4 +1,6 @@
+import { externalReviewDigest, parseExternalReview } from "@capybara-hq/plugin-sdk";
 import { describe, expect, it } from "vitest";
+import { payloadJson } from "../../src/conversations/event-log.js";
 import {
   ContentBlockSchema,
   type ConversationEventBody,
@@ -385,6 +387,20 @@ describe("run_started.compactOrigin and run_aborted superseded", () => {
 
 describe("external conversation events", () => {
   const label = { zh: "允许", en: "Allow" };
+  it("preserves exact approval text and digest through payloadJson", () => {
+    const text = " \u0001\t😀\u202ecommand\u202c\r\n\\u0000 ";
+    const options = [{ id: "yes", label, answer: { decision: "allow" } }] as const;
+    const digest = externalReviewDigest(text);
+    const review = parseExternalReview(
+      { complete: true, text, digest, reason: null, missing: [], scopes: { yes: "once" } },
+      options,
+    );
+    const stored = JSON.parse(payloadJson({ review, options }));
+    expect(stored.review.text).toBe(text);
+    expect(externalReviewDigest(stored.review.text)).toBe(digest);
+    expect(parseExternalReview(stored.review, stored.options)).toStrictEqual(review);
+  });
+
   const EXTERNAL: ConversationEventBody[] = [
     {
       type: "external_user_message",
