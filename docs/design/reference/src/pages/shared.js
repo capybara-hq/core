@@ -125,7 +125,7 @@ SES.slow.st = () => "run";
 
 const waits = () =>
   [
-    S.code === "wait" && ["codex", "Codex 想运行命令"],
+    S.code === "wait" && ["codex", S.ask ? "Codex 想修改文件" : "Codex 想运行命令"],
     !S.direct && S.ti === "wait" && ["xiaoli", "提测内容等你看"],
     !S.direct && S.duty === "wait" && ["duty", "要不要重启网关"],
   ].filter(Boolean);

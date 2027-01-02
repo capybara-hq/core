@@ -759,6 +759,23 @@ kbd {
 .why .lk {
   margin-left: 8px;
 }
+.card .why {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--t2);
+}
+.card .why svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--cb-warn);
+}
+.card .why.solo {
+  margin-top: 0;
+}
 .btn.out {
   border: 1px solid var(--cb-line);
   display: inline-flex;

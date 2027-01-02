@@ -24,7 +24,7 @@ Every HTML file in [src/pages](src/pages) is a separate entry point with its ini
 `data-start`. Set `?theme=light` or `?theme=dark` to override it. Reload to reset interactions.
 Use a 1440 × 900 window or 390 × 844 for states beginning with `narrow`.
 
-For the first delivery of direct chat, check the 19 `page-direct-*` states first.
+For the first delivery of direct chat, check the 23 `page-direct-*` states first.
 The original 27 pages, including `page-chat-*`, remain the approved target for the final
 experience. Where the two cover the same state, each milestone uses its own reference.
 
