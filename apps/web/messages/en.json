@@ -2079,6 +2079,7 @@
       "requestSuperseded": "Request superseded",
       "review": {
         "expired": "Approval expired",
+        "declined": "Approval expired and was treated as a denial",
         "uncertain": "Delivery unconfirmed",
         "once": "Allow once",
         "agent": "The local agent",

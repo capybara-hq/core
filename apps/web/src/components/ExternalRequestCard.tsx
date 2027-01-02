@@ -91,6 +91,7 @@ function approvalDecisionOf(
 
 function approvalStateOf(
   state: QuestionState,
+  delivery: ExternalRequestItem["delivery"],
   decision: OptionDecision | undefined,
 ): ApprovalState {
   if (state.kind === "pending") return state;
@@ -98,7 +99,7 @@ function approvalStateOf(
     kind: "decided",
     who: "",
     when: "",
-    decision: approvalDecisionOf(state, decision),
+    decision: delivery === "allow_declined" ? "denied" : approvalDecisionOf(state, decision),
     ...(state.kind === "cancelled" && state.label ? { reason: state.label } : {}),
   };
 }
@@ -127,6 +128,7 @@ function approvalResultLabel(
   t: ExternalTranslator,
 ): string | undefined {
   if (item.delivery === "answer_uncertain") return t("review.uncertain");
+  if (item.delivery === "allow_declined") return t("review.declined");
   if (item.delivery) return t("review.expired");
   if (item.answered) return labelOf(item.answered.optionId);
   if (lateAnswer && state.kind === "answered") return t("answered");
@@ -150,7 +152,7 @@ function approvalProps(
     toolKey: "",
     input: {},
     scopes: [],
-    state: approvalStateOf(state, decision),
+    state: approvalStateOf(state, item.delivery, decision),
     ...(result
       ? {
           resultLabel: result,

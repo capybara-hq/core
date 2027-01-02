@@ -927,3 +927,15 @@ it.each(["generic", "mixed"])(
     expect(calls).toHaveLength(0);
   },
 );
+
+it.each(["en", "zh"] as const)(
+  "distinguishes confirmed fallback from expiry on the card in %s",
+  (locale) => {
+    const { item } = fixture();
+    const { container } = renderPage(card({ ...item, delivery: "allow_declined" }), { locale });
+    expect(container.querySelector('[data-decision="denied"]')?.textContent).toContain(
+      locale === "zh" ? "允许已过期，已按拒绝处理" : "Approval expired and was treated as a denial",
+    );
+    expect(container.querySelector('[data-decision="approved"]')).toBeNull();
+  },
+);

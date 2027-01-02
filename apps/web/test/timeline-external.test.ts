@@ -869,7 +869,7 @@ describe("boundaries of a late local stop", () => {
   });
 });
 
-it("retains the expiry explanation if the fallback answer also loses its receipt", () => {
+it("keeps a confirmed denial when a stale fallback loss is replayed", () => {
   const notice = (seq: number, code: string) =>
     ev(seq, "external_notice", { noticeId: "same", requestId: "r1", code });
   expect(
@@ -878,5 +878,48 @@ it("retains the expiry explanation if the fallback answer also loses its receipt
       notice(2, "answer_uncertain"),
       notice(3, "answer_uncertain"),
     ]),
-  ).toMatchObject([{ code: "allow_declined" }, { code: "answer_uncertain" }]);
+  ).toMatchObject([{ code: "allow_declined" }]);
+});
+
+it.each([
+  ["allow_expired", "allow_declined", "allow_declined"],
+  ["allow_declined", "allow_expired", "allow_declined"],
+  ["allow_expired", "answer_uncertain", "allow_expired"],
+  ["allow_declined", "answer_uncertain", "allow_declined"],
+  ["answer_uncertain", "answer_uncertain", "answer_uncertain"],
+])("uses one stable notice and matching request for %s followed by %s", (first, next, expected) => {
+  const request = ev(1, "external_request", { requestId: "r", title: "Review", options: [] });
+  const answered = ev(2, "external_request_answered", {
+    requestId: "r",
+    optionId: "yes",
+    byAccountId: "a",
+  });
+  const notice = (seq: number, code: string) =>
+    ev(seq, "external_notice", { noticeId: "id", requestId: "r", code });
+  const events = [
+    notice(5, next),
+    notice(3, first),
+    msg(4, "m", "later"),
+    answered,
+    request,
+    notice(5, next),
+    notice(6, first),
+  ];
+  expect(buildExternalTimeline(events, "codex")).toMatchObject([
+    { kind: "external-request", item: { delivery: expected, answered: { optionId: "yes" } } },
+    { kind: "external-notice", key: "ext-notice:id", code: expected },
+    { kind: "prose" },
+  ]);
+});
+
+it("matches delivery to the card even when the request arrives after its notices", () => {
+  const log = [
+    ev(1, "external_notice", { noticeId: "id", requestId: "r", code: "allow_expired" }),
+    ev(2, "external_notice", { noticeId: "id", requestId: "r", code: "allow_declined" }),
+    ev(3, "external_request", { requestId: "r", title: "Review", options: [] }),
+  ];
+  expect(buildExternalTimeline(log, "codex")).toMatchObject([
+    { kind: "external-notice", code: "allow_declined" },
+    { kind: "external-request", item: { delivery: "allow_declined" } },
+  ]);
 });
