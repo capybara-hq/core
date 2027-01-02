@@ -1,4 +1,4 @@
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { pageOptions } from "../reference/pages";
 import { checkPair, openScreen } from "./page-comparison";
 import { checkTargets } from "./page-targets";
@@ -293,9 +293,209 @@ test.describe("direct pages interactions", () => {
     );
     await readyFirst();
   });
+  // Regression: typing in rename or search dialogs must not overwrite original focus target.
+  test("typed rename from row menu restores focus to row on Escape, Cancel, and Save", async ({
+    page,
+  }) => {
+    const ready = await openScreen(page, "page-direct-new", "dark", "react");
+    const openRowRename = async (rowText: string) => {
+      const row = page
+        .locator('[data-part="conversation-row"]')
+        .filter({ hasText: rowText })
+        .first();
+      await row.hover();
+      await row.getByRole("button", { name: "更多" }).click();
+      await page.getByRole("menuitem", { name: "重命名" }).click();
+      const dialog = page.getByRole("dialog", { name: "重命名" });
+      await expect(dialog).toBeVisible();
+      return { row, dialog, input: dialog.locator('[data-part="input"]') };
+    };
+
+    // 1) Type then press Escape while row inline actions are hidden.
+    const escCase = await openRowRename("发布说明怎么写");
+    await escCase.input.fill("发布说明草稿");
+    await page.mouse.move(1000, 500);
+    await page.keyboard.press("Escape");
+    await expect(escCase.dialog).toBeHidden();
+    await expect(escCase.row).toBeFocused();
+
+    // 2) Type then click Cancel.
+    const cancelCase = await openRowRename("发布说明怎么写");
+    await cancelCase.input.fill("发布说明取消");
+    await page.mouse.move(1000, 500);
+    await cancelCase.dialog.getByRole("button", { name: "取消" }).click();
+    await expect(cancelCase.dialog).toBeHidden();
+    await expect(cancelCase.row).toBeFocused();
+
+    // 3) Type then click Save.
+    const saveCase = await openRowRename("发布说明怎么写");
+    await saveCase.input.fill("发布说明终版");
+    await page.mouse.move(1000, 500);
+    await saveCase.dialog.getByRole("button", { name: "保存" }).click();
+    await expect(saveCase.dialog).toBeHidden();
+    const renamedRow = page
+      .locator('[data-part="conversation-row"]')
+      .filter({ hasText: "发布说明终版" })
+      .first();
+    await expect(renamedRow).toBeFocused();
+    await ready();
+  });
+
+  test("typed rename from title menu and typed search restore focus to their triggers", async ({
+    page,
+  }) => {
+    const ready = await openScreen(page, "page-direct-chat", "dark", "react");
+    const titleBtn = page.locator('[data-part="title"]');
+
+    const openTitleRename = async () => {
+      await titleBtn.click();
+      await page.getByRole("menuitem", { name: "重命名" }).click();
+      const dialog = page.getByRole("dialog", { name: "重命名" });
+      await expect(dialog).toBeVisible();
+      return { dialog, input: dialog.locator('[data-part="input"]') };
+    };
+
+    // Title rename: type + Escape.
+    const r1 = await openTitleRename();
+    await r1.input.fill("限流排查草稿");
+    await page.keyboard.press("Escape");
+    await expect(r1.dialog).toBeHidden();
+    await expect(titleBtn).toBeFocused();
+
+    // Title rename: type + Cancel.
+    const r2 = await openTitleRename();
+    await r2.input.fill("限流排查取消");
+    await r2.dialog.getByRole("button", { name: "取消" }).click();
+    await expect(r2.dialog).toBeHidden();
+    await expect(titleBtn).toBeFocused();
+
+    // Title rename: type + Save.
+    const r3 = await openTitleRename();
+    await r3.input.fill("限流排查定稿");
+    await r3.dialog.getByRole("button", { name: "保存" }).click();
+    await expect(r3.dialog).toBeHidden();
+    await expect(titleBtn).toContainText("限流排查定稿");
+    await expect(titleBtn).toBeFocused();
+
+    // Search dialog: type + Escape returns focus to the search button.
+    const searchBtn = page.getByRole("button", { name: "搜索 ⌘K" });
+    await searchBtn.click();
+    const searchDialog = page.getByRole("dialog", { name: "搜索" });
+    await expect(searchDialog).toBeVisible();
+    await searchDialog.locator('[data-part="search"]').fill("退款");
+    await page.keyboard.press("Escape");
+    await expect(searchDialog).toBeHidden();
+    await expect(searchBtn).toBeFocused();
+    await ready();
+  });
 });
 
 const catalogOrigin = `http://localhost:${process.env.CAPYBARA_VISUAL_PORT ?? "3100"}`;
+
+/** Generic §9.10 touch-target audit for non-dense scopes: >=44x44, zero overlap, corner/center hit ownership. */
+async function auditTouchScope(page: Page, scopeSelector: string, label: string) {
+  await page.evaluate(() => Promise.all(document.getAnimations().map((a) => a.finished)));
+  const errors = await page.evaluate(
+    ({ scopeSelector, label }) => {
+      if (!navigator.maxTouchPoints || !matchMedia("(pointer: coarse)").matches) {
+        throw new Error(`${label}: expected touch context`);
+      }
+      const scope = document.querySelector(scopeSelector);
+      if (!scope) throw new Error(`${label}: missing scope ${scopeSelector}`);
+      const controls =
+        'button, a[href], textarea, input, select, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="option"]';
+      const isVisible = (el: Element) =>
+        el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+      const attr = (el: Element) =>
+        el.getAttribute("data-part") ?? el.getAttribute("role") ?? el.localName;
+      const region = (el: Element) =>
+        (el.querySelector(":scope > [data-hit]") ?? el).getBoundingClientRect();
+      const scrollParentOf = (el: Element) =>
+        el.closest('[cmdk-list], [data-part="sidebar-scroll"]');
+
+      const targets = [...scope.querySelectorAll(controls)]
+        .filter((el) => isVisible(el))
+        .map((el, i) => ({ el, name: `${attr(el)}#${i}`, box: region(el) }));
+      if (targets.length === 0) throw new Error(`${label}: no visible controls found`);
+
+      const failures = new Set<string>();
+      const overlap = (a: DOMRect, b: DOMRect) =>
+        a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+      for (const [i, a] of targets.entries()) {
+        if (a.box.width < 44 || a.box.height < 44) {
+          failures.add(
+            `${label} ${a.name} size: expected at least 44x44, actual ${Math.round(a.box.width)}x${Math.round(a.box.height)}`,
+          );
+        }
+        for (const b of targets.slice(i + 1)) {
+          if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+          if (!overlap(a.box, b.box)) continue;
+          const spA = scrollParentOf(a.el);
+          const spB = scrollParentOf(b.el);
+          if (spA === spB) {
+            failures.add(`${label} ${a.name} overlap: expected none, actual ${b.name}`);
+            continue;
+          }
+          const clip = (item: { el: Element; box: DOMRect }) => {
+            const sp = scrollParentOf(item.el)?.getBoundingClientRect();
+            if (!sp) return item.box;
+            const y = Math.max(sp.top, item.box.top);
+            return new DOMRect(
+              item.box.x,
+              y,
+              item.box.width,
+              Math.max(0, Math.min(sp.bottom, item.box.bottom) - y),
+            );
+          };
+          const l = clip(a);
+          const r = clip(b);
+          if (l.height > 0 && r.height > 0 && overlap(l, r)) {
+            failures.add(`${label} ${a.name} overlap: expected none, actual ${b.name}`);
+          }
+        }
+      }
+
+      for (const { el, name } of targets) {
+        const hitEl = el.querySelector(":scope > [data-hit]") ?? el;
+        hitEl.scrollIntoView({
+          block: "center",
+          inline: "nearest",
+          behavior: "instant",
+        });
+        const r = region(el);
+        const cx = r.x + r.width / 2;
+        const cy = r.y + r.height / 2;
+        // Rectangular [data-hit] boxes probe exact corners; rounded boxes inset corners past border-radius.
+        const radius =
+          hitEl === el ? Number.parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0 : 0;
+        const cornerInset = radius > 0 ? Math.ceil(radius * 0.35) + 1 : 0;
+        const points: Array<[number, number]> = [
+          [cx, cy],
+          [Math.floor(r.left) + 1, cy],
+          [Math.floor(r.right) - 1, cy],
+          [cx, Math.floor(r.top) + 1],
+          [cx, Math.floor(r.bottom) - 1],
+          [Math.floor(r.left) + cornerInset, Math.floor(r.top) + cornerInset],
+          [Math.floor(r.right) - 1 - cornerInset, Math.floor(r.top) + cornerInset],
+          [Math.floor(r.left) + cornerInset, Math.floor(r.bottom) - 1 - cornerInset],
+          [Math.floor(r.right) - 1 - cornerInset, Math.floor(r.bottom) - 1 - cornerInset],
+        ];
+        for (const [px, py] of points) {
+          const owner = document.elementFromPoint(px, py)?.closest(controls);
+          if (owner === el || (owner && el.contains(owner))) continue;
+          failures.add(
+            `${label} ${name} hit at ${Math.round(px)},${Math.round(py)}: expected own control, actual ${owner ? attr(owner) : "none"}`,
+          );
+        }
+      }
+
+      return [...failures];
+    },
+    { scopeSelector, label },
+  );
+  if (errors.length > 0) throw new Error(errors.join("\n"));
+}
 
 test.describe("narrow phone drawer and touch hit targets (390x844)", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -398,5 +598,73 @@ test.describe("narrow phone drawer and touch hit targets (390x844)", () => {
     await expect(page.locator('[data-part="bubble"]')).toHaveCount(beforeCount);
     await page.locator('[data-part="send"]').tap();
     await expect(page.locator('[data-part="bubble"]')).toHaveCount(beforeCount + 1);
+  });
+
+  // Regression: 390px long org name must reserve 88px for search+collapse so chevron tap opens org menu.
+  test("390px long organization name keeps hit area separate from search and opens org menu", async ({
+    page,
+  }) => {
+    await openWholePage(page, "page-direct-chat", "dark", catalogOrigin);
+    await page.locator('[data-part="title-bar"] [data-part="icon-button"]').first().tap();
+    await expect(page.locator('[data-part="sidebar"]')).not.toHaveAttribute("inert", "");
+    await page.evaluate(() => {
+      const org = document.querySelector('[data-part="brand-row"] [data-part="organization"] span');
+      if (org) org.textContent = "远山全球企业级跨境聚合支付清算科技集团控股有限公司";
+      const member = document.querySelector(
+        '[data-part="account"] [data-part="organization"] span.cb-ws-cut',
+      );
+      if (member) member.textContent = "林澈欧阳复姓超长企业员工姓名展示测试";
+    });
+
+    await auditTouchScope(page, '[data-part="brand-row"]', "brand-row-long-org");
+    await auditTouchScope(page, '[data-part="account"]', "account-row-long-member");
+
+    // Tap the organization chevron directly and verify it opens the org menu, not search.
+    const chevron = page.locator('[data-part="brand-row"] [data-part="organization"] svg').last();
+    const box = await chevron.boundingBox();
+    expect(box).not.toBeNull();
+    if (box) {
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    }
+    await expect(page.getByRole("menu").getByRole("menuitem", { name: "成员" })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "搜索" })).toHaveCount(0);
+  });
+
+  // Universal §9.10 touch-target audit across menus, rename, search, sidebar top, composer, and message actions.
+  test("390px touch audit passes across menus, rename, search, sidebar top, composer, and message actions", async ({
+    page,
+  }) => {
+    await openWholePage(page, "page-direct-chat", "dark", catalogOrigin);
+
+    // 1. Composer and message actions.
+    await auditTouchScope(page, '[data-part="composer"]', "composer");
+    await auditTouchScope(page, '[data-part="thread"]', "message-actions");
+
+    // 2. Model + reasoning effort menu.
+    await page.locator('[data-part="composer-bar"] [data-part="chip"]').nth(1).tap();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await auditTouchScope(page, '[role="menu"]', "model-effort-menu");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toBeHidden();
+
+    // 3. Title menu -> Rename dialog.
+    await page.locator('[data-part="title"]').tap();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await auditTouchScope(page, '[role="menu"]', "title-menu");
+    await page.getByRole("menuitem", { name: "重命名" }).tap();
+    await expect(page.getByRole("dialog", { name: "重命名" })).toBeVisible();
+    await auditTouchScope(page, '[role="dialog"][aria-label="重命名"]', "rename-dialog");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "重命名" })).toBeHidden();
+
+    // 4. Sidebar top (drawer) -> Search dialog.
+    await page.locator('[data-part="title-bar"] [data-part="icon-button"]').first().tap();
+    await expect(page.locator('[data-part="sidebar"]')).not.toHaveAttribute("inert", "");
+    await auditTouchScope(page, '[data-part="brand-row"]', "sidebar-top");
+    await page.getByRole("button", { name: "搜索 ⌘K" }).tap();
+    await expect(page.getByRole("dialog", { name: "搜索" })).toBeVisible();
+    await auditTouchScope(page, '[role="dialog"][aria-label="搜索"]', "search-dialog");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "搜索" })).toBeHidden();
   });
 });

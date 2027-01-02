@@ -193,24 +193,16 @@ export function WorkspaceDialog({
 }) {
   const focusReturn = useFocusReturn(false);
   const fallbackRow = useRef<HTMLElement | null>(null);
-  const captured = useRef(false);
-
-  const captureOrigin = () => {
-    if (captured.current) return;
-    captured.current = true;
-    const origin = menuTriggerOrigin();
-    fallbackRow.current = origin?.closest<HTMLElement>(ROW_SELECTOR) ?? null;
-    focusReturn.capture();
-  };
+  const wasOpen = useRef(false);
 
   useLayoutEffect(() => {
-    if (open) {
-      captured.current = false;
-      captureOrigin();
-    } else {
-      captured.current = false;
+    if (open && !wasOpen.current) {
+      const origin = menuTriggerOrigin();
+      fallbackRow.current = origin?.closest<HTMLElement>(ROW_SELECTOR) ?? null;
+      focusReturn.capture();
     }
-  });
+    wasOpen.current = open;
+  }, [open, focusReturn]);
 
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
@@ -222,13 +214,9 @@ export function WorkspaceDialog({
           aria-label={label}
           aria-describedby={undefined}
           {...overlayKeys}
-          onOpenAutoFocus={() => {
-            captureOrigin();
-          }}
           onCloseAutoFocus={(event) => {
             const row = fallbackRow.current;
             fallbackRow.current = null;
-            captured.current = false;
             focusReturn.restore(event);
             if (document.activeElement === document.body && row?.isConnected) {
               event.preventDefault();
