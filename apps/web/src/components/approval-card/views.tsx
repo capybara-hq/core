@@ -3,6 +3,7 @@
 import {
   type ApprovalBlockProps,
   type ApprovalFact,
+  ApprovalFooter,
   type ApprovalState,
   Button,
   type CommandAsk as CommandAskBlock,
@@ -65,13 +66,12 @@ export function resolveApprovalInput(
   itemInput: unknown,
   view: Approval | null | undefined,
 ): Record<string, unknown> {
-  if (typeof itemInput === "object" && itemInput !== null && !Array.isArray(itemInput)) {
-    return itemInput as Record<string, unknown>;
-  }
-  if (view && typeof view.input === "object" && view.input !== null) {
-    return view.input as Record<string, unknown>;
-  }
-  return {};
+  const event =
+    typeof itemInput === "object" && itemInput !== null && !Array.isArray(itemInput)
+      ? (itemInput as Record<string, unknown>)
+      : {};
+  if (!view || typeof view.input !== "object" || view.input === null) return event;
+  return { ...event, ...view.input };
 }
 
 export function resolveNetworkDisplay(
@@ -160,6 +160,8 @@ export function resolveNetworkBlockProps({
       network: {
         hosts: netAsk.hosts,
         command: netAsk.command,
+        ...(netAsk.emptyCommand ? { emptyCommand: true } : {}),
+        ...(netAsk.incomplete ? { incomplete: true } : {}),
         title: t("network.privateAsk", { host: netAsk.hosts.join(", ") }),
         body: t("network.privateHint", { device: privateDevice }),
       },
@@ -337,6 +339,7 @@ export function PendingSiteApproval({
   siteDetail,
   view,
   busy,
+  grantBlocked,
   onApprove,
   onDeny,
 }: {
@@ -345,6 +348,7 @@ export function PendingSiteApproval({
   siteDetail: SiteApproval | undefined;
   view: Approval | null | undefined;
   busy: boolean;
+  grantBlocked: boolean;
   onApprove(choice: ApprovalScope): void;
   onDeny(): void;
 }) {
@@ -361,21 +365,24 @@ export function PendingSiteApproval({
         <InlineCard title={title} source={site.service} state="ready">
           <Stack gap={12}>
             <SiteApprovalBody action={site.action} detail={siteDetail?.detail} />
-            <Stack direction="row" gap={8} wrap>
-              {choices.map((choice, i) => (
-                <Button
-                  key={choice}
-                  variant={i === 0 ? "primary" : "default"}
-                  disabled={busy}
-                  onClick={() => onApprove(choice)}
-                >
-                  {t(`site.scope.${choice}`)}
+            <ApprovalFooter subject={site.origin}>
+              <Stack direction="row" gap={8} wrap>
+                {choices.map((choice, i) => (
+                  <Button
+                    key={choice}
+                    data-approval-grant=""
+                    variant={i === 0 ? "primary" : "default"}
+                    disabled={busy || grantBlocked}
+                    onClick={() => onApprove(choice)}
+                  >
+                    {t(`site.scope.${choice}`)}
+                  </Button>
+                ))}
+                <Button disabled={busy} onClick={onDeny}>
+                  {t("deny")}
                 </Button>
-              ))}
-              <Button disabled={busy} onClick={onDeny}>
-                {t("deny")}
-              </Button>
-            </Stack>
+              </Stack>
+            </ApprovalFooter>
           </Stack>
         </InlineCard>
       )}
@@ -463,7 +470,7 @@ export function OutsideExecBanner({ command }: { command: NonNullable<Approval["
           timeout: outside.timeoutMs,
         })}
       </Text>
-      <Text>{outside.command}</Text>
+
       {command.enableOutsideSandbox && (
         <Text tone="warn" variant="prose">
           {t("command.enable")}

@@ -1,4 +1,6 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -12,6 +14,7 @@ import { personAvatarSrc } from "./support/person";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, type renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -118,6 +121,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -278,46 +282,150 @@ describe("收件箱（InboxPage）", () => {
     window.history.replaceState(null, "", "/");
   });
 
-  it.each(LOCALES)("选中第二条、选「以后都允许」批准 → POST 后重读列表（%s）", async (locale) => {
-    const m = msgs[locale];
-    let pending = [approval("a"), approval("b")];
-    const refreshPending = vi.fn();
-    const { container, calls, server } = await renderInbox(
-      {
-        [LIST]: () => json(200, inbox(pending)),
-        "POST /api/v1/orgs/o1/approvals/b/decision": () => {
-          pending = pending.filter((a) => a.id !== "b");
-          return json(200, { approval: { ...approval("b"), status: "approved", scope: "always" } });
+  it.each(LOCALES)(
+    "selects the second approval, grants always and refreshes the list (%s)",
+    async (locale) => {
+      const m = msgs[locale];
+      let pending = [approval("a"), approval("b")];
+      const refreshPending = vi.fn();
+      const { container, calls, server } = await renderInbox(
+        {
+          [LIST]: () => json(200, inbox(pending)),
+          "POST /api/v1/orgs/o1/approvals/b/decision": () => {
+            pending = pending.filter((a) => a.id !== "b");
+            return json(200, {
+              approval: { ...approval("b"), status: "approved", scope: "always" },
+            });
+          },
         },
-      },
-      { locale, session: { refreshPending } },
-    );
-    const user = userEvent.setup();
-    const table = await screen.findByRole("list", { name: m.inbox.listLabel });
-    await user.click(within(table).getByText("Fixture [tool_b]"));
-    expect(container.querySelector('[data-approval-id="b"]')).not.toBeNull();
-    await user.click(screen.getByLabelText(new RegExp(m.approval.scope.always)));
-    const row = screen.getByRole("region", {
-      name: locale === "zh" ? "待提交改动" : "Pending changes",
+        { locale, session: { refreshPending } },
+      );
+      const user = userEvent.setup();
+      const table = await screen.findByRole("list", { name: m.inbox.listLabel });
+      vi.useFakeTimers({ toFake: ["performance"] });
+      await user.click(within(table).getByText("Fixture [tool_b]"));
+      vi.advanceTimersByTime(601);
+      expect(container.querySelector('[data-approval-id="b"]')).not.toBeNull();
+      await user.click(screen.getByLabelText(new RegExp(m.approval.scope.always)));
+      const row = screen.getByRole("region", {
+        name: locale === "zh" ? "待提交改动" : "Pending changes",
+      });
+      await user.click(within(row).getByRole("button", { name: m.approval.approve }));
+      vi.useRealTimers();
+      expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
+        decision: "approve",
+        scope: "always",
+      });
+      // the decision invalidates the inbox: it is read again in the browser, the route is not
+      // refreshed
+      await vi.waitFor(() => expect(within(table).queryByText("Fixture [tool_b]")).toBeNull());
+      expect(router.refresh).not.toHaveBeenCalled();
+      expect(server.filter((c) => c.url.endsWith("/inbox"))).toHaveLength(1);
+      await vi.waitFor(() =>
+        expect(calls.filter((c) => c.method === "GET").map((c) => c.url)).toEqual([
+          "/api/v1/orgs/o1/inbox",
+        ]),
+      );
+      expect(await screen.findByText(m.approval.decision.approved)).toBeTruthy();
+      // Refresh the header count immediately without waiting for the next poll.
+      expect(refreshPending).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("identifies the selected request on compact and rechecks it before any decision", async () => {
+    stubWindowWidth(390);
+    window.history.replaceState(null, "", "/inbox#item=b");
+    let answer!: (r: Response) => void;
+    const read = new Promise<Response>((resolve) => {
+      answer = resolve;
     });
-    await user.click(within(row).getByRole("button", { name: m.approval.approve }));
-    expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
-      decision: "approve",
-      scope: "always",
+    const { container, calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a"), approval("b")])),
+      "GET /api/v1/orgs/o1/approvals/b": () => read,
     });
-    // the decision invalidates the inbox: it is read again in the browser, the route is not
-    // refreshed
-    await vi.waitFor(() => expect(screen.queryByText("Fixture [tool_b]")).toBeNull());
-    expect(router.refresh).not.toHaveBeenCalled();
-    expect(server.filter((c) => c.url.endsWith("/inbox"))).toHaveLength(1);
-    await vi.waitFor(() =>
-      expect(calls.filter((c) => c.method === "GET").map((c) => c.url)).toEqual([
-        "/api/v1/orgs/o1/inbox",
-      ]),
-    );
-    expect(await screen.findByText(m.inbox.approved)).toBeTruthy();
-    // 顶栏的待处理数立即重读，不等 30 秒轮询
-    expect(refreshPending).toHaveBeenCalledTimes(1);
+    const state = vi.spyOn(document, "visibilityState", "get");
+    try {
+      await waitFor(() =>
+        expect(container.querySelector('[data-part="approval-context"]')?.textContent).toContain(
+          "2 of 2",
+        ),
+      );
+      expect(container.querySelector('[data-part="approval-context"]')?.textContent).toContain(
+        "tool_b",
+      );
+      state.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      state.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(calls.some((c) => c.url.endsWith("/approvals/b"))).toBe(true));
+      for (const b of screen.queryAllByRole("button", { name: /Approve|Deny/ }))
+        expect(b).toHaveProperty("disabled", true);
+      await act(async () => answer(json(200, { approval: approval("b", { status: "approved" }) })));
+      expect(await screen.findByText(en.approval.decision.approved)).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Back to list" }));
+      expect(window.location.hash).toBe("");
+    } finally {
+      state.mockRestore();
+      window.history.replaceState(null, "", "/");
+    }
+  });
+
+  it("keeps the original result when a live refresh removes the selected approval", async () => {
+    const { client, container } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a"), approval("b")])),
+      "GET /api/v1/orgs/o1/approvals/a": () =>
+        json(200, { approval: approval("a", { status: "denied" }) }),
+    });
+    await screen.findByRole("button", { name: "Approve" });
+    act(() => {
+      client.setQueryData(keys.org("o1").inbox(), inbox([approval("b")]));
+    });
+    expect(await screen.findByText(en.approval.decision.denied)).toBeTruthy();
+    expect(container.querySelector('[data-approval-id="a"]')).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+
+  it("blocks pointer release on a replacement and ignores held Enter and clicks during the guard", async () => {
+    const { calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a"), approval("b")])),
+      "POST /api/v1/orgs/o1/approvals/b/decision": () =>
+        json(200, { approval: approval("b", { status: "approved" }) }),
+    });
+    const first = await screen.findByRole("button", { name: "Approve" });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      first.focus();
+      fireEvent.pointerDown(first);
+      fireEvent.click(screen.getByText("Fixture [tool_b]"));
+      const second = screen.getByRole("button", { name: "Approve" });
+      expect(document.activeElement).not.toBe(second);
+      fireEvent.click(second);
+      fireEvent.pointerDown(second);
+      vi.advanceTimersByTime(601);
+      fireEvent.pointerUp(second);
+      fireEvent.click(second, { detail: 1 });
+      expect(fireEvent.keyDown(second, { key: "Enter", repeat: true })).toBe(false);
+      await act(async () => {});
+      expect(calls.filter((c) => c.method === "POST")).toEqual([]);
+      fireEvent.click(second);
+      await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rereads a conflict and keeps its result even when both rows remain cached", async () => {
+    const { container } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a"), approval("b")])),
+      "POST /api/v1/orgs/o1/approvals/a/decision": () =>
+        json(409, { error: { code: "approval.already_decided", message: "x" } }),
+      "GET /api/v1/orgs/o1/approvals/a": () =>
+        json(200, { approval: approval("a", { status: "denied" }) }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByText(en.approval.decision.denied)).toBeTruthy();
+    expect(container.querySelector('[data-approval-id="b"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   });
 
   it("已被别人处理：toast 显示 approval.already_decided 的文案并重读", async () => {
@@ -387,13 +495,14 @@ describe("inbox: command review asks (auto mode spec §5.4)", () => {
       ...over,
     });
 
-  it("shows the question, the reason, the device and the clipped command; never an argument box", async () => {
+  it("shows the question, the reason, the device and gates all scopes on expansion", async () => {
     const command = `rm -rf build ${"x".repeat(400)}`;
     const { container } = await renderInbox({
       [LIST]: () => json(200, inbox([commandApproval({ command: ask({ command }) })])),
     });
-    const rg = await screen.findByRole("radiogroup", { name: en.approval.scopeLabel });
-    expect(rg).toBeTruthy();
+    const expand = await screen.findByRole("button", { name: "View full text" });
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(await screen.findByText(en.approval.command.title)).toBeTruthy();
     // the ask in the UI's language, the rule's own reason under it as detail text
     expect(
@@ -402,8 +511,11 @@ describe("inbox: command review asks (auto mode spec §5.4)", () => {
     expect(screen.getByText("Deletes files outside the workspace")).toBeTruthy();
     expect(screen.getByText("box")).toBeTruthy();
     const code = container.querySelector('[data-part="code-block"]') as Element;
-    expect(Array.from(code.textContent ?? "")).toHaveLength(300);
-    expect(code.textContent?.endsWith("…")).toBe(true);
+    expect(code.textContent).not.toContain("113 characters omitted");
+    expect(screen.getByText("113 characters omitted")).toBeTruthy();
+    await userEvent.click(expand);
+    expect(screen.getByRole("radiogroup")).toBeTruthy();
+    expect(screen.getByText(command)).toBeTruthy();
     // the empty argument box that let the owner approve blind is gone
     expect(screen.queryByLabelText(en.approval.input)).toBeNull();
   });
@@ -589,6 +701,8 @@ describe("inbox: exact permission scope and superseded asks (Task 10D)", () => {
     let listed = 0;
     const { calls } = await renderInbox({
       [LIST]: () => json(200, inbox(++listed <= 1 ? [scoped()] : [])),
+      "GET /api/v1/orgs/o1/approvals/a": () =>
+        json(200, { approval: { ...scoped(), status: "superseded", supersededReason: "user" } }),
       "GET /api/v1/orgs/o1/inbox/count": () => json(200, { count: 0 }),
       "POST /api/v1/orgs/o1/approvals/a/decision": () =>
         json(409, {
@@ -596,7 +710,7 @@ describe("inbox: exact permission scope and superseded asks (Task 10D)", () => {
         }),
     });
     await userEvent.setup().click(await screen.findByRole("button", { name: en.approval.approve }));
-    expect(await screen.findByText(en.inbox.empty)).toBeTruthy();
+    expect(await screen.findByText(en.approval.superseded.user)).toBeTruthy();
     expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
     expect(calls.filter((c) => c.url === "/api/v1/orgs/o1/inbox").length).toBeGreaterThan(0);
   });
@@ -1836,5 +1950,171 @@ it("reviews a site action in the inbox and submits only the chosen scope", async
   expect(bodyOf(calls.find((c) => c.method === "POST"))).toEqual({
     decision: "approve",
     scope: "session",
+  });
+});
+
+describe("inbox approval review regressions", () => {
+  const long = approval("a", { kind: "tool", input: { command: "x".repeat(301) } });
+  it("keeps the client directive first", () => {
+    expect(
+      readFileSync(
+        resolve(import.meta.dirname, "../src/app/(app)/inbox/resolve-detail.ts"),
+        "utf8",
+      ).startsWith('"use client";'),
+    ).toBe(true);
+  });
+  it("guards a newly mounted approval after a skill change", async () => {
+    const { calls } = await renderInbox({
+      "POST /api/v1/orgs/o1/approvals/a/decision": () =>
+        json(200, { approval: approval("a", { status: "approved" }) }),
+      [LIST]: () => json(200, inbox([approval("a")], [skillChange("sc1")])),
+      "GET /api/v1/orgs/o1/skill-changes/sc1": () =>
+        json(200, { skillChange: { ...skillChange("sc1"), files: [], current: null } }),
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    fireEvent.click(
+      await screen.findByText("notes-style", { selector: '[data-part="list-title"]' }),
+    );
+    await waitFor(() => expect(document.querySelector("[data-skill-change-id]")).toBeTruthy());
+    vi.advanceTimersByTime(1000);
+    fireEvent.click(screen.getByText("Fixture [tool_a]"));
+    vi.advanceTimersByTime(590);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await act(async () => {});
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+    vi.advanceTimersByTime(15);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "POST")).toHaveLength(1));
+  });
+  it("guards the inbox against a second click after expansion", async () => {
+    const { calls } = await renderInbox({ [LIST]: () => json(200, inbox([long])) });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    fireEvent.click(await screen.findByRole("button", { name: "View full text" }));
+    vi.advanceTimersByTime(100);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await act(async () => {});
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  });
+  it("rechecks a different approval after resume and stays locked offline", async () => {
+    const { calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a"), approval("b")])),
+      "GET /api/v1/orgs/o1/approvals/a": () => json(200, { approval: approval("a") }),
+      "GET /api/v1/orgs/o1/approvals/b": () => json(503, {}),
+    });
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/approvals/a"))).toBe(true));
+    await screen.findByRole("button", { name: "Approve" });
+    fireEvent.click(screen.getByText("Fixture [tool_b]"));
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(calls.some((c) => c.url.endsWith("/approvals/b"))).toBe(true);
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  });
+  it("announces the collapsed inbox command", async () => {
+    await renderInbox({ [LIST]: () => json(200, inbox([long])) });
+    expect(
+      (await screen.findByRole("button", { name: "View full text" })).getAttribute("aria-expanded"),
+    ).toBe("false");
+  });
+  it.each(["network", "command"])("shows empty text for %s without retry", async (kind) => {
+    const row = approval(
+      "a",
+      kind === "command"
+        ? { kind, command: { kind: "command", command: "", reason: "test", deviceName: "test" } }
+        : {
+            kind,
+            detail: {
+              kind: "command",
+              class: "private",
+              command: "",
+              hosts: [{ host: "db.test" }],
+            },
+          },
+    );
+    await renderInbox({ [LIST]: () => json(200, inbox([row])) });
+    await screen.findByRole("button", { name: "Deny" });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByText("Empty command")).toBeTruthy();
+    if (kind === "command")
+      expect(screen.getByRole("button", { name: "Approve" })).toHaveProperty("disabled", false);
+  });
+  it("moves focus to the command in the inbox", async () => {
+    await renderInbox({ [LIST]: () => json(200, inbox([long])) });
+    await userEvent.click(await screen.findByRole("button", { name: "View full text" }));
+    expect(document.activeElement?.getAttribute("data-part")).toBe("command-text");
+  });
+  it("retains expansion after an identical foreground read", async () => {
+    const { calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([long])),
+      "GET /api/v1/orgs/o1/approvals/a": () => json(200, { approval: long }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "View full text" }));
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith("/approvals/a"))).toBe(true));
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeTruthy();
+    expect(screen.getByText("x".repeat(301))).toBeTruthy();
+  });
+  it("returns to an empty compact list after the last decision", async () => {
+    stubWindowWidth(390);
+    window.history.replaceState(null, "", "/inbox#item=a");
+    try {
+      let pending = true;
+      await renderInbox({
+        [LIST]: () => json(200, inbox(pending ? [approval("a")] : [])),
+        "POST /api/v1/orgs/o1/approvals/a/decision": () => {
+          pending = false;
+          return json(200, { approval: approval("a", { status: "denied" }) });
+        },
+      });
+      await userEvent.click(await screen.findByRole("button", { name: "Deny" }));
+      await screen.findByText(en.approval.decision.denied);
+      await userEvent.click(screen.getByRole("button", { name: "Back to list" }));
+      expect(await screen.findByText(en.inbox.empty)).toBeTruthy();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
+  });
+  it("shows a clipped private request with no retry or approval", async () => {
+    const command = "界".repeat(1999);
+    const row = approval("a", {
+      kind: "network",
+      detail: { kind: "command", class: "private", hosts: [{ host: "db.test" }], command },
+    });
+    await renderInbox({ [LIST]: () => json(200, inbox([row])) });
+    expect(await screen.findByText(/may be incomplete/i)).toBeTruthy();
+    expect(document.body.textContent).toContain(command);
+    expect(screen.queryByRole("button", { name: /Retry|Approve/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Deny" })).toHaveProperty("disabled", false);
+  });
+});
+
+describe("inbox foreground reads", () => {
+  it("does not reuse an unfinished read from the previous visit", async () => {
+    let release!: (r: Response) => void;
+    const first = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let attempts = 0;
+    const { calls } = await renderInbox({
+      [LIST]: () => json(200, inbox([approval("a")])),
+      "GET /api/v1/orgs/o1/approvals/a": () =>
+        ++attempts === 1 ? first : json(200, { approval: approval("a", { status: "denied" }) }),
+    });
+    const state = vi.spyOn(document, "visibilityState", "get");
+    try {
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      state.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      state.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      await act(async () => release(json(200, { approval: approval("a") })));
+      expect(await screen.findByText(en.approval.decision.denied)).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(attempts).toBe(2);
+    } finally {
+      state.mockRestore();
+    }
   });
 });
