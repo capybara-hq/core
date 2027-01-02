@@ -7,6 +7,7 @@ import {
   untitledLabel,
   useDesignLocale,
   useDesignT,
+  useNow,
   useTimeZone,
   useToast,
   type WorkspaceBotItem,
@@ -15,6 +16,7 @@ import {
   WorkspaceListControl,
   type WorkspaceMenuEntry,
   WorkspaceRenameDialog,
+  workspaceTimeFormatter,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
@@ -59,7 +61,7 @@ function useRows(all: SidebarConversations, actions: Actions) {
   const t = useDesignT();
   const locale = useDesignLocale();
   const zone = useTimeZone();
-  const date = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: zone });
+  const formatTime = workspaceTimeFormatter(locale, useNow(), zone);
   const archived = all.archived.open;
   function menu(id: string, title: string, inArchive: boolean): WorkspaceMenuEntry[] {
     const archive = {
@@ -90,7 +92,7 @@ function useRows(all: SidebarConversations, actions: Actions) {
       active: item.id === all.activeId,
       unread: item.unread,
       status: status(item),
-      time: date.format(item.updatedAt),
+      time: formatTime(item.updatedAt),
       onSelect: () => actions.visit(item.href),
       menuItems: menu(item.id, title, inArchive),
       onArchive: inArchive ? undefined : () => void all.onArchive(item.id, true),

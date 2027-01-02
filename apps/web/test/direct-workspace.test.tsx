@@ -1,3 +1,4 @@
+import { workspaceTimeFormatter } from "@capybara-hq/design";
 import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,7 +7,7 @@ import NewChatView from "../src/app/(app)/view";
 import { Thread } from "../src/components/conversation/Thread";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { groupProcess } from "../src/lib/process";
-import type { TimelineEntry } from "../src/lib/timeline";
+import { buildTimeline, type TimelineEntry } from "../src/lib/timeline";
 import { DEFAULT_LIMITS } from "../src/lib/uploads";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
 import {
@@ -716,4 +717,69 @@ it("keeps a rejected or uncertain follow-up beside its own retry and never merge
   await waitFor(() => expect(count).toBe(3));
   expect(new Set(calls.filter((c) => c.url.endsWith("/messages")).map((c) => c.body)).size).toBe(1);
   expect(input().value).toBe("later");
+});
+
+it("uses relative time for a fresh recent conversation", async () => {
+  const row = CONV("c1", {
+    title: "Current discussion",
+    updatedAt: new Date().toISOString(),
+  }).conversation;
+  api(accepted, {
+    [`GET ${base}/conversations`]: () => json(200, { conversations: [row], next: null, total: 1 }),
+  });
+  home();
+  expect(
+    (await screen.findByText("Current discussion")).closest('[data-part="item-row"]')?.textContent,
+  ).toMatch(/now/i);
+});
+
+it.each(["zh", "en"] as const)("localizes only structured computer refusals in %s", (locale) => {
+  const raw = "Internal policy: do not retry";
+  const entries = buildTimeline(
+    [
+      userMsg(1, "request"),
+      runStarted(2),
+      ev(3, "assistant_message", {
+        step: 1,
+        stopReason: "tool_use",
+        content: [{ type: "tool_call", id: "call", name: "Bash", input: { command: "pwd" } }],
+      }),
+      ev(4, "tool_result", {
+        step: 1,
+        callId: "call",
+        toolKey: "Bash",
+        content: raw,
+        isError: true,
+        deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
+      }),
+      ev(5, "assistant_message", {
+        step: 2,
+        stopReason: "end_turn",
+        content: [{ type: "text", text: raw }],
+      }),
+    ],
+    [],
+    new Map(),
+    locale,
+  );
+  const tool = entries.find((e) => e.kind === "tools")?.rows[0]?.row;
+  expect(tool?.status).toBe("failed");
+  expect(tool?.error).toContain(locale === "zh" ? "需要电脑" : "requires a computer");
+  expect(tool?.detail?.errorText).toBe(tool?.error);
+  expect(tool?.detail?.output).toBe(tool?.error);
+  expect(JSON.stringify(tool)).not.toContain(raw);
+  expect(entries.find((e) => e.kind === "prose")?.text).toBe(raw);
+});
+
+it("uses the viewer's calendar for the clock and previous-day boundary", () => {
+  const format = workspaceTimeFormatter("zh", Date.parse("2027-01-02T02:00:00Z"), "Asia/Singapore");
+  expect(format(new Date("2027-01-02T01:59:55Z"))).toBe("刚刚");
+  expect(format(new Date("2027-01-02T01:52:00Z"))).toMatch(/8.*分钟前/);
+  expect(format(new Date("2027-01-02T00:00:00Z"))).toBe("08:00");
+  const midnight = workspaceTimeFormatter(
+    "zh",
+    Date.parse("2027-01-02T16:01:00Z"),
+    "Asia/Singapore",
+  );
+  expect(midnight(new Date("2027-01-02T15:59:55Z"))).toBe("1月2日");
 });

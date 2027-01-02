@@ -10,6 +10,7 @@ import {
   useTimeZone,
   WorkspaceHome,
   type WorkspaceOnboardingCard,
+  workspaceTimeFormatter,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
@@ -80,11 +81,11 @@ export function DirectHome({ orgId, id }: { orgId: string; id: string }) {
   const who = (agents.data?.agents ?? []).map((a) =>
     item(a.id, a.definition.name, () => router.push(newConversationPath(a.id))),
   );
-  const date = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone: zone });
+  const formatTime = workspaceTimeFormatter(locale, useNow(), zone);
   const recentItems = recent.data?.conversations.slice(0, 3).map((row) => ({
     id: row.id,
     title: row.title || untitledLabel(new Date(row.createdAt), locale, zone),
-    meta: date.format(new Date(row.updatedAt)),
+    meta: formatTime(new Date(row.updatedAt)),
     onSelect: () => router.push(`/chat/${encodeURIComponent(row.id)}`),
   }));
   const retry = recent.isError

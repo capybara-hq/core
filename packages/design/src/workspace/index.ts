@@ -1,5 +1,5 @@
 export { WorkspaceComposer } from "./composer";
-export { formatWorkspaceCopy } from "./copy";
+export { formatWorkspaceCopy, workspaceTimeFormatter } from "./copy";
 export {
   ActivityMark,
   ContextRing,

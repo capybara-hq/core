@@ -1,4 +1,9 @@
-import { type DiffData, isInlineImageType, type ToolRowData } from "@capybara-hq/design";
+import {
+  computerRequiredText,
+  type DiffData,
+  isInlineImageType,
+  type ToolRowData,
+} from "@capybara-hq/design";
 import type { ContentBlock, ConversationEvent } from "../conversations";
 import { toolLabel, toolLabelOfKey } from "../tool-label";
 import {
@@ -336,9 +341,15 @@ function applyToolResultExtras(
 
 export function applyToolResult(
   state: TimelineBuilderState,
-  e: ToolResultEvent,
+  event: ToolResultEvent,
   key: string,
 ): void {
+  // Localize only the structured refusal in the display projection. Keep the
+  // log, commands, arbitrary tool output and the model's own words intact.
+  const e =
+    event.payload.deviceRefusal?.reason === "device_policy_none"
+      ? { ...event, payload: { ...event.payload, content: computerRequiredText(state.locale) } }
+      : event;
   const a = state.agentCalls.get(callKey(e.runId, e.payload.callId));
   if (a) {
     const row = a.sub.row;
