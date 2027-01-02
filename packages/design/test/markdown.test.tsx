@@ -222,3 +222,48 @@ describe("conservative dollar delimiters", () => {
     expect(container.querySelector("mfrac")).toBeTruthy();
   });
 });
+
+describe("currency, shell text and math in the same renderer", () => {
+  it.each([
+    ["$foo_bar/$baz", 0, "$foo_bar/$baz"],
+    ["$user_id:$group_id", 0, "$user_id:$group_id"],
+    ["$10/mo ($USD)", 0, "$10/mo ($USD)"],
+    ["价格$10/mo，含$tax", 0, "价格$10/mo，含$tax"],
+    ["$$100 and $$200", 0, "$$100 and $$200"],
+    ["$$100", 0, "$$100"],
+    ["$x^2$_extra", 0, "$x^2$_extra"],
+    ["$$x^2$$foo", 0, "$$x^2$$foo"],
+    ["`$x^2$`", 0, "$x^2$"],
+    ["| price | expr |\n|---|---|\n| $10/mo ($USD) | $x^2$ |", 1, "$10/mo ($USD)"],
+    ["中文紧贴$x^2$仍正常", 1, "仍正常"],
+    ["$$x^2+y^2$$", 1, ""],
+    ["$$\n\\sqrt{4}\n$$", 1, ""],
+    ["$\\notARealCommand{2}$", 0, "$\\notARealCommand{2}$"],
+    ["$$\n\\notARealCommand{2}\n$$", 0, "$$\n\\notARealCommand{2}\n$$"],
+  ] as const)("classifies %s", async (text, count, literal) => {
+    const { container } = wrap(<Markdown text={text} />);
+    if (count)
+      await vi.waitFor(() => expect(container.querySelectorAll("math")).toHaveLength(count));
+    else expect(container.querySelector("math")).toBeNull();
+    expect(container.textContent).toContain(literal);
+  });
+  it("keeps open fences literal across streaming frames and renders synchronously once warm", async () => {
+    const { container, rerender } = wrap(<Markdown text="$x^2$" />);
+    await vi.waitFor(() => expect(container.querySelector("math")).toBeTruthy());
+    for (const text of ["$$\nx", "$$\nx^", "$$\nx^2"]) {
+      rerender(
+        <DesignProvider locale="zh">
+          <Markdown text={text} />
+        </DesignProvider>,
+      );
+      expect(container.textContent).toBe(text);
+      expect(container.querySelector("math")).toBeNull();
+    }
+    rerender(
+      <DesignProvider locale="zh">
+        <Markdown text={"$$\nx^2\n$$"} />
+      </DesignProvider>,
+    );
+    expect(container.querySelector("math")).toBeTruthy();
+  });
+});

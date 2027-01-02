@@ -86,9 +86,10 @@ function formulaSyntax() {
         const token = this.events.at(-1)?.[1];
         if (token?.type !== "mathText") return nok(next);
         const source = this.sliceSerialize(token);
-        if (source.startsWith("$$")) return ok(next);
-        if (next !== null && next >= 48 && next <= 57) return nok(next);
-        return obviousFormula(source.slice(1, -1)) ? ok(next) : nok(next);
+        if (next !== null && next > 0 && /[A-Za-z0-9_]/.test(String.fromCodePoint(next)))
+          return nok(next);
+        const size = source.startsWith("$$") ? 2 : 1;
+        return obviousFormula(source.slice(size, -size)) ? ok(next) : nok(next);
       },
       nok,
     );
@@ -99,7 +100,9 @@ function formulaSyntax() {
 function obviousFormula(value: string) {
   if (!value || value.trim() !== value || /[\r\n$]/.test(value)) return false;
   // Preserve currency ranges, environment variables and ordinary prose.
-  if (/^[A-Z][A-Z0-9_]+\b/.test(value)) return false;
+  if (/^[A-Z][A-Z0-9_]+\b/.test(value) || /^\d+(?:[.,]\d+)?\/[a-z]{2,}/i.test(value)) return false;
+  if (/^[a-z][a-z0-9]*[_/]\w+[:/]?$/i.test(value) && !/^[a-z][_/][a-z0-9]$/i.test(value))
+    return false;
   return (
     /^[a-zA-Zα-ωΑ-Ω]$/.test(value) ||
     /\\[a-zA-Z]+/.test(value) ||
@@ -117,15 +120,24 @@ const MDAST_EXTENSIONS = [mathFromMarkdown(), gfmFromMarkdown()];
 
 // Native MathML keeps formulas selectable and accessible without injected HTML or fonts.
 // Keep the node intact while subsequent streaming tokens update the rest of the reply.
-function Formula({ value, display = false }: { value: string; display?: boolean }) {
+type Katex = typeof import("katex").default;
+let loaded: Katex | undefined;
+function Formula({
+  value,
+  source,
+  display = false,
+}: {
+  value: string;
+  source: string;
+  display?: boolean;
+}) {
   const render = useCallback(
     (node: HTMLSpanElement | null) => {
       if (!node) return;
       let active = true;
-      node.textContent = value;
-      void import("katex")
-        .then(({ default: katex }) => {
-          if (!active) return;
+      function paint(katex: Katex) {
+        if (!active || !node) return;
+        try {
           katex.render(value, node, {
             output: "mathml",
             displayMode: display,
@@ -134,17 +146,44 @@ function Formula({ value, display = false }: { value: string; display?: boolean 
             maxExpand: 500,
             throwOnError: true,
           });
-        })
-        .catch(() => {
-          if (active) node.textContent = value;
-        });
+        } catch {
+          node.textContent = source;
+        }
+      }
+      if (loaded) paint(loaded);
+      else {
+        node.textContent = source;
+        void import("katex").then(
+          ({ default: katex }) => {
+            loaded = katex;
+            paint(katex);
+          },
+          () => {
+            if (active) node.textContent = source;
+          },
+        );
+      }
       return () => {
         active = false;
       };
     },
-    [display, value],
+    [display, value, source],
   );
   return <span ref={render} className={display ? "cb-md-formula" : undefined} />;
+}
+
+function formula(node: Extract<Nodes, { type: "math" | "inlineMath" }>, ctx: Ctx, key: number) {
+  const source = ctx.source.slice(node.position?.start.offset, node.position?.end.offset);
+  const display = node.type === "math";
+  // Micromark accepts an opening fence through EOF. Never typeset a
+  // partial block as tokens arrive, or mistake a price for fence metadata.
+  if (display && !/^(\${2,})[ \t]*\r?\n[\s\S]*\n[ \t]*\1[ \t]*$/.test(source))
+    return (
+      <span key={key} className="cb-md-formula">
+        {source}
+      </span>
+    );
+  return <Formula key={key} source={source} value={node.value} display={display} />;
 }
 
 function parse(text: string): Root {
@@ -163,6 +202,7 @@ function plain(node: Nodes): string {
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 type Ctx = {
+  source: string;
   defs: Map<string, Definition>;
   paths: ReadonlySet<string>;
   pathRe: RegExp | null;
@@ -241,7 +281,7 @@ function inline(node: PhrasingContent, ctx: Ctx, depth: number, key: number): Re
     case "break":
       return <br key={key} />;
     case "inlineMath":
-      return <Formula key={key} value={node.value} />;
+      return formula(node, ctx, key);
     case "inlineCode":
       return ctx.onOpenPath !== undefined && ctx.paths.has(node.value) ? (
         chip(node.value, ctx, key)
@@ -449,7 +489,7 @@ function block(
         <ul key={key}>{listItems(node, ctx, depth + 1, tail)}</ul>
       );
     case "math":
-      return withTail(<Formula key={key} value={node.value} display />, tail, key);
+      return withTail(formula(node, ctx, key), tail, key);
     case "code":
       return withTail(
         <CodeBlock
@@ -496,6 +536,7 @@ export function Markdown({ text, paths, onOpenPath, tail, paragraph }: MarkdownP
     return list.length === 0 ? null : new RegExp(list.map(escapeRe).join("|"), "g");
   }, [paths, onOpenPath]);
   const ctx: Ctx = {
+    source: text,
     defs,
     paths: paths ?? new Set(),
     pathRe,
