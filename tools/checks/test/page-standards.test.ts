@@ -2,7 +2,9 @@ import { expect, it } from "vitest";
 import { checkPageStandards, spec, v2Rules } from "../src/page-standards.js";
 
 const reference = "docs/design/reference/src/pages/page-chat-running.html";
-const product = "apps/web/src/app/chats/page.tsx";
+const product = "apps/web/src/app/(app)/settings/members/view.tsx";
+const component = "packages/design/src/controls/field.tsx";
+const stylesheet = "packages/design/src/styles/conversation-page.css";
 const statuses = "apps/web/visual/page-acceptance.ts";
 it.each([
   reference,
@@ -16,11 +18,24 @@ it.each([
   "apps/web/playwright.visual.config.ts",
   "tools/checks/src/page-standards.ts",
 ])("blocks %s in the same PR as either product tree", (standard) => {
-  for (const implementation of [product, "packages/design/src/button.tsx"]) {
+  for (const implementation of [product, component, stylesheet]) {
     expect(checkPageStandards([standard, implementation, statuses])).toMatchObject([
       { file: implementation, rule: "mixed-page-standards" },
     ]);
   }
+});
+it("allows component and responsive changes alongside legacy spec and catalog edits", () => {
+  expect(
+    checkPageStandards([
+      product,
+      component,
+      stylesheet,
+      spec,
+      "apps/web/src/dev/catalog/super-admin-pages.tsx",
+      "apps/web/visual/mobile-sizes.interaction.spec.ts",
+      "apps/web/visual/responsive.spec.ts",
+    ]),
+  ).toEqual([]);
 });
 it("allows a status transition with implementation and catalog registration", () => {
   expect(

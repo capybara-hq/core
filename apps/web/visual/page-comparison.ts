@@ -32,7 +32,10 @@ export async function openScreen(page: Page, id: string, theme: Theme, source: "
   return ready;
 }
 
-export async function capture(page: Page, id: string) {
+export async function capture(page: Page, id: string, pointer: "rest" | "hover" = "rest") {
+  // Chromium can retain the pointer at (0, 0) across navigations. On phones that
+  // pixel belongs to the sidebar toggle. Leave the viewport before measuring rest.
+  if (pointer === "rest") await page.mouse.move(-1, -1);
   const parts = await partBoxes(page, id);
   for (const key of ["sidebar#0", "panel#0", "title-bar#0"]) {
     if (!parts.some((part) => part.key === key))
@@ -90,10 +93,14 @@ export async function checkPair(page: Page, id: string, theme: Theme, source: "d
       openScreen(page, id, theme, "design"),
       openScreen(other, id, theme, source),
     ]);
-    async function match(state: string) {
-      const [left, right] = await Promise.all([capture(page, id), capture(other, id)]);
+    async function match(hoverPart?: string) {
+      const pointer = hoverPart ? "hover" : "rest";
+      const [left, right] = await Promise.all([
+        capture(page, id, pointer),
+        capture(other, id, pointer),
+      ]);
       await Promise.all([leftReady(), rightReady()]);
-      const where = `${id} ${theme} ${state}`;
+      const where = `${id} ${theme} ${hoverPart ? `hover ${hoverPart}` : "rest"}`;
       try {
         await compareScreen(other, where, left, right);
       } catch (error) {
@@ -107,12 +114,12 @@ export async function checkPair(page: Page, id: string, theme: Theme, source: "d
         throw error;
       }
     }
-    await match("rest");
+    await match();
     if (pageViewport(id).width === 390) await checkTargets(other, id);
     if (id === "page-chat-running") {
       for (const part of ["conversation-row", "agent-row", "convlist-section-label"]) {
         await Promise.all([page, other].map((p) => hoverSidebar(p, part)));
-        await match(`hover ${part}`);
+        await match(part);
       }
     }
   } finally {

@@ -92,6 +92,19 @@ for (const [name, expected] of [
 const drawer = "page-chat-narrow-drawer";
 const pixelError = /viewport changed pixels: expected 0, actual [1-9]/;
 
+test("rest captures clear an incidental hover at the phone viewport origin", async ({ page }) => {
+  const id = "page-chat-narrow";
+  await openScreen(page, id, "light", "design");
+  await page.mouse.move(-1, -1);
+  const expected = await capture(page, id);
+  await page.mouse.move(0, 0);
+  const toggle = page.locator('[data-part="title-bar"] [data-part="icon-button"]').first();
+  expect(await toggle.evaluate((el) => el.matches(":hover"))).toBe(true);
+  const actual = await capture(page, id);
+  expect(await toggle.evaluate((el) => el.matches(":hover"))).toBe(false);
+  await compareScreen(page, id, expected, actual);
+});
+
 for (const [name, id, selector, style, diagnostic] of [
   ["sidebar surface", sample, "body", "background:red", "sidebar#0 surface"],
   ["paper surface", sample, ".panel", "background:red", "panel-body#0 surface"],
@@ -195,13 +208,13 @@ for (const part of ["conversation-row", "agent-row", "convlist-section-label"]) 
   test(`detects a missing action on ${part} hover`, async ({ page }) => {
     await openScreen(page, sample, "dark", "design");
     await hoverSidebar(page, part);
-    const before = await capture(page, sample);
+    const before = await capture(page, sample, "hover");
     await page.addStyleTag({
       content: `[data-part="${part}"]:hover .acts button{visibility:hidden!important}`,
     });
-    await expect(compareScreen(page, sample, before, await capture(page, sample))).rejects.toThrow(
-      /changed pixels: expected 0, actual [1-9][\s\S]*icon-button#\d+ hidden/,
-    );
+    await expect(
+      compareScreen(page, sample, before, await capture(page, sample, "hover")),
+    ).rejects.toThrow(/changed pixels: expected 0, actual [1-9][\s\S]*icon-button#\d+ hidden/);
   });
 }
 
