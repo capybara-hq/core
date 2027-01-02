@@ -452,9 +452,9 @@ export async function decideNetworkFlow(
   const ask = toRecord(row);
   const detail = ask.detail;
   if (detail === null) throw new Error(`network ask ${id} has no detail`);
-  // the device's owner now (an ownership change since the ask is honored), never anyone else
+  // Only a grant needs current ownership. The original recipient can still release the wait.
   const owner = await deviceOwnerOf(deps, orgId, detail.deviceId);
-  if (ask.requestedFor !== accountId || owner !== accountId) {
+  if (ask.requestedFor !== accountId || (body.decision === "approve" && owner !== accountId)) {
     // named only to the people the ask is shown to (the run's starter, the asked owner); any
     // other member learns nothing about it, as `get` (approval.not_found)
     const trigger = await deps.db

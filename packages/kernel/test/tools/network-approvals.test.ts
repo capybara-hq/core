@@ -398,6 +398,63 @@ describe("requestNetwork", () => {
     }
   });
 
+  it("accepts NUL in a private description without changing the reviewed command", async () => {
+    const command = "curl db.internal:5432";
+    const a = await ask({
+      detail: {
+        kind: "command",
+        class: "private",
+        deviceId: await createPrivateDevice(),
+        hosts: [{ host: "db.internal:5432", port: 5432 }],
+        command,
+        description: "Fetch\0status",
+        appliesAt: "next-command",
+        result: KEPT,
+      },
+    });
+    expect(await row(a.id)).toMatchObject({
+      status: "pending",
+      detail: {
+        description: "Fetch\uFFFDstatus",
+        command,
+        complete: true,
+        digest: createHash("sha256").update(command).digest("hex"),
+      },
+    });
+  });
+
+  it("cannot auto-approve a private command without an offered once scope", async () => {
+    const a = await ask({
+      scopes: ["always"],
+      detail: {
+        kind: "command",
+        class: "private",
+        deviceId: await createPrivateDevice(),
+        hosts: [{ host: "db.internal:5432", port: 5432 }],
+        command: "curl db.internal:5432",
+        appliesAt: "next-command",
+        result: KEPT,
+      },
+    });
+    expect(a.detail).toMatchObject({ complete: true });
+    const prompt = vi
+      .spyOn(k.app.get(DevicesService), "needsOwnerDecision")
+      .mockResolvedValue(false);
+    try {
+      await withOrgScope(orgId, () =>
+        approvals().decidePrivateAskAutomatically(orgId, a.id, {
+          approve: true,
+          source: "full-access",
+          reason: "test",
+        }),
+      );
+      expect(await row(a.id)).toMatchObject({ status: "pending", scope: null, scopes: ["always"] });
+      expect(await runStatus(s.runId)).toBe("waiting");
+    } finally {
+      prompt.mockRestore();
+    }
+  });
+
   it("verifies the stored private command before automatic approval even without an owner prompt", async () => {
     const deviceId = await createPrivateDevice();
     const a = await ask({

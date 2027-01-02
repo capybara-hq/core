@@ -32,6 +32,9 @@ function capture(command: unknown) {
 export function captureNetworkDetail(detail: NetworkAskDetail): NetworkAskDetail {
   if (!isPrivateCommand(detail)) return detail;
   const { command, digest: _digest, complete: _complete, reason: _reason, ...rest } = detail;
+  // Match EventLog's jsonb handling for display text only. Never rewrite command evidence.
+  if (typeof rest.description === "string")
+    rest.description = rest.description.replaceAll("\0", "\uFFFD");
   return { ...rest, ...capture(command) };
 }
 

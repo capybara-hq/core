@@ -27,11 +27,14 @@ const ListQuery = ApprovalsListQuerySchema;
 /** The longest input path: the person field paths' own limit (`askPerson`). */
 const INPUT_PATH_MAX_CHARS = 200;
 
-const DecisionBody = z
+const DecisionFields = z
   .object({
     decision: z.enum(["approve", "deny"]),
     scope: z.enum(["once", "session", "always"]).optional(),
-    digest: z.string().optional(),
+    digest: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     note: z.string().max(1000).optional(),
     /** Only with `deny`: passed to the model with the denied call's result. */
     // no control characters but newline and tab, and no format characters (bidi, invisible; ZWNJ
@@ -81,6 +84,14 @@ const DecisionBody = z
     path: ["hosts"],
     message: "Hosts can only be given with approve",
   });
+
+// Denying grants nothing, even if the client sent stale or malformed review evidence.
+const DecisionBody = z.preprocess((body) => {
+  if (body && typeof body === "object" && "decision" in body && body.decision === "deny") {
+    return { ...body, digest: undefined };
+  }
+  return body;
+}, DecisionFields);
 
 class ApprovalsListQuery extends createZodDto(ListQuery, "ApprovalsListQuery") {}
 class ApprovalDecisionBody extends createZodDto(DecisionBody, "ApprovalDecisionBody") {}
