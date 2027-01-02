@@ -7,11 +7,13 @@
     font-size: 16px;
   }
   :is(.bar,.top,.foot,.ctl,.strip,.ft,.sets nav) button,
+  .sent .lk, .dlg :is(.cmd,.why,.fa) button,
   .side .acts button, .cnt, .ask, .tool, .fold-l, .sw, .selb {
     position: relative;
     pointer-events: none;
   }
   :is(.bar,.top,.foot,.ctl,.strip,.ft,.sets nav) button > [data-hit],
+  .sent .lk > [data-hit], .dlg :is(.cmd,.why,.fa) button > [data-hit],
   .side .acts button > [data-hit], .cnt > [data-hit], .ask > [data-hit], .tool > [data-hit], .fold-l > [data-hit], .sw > [data-hit], .selb > [data-hit] {
     display: block;
     position: absolute;
@@ -39,6 +41,11 @@
   .bar .seg button:nth-child(4) > [data-hit] { transform: translateX(132px); }
   .ctl .ib > [data-hit] { left: -13px; right: -1px; }
   .ctl .ib + .chip > [data-hit] { left: -1px; width: 44px; }
+  .ctl .chip:first-child > [data-hit] { left: -7px; width: 44px; }
+  .sent .lk > [data-hit], .dlg .why .lk > [data-hit] { left: -10px; right: -10px; }
+  /* End the details target before the dialog action row begins. */
+  .dlg .why .lk > [data-hit] { top: -14px; }
+  .dlg .cmd .ib > [data-hit] { left: -7px; right: -7px; }
   .ctl .send > [data-hit] { left: -7px; right: -7px; }
   .strip .chip > [data-hit] { top: -9px; }
   .strip .chip:first-child > [data-hit] { left: auto; min-width: 44px; width: 100%; }
