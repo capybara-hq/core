@@ -3290,6 +3290,9 @@ export const EXTERNAL_OPTION_ID_RE: RegExp;
 export const EXTERNAL_REVIEW_FAILURES: readonly ["capture_failed", "truncated", "too_large"];
 
 // @public
+export const EXTERNAL_REVIEW_KNOWN_MISSING: readonly ["command", "cwd", "target", "diff", "scope"];
+
+// @public
 export const EXTERNAL_TURN_FAILURE_CODES: readonly ["mode_rejected", "invalid_config", "not_logged_in", "subscription_required", "network", "quota", "rate_limit", "policy", "host_consent_missing", "resume_failed", "invalid_cwd", "other", "not_installed", "outdated", "identity_mismatch", "process_exited", "stopped", "target_unavailable", "start_failed"];
 
 // @public
@@ -3409,9 +3412,15 @@ export type ExternalReview = {
 } | {
     complete: false;
     text: null;
-    reason: (typeof EXTERNAL_REVIEW_FAILURES)[number];
+    reason: ExternalReviewFailure;
     digest: null;
 });
+
+// @public
+export function externalReviewDigest(text: string): string;
+
+// @public
+export type ExternalReviewFailure = (typeof EXTERNAL_REVIEW_FAILURES)[number];
 
 // @public
 export type ExternalReviewScope = "once" | "turn" | "session";

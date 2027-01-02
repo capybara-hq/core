@@ -50,7 +50,9 @@ export const EXTERNAL_TURN_FAILURE_CODES = Object.freeze([
 ] as const);
 export type ExternalTurnFailureCode = (typeof EXTERNAL_TURN_FAILURE_CODES)[number];
 
-/** Target events only. The kernel alone writes user messages and answers to requests. */
+/** Target events only. The kernel alone writes user messages and answers to requests.
+ * Plugins must split batches between events by serialized JSON byte size as well as event count.
+ * Never split a single approval across events. */
 export type ExternalEvent =
   | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
@@ -282,7 +284,10 @@ function turnDiagnostic(
 
 function reviewFields(payload: Record<string, unknown>, options: TargetOption[]) {
   const field = Object.getOwnPropertyDescriptor(payload, "review");
-  if (!field) return {};
+  if (!field) {
+    if ("review" in payload) throw new TypeError("payload.review must be an own property");
+    return {};
+  }
   return { review: parseExternalReview(field.value, options) };
 }
 
