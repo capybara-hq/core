@@ -27,6 +27,8 @@ import type {
 import { taskOutputPollMs, taskOutputQuery } from "../../lib/query/conversation";
 import { useErrorMessage } from "../../lib/use-error-message";
 
+import type { SubtreeStops } from "./right-area/subtree-stops";
+
 const statusOf = (s: string): SubagentStatus =>
   s === "queued" || s === "running" || s === "waiting" || s === "failed" || s === "aborted"
     ? s
@@ -70,7 +72,7 @@ export function backgroundItems(
   views: readonly SubagentView[],
   tasks: readonly BackgroundTaskView[],
   stopping: ReadonlySet<string> = new Set(),
-  stoppingChildren?: ReadonlySet<string>,
+  subtree?: SubtreeStops,
 ): BackgroundItem[] {
   const shown = new Set(views.map((v) => v.id));
   const own = tasks.filter((t) => t.subagentId === null || !shown.has(t.subagentId));
@@ -83,7 +85,8 @@ export function backgroundItems(
         .map((t) => ({ ...taskItem(t, stopping), nested: true }));
       const item: BackgroundItem = {
         kind: "subagent",
-        ...(stoppingChildren?.has(v.id) ? { stopping: true } : {}),
+        ...(subtree?.ids.has(v.id) ? { stopping: true } : {}),
+        ...(subtree?.unconfirmed.has(v.id) ? { stopUnconfirmed: true } : {}),
         id: v.id,
         name: v.description || v.agentType,
         status: statusOf(v.status),
@@ -109,7 +112,7 @@ export function BackgroundSection({
   views,
   tasks,
   stopping,
-  stoppingChildren,
+  subtree,
   onStop,
   onOpen,
   onOpenCompleted,
@@ -120,7 +123,7 @@ export function BackgroundSection({
   tasks: readonly BackgroundTaskView[];
   /** Tasks whose stop this page sent and the kernel has not answered yet. */
   stopping?: ReadonlySet<string>;
-  stoppingChildren?: ReadonlySet<string>;
+  subtree?: SubtreeStops;
   onStop(item: { kind: "task" | "subagent"; id: string }): void;
   onOpen(item: { kind: "task" | "subagent"; id: string }): void;
   onOpenCompleted(): void;
@@ -136,7 +139,7 @@ export function BackgroundSection({
   return (
     <PropertySection title={t("background")} {...(running ? { hint: t("startingGrant") } : {})}>
       <BackgroundTasks
-        items={backgroundItems(views, tasks, stopping, stoppingChildren)}
+        items={backgroundItems(views, tasks, stopping, subtree)}
         onStop={(id) => onStop({ kind: kindOf(id), id })}
         onOpen={(id) => onOpen({ kind: kindOf(id), id })}
         onOpenCompleted={onOpenCompleted}
@@ -153,12 +156,14 @@ export function BackgroundListPanel({
   views,
   tasks,
   loading,
+  subtree,
   onOpen,
   onClose,
   onFullscreen,
 }: {
   views: readonly SubagentView[];
   tasks: readonly BackgroundTaskView[];
+  subtree?: SubtreeStops;
   /** The list is still on its way. */
   loading: boolean;
   onOpen(item: { kind: "task" | "subagent"; id: string }): void;
@@ -175,7 +180,7 @@ export function BackgroundListPanel({
     >
       {loading ? null : (
         <BackgroundFinishedList
-          items={backgroundItems(views, tasks)}
+          items={backgroundItems(views, tasks, undefined, subtree)}
           onOpen={(id) => onOpen({ kind: kindOf(id), id })}
         />
       )}

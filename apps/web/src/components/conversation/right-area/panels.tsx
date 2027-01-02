@@ -271,6 +271,7 @@ export function renderTargetPanel({
     case "backgroundList":
       return (
         <BackgroundListPanel
+          subtree={subtree}
           views={subagents ?? NO_SUBAGENTS}
           tasks={background.tasks ?? NO_TASKS}
           loading={background.pending}

@@ -49,6 +49,7 @@ export type BackgroundTaskItem = {
 export type BackgroundSubagentItem = {
   kind: "subagent";
   stopping?: boolean;
+  stopUnconfirmed?: boolean;
   id: string;
   name: string;
   status: SubagentStatus;
@@ -65,7 +66,11 @@ export type BackgroundItem = BackgroundTaskItem | BackgroundSubagentItem;
 const itemActive = (i: BackgroundItem): boolean =>
   i.kind === "task"
     ? i.status === "running"
-    : i.status === "queued" || i.status === "running" || i.status === "waiting";
+    : i.stopping === true ||
+      i.stopUnconfirmed === true ||
+      i.status === "queued" ||
+      i.status === "running" ||
+      i.status === "waiting";
 
 const itemName = (i: BackgroundItem): string => (i.kind === "task" ? i.description : i.name);
 
@@ -116,6 +121,7 @@ function itemStatusWord(
   if (item.kind === "task") {
     return item.status !== "running" ? taskStatusWord(item.status, t) : null;
   }
+  if (item.stopping || item.stopUnconfirmed) return null;
   if (item.status === "failed") {
     return (
       <span className="cb-fail-word" data-part="fail-word">

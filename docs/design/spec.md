@@ -3340,9 +3340,12 @@ not jump while the agent works; head, body and footer pad themselves (compact, a
 - **Footer** (padding `space.2` `space.4`, 1px `line-soft` above): "打开完整记录" / "Open transcript"
   and, while the agent runs (`onStop` given), "停止" / "Stop" (`danger`; stops its descendants too).
   The buttons share the row; a finished agent's "Open transcript" fills it.
-- **Stopping** (`stopping`): from the click until the agent's terminal event arrives, until the
-  request fails, or at most about 15 s (the page then reads the agent's log and the tree once more
-  and lets Stop be pressed again; the stop is idempotent), Stop stays in its place in the Button's loading state (spinner, `disabled`,
+- **Stopping** (`stopping`): keep the branch in the background list until a successful tree read
+  after the click shows no queued, running or waiting descendants. The target must also be
+  inactive in that tree or have a new run end in its own log, even if it has since restarted.
+  A start alone, a cached tree and a failed read cannot confirm a stop. After about 15 s read
+  the log and tree once more. If still unconfirmed, say so and enable Stop for a manual retry.
+  During the wait Stop stays in its place in the Button's loading state (spinner, `disabled`,
   `aria-busy`, label unchanged, §6.1), even when `onStop` is absent; it
   never disappears and cannot be pressed again while the stop is under way.
 

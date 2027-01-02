@@ -166,7 +166,7 @@ function ChildRecord({
       e.type === "subagent_started",
   )?.payload as Started | undefined;
   const model = latestModel(child.events);
-  const active = child.running || child.waiting;
+  const active = child.running || child.waiting || stopping || subtree.unconfirmed.has(subagentId);
   // the header's elapsed time ticks each second only while the child works and stops at a wait
   const now = useNow(stats.resumedAt !== null ? 1000 : 0);
   const ms = workedMsAt(stats, now) ?? undefined;

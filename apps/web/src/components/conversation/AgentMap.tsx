@@ -525,9 +525,9 @@ function AgentLevel({
   const active = status === "running" || status === "waiting";
   const { observe } = subtree;
   useEffect(() => observe(id, child.events), [observe, id, child.events]);
-  const stopping = subtree.ids.has(id) && active;
+  const stopping = subtree.ids.has(id);
   const stop = () => subtree.stop(id);
-  const onStop = active && !stopping ? { onStop: stop } : {};
+  const onStop = (active || subtree.unconfirmed.has(id)) && !stopping ? { onStop: stop } : {};
   const openParent = (pid: string) =>
     onNavigate(pid === rootId ? { kind: "agents" } : { kind: "agents", id: pid });
   const close = () => onNavigate(null);

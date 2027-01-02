@@ -382,7 +382,7 @@ export function useRightAreaSlot(p: {
                 views: p.subagents ?? NO_SUBAGENTS,
                 tasks: background.tasks ?? NO_TASKS,
                 stopping: background.stopping,
-                stoppingChildren: subtree.ids,
+                subtree,
                 onStop: (item) =>
                   item.kind === "task" ? background.stop(item.id) : subtree.stop(item.id),
                 onOpen: (item) =>
