@@ -14,6 +14,7 @@ import { sha256Hex } from "../identity/hash.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
+import type { RefusalReason } from "../infra/logging/refusal-diagnostics.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
@@ -248,8 +249,17 @@ export class DialInMachines {
     cleanup: boolean,
     draining = true,
     target: DispatchTarget = {},
+    onRefused?: (reason: RefusalReason) => void,
   ): Promise<string | undefined> {
-    return queryDispatchGeneration(this.db, identity, credential, cleanup, draining, target);
+    return queryDispatchGeneration(
+      this.db,
+      identity,
+      credential,
+      cleanup,
+      draining,
+      target,
+      onRefused,
+    );
   }
 
   /** Whether the device is deleted (soft-deleted, or gone): why its credential stopped working. */

@@ -4,9 +4,11 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import type { DispatchTarget } from "../../src/dial-in/envelope.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import type { RefusalReason } from "../../src/infra/logging/refusal-diagnostics.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { acctTopic } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
@@ -454,4 +456,299 @@ it("logout revokes the device's delegations", async () => {
     revoked_at: expect.any(Date),
     revoked_reason: "logout",
   });
+});
+
+it("dispatchGeneration keeps exact admission equivalence and reports single-snapshot refusal reasons", async () => {
+  const accountId = await member();
+  const { deviceId, machineId, credential } = await connected(accountId);
+  const identity = { orgId, accountId, deviceId, machineId };
+  const check = async (
+    cleanup: boolean,
+    draining: boolean,
+    target: DispatchTarget = {},
+    cred = credential,
+  ) => {
+    const reasons: RefusalReason[] = [];
+    const generation = await withOrgScope(orgId, () =>
+      machines.dispatchGeneration(identity, cred, cleanup, draining, target, (r) => {
+        reasons.push(r);
+      }),
+    );
+    return { generation, reasons };
+  };
+
+  // Admitted baseline: no refusal callback invoked.
+  const ok = await check(false, false);
+  expect(ok.generation).toBe("[null,null]");
+  expect(ok.reasons).toEqual([]);
+
+  // Throwing onRefused never alters refusal or throws.
+  await expect(
+    withOrgScope(orgId, () =>
+      machines.dispatchGeneration(identity, "cap_dev_wrong", false, false, {}, () => {
+        throw new Error("callback exploded");
+      }),
+    ),
+  ).resolves.toBeUndefined();
+
+  // 1. Credential / identity mismatch -> IDENTITY_CHANGED
+  expect(await check(false, false, {}, "cap_dev_wrong")).toEqual({
+    generation: undefined,
+    reasons: ["IDENTITY_CHANGED"],
+  });
+
+  // 2. Host service stop owed -> HOST_STOP_OWED (for matching service or draining barrier; cleanup & unrelated service still allowed)
+  await db
+    .insertInto("device_host_services")
+    .values({
+      org_id: orgId,
+      device_id: deviceId,
+      extension: "local-agents",
+      service: "agents",
+      digest: "d".repeat(64),
+      placement_id: "p1",
+      stop_owed_at: new Date(),
+    })
+    .execute();
+  expect(await check(false, false, { service: "local-agents.agents" })).toEqual({
+    generation: undefined,
+    reasons: ["HOST_STOP_OWED"],
+  });
+  expect(await check(false, true)).toEqual({
+    generation: undefined,
+    reasons: ["HOST_STOP_OWED"],
+  });
+  expect((await check(false, false, { service: "other.svc" })).generation).toBe("[null,null]");
+  expect((await check(true, true)).generation).toBe("[null,null]");
+  await db
+    .deleteFrom("device_host_services")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .execute();
+
+  // 3. Stopping work binding -> SERVICE_STOP_PENDING when !barrier, DRAIN_STOP_PENDING when barrier
+  const bindingId = randomUUID();
+  await db
+    .insertInto("device_work_bindings")
+    .values({
+      id: bindingId,
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      instance_id: deviceId,
+      machine_id: machineId,
+      epoch: "e1",
+      service: "local-agents.agents",
+      placement_id: "p1",
+      tree_id: "tree-1",
+      required_scope: "{}",
+      status: "stopping",
+    })
+    .execute();
+  expect(await check(false, false, { service: "local-agents.agents", tree: "tree-1" })).toEqual({
+    generation: undefined,
+    reasons: ["SERVICE_STOP_PENDING"],
+  });
+  expect(await check(false, true)).toEqual({
+    generation: undefined,
+    reasons: ["DRAIN_STOP_PENDING"],
+  });
+  expect(
+    (await check(false, false, { service: "local-agents.agents", tree: "tree-2" })).generation,
+  ).toBe("[null,null]");
+  expect((await check(true, true)).generation).toBe("[null,null]");
+  await db
+    .deleteFrom("device_work_bindings")
+    .where("org_id", "=", orgId)
+    .where("id", "=", bindingId)
+    .execute();
+
+  // 4. Enrollment debt during draining -> DRAIN_STOP_PENDING (allowed when !draining or cleanup)
+  const debtId = randomUUID();
+  await db
+    .insertInto("device_enrollment_debts")
+    .values({
+      id: debtId,
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      machine_id: machineId,
+      epoch: "e0",
+      instance_id: deviceId,
+      service: "local-agents.agents",
+      placement_id: "p0",
+      tree_id: "tree-0",
+    })
+    .execute();
+  expect(await check(false, true)).toEqual({
+    generation: undefined,
+    reasons: ["DRAIN_STOP_PENDING"],
+  });
+  expect((await check(false, false)).generation).toBe("[null,null]");
+  expect((await check(true, true)).generation).toBe("[null,null]");
+  await db
+    .deleteFrom("device_enrollment_debts")
+    .where("org_id", "=", orgId)
+    .where("id", "=", debtId)
+    .execute();
+
+  // 5. Pending ceiling reductions -> GRANT_STALE (cleanup still allowed)
+  await db
+    .updateTable("device_machines")
+    .set({ pending_ceiling_reductions: JSON.stringify([{ lower: {}, expected: {} }]) })
+    .where("id", "=", machineId)
+    .execute();
+  expect(await check(false, false)).toEqual({
+    generation: undefined,
+    reasons: ["GRANT_STALE"],
+  });
+  expect((await check(true, false)).generation).toBe("[null,null]");
+  await db
+    .updateTable("device_machines")
+    .set({ pending_ceiling_reductions: "[]" })
+    .where("id", "=", machineId)
+    .execute();
+
+  // 6. Active org withdrawal -> GRANT_STALE (cleanup still allowed)
+  const withdrawalId = randomUUID();
+  await db
+    .insertInto("device_withdrawals")
+    .values({
+      id: withdrawalId,
+      org_id: orgId,
+      scope: "org",
+      state: "pending",
+    })
+    .execute();
+  expect(await check(false, false)).toEqual({
+    generation: undefined,
+    reasons: ["GRANT_STALE"],
+  });
+  expect((await check(true, false)).generation).toBe("[null,null]");
+  await db
+    .deleteFrom("device_withdrawals")
+    .where("org_id", "=", orgId)
+    .where("id", "=", withdrawalId)
+    .execute();
+
+  // 7. Missing network snapshot for non-empty network target -> GRANT_STALE (empty network still allowed)
+  expect(
+    await check(false, false, {
+      service: "browser.svc",
+      network: {
+        service: "browser.svc",
+        epoch: "e1",
+        revision: 1,
+        expiresAt: Date.now() + 60_000,
+        scopes: [
+          {
+            scopeId: "s1",
+            conversationId: "c1",
+            hosts: ["10.0.0.1:80"],
+            loopbackPorts: [],
+            idleExpiresAt: Date.now() + 60_000,
+          },
+        ],
+      },
+    }),
+  ).toEqual({
+    generation: undefined,
+    reasons: ["GRANT_STALE"],
+  });
+  expect(
+    (
+      await check(false, false, {
+        service: "browser.svc",
+        network: {
+          service: "browser.svc",
+          epoch: "e1",
+          revision: 1,
+          expiresAt: Date.now() + 60_000,
+          scopes: [],
+        },
+      })
+    ).generation,
+  ).toBe("[null,null]");
+
+  // 8. Legacy settlement fence -> DRAIN_STOP_PENDING (even for cleanup)
+  await db
+    .updateTable("device_machines")
+    .set({ legacy_settlement_fence: randomUUID() })
+    .where("id", "=", machineId)
+    .execute();
+  expect(await check(false, false)).toEqual({
+    generation: undefined,
+    reasons: ["DRAIN_STOP_PENDING"],
+  });
+  expect(await check(true, true)).toEqual({
+    generation: undefined,
+    reasons: ["DRAIN_STOP_PENDING"],
+  });
+  await db
+    .updateTable("device_machines")
+    .set({ legacy_settlement_fence: null })
+    .where("id", "=", machineId)
+    .execute();
+
+  // 9. Tag-only stopping binding (no service) -> CHECK_FAILED when !barrier, DRAIN_STOP_PENDING when barrier
+  const tagBindingId = randomUUID();
+  await db
+    .insertInto("device_work_bindings")
+    .values({
+      id: tagBindingId,
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      instance_id: deviceId,
+      machine_id: machineId,
+      epoch: "e1",
+      tag: "tag-stop-1",
+      required_scope: "{}",
+      status: "stopping",
+    })
+    .execute();
+  expect(await check(false, false, { tag: "tag-stop-1" })).toEqual({
+    generation: undefined,
+    reasons: ["CHECK_FAILED"],
+  });
+  expect(await check(false, true)).toEqual({
+    generation: undefined,
+    reasons: ["DRAIN_STOP_PENDING"],
+  });
+  await db
+    .deleteFrom("device_work_bindings")
+    .where("org_id", "=", orgId)
+    .where("id", "=", tagBindingId)
+    .execute();
+
+  // 10. Revoked exec intent with only a tag (no service) -> CHECK_FAILED when !barrier, DRAIN_STOP_PENDING when barrier
+  const intentId = randomUUID();
+  const intentTag = "01950000-0000-7000-8000-000000000001";
+  await sql`INSERT INTO capybara.sandbox_operation_intents
+    (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,epochs,provider,provider_version,
+     deadline,retain_until,state,execution_id,revoke_acknowledged,outcome_unknown,instance_created_at,
+     instance_id,instance_machine_id,tag,rules)
+    VALUES (${intentId},${orgId},${accountId},${deviceId},0,'exec','input','{}','fake-dial-in','1',
+     now(),now()+interval '1 day','revoked','execution',false,false,now(),
+     ${deviceId},${machineId},${intentTag},'{}')`.execute(raw);
+  expect(await check(false, false, { tag: intentTag })).toEqual({
+    generation: undefined,
+    reasons: ["CHECK_FAILED"],
+  });
+  expect(await check(false, true)).toEqual({
+    generation: undefined,
+    reasons: ["DRAIN_STOP_PENDING"],
+  });
+  expect(
+    (await check(false, false, { tag: "01950000-0000-7000-8000-000000000002" })).generation,
+  ).toBe("[null,null]");
+  expect((await check(true, true)).generation).toBe("[null,null]");
+  await db
+    .deleteFrom("sandbox_operation_intents")
+    .where("org_id", "=", orgId)
+    .where("operation_id", "=", intentId)
+    .execute();
+
+  // Admitted again once all blockers cleared.
+  expect((await check(false, false)).generation).toBe("[null,null]");
 });

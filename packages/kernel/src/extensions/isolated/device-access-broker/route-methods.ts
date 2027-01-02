@@ -123,6 +123,7 @@ export function routeMethods(
         signal,
         () => apiFor(use).streamTicket({ ...use.own, service: frame.service }),
         "streamTicket",
+        ctx.log,
       );
       if (!reply.ok) return reply;
       return { ok: true, value: parseStreamTicketResult(reply.value ?? null) };
@@ -135,6 +136,7 @@ export function routeMethods(
           await apiFor(use).addNetworkHosts({ ...use.own, hosts: frame.hosts });
         },
         "addNetworkHosts",
+        ctx.log,
       ),
     ),
     one("answerHandoff", async (frame, use, scope, signal) =>
@@ -150,6 +152,7 @@ export function routeMethods(
           });
         },
         "answerHandoff",
+        ctx.log,
       ),
     ),
     // a panel click only: routeUse already refuses an invocation carrying a tool or watcher call
@@ -160,6 +163,7 @@ export function routeMethods(
         () =>
           apiFor(use).grantLoopbackPort({ ...use.own, service: frame.service, port: frame.port }),
         "grantLoopbackPort",
+        ctx.log,
       );
       if (!reply.ok) return reply;
       return { ok: true, value: parseLoopbackGrantResult(reply.value ?? null) };
@@ -176,6 +180,7 @@ export function routeMethods(
           });
         },
         "revokeLoopbackPort",
+        ctx.log,
       ),
     ),
     // Through the invocation's LoopbackListing, bound to the guard's own caller object as the
@@ -214,6 +219,7 @@ export function routeMethods(
         signal,
         () => apiFor(use).siteGrants({ ...use.own, service: frame.service }),
         "siteGrants",
+        ctx.log,
       );
       if (!reply.ok) return reply;
       return { ok: true, value: parseSiteGrantsResult(reply.value ?? null) };
@@ -231,6 +237,7 @@ export function routeMethods(
           });
         },
         "revokeSiteGrant",
+        ctx.log,
       ),
     ),
     // A panel request (routes design, "Viewer request"): only with the route's verified viewer,
@@ -260,10 +267,11 @@ export function routeMethods(
             apiFor(use, signal).request(at, {
               service: frame.service,
               body,
-              timeoutMs: serviceRequestTimeout(frame.timeoutMs, remainingMs(scope)),
+              timeoutMs: serviceRequestTimeout(frame.timeoutMs, remainingMs(scope, ctx.log)),
               ifRunning: true,
             }),
           "request",
+          ctx.log,
         );
         if (!reply.ok) return reply;
         return bytesReply(scope, reply.value, budget);
