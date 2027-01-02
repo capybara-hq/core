@@ -31,6 +31,8 @@ export type ModeMenuProps = {
   /** Status in place of a selected mode when none is active. */
   status?: string;
   modes: ModeMenuMode[];
+  /** Require a specific menu choice when cycling would implicitly authorize a mode. */
+  explicitChoice?: boolean;
   onPickMode(id: string): void;
   /**
    * Read-only modes (a recorded or inherited profile): every mode is shown disabled, there is no
@@ -162,8 +164,10 @@ export function ModeMenu(
  * The next mode Shift+Tab moves to from the checked one: the following choosable mode, wrapping
  * around; undefined when no other mode can be chosen (or the modes are locked).
  */
-export function nextMode(p: Pick<ModeMenuProps, "modes" | "locked">): string | undefined {
-  if (p.locked !== undefined) return undefined;
+export function nextMode(
+  p: Pick<ModeMenuProps, "modes" | "locked" | "explicitChoice">,
+): string | undefined {
+  if (p.locked !== undefined || p.explicitChoice) return undefined;
   const at = p.modes.findIndex((m) => m.checked);
   for (let i = 1; i <= p.modes.length; i++) {
     const m = p.modes[(at + i + p.modes.length) % p.modes.length];

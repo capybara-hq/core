@@ -168,7 +168,9 @@ function externalTurnOutcome(payload: ExternalTurnEvent["payload"], localAgent?:
   return {
     status: "failed" as const,
     code: "conversation.target_failed",
-    ...(payload.code && { failureCode: payload.code }),
+    ...(payload.code && {
+      failureCode: payload.stopUnconfirmed ? ("stop_unconfirmed" as const) : payload.code,
+    }),
     ...(localAgent && { localAgent }),
     message: payload.code ? (payload.diagnostic ?? "") : (payload.error ?? ""),
     hook: null,
@@ -196,16 +198,17 @@ function applyExternalNotice(
   const { out, notices } = state;
   if (e.type === "external_send_result") {
     const { messageId: noticeId } = e.payload;
+    const outcome = e.payload.stopUnconfirmed ? "stop_unconfirmed" : e.payload.outcome;
     // A durable result wins over a stale detail response. If the input is
     // outside the loaded page, keep the notice until history catches up.
     const input = state.inputs.get(noticeId);
-    if (input) input.localSend = { messageId: noticeId, status: e.payload.outcome };
+    if (input) input.localSend = { messageId: noticeId, status: outcome };
     else
       out.push({
         kind: "external-notice",
         key: `local-send:${noticeId}`,
         code: "local_send",
-        outcome: e.payload.outcome,
+        outcome,
       });
     return;
   }

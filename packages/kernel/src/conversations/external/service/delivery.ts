@@ -1,4 +1,4 @@
-import type { ConversationTarget } from "@capybara-hq/plugin-sdk";
+import { type ConversationTarget, DeviceAccessError } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import type { ExternalRef } from "../../../db/kernel-schema.js";
 import { recordUndispatchedSend } from "../../../device-access/host-decisions.js";
@@ -413,7 +413,7 @@ export interface DeliveryOutcomeDeps {
   log: KernelLogger;
   holdUnsentAnswer: (d: ExternalCallJobData) => Promise<boolean>;
   markDelivered: (d: ExternalCallJobData, seq: number) => Promise<boolean>;
-  dropAndNotify: (d: ExternalCallJobData, seq: number) => Promise<void>;
+  dropAndNotify: (d: ExternalCallJobData, seq: number, blockedMessage?: string) => Promise<void>;
 }
 
 export async function handleDeliveryError(
@@ -448,7 +448,10 @@ export async function handleDeliveryError(
       return;
     }
     if (action === "drop") {
-      await deps.dropAndNotify(d, seq);
+      const blocked =
+        err instanceof DeviceAccessError && err.code === "host_service_stop_unconfirmed";
+      if (blocked) await deps.dropAndNotify(d, seq, localMessage);
+      else await deps.dropAndNotify(d, seq);
       return;
     }
   }
@@ -581,6 +584,7 @@ async function dropSend(
   outbox: Pick<OutboxService, "add">,
   d: ExternalCallJobData,
   seq: number,
+  blockedMessage?: string,
 ) {
   const c = await db
     .selectFrom("conversations")
@@ -600,10 +604,20 @@ async function dropSend(
     .where("conversation_id", "=", d.conversationId)
     .where("delivery_seq", "=", String(seq))
     .executeTakeFirst();
-  const receipt = w && (await localReceipt(db, d, w.message_id));
+  const messageId = w?.message_id ?? blockedMessage;
+  const receipt = messageId && (await localReceipt(db, d, messageId));
   if (receipt === "pending" || !(await markDeliveredTx(db, outbox, d, seq))) return null;
   if (receipt === "accepted" || receipt === "already_handled") return null;
   await recordUndispatchedSend(db.db, d, { deliverySeq: seq });
+  if (
+    blockedMessage &&
+    blockedMessage === messageId &&
+    !w?.expired &&
+    (!receipt || receipt === "retry")
+  )
+    return recordSendResult(eventLog, d.conversationId, blockedMessage, "unavailable", true);
+  if (!w && blockedMessage && receipt === "uncertain")
+    return recordSendResult(eventLog, d.conversationId, blockedMessage, "uncertain");
   if (!w) return;
   if (receipt === "uncertain")
     return recordSendResult(eventLog, d.conversationId, w.message_id, "uncertain");
@@ -663,10 +677,11 @@ export async function dropDeliveryTx(
   outbox: Pick<OutboxService, "add">,
   d: ExternalCallJobData,
   seq: number,
+  blockedMessage?: string,
 ): Promise<number | null> {
   const started = d.call !== "start";
   if (d.call === "send") {
-    const result = await dropSend(db, eventLog, outbox, d, seq);
+    const result = await dropSend(db, eventLog, outbox, d, seq, blockedMessage);
     if (result !== undefined) return result;
   }
   const row = await db
@@ -702,11 +717,16 @@ export async function dropDeliveryTx(
       .where("kind", "=", "start")
       .where("closed_at", "is", null)
       .execute();
+  const receipt =
+    !started && blockedMessage ? await localReceipt(db, d, blockedMessage) : undefined;
+  const blocked =
+    !started && blockedMessage && (!receipt || receipt === "approved" || receipt === "retry");
   const [event] = await eventLog.appendIn(d.conversationId, [
     {
       type: "external_turn",
       payload: {
         state: "failed",
+        ...(blocked && { stopUnconfirmed: true }),
         code: started ? "target_unavailable" : "start_failed",
       },
     },
@@ -716,11 +736,12 @@ export async function dropDeliveryTx(
 
 export async function dropAndNotifyDelivery(
   eventLog: Pick<EventLog, "notify" | "publishChanged">,
-  dropIn: (d: ExternalCallJobData, seq: number) => Promise<number | null>,
+  dropIn: (d: ExternalCallJobData, seq: number, blockedMessage?: string) => Promise<number | null>,
   d: ExternalCallJobData,
   seq: number,
+  blockedMessage?: string,
 ): Promise<void> {
-  const toSeq = await dropIn(d, seq);
+  const toSeq = await dropIn(d, seq, blockedMessage);
   if (toSeq === null) return;
   await notifyDroppedDelivery(eventLog, d.conversationId, toSeq);
 }

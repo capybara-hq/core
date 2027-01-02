@@ -20,10 +20,10 @@ import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ceilingWritesOver } from "../helpers/identity.js";
-import { fixture, machineId, owner, tree } from "./grant-fixture.js";
+import { fixture, machineId, owner, placementId, tree } from "./grant-fixture.js";
 
 const replica = fixture(true);
-async function logout(keyLost = false, commandStop = false) {
+async function logout(keyLost = false, commandStop = false, recovery = false) {
   const { db, tx, outbox, grant } = replica();
   const bootId = randomUUID();
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -42,6 +42,10 @@ async function logout(keyLost = false, commandStop = false) {
     const key = tree("one");
     await reserveTree(db.db, outbox, { ...key, grant: await grant() });
     await confirmTree(db.db, key, 1);
+    if (recovery)
+      await sql`UPDATE capybara.device_service_placements SET status='sealed', install_dispatched_at=now(),
+        next_spec='{"service":"local-agents.agents","recovery":{}}'
+        WHERE org_id='o' AND placement_id=${placementId}`.execute(db.db);
     await sql`INSERT INTO capybara.device_private_hosts(id,org_id,device_id,host,granted_by,revoked_at,kill_tags)
       VALUES ('original','o','d','10.0.0.1:443','a',now(),ARRAY[${tag}]::text[]),
       ('unrelated','o','d','10.0.0.2:443','a',now(),ARRAY['different'])`.execute(db.db);
@@ -524,3 +528,35 @@ it("does not restore or complete an erased historical journal", () =>
     expect(await f.replay()).toBeUndefined();
     expect(await commandSettled(f)).toBe(false);
   }));
+
+it.each(["placement", "tree", "reboot", "wrong epoch", "wrong placement", "invalid proof"])(
+  "records only an exact enrollment stop for local recovery (%s)",
+  (mode) =>
+    withOrgScope("o", async () => {
+      const { db, begin, proof, commit } = await logout(false, false, true);
+      if (mode === "wrong epoch" || mode === "wrong placement")
+        await db
+          .updateTable("device_enrollment_debts")
+          .set(mode === "wrong epoch" ? { epoch: "other" } : { placement_id: randomUUID() })
+          .where("org_id", "=", "o")
+          .where("id", "=", `placement-${placementId}`)
+          .execute();
+      const s = await begin(mode === "reboot" ? randomUUID() : undefined);
+      const subset = s.challenge.work.filter(
+        (w) => "placementId" in w && Boolean(w.treeId) === (mode === "tree"),
+      );
+      expect(subset).toHaveLength(mode === "reboot" ? 0 : 1);
+      const key = mode === "invalid proof" ? generateKeyPairSync("ed25519").privateKey : undefined;
+      expect(await commit(s, proof(s, subset, key))).toBe(mode === "reboot");
+      const p = await db
+        .selectFrom("device_service_placements")
+        .selectAll()
+        .where("org_id", "=", "o")
+        .where("placement_id", "=", placementId)
+        .executeTakeFirstOrThrow();
+      expect(p.status).toBe("stopped");
+      if (mode === "placement")
+        expect(p.next_spec).toHaveProperty("recovery.stoppedPlacement", placementId);
+      else expect(p.next_spec).not.toHaveProperty("recovery.stoppedPlacement");
+    }),
+);

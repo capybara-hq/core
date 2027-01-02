@@ -5,7 +5,13 @@ import {
   localAgentModePolicy,
   type TargetOption,
 } from "@capybara-hq/plugin-sdk";
+import {
+  agentServiceStates,
+  type HostState,
+  localServiceState,
+} from "../../../device-access/host-services/state.js";
 import type { ConversationDevices } from "../../../devices/conversation-devices.js";
+import type { DialInRelay } from "../../../dial-in/relay.js";
 import type { CapabilityAvailability } from "../../../extensions/capability-availability.js";
 import type { ExtensionDisplayNames } from "../../../extensions/display-name.js";
 import type { NamedIcon } from "../../../extensions/plugin-icons.js";
@@ -23,6 +29,7 @@ import {
   targetUnavailable,
   validTargets,
 } from "./shared.js";
+import { deviceOffline } from "./stop-recovery.js";
 
 /** One target the new conversation page lists (`GET …/conversation-targets`). */
 export interface ConversationTargetItem {
@@ -36,6 +43,7 @@ export interface ConversationTargetItem {
     icon: NamedIcon | null;
     devices: (Omit<ConversationTargetInfo["devices"][number], "modes"> & {
       restarting?: boolean;
+      serviceState?: HostState;
       modes: (TargetOption & {
         policy?: {
           tier: ReturnType<typeof localAgentModePolicy>["tier"];
@@ -51,7 +59,7 @@ export interface ConversationTargetItem {
 /** Only the kernel can advertise a managed switch. Admission checks the actual choice again. */
 export function projectTargetModes(
   target: ConversationTargetInfo,
-  restarting: ReadonlySet<string>,
+  states: ReadonlyMap<string, HostState>,
   icon: NamedIcon | null = null,
 ): ConversationTargetItem["target"] {
   return {
@@ -59,7 +67,9 @@ export function projectTargetModes(
     icon,
     devices: target.devices.map((device) => {
       if (!device.modes.some((option) => option.launch)) return device;
-      const busy = restarting.has(device.deviceId);
+      const serviceState = states.get(device.deviceId);
+      const busy = serviceState === "restarting";
+      const canSwitch = serviceState ? serviceState === "not_started" : device.ready !== false;
       const modes = device.modes.map((option) => {
         const launch = option.launch;
         if (!launch) return option;
@@ -74,17 +84,23 @@ export function projectTargetModes(
           policy: {
             tier,
             requiresOwnerReview,
-            canSwitch: device.ready !== false && !busy,
+            canSwitch,
             restarts: true,
           },
         };
       });
-      return { ...device, restarting: busy, modes };
+      return {
+        ...device,
+        restarting: busy,
+        ...(serviceState && { serviceState, ready: false }),
+        modes,
+      };
     }),
   };
 }
 
 export interface TargetListDeps {
+  relay: Pick<DialInRelay, "online">;
   db: KernelDb;
   points: Pick<ExtensionPointDefaults, "providersFor">;
   availability: Pick<CapabilityAvailability, "platformAllows">;
@@ -125,14 +141,14 @@ export async function listTargetsForAccount(
           timeoutMs,
         );
         const targets = validTargets(deps.log, p.extension, raw);
-        const restarting = await findRestartingDevices(
-          deps.db,
-          orgId,
-          accountId,
-          p.extension,
-          targets,
+        const states = await findServiceStates(deps.db, orgId, accountId, p.extension, targets);
+        await Promise.all(
+          Array.from(states, async ([id, state]) => {
+            if (state === "retiring" && (await deviceOffline(deps.relay, id)))
+              states.set(id, "retiring_offline");
+          }),
         );
-        return { p, targets, restarting };
+        return { p, targets, states };
       } catch (err) {
         deps.log.warn("conversation target provider left out of the list", {
           orgId,
@@ -151,7 +167,7 @@ export async function listTargetsForAccount(
       label: displayName?.en || l.p.extension,
       displayName,
       target,
-      restarting: l.restarting,
+      states: l.states,
     }));
   });
   const icons = await deps.targetIcons.resolve(
@@ -159,41 +175,37 @@ export async function listTargetsForAccount(
     accountId,
     rows.map((x) => ({ extension: x.extension, iconKey: x.target.icon })),
   );
-  return rows.map(({ target, restarting, ...rest }, i) => ({
+  return rows.map(({ target, states, ...rest }, i) => ({
     ...rest,
-    target: projectTargetModes(target, restarting, icons[i] ?? null),
+    target: projectTargetModes(target, states, icons[i] ?? null),
   }));
 }
 
-async function findRestartingDevices(
+async function findServiceStates(
   db: KernelDb,
   orgId: string,
   accountId: string,
   extension: string,
   targets: ConversationTargetInfo[],
-): Promise<Set<string>> {
+): Promise<Map<string, HostState>> {
   const hasLaunchModes = targets.some((target) =>
     target.devices.some((device) => device.modes.some((option) => option.launch)),
   );
-  if (!hasLaunchModes) return new Set();
-  const placements = await db
-    .selectFrom("device_service_placements")
-    .select(["device_id", "status", "generation"])
-    .where("org_id", "=", orgId)
-    .where("account_id", "=", accountId)
-    .where("extension", "=", extension)
-    .where("service", "=", "agents")
-    .execute();
-  return new Set(
-    placements
-      .filter(
-        (r) =>
-          r.status !== "ready" &&
-          r.status !== "stopped" &&
-          (r.status !== "installing" || r.generation > 1),
-      )
-      .map((r) => r.device_id),
-  );
+  if (!hasLaunchModes) return new Map();
+  const states = await agentServiceStates(db.db, orgId, accountId, extension);
+  if (extension === "local-agents") {
+    const ids = new Set(targets.flatMap((t) => t.devices.map((d) => d.deviceId)));
+    for (const deviceId of ids) {
+      const state = await localServiceState(
+        db.db,
+        { orgId, accountId, deviceId },
+        states.get(deviceId),
+      );
+      if (state) states.set(deviceId, state);
+      else states.delete(deviceId);
+    }
+  }
+  return states;
 }
 
 /**
@@ -209,11 +221,12 @@ export async function resolveTargetDevice(
   accountId: string,
   target: ConversationTargetInfo,
   chosen: string | null | undefined,
+  local = false,
 ): Promise<string> {
   const listed = (id: string | null) => target.devices.some((d) => d.deviceId === id);
   if (chosen !== undefined) {
     const offered = target.devices.find((d) => d.deviceId === chosen);
-    if (chosen && offered && offered.ready !== false) return chosen;
+    if (chosen && offered && (local || offered.ready !== false)) return chosen;
     if (offered?.ready === false) throw targetDevice("the selected computer is not ready");
     throw targetDevice("the target is not added on that device");
   }

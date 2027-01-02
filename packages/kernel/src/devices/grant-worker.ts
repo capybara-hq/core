@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  DeviceAccessError,
   parseLowerCeilingAck,
   parseMachineConsent,
   parseTreeStop,
@@ -9,8 +10,16 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { clearStops } from "../conversations/external/service/stop-recovery.js";
 import { HostPlacements } from "../device-access/host-placements.js";
+import {
+  HostStopRefusal,
+  recheckSpec,
+  recoveryOf,
+  recoveryTask,
+  recoveryWriter,
+} from "../device-access/host-services/recovery.js";
 import { acknowledgeLocalStop } from "../device-access/local-launches.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
+import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -106,13 +115,62 @@ export class GrantWorker {
   }
 
   private async handleRotate(job: Extract<GrantJob, { kind: "rotate" }>) {
-    const status = await this.rotation(job);
-    if (!status) return;
-    if (status !== "retired") {
+    let status = await this.rotation(job);
+    if (typeof status === "string" && status !== "retired") {
       if (!(await this.placements.retire(job))) throw deferred();
-      if ((await this.rotation(job)) !== "retired") return;
+      status = await this.rotation(job);
     }
-    if (!(await this.placements.replace(job))) throw deferred();
+    if (typeof status === "object") {
+      // A legacy worker may have consumed the device reply without storing it.
+      // Ask the original enrollment again. An archive alone proves nothing.
+      if (status.verify) {
+        if (!(await this.verifyStop(job, status.saved))) return;
+        status = await this.rotation(job);
+        if (typeof status !== "object" || status.verify) return;
+      }
+      try {
+        await this.placements.replace(job);
+      } catch (err) {
+        if (!(err instanceof DeviceAccessError)) throw err;
+      }
+      // A successful replacement has already consumed the record. A deterministic
+      // refusal leaves it visible but must not authorize another attempt.
+      return this.deferRecovery(job, status.saved, true);
+    }
+    if (status === "retired" && !(await this.placements.replace(job))) throw deferred();
+  }
+
+  private async verifyStop(job: PlacementKey, saved: unknown) {
+    try {
+      return await this.placements.retire(job);
+    } catch (err) {
+      const refused = err instanceof HostStopRefusal;
+      await this.deferRecovery(job, saved, refused);
+      if (refused) return false;
+      // BullMQ retries this business error without logging each offline poll.
+      throw new ApiError(
+        "conversation.local_service_stop_unconfirmed",
+        "Waiting for a host stop receipt.",
+        undefined,
+        { cause: err },
+      );
+    }
+  }
+
+  @Transactional()
+  private async deferRecovery(k: PlacementKey, saved: unknown, parked: boolean) {
+    await recoveryWriter(this.db.db, k.placementId);
+    await this.db
+      .updateTable("device_service_placements")
+      .set({
+        next_spec: recheckSpec(parked),
+        updated_at: sql`clock_timestamp()`,
+      })
+      .where("org_id", "=", k.orgId)
+      .where("placement_id", "=", k.placementId)
+      .where("status", "in", ["retired", "stopped"])
+      .where(sql<boolean>`next_spec=${JSON.stringify(saved)}::jsonb`)
+      .execute();
   }
 
   private async handleStop(job: Extract<GrantJob, { kind: "stop" }>) {
@@ -256,6 +314,7 @@ export class GrantWorker {
         .executeTakeFirst());
     if (!p || p.account_id !== device.owner_account_id) return;
     const resuming = p.status === "installing" && p.rotation_from === k.placementId;
+    if (p.status === "stopped") return recoveryTask(p);
     if (!resuming && !["sealed", "retiring", "retired"].includes(p.status)) return;
     const debt = await this.db
       .selectFrom("device_work_bindings")
@@ -269,6 +328,7 @@ export class GrantWorker {
     if (!resuming && p.status !== "retired") return p.status;
     // Only a placement handed to the machine is replaced: one never sent ran nothing to carry on.
     if (!resuming && p.install_dispatched_at === null) return;
+    if (!resuming && recoveryOf(p)) return recoveryTask(p);
     // Explicit retirement archives uncertainty. It never authorizes replacement.
     // Check current consent for the desired digest, then R6 revalidates at ensure.
     const next = p.next_spec as { digest?: unknown } | null;

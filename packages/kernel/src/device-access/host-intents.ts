@@ -19,6 +19,7 @@ import {
   staleDecision,
 } from "../devices/owner-consent.js";
 import { OwnerLock } from "../devices/owner-lock.js";
+import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -31,6 +32,15 @@ import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js
 import type { DeviceAccessCaller } from "./device-access.service.js";
 import { LOCAL_SERVICE } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
+import {
+  checkReviewHistory,
+  handlesRecovery,
+  prepareRecovery,
+  recoveryOf,
+  recoveryWriter,
+  requestStopCheck,
+  workerRecovery,
+} from "./host-services/recovery.js";
 import type { HostInvocation } from "./person-handles.js";
 
 export function hostPlan(caller: DeviceAccessCaller, spec: DeviceServiceSpec) {
@@ -60,6 +70,11 @@ export function hostPlan(caller: DeviceAccessCaller, spec: DeviceServiceSpec) {
   };
 }
 export type HostPlan = ReturnType<typeof hostPlan>;
+
+function firstMessage(service: string, invocation?: HostInvocation) {
+  if (service === LOCAL_SERVICE && invocation?.call === "start" && invocation.messageId)
+    return { conversationId: invocation.conversationId, messageId: invocation.messageId };
+}
 export function unpack(plan: HostPlan) {
   const spec = {
     ...plan.spec,
@@ -261,17 +276,33 @@ export class HostIntents {
     first: { conversationId: string; messageId: string } | undefined,
     prior: Awaited<ReturnType<typeof firstConsent>>,
     invocation: HostInvocation | undefined,
+    action: "setup" | "passive",
   ): Promise<
-    "installing" | "rotating" | { placementId: string; generation: number; sealed: boolean }
+    | "installing"
+    | "retiring"
+    | "rotating"
+    | { placementId: string; generation: number; sealed: boolean; ready: boolean }
   > {
     const { machineId, epoch, ceilingRevision } = enrollment;
+    if (handlesRecovery(old, plan, rotation, !!first)) {
+      const result = await prepareRecovery(
+        this.db.db,
+        this.outbox,
+        w,
+        old,
+        plan,
+        enrollment,
+        action,
+      );
+      if (result) return result;
+    }
     if (
       ["sealed", "retiring", "retired"].includes(old.status) &&
       !rotation &&
       old.account_id === w.accountId &&
       old.next_spec
     ) {
-      const next = old.next_spec as HostPlan & {
+      const next = (recoveryOf(old) ?? old.next_spec) as HostPlan & {
         machineId: string;
         epoch: string;
         ceilingRevision: number;
@@ -340,6 +371,7 @@ export class HostIntents {
       placementId: old.placement_id,
       generation: old.generation,
       sealed: old.status === "sealed",
+      ready: old.status === "ready",
     };
   }
 
@@ -385,6 +417,7 @@ export class HostIntents {
     interactive: boolean,
     rotation?: string,
     invocation?: HostInvocation,
+    explicitSetup = false,
   ) {
     await lockHostDevice(this.db.db, this.authority, w);
     const current = await readEnrollment(this.db.db, w);
@@ -399,10 +432,7 @@ export class HostIntents {
       caller: { extension },
       spec,
     } = plan;
-    const first =
-      service === LOCAL_SERVICE && invocation?.call === "start" && invocation.messageId
-        ? { conversationId: invocation.conversationId, messageId: invocation.messageId }
-        : undefined;
+    const first = firstMessage(service, invocation);
     const allowed = await serverAllows(this.db.db, w, "service", service, digest);
     const prior = first && (await this.liveFirstConsent(w, first, allowed));
     if (
@@ -415,40 +445,31 @@ export class HostIntents {
         prior.epoch !== epoch)
     )
       throw missing();
+    const old = await this.reviewPlacement(w, plan);
+    const enrollment = { machineId, epoch, ceilingRevision };
+    if (explicitSetup && (await requestStopCheck(this.db.db, this.outbox, w, old, enrollment)))
+      return "retiring";
     if (!allowed) {
       if (prior || !interactive) throw missing();
+      await checkReviewHistory(this.db.db, w, old, plan, enrollment);
       return this.requestStartConsent(w, plan, machineId, epoch, ceilingRevision, first);
     }
-    const old = await this.db
-      .selectFrom("device_service_placements")
-      .selectAll()
-      .where("org_id", "=", w.orgId)
-      .where("device_id", "=", w.deviceId)
-      .where("extension", "=", extension)
-      .where("service", "=", spec.name)
-      .forUpdate()
-      .executeTakeFirst();
-    if (
-      rotation &&
-      !(
-        (old?.placement_id === rotation && old.status === "retired") ||
-        (old?.rotation_from === rotation && old.status === "installing")
-      )
-    )
-      throw staleDecision();
+    const recovery = await workerRecovery(this.db.db, w, old, plan, enrollment, rotation);
     if (old) {
       const result = await this.prepareExistingPlacement(
         w,
         old,
         plan,
-        { machineId, epoch, ceilingRevision },
+        enrollment,
         rotation,
         first,
         prior,
         invocation,
+        explicitSetup ? "setup" : "passive",
       );
       if (result !== "installing") return result;
     }
+    if (recovery && old) await recoveryWriter(this.db.db, old.placement_id);
     if (rotation && old?.placement_id !== rotation) throw staleDecision();
     const placementId = randomUUID(),
       generation = (old?.generation ?? 0) + 1;
@@ -459,7 +480,8 @@ export class HostIntents {
       digest,
       placement_id: placementId,
       generation,
-      rotation_from: rotation ?? null,
+      // The click authorizes one successor. A lost result on it needs another click.
+      rotation_from: recovery ? null : (rotation ?? null),
       next_spec: null,
       spec: JSON.stringify(plan),
       install_dispatched_at: null,
@@ -485,7 +507,7 @@ export class HostIntents {
           service: spec.name,
         })
         .execute();
-    return { placementId, generation, sealed: false };
+    return { placementId, generation, sealed: false, ready: false, recovery };
   }
 
   async list(w: DeviceOwner) {
@@ -567,16 +589,46 @@ export class HostIntents {
     }
     // Rotation must remain owed even if the one-shot start job never reaches prepare.
     const extension = scope.caller.extension;
-    const old = await this.db
-      .selectFrom("device_service_placements")
-      .selectAll()
-      .where("org_id", "=", w.orgId)
-      .where("device_id", "=", w.deviceId)
-      .where("extension", "=", extension)
-      .where("service", "=", scope.spec.name)
-      .forUpdate()
-      .executeTakeFirst();
-    if (
+    const old = await this.reviewPlacement(w, scope);
+    if (old && handlesRecovery(old, scope, undefined, false)) {
+      const { caller, spec, ceilingRevision } = scope;
+      const result = await prepareRecovery(
+        this.db.db,
+        this.outbox,
+        w,
+        old,
+        { caller, spec, service, digest },
+        { machineId, epoch, ceilingRevision },
+        "review",
+      );
+      if (result === "retiring") return;
+      if (result === "installing") {
+        // The predecessor is terminal. Bind a first-message wait to the decision
+        // itself until the fresh installation reserves the next generation.
+        await this.db
+          .updateTable("device_host_decisions")
+          .set({
+            placement_id: old.placement_id,
+            decision: sql`decision || jsonb_build_object('generation',${old.generation}::integer,
+            'planHash',encode(sha256(convert_to(scope::text,'UTF8')),'hex'))`,
+          })
+          .where("org_id", "=", w.orgId)
+          .where("id", "=", intentId)
+          .where("conversation_id", "is not", null)
+          .execute();
+        await this.db
+          .updateTable("device_service_placements")
+          .set({
+            status: "stopped",
+            next_spec: null,
+            rotation_from: null,
+            updated_at: sql`clock_timestamp()`,
+          })
+          .where("org_id", "=", w.orgId)
+          .where("placement_id", "=", old.placement_id)
+          .execute();
+      }
+    } else if (
       old &&
       old.status !== "stopped" &&
       (old.digest !== digest || old.machine_id !== machineId || old.epoch !== epoch)
@@ -611,8 +663,41 @@ export class HostIntents {
     });
   }
 
-  @Transactional()
+  private reviewPlacement(w: DeviceOwner, scope: HostPlan) {
+    return this.db
+      .selectFrom("device_service_placements")
+      .selectAll()
+      .where("org_id", "=", w.orgId)
+      .where("device_id", "=", w.deviceId)
+      .where("extension", "=", scope.caller.extension)
+      .where("service", "=", scope.spec.name)
+      .forUpdate()
+      .executeTakeFirst();
+  }
+
+  private async reviewConflict(w: DeviceOwner, scope: Start, allow: boolean) {
+    const { caller, spec, service, digest } = scope;
+    const p = allow && service === LOCAL_SERVICE ? await this.reviewPlacement(w, scope) : undefined;
+    try {
+      const current = await requireEnrollment(this.db.db, w, scope, allow ? "grant" : "reduce");
+      if (allow && !current.ceiling.hostServices) throw staleDecision();
+      if (p) await checkReviewHistory(this.db.db, w, p, { caller, spec, service, digest }, scope);
+    } catch (err) {
+      if (!p || !handlesRecovery(p, scope, undefined, false)) throw err;
+      if (err instanceof ApiError && err.code === "conflict") return err;
+      if (err instanceof DeviceAccessError && err.code === "host_service_stop_unconfirmed")
+        return new ApiError("conversation.local_service_stop_unconfirmed", err.message);
+      throw err;
+    }
+  }
   async decide(w: DeviceOwner, intentId: string, allow: boolean) {
+    const result = await this.decideTx(w, intentId, allow);
+    if (result instanceof ApiError) throw result;
+    return result;
+  }
+
+  @Transactional()
+  private async decideTx(w: DeviceOwner, intentId: string, allow: boolean) {
     await this.owners.lock(w);
     const r = await this.db
       .updateTable("device_host_decisions")
@@ -633,8 +718,18 @@ export class HostIntents {
     const scope = r.scope as Start;
     unpack(scope);
     const { machineId, epoch, service, digest } = scope;
-    const current = await requireEnrollment(this.db.db, w, scope, allow ? "grant" : "reduce");
-    if (allow && !current.ceiling.hostServices) throw staleDecision();
+    // Close a raced review as declined before returning the conflict. No authority
+    // or start job is written, and a first message can observe its terminal decision.
+    const conflict = await this.reviewConflict(w, scope, allow);
+    if (conflict) {
+      allow = false;
+      await this.db
+        .updateTable("device_host_decisions")
+        .set({ decision: JSON.stringify({ actor: w.accountId, allow }) })
+        .where("org_id", "=", w.orgId)
+        .where("id", "=", intentId)
+        .execute();
+    }
     const evidence = { intentId, service, digest, allow, accountId: w.accountId, machineId, epoch };
     if (allow) await this.applyAllowedDecision(w, intentId, scope, evidence);
     if (r.conversation_id && r.turn_id) {
@@ -651,9 +746,9 @@ export class HostIntents {
       actorAccountId: w.accountId,
       action: "device.host_service.decision",
       target: w.deviceId,
-      detail: evidence,
+      detail: conflict ? { ...evidence, reason: conflict.code } : evidence,
     });
-    return { intentId, allow };
+    return conflict ?? { intentId, allow };
   }
   @Transactional()
   async claim(orgId: string, id: string) {

@@ -14,6 +14,7 @@ import {
   deviceStateBlocksUse,
 } from "../../lib/devices";
 import { keys } from "../../lib/query/keys";
+import { serviceMessage } from "./LocalServiceNotice";
 
 export const PROJECT_ITEM = "project:";
 export const AUTO_DEVICE = "auto-device";
@@ -33,8 +34,8 @@ export function deviceTagOf(
 ) {
   const state = deviceState(e);
   if (deviceStateBlocksUse(state)) return { disabled: true, tag: te(`state.${state}`) };
-  if (target?.find((d) => d.deviceId === e.id)?.restarting)
-    return { disabled: true, tag: t("restarting") };
+  const reason = serviceMessage(target?.find((d) => d.deviceId === e.id));
+  if (reason) return { disabled: true, tag: t(reason) };
   if (notReady.has(e.id)) return { disabled: true, tag: t("targetNotReady") };
   if (state === "online") return { tag: te("state.online") };
   return {};

@@ -483,6 +483,13 @@ describe("a conversation target call's host service calls (5.1e PR 4p)", () => {
         startReviewRequested: true,
       });
       expect((error as DeviceAccessError).details).toBeUndefined();
+      ensureHostService.mockRejectedValueOnce(
+        new DeviceAccessError("host_service_stop_unconfirmed", "private details"),
+      );
+      await expect(ensure()).rejects.toMatchObject({
+        code: "host_service_stop_unconfirmed",
+        message: expect.stringMatching(/cannot confirm|no confirmed stop/i),
+      });
       // A target reading only the original code still handles the refusal.
       ensureHostService.mockRejectedValueOnce(review);
       const legacyTarget = () =>

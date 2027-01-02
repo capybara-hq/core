@@ -22,6 +22,16 @@ export interface TargetDeviceOptions {
   models: (TargetOption & { efforts?: string[] })[];
   efforts: string[];
   restarting?: boolean;
+  serviceState?:
+    | "retiring"
+    | "retiring_offline"
+    | "stop_unconfirmed"
+    | "restarting"
+    | "stopping"
+    | "service_stopping"
+    | "pending"
+    | "not_started"
+    | "unauthorized";
   modes: (TargetOption & {
     launch?: { agent: string; mode: string };
     policy?: {

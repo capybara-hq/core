@@ -51,12 +51,13 @@ import {
   placementLockKey,
 } from "./host-services/errors.js";
 import * as placementOps from "./host-services/placements.js";
+import { recoveryOf } from "./host-services/recovery.js";
 import * as stopOps from "./host-services/stops.js";
 import type {
   Admitted,
-  FirstInstallAttempt,
   HostAt,
   HostServiceHost,
+  InstallAttempt,
   Resolved,
   StopOriginAck,
   StopOriginResult,
@@ -285,13 +286,15 @@ export class HostServiceAccess {
 
   /** Commit the possible-send fence before any non-probe provider call. */
   @Transactional({ propagation: "requires_new" })
-  private async beginInstall(k: PlacementKey): Promise<FirstInstallAttempt | undefined> {
+  private async beginInstall(
+    k: PlacementKey & { requireUnsent: boolean },
+  ): Promise<InstallAttempt> {
     return placementOps.beginInstallTx(this.host(), k);
   }
 
   /** A final gate refusal proves only this attempt was never handed to the provider. */
   @Transactional({ propagation: "requires_new" })
-  private async skipFirstInstall(k: PlacementKey, first: FirstInstallAttempt): Promise<void> {
+  private async skipFirstInstall(k: PlacementKey, first: InstallAttempt): Promise<void> {
     return placementOps.skipFirstInstallTx(this.host(), k, first);
   }
 
@@ -333,7 +336,7 @@ export class HostServiceAccess {
     const resuming = p.rotation_from === k.placementId && p.status === "installing";
     if (p.placement_id !== k.placementId && !resuming) return p.status === "ready";
     if (!replace && resuming) return true;
-    const plan = (replace ? (p.next_spec ?? p.spec) : p.spec) as HostPlan;
+    const plan = (replace ? (recoveryOf(p) ?? p.next_spec ?? p.spec) : p.spec) as HostPlan;
     const { caller, spec } = unpack(plan);
     if (replace) {
       if (p.status !== "retired" && !resuming) return false;
@@ -359,7 +362,12 @@ export class HostServiceAccess {
         revokePersonHandle(person);
       }
     }
-    if (p.status === "retired") return true;
+    if (p.status === "retired" || (p.status === "stopped" && recoveryOf(p))) {
+      const next = recoveryOf(p);
+      if (next && p.install_dispatched_at && next.recovery.stoppedPlacement !== p.placement_id)
+        return stopOps.retirePlacement(this.host(), k, p.account_id, true);
+      return true;
+    }
     return stopOps.retirePlacement(this.host(), k, p.account_id);
   }
 

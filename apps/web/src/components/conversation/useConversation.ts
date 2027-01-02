@@ -60,6 +60,8 @@ import {
   draftFailure,
   failureText,
   isDraftError,
+  isModeFailure,
+  modeRevision,
   refreshAfterRefusal,
 } from "./send-failure";
 import { useDetailReview } from "./use-detail-review";
@@ -231,6 +233,7 @@ export type ConversationState = {
   /** Merges events a route returned (a queued message sent at once, …). */
   merge(events: ConversationEvent[]): void;
   error: string | undefined;
+  reconfirmingMode: boolean;
   setError(e: unknown): void;
   /** Raises the sub-agents' calls from `GET …/subagents` (no step: never beats stream progress). */
   seedProgress(views: readonly { id: string; toolCalls: number }[]): void;
@@ -313,10 +316,7 @@ export function useConversation(
   const state = useMemo(() => ({ ...withExternal, progress }), [withExternal, progress]);
 
   const external = row.data?.external;
-  const unconfirmedRevision =
-    external?.extension === "local-agents" && external.unconfirmedMode !== undefined
-      ? external.modeRevision
-      : undefined;
+  const unconfirmedRevision = modeRevision(external);
   const [failure, setFailure] = useState<ConversationFailure>();
   const error = failureText(failure, unconfirmedRevision, t("reconfirmMode"));
   const setError = useCallback((e: unknown) => setFailure(errorMessage(e)), [errorMessage]);
@@ -791,6 +791,7 @@ export function useConversation(
     send,
     merge,
     error: error ?? logError,
+    reconfirmingMode: isModeFailure(failure, unconfirmedRevision),
     setError,
     seedProgress,
     setConversation: replaceConversation,

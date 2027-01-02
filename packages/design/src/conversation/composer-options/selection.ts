@@ -203,6 +203,9 @@ export function useComposerSelection(selection?: ComposerSelection) {
   function modes(selector: ModeSelector): ModeMenuProps {
     return {
       ...selector.menu,
+      ...(selector.kind === "session" && selector.selectedId === null
+        ? { explicitChoice: true }
+        : {}),
       ...(selector.hint ? { hint: selector.hint } : {}),
       ...(selector.manage ? { manage: selector.manage } : {}),
       label: selector.label,

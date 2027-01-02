@@ -1,5 +1,6 @@
 import * as sdk from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
+import { STOP_UNCONFIRMED_TEXT } from "../../../device-access/scope-text.js";
 import {
   SERVICE_REQUEST_BUDGET_TEXT,
   SERVICE_REQUEST_TIMEOUT_TEXT,
@@ -30,6 +31,7 @@ const codes = {
   host_not_declared: true,
   host_consent_missing: true,
   host_service_restarting: true,
+  host_service_stop_unconfirmed: true,
   not_personal_device: true,
 } satisfies Record<sdk.DeviceAccessErrorCode, true>;
 
@@ -127,6 +129,7 @@ const publicMessages = {
 };
 
 function brokerAccessMessage(error: sdk.DeviceAccessError) {
+  if (error.code === "host_service_stop_unconfirmed") return STOP_UNCONFIRMED_TEXT;
   if (error.code === "invalid_request") {
     if (error.message === SERVICE_REQUEST_TIMEOUT_TEXT) return SERVICE_REQUEST_TIMEOUT_TEXT;
     if (error.message === SERVICE_REQUEST_BUDGET_TEXT) return SERVICE_REQUEST_BUDGET_TEXT;

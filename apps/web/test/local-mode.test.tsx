@@ -5,7 +5,7 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
-import { draftText, sendComposer } from "./support/composer";
+import { composerBox, draftText, sendComposer } from "./support/composer";
 import {
   CONV,
   FakeEventSource,
@@ -42,10 +42,11 @@ const modes = tiers.map((tier, i) => ({
   },
   label: { en: `Choice ${i}`, zh: `选项 ${i}` },
 }));
-function targets(restarting = false) {
+function targets(restarting = false, serviceState?: string) {
   const device = {
     deviceId,
-    ready: true,
+    ready: !serviceState,
+    ...(serviceState && { serviceState }),
     restarting,
     defaults: { mode: "opaque-2" },
     models: [],
@@ -84,6 +85,9 @@ function external(revision: number | null, mode: string, revoked = false) {
 async function setup({
   locale = "en",
   restarting = false,
+  serviceState,
+  review,
+  localStop,
   revision = 7,
   mode = "opaque-0",
   owner = true,
@@ -96,6 +100,9 @@ async function setup({
 }: {
   locale?: "en" | "zh";
   restarting?: boolean;
+  serviceState?: string;
+  review?: boolean;
+  localStop?: "online";
   revision?: number | null;
   mode?: string;
   owner?: boolean;
@@ -111,6 +118,8 @@ async function setup({
     kind: "external",
     agentId: null,
     deviceId,
+    ...(review && { localStartReview: { remainingMs: 60000 }, lastSeq: 1 }),
+    ...(localStop && { localStop }),
     external: {
       ...external(revision, mode, revoked === "before"),
       ...(archivedMode && { archivedMode }),
@@ -133,8 +142,19 @@ async function setup({
             }
           : row,
       ),
-    [`GET ${base}/events`]: () => json(200, { events: [] }),
-    [`GET ${org}/conversation-targets`]: () => json(200, targets(restarting)),
+    [`GET ${base}/events`]: () =>
+      json(200, {
+        events: review
+          ? [
+              {
+                seq: 1,
+                type: "external_user_message",
+                payload: { messageId: "m1", text: "ask", deliverySeq: 1 },
+              },
+            ]
+          : [],
+      }),
+    [`GET ${org}/conversation-targets`]: () => json(200, targets(restarting, serviceState)),
     [`POST ${base}/messages`]:
       send ??
       (() => json(409, { error: { code: "conversation.request_closed", message: "closed" } })),
@@ -415,11 +435,10 @@ it.each(["before", "after"] as const)(
     const trigger = await screen.findByRole("button", { name: "Mode: Choice 4 (unconfirmed)" });
     await user.click(trigger);
     expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull();
-    await user.click(await screen.findByText("Choice 4"));
-    const dialog = await screen.findByRole("dialog");
     const count = revoked === "before" ? 0 : 1;
     expect(writes()).toHaveLength(count);
-    await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
+    await user.click(await screen.findByText("Choice 4"));
+    expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(writes()).toHaveLength(count + 1));
     expect(bodyOf(writes()[count])).toMatchObject({
       expectedRevision: 7 + count,
@@ -442,8 +461,7 @@ it("keeps a refused draft and guides the owner until they reconfirm the local mo
   expect(draftText()).toBe("keep this");
   await user.click(trigger);
   await user.click(await screen.findByText("Choice 4"));
-  const dialog = await screen.findByRole("dialog");
-  await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
+  expect(screen.queryByRole("dialog")).toBeNull();
   await screen.findByRole("button", { name: "Mode: Choice 4" });
   await waitFor(() => expect(screen.queryByText(en.chat.reconfirmMode)).toBeNull());
   expect(draftText()).toBe("keep this");
@@ -607,3 +625,112 @@ it.each(["archive notification", "refused send"])(
     expect(writes()).toHaveLength(trigger === "refused send" ? 1 : 0);
   },
 );
+
+it.each([390, 1200])(
+  "links to setup and lets the owner choose a mode before startup at %i px",
+  async (width) => {
+    stubWindowWidth(width);
+    const { user, writes } = await setup({
+      serviceState: "not_started",
+      revoked: "before",
+      mode: "opaque-2",
+      afterMode: "opaque-2",
+      post: () => json(200, { changed: true }),
+    });
+    expect(
+      (await screen.findByRole("link", { name: en.chat.localServiceSetup })).getAttribute("href"),
+    ).toContain(`/p/local-agents/agents?view=setup&deviceId=${deviceId}`);
+    await screen.findByText(en.chat.localServiceNotStarted);
+    await user.click(await screen.findByRole("button", { name: "Mode: Choice 2 (unconfirmed)" }));
+    expect(writes()).toHaveLength(0);
+    await user.click(await screen.findByText("Choice 2"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await screen.findByRole("button", { name: "Mode: Choice 2" });
+    expect(writes()).toHaveLength(1);
+    expect(bodyOf(writes()[0])).toMatchObject({ mode: "opaque-2", expectedRevision: 7 });
+  },
+);
+
+it("explains the previous task stop and disables every mode", async () => {
+  const { user, writes } = await setup({ serviceState: "stopping", revoked: "before" });
+  await user.click(await screen.findByRole("button", { name: "Mode: Choice 0 (unconfirmed)" }));
+  await screen.findByText(en.chat.localServiceStopping);
+  expect(
+    screen.getAllByRole("menuitemradio").every((el) => el.getAttribute("aria-disabled") === "true"),
+  ).toBe(true);
+  expect(writes()).toHaveLength(0);
+});
+
+it("requires an explicit menu choice for a withdrawn mode and shows elevated access consequences", async () => {
+  const { user, writes } = await setup({ revoked: "before", mode: "opaque-4" });
+  const button = await screen.findByRole("button", { name: "Mode: Choice 4 (unconfirmed)" });
+  await user.click(composerBox());
+  await user.keyboard("{Shift>}{Tab}{/Shift}");
+  expect(writes()).toHaveLength(0);
+  await user.click(button);
+  expect((await screen.findAllByText(en.owner.yolo)).length).toBeGreaterThan(0);
+  expect(writes()).toHaveLength(0);
+});
+
+it("links an unconfirmed start to setup without enabling mode changes", async () => {
+  const { user, writes } = await setup({ serviceState: "pending", revoked: "before" });
+  const link = await screen.findByRole("link", { name: en.chat.localServiceSetup });
+  expect(link.getAttribute("href")).toContain(
+    `/p/local-agents/agents?view=setup&deviceId=${deviceId}`,
+  );
+  await user.click(await screen.findByRole("button", { name: "Mode: Choice 0 (unconfirmed)" }));
+  expect(
+    screen
+      .getAllByRole("menuitemradio")
+      .every((option) => option.getAttribute("aria-disabled") === "true"),
+  ).toBe(true);
+  expect(writes()).toHaveLength(0);
+});
+
+it.each(["unauthorized", "stop_unconfirmed", "retiring", "retiring_offline"])(
+  "explains %s and links to device settings",
+  async (serviceState) => {
+    const { writes } = await setup({ serviceState, revoked: "before" });
+    const link = await screen.findByRole("link", { name: en.chat.localDeviceSettings });
+    expect(link.getAttribute("href")).toBe(
+      serviceState === "unauthorized" ? `/devices/${deviceId}` : "/devices",
+    );
+    if (serviceState === "retiring_offline") await screen.findByText(en.chat.localRetiringOffline);
+    if (serviceState === "retiring") await screen.findByText(en.chat.localRetiring);
+    expect(writes()).toHaveLength(0);
+  },
+);
+
+it("recovery guidance avoids duplicate service instructions during a review", async () => {
+  await setup({ review: true, serviceState: "pending" });
+  await screen.findByText("Waiting for your approval to start the local agent service.");
+  await screen.findByRole("button", { name: "Mode: Choice 0" });
+  expect(screen.queryByText(en.chat.localServicePending)).toBeNull();
+});
+it("recovery guidance avoids a second stop notice", async () => {
+  await setup({ localStop: "online", serviceState: "service_stopping" });
+  await screen.findByText(en.chat.external.send.stopOnline);
+  await screen.findByRole("button", { name: "Mode: Choice 0" });
+  expect(screen.queryByText(en.chat.localServiceShuttingDown)).toBeNull();
+});
+it("recovery guidance takes priority over reselecting a disabled mode", async () => {
+  const { writes } = await setup({ serviceState: "stop_unconfirmed", revoked: "before" });
+  await screen.findByText(en.chat.localStopUnconfirmed);
+  sendComposer("keep");
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  await waitFor(() => expect(draftText()).toBe("keep"));
+  expect(screen.queryByText(en.chat.reconfirmMode)).toBeNull();
+});
+it("recovery guidance warns about concurrent writes on every new device route", () => {
+  for (const messages of [en, zh]) {
+    const chat = messages.chat;
+    for (const message of [
+      chat.localStopUnconfirmed,
+      chat.localRetiring,
+      chat.localRetiringOffline,
+    ]) {
+      expect(message).toMatch(/if permitted|若允许创建设备/i);
+      expect(message).toMatch(/same local directory|同一个本地目录/i);
+    }
+  }
+});

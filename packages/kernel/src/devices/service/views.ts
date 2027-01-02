@@ -5,6 +5,7 @@ import {
   pluginDescription,
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
+import { deviceOffline } from "../../dial-in/device-offline.js";
 import { ApiError } from "../../errors.js";
 import { bootstrapRefusals } from "../../extensions/bootstrap-refusals.js";
 import type { SetupGuideRef } from "../../extensions/plugin-guides.js";
@@ -322,7 +323,10 @@ async function readViews(
   const dialIn = new Set(rows.filter((r) => isDialIn(host, r.provider)).map((r) => r.id));
   const online = new Map(
     await Promise.all(
-      [...dialIn].map(async (deviceId) => [deviceId, await host.relay.online(deviceId)] as const),
+      [...dialIn].map(
+        async (deviceId) =>
+          [deviceId, (await deviceOffline(host.relay, deviceId)) === false] as const,
+      ),
     ),
   );
   return rows.map((r) =>

@@ -12,12 +12,13 @@ export async function recordSendResult(
   conversationId: string,
   messageId: string,
   outcome: SendResult,
+  stopUnconfirmed = false,
 ) {
   const [event] = await eventLog.appendIn(conversationId, [
     {
       type: "external_send_result",
       idemKey: `local-send:${messageId}`,
-      payload: { messageId, outcome },
+      payload: { messageId, outcome, ...(stopUnconfirmed && { stopUnconfirmed }) },
     },
   ]);
   return event?.seq ?? null;

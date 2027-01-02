@@ -181,6 +181,7 @@ export const externalTurnEvent = ev(
       state: z.enum(["ended", "failed"]),
       treeId: externalId.optional(),
       turnId: externalId.optional(),
+      stopUnconfirmed: z.literal(true).optional(),
       code: z.enum(EXTERNAL_TURN_FAILURE_CODES).optional(),
       diagnostic: z.string().optional(),
       contextWindow: z.unknown().optional(),
@@ -205,6 +206,7 @@ export const externalSendResultEvent = ev(
   z
     .object({
       messageId: externalId,
+      stopUnconfirmed: z.literal(true).optional(),
       outcome: z.enum([
         "cancelled",
         "expired",

@@ -22,8 +22,19 @@ const duePlacement = sql<boolean>`updated_at<=now()-interval '1 minute'
   AND NOT EXISTS (SELECT FROM capybara.device_work_bindings b
     WHERE b.org_id=device_service_placements.org_id AND b.device_id=device_service_placements.device_id
       AND b.placement_id=device_service_placements.placement_id AND b.status<>'stopped')
-  AND (status IN ('sealed','retiring') OR (
-    (status='retired' OR (status='installing' AND rotation_from IS NOT NULL))
+  AND (status IN ('sealed','retiring') OR
+    (status IN ('retired','stopped') AND next_spec ? 'recovery' AND install_dispatched_at IS NOT NULL
+      AND CASE WHEN next_spec #>> '{recovery,stoppedPlacement}' = placement_id
+        THEN status='retired' AND next_spec #>> '{recovery,verifyOnly}' IS DISTINCT FROM 'true'
+        ELSE EXISTS (SELECT FROM capybara.device_machines m
+          WHERE m.org_id=device_service_placements.org_id AND m.device_id=device_service_placements.device_id
+            AND m.id=device_service_placements.machine_id AND m.account_id=device_service_placements.account_id
+            AND m.revoked_at IS NULL AND m.consent->>'epoch'=device_service_placements.epoch)
+        END
+      AND EXISTS (SELECT FROM capybara.devices d WHERE d.org_id=device_service_placements.org_id
+        AND d.id=device_service_placements.device_id AND d.owner_account_id=device_service_placements.account_id AND d.deleted_at IS NULL)
+      AND next_spec #>> '{recovery,parked}' IS DISTINCT FROM 'true') OR (
+    NOT coalesce(next_spec ? 'recovery',false) AND (status='retired' OR (status='installing' AND rotation_from IS NOT NULL))
     AND EXISTS (SELECT FROM capybara.device_owner_consents c
       JOIN capybara.device_machines m ON m.org_id=c.org_id AND m.device_id=c.device_id AND m.id=c.machine_id
       JOIN capybara.device_owner_consents enabled ON enabled.org_id=c.org_id AND enabled.device_id=c.device_id

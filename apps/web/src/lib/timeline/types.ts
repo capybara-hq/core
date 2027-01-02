@@ -277,7 +277,7 @@ export type RunEnd =
   | { status: "stopped"; byAccountId: string | null; unhandled?: true }
   | {
       status: "failed";
-      failureCode?: ExternalTurnFailureCode;
+      failureCode?: ExternalTurnFailureCode | "stop_unconfirmed";
       /** Bound by the conversation, never read from a vendor event. */
       localAgent?: string;
       budget?: BudgetFailure;
@@ -345,7 +345,7 @@ export type TimelineEntry =
       kind: "user";
       localSend?: {
         messageId: string;
-        status: "waiting" | "stopping" | "sending" | LocalSendResult;
+        status: "waiting" | "stopping" | "sending" | LocalSendResult | "stop_unconfirmed";
       };
       key: string;
       seq: number;
@@ -488,7 +488,12 @@ export type TimelineEntry =
   /** A local agent's request (an external conversation): its options as buttons. */
   | { kind: "external-request"; key: string; item: ExternalRequestItem }
   | { kind: "external-notice"; key: string; code: ExternalNoticeCode }
-  | { kind: "external-notice"; key: string; code: "local_send"; outcome: LocalSendResult }
+  | {
+      kind: "external-notice";
+      key: string;
+      code: "local_send";
+      outcome: LocalSendResult | "stop_unconfirmed";
+    }
   | {
       kind: "card";
       key: string;

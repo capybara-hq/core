@@ -364,7 +364,7 @@ describe("targets and the first message", () => {
     const project = (restarting = false) =>
       projectTargetModes(
         { ...target, devices: [...target.devices] },
-        new Set(restarting ? [device] : []),
+        new Map(restarting ? [[device, "restarting"]] : []),
       ).devices[0]?.modes;
     expect(project()).toMatchObject(
       ["read-only", "edits", "full"].map((tier) => ({

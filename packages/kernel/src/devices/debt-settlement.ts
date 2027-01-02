@@ -9,6 +9,8 @@ import {
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { LOCAL_SERVICE } from "../device-access/host-decisions.js";
+import { recoveryWriter } from "../device-access/host-services/recovery.js";
 import { audit } from "../identity/audit.js";
 import { lockCommandStops, settleCommandStops } from "./debt-command-stops.js";
 import { UNKNOWN_ENROLLMENT } from "./enrollment-debt.js";
@@ -271,6 +273,46 @@ function verified(pin: string, challenge: DebtChallenge, r: DebtReceipt) {
   }
 }
 
+// Exact evidence names the service and placement. The consumed challenge
+// binds the old machine and the locked debt snapshot, including its epoch.
+async function confirmHostStops(
+  db: KernelSchemaDb,
+  s: Origin,
+  epoch: string,
+  rows: Awaited<ReturnType<typeof lockedWork>>["rows"],
+  keys: Set<string>,
+) {
+  for (const row of rows) {
+    const placementId = row.placement_id;
+    if (
+      row.service !== LOCAL_SERVICE ||
+      !placementId ||
+      row.epoch !== epoch ||
+      row.tree_id !== null ||
+      row.tag !== null ||
+      !keys.has(workKey({ service: LOCAL_SERVICE, placementId }))
+    )
+      continue;
+    await recoveryWriter(db, placementId);
+    await db
+      .updateTable("device_service_placements")
+      .set({
+        next_spec: sql`jsonb_set(next_spec,'{recovery,stoppedPlacement}',to_jsonb(placement_id))`,
+      })
+      .where("org_id", "=", s.orgId)
+      .where("device_id", "=", s.deviceId)
+      .where("account_id", "=", s.accountId)
+      .where("machine_id", "=", s.machineId)
+      .where("epoch", "=", epoch)
+      .where("extension", "=", "local-agents")
+      .where("service", "=", "agents")
+      .where("placement_id", "=", placementId)
+      .where("status", "=", "stopped")
+      .where(sql<boolean>`next_spec ? 'recovery'`)
+      .execute();
+  }
+}
+
 /** A false result can commit a proven subset. Only true authorizes debt.complete. */
 export async function confirmDebt(
   db: KernelSchemaDb,
@@ -304,6 +346,7 @@ export async function confirmDebt(
     return false;
   const keys = new Set(r.mode === "reboot" ? set.work.keys() : r.work.map(workKey));
   const ids = set.bindings.filter((b) => keys.has(b.key)).map((b) => b.id);
+  if (r.mode === "exact" && m.epoch) await confirmHostStops(db, s, m.epoch, set.rows, keys);
   const commands = set.commands.filter(
     (row) => !row.revoke_acknowledged && keys.has(workKey({ tag: row.tag })),
   );

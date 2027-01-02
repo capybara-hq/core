@@ -4,6 +4,13 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Local agent service recovery
+
+Keep migration 0331 in place on rollback. Older replicas can still stop services and revoke
+access. They cannot replace a placement with a pending recovery record. An approval on an old
+replica may fail and roll back. Retry it on an upgraded replica. New workers ask the original
+computer to confirm any missing stop receipt. If it cannot confirm, recovery remains blocked.
+
 ## Drain older versions before enabling direct chat
 
 The [deployment setting](../config.md) `directChat` defaults to `false`. It applies to every
