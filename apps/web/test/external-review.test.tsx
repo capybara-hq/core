@@ -402,13 +402,14 @@ for (const locale of ["en", "zh"] as const) {
     ...o,
     label: { ...o.label, zh: o.id === "no" ? "拒绝" : o.label.zh },
   }));
-  function local(agent: string, item: Parameters<typeof card>[0]) {
+  function local(agent: string, item: Parameters<typeof card>[0], targetKey?: string) {
     return (
       <ExternalRequestCard
         orgId="o1"
         conversationId="c1"
         item={{ ...item, options: localOptions }}
         agentName={agent}
+        targetKey={targetKey}
         place={place}
       />
     );
@@ -533,7 +534,7 @@ for (const locale of ["en", "zh"] as const) {
     );
     event.payload.options = [...options.slice(2), ...options.slice(1, 2)];
     stubApi({ [read]: () => json(200, { events: [event] }) });
-    renderPage(local("Codex", item), { locale });
+    renderPage(local("Codex", item, "codex"), { locale });
     fireEvent.click(await waitButton(full));
     await waitButton(turn);
     const text = document.body.textContent;

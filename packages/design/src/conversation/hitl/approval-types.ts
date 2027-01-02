@@ -121,6 +121,8 @@ export type ApprovalBlockProps = {
     status?: ReactNode;
     avatar?: AvatarValue | undefined;
     place?: string | undefined;
+    /** Server-recorded local-agents target, never inferred from tool text or label. */
+    targetKey?: string | undefined;
     projectPath?: string | undefined;
     missing?: readonly string[] | undefined;
     expanded: boolean;

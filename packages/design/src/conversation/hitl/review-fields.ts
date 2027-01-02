@@ -14,13 +14,14 @@ type Field = {
 
 // Validate the grammar first, then read tokens in source order. Object iteration would
 // lose repeated names and round numbers. An explicit stack also handles deeply nested inputs.
-function parse(text: string): Field | undefined {
+function parse(text: string) {
   try {
     JSON.parse(text);
   } catch {
     return;
   }
   const root: Field = { name: "", offset: 0, value: "", children: [] };
+  const fields: Field[] = [];
   const stack = [root];
   let name = "";
   for (const token of text.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]]|[^\s,:{}[\]"]+/gu)) {
@@ -43,13 +44,14 @@ function parse(text: string): Field | undefined {
     };
     name = "";
     parent.children.push(field);
+    fields.push(field);
     if (raw === "[" || raw === "{") {
       field.array = raw === "[";
       field.children = [];
       stack.push(field);
     }
   }
-  return root.children?.[0];
+  return { doc: fields[0], fields };
 }
 
 const labels = {
@@ -232,23 +234,14 @@ function titleKind(doc: Field | undefined, title: string) {
   );
 }
 
-const envelopes = new Set([
+// Codex app-server v2 approval params. Only command execution has a
+// separate callback ID. The registered driver determines the namespace.
+const codexMethods = new Set([
   "item/commandExecution/requestApproval",
   "item/fileChange/requestApproval",
   "item/permissions/requestApproval",
-  "execCommandApproval",
-  "applyPatchApproval",
-  "acp_tool",
 ]);
-const tracking = new Set([
-  "itemId",
-  "threadId",
-  "turnId",
-  "approvalId",
-  "callId",
-  "toolCallId",
-  "conversationId",
-]);
+const tracking = new Set(["itemId", "threadId", "turnId"]);
 const networkNote =
   "Port is not provided by the network approval context; pending requests to the same target may be approved together.";
 
@@ -256,16 +249,14 @@ type Action = NonNullable<ApprovalBlockProps["actions"]>[number];
 
 // A session label cannot describe a persistent or ambiguous destination. Inspect
 // the ordered fields, including repeated keys, before choosing any buttons.
-function sessionOnly(doc: Field | undefined) {
-  return (
-    doc?.children?.every((field) => {
-      if (field.name !== "appliedSessionPermissions") return true;
-      return (
-        field.array &&
-        field.children?.every((change) => unique(change, "destination")?.value === "session")
-      );
-    }) ?? true
-  );
+function sessionOnly(fields: Field[]) {
+  return fields.every((field) => {
+    if (field.name !== "appliedSessionPermissions") return true;
+    return (
+      field.array &&
+      field.children?.every((change) => unique(change, "destination")?.value === "session")
+    );
+  });
 }
 
 function matchesNetworkEffect(doc: Field, scope: string, effect: string) {
@@ -370,10 +361,17 @@ function sameMissing(field: Field, missing: readonly string[] | undefined) {
   );
 }
 
-function protocolMetadata(doc: Field, network: Field | undefined, hidden: Set<Field>) {
-  const input = unique(doc, "input");
+function protocolMetadata(
+  doc: Field,
+  method: string,
+  network: Field | undefined,
+  hidden: Set<Field>,
+) {
+  const input = object(unique(doc, "input"));
   for (const f of input?.children ?? []) {
-    if (tracking.has(f.name) && f.quoted && unique(input, f.name) === f) hidden.add(f);
+    const callback = method === "item/commandExecution/requestApproval" && f.name === "approvalId";
+    if ((tracking.has(f.name) || callback) && f.quoted && unique(input, f.name) === f)
+      hidden.add(f);
   }
   const context = object(unique(input, "networkApprovalContext"));
   if (
@@ -392,17 +390,18 @@ function metadata(
   t: Translate,
   kind: string,
   actions: readonly Action[],
-  missing?: readonly string[],
+  local?: ApprovalBlockProps["local"],
 ) {
   const hidden = new Set<Field>();
   const translated = new Map<Field, string>();
   const tool = unique(doc, "tool");
   if (tool && operation(tool.value) === kind) hidden.add(tool);
   const network = object(unique(doc, "networkApproval"));
-  if (tool && envelopes.has(tool.value)) protocolMetadata(doc, network, hidden);
+  if (local?.targetKey === "codex" && tool?.quoted && codexMethods.has(tool.value))
+    protocolMetadata(doc, tool.value, network, hidden);
   for (const field of doc.children ?? []) {
     const { name } = field;
-    if (name === "missing" && field === unique(doc, name) && sameMissing(field, missing))
+    if (name === "missing" && field === unique(doc, name) && sameMissing(field, local?.missing))
       hidden.add(field);
     if (name === "permissionSuggestions" || name === "appliedSessionPermissions")
       permissionMetadata(field, t, translated);
@@ -465,34 +464,40 @@ function labelOf(field: Field, parent: Field, t: Translate) {
 
 // Only compare the explicit working directory with the bound project on this
 // computer. A matching basename, a launch directory or a nested path proves nothing.
-function mainField(doc: Field, hidden: Set<Field>, projectPath?: string) {
+function omitRepeatedFields(fields: Field[], hidden: Set<Field>, projectPath?: string) {
+  const directories = fields.filter((f) => lookup(labels, f.name) === "cwd");
+  const [directory] = directories;
+  if (
+    directories.length === 1 &&
+    directory?.quoted &&
+    projectPath &&
+    directory.value === projectPath
+  )
+    hidden.add(directory);
+  // Tokens are in source order. Visit descendants first so heading-only
+  // chains disappear, without dropping genuinely empty objects or arrays.
+  for (let index = fields.length - 1; index > 0; index--) {
+    const field = fields[index];
+    if (field?.children?.length && field.children.every((f) => hidden.has(f))) hidden.add(field);
+  }
+}
+
+function mainField(doc: Field) {
   const input = child(doc, "input");
   const request = child(doc, "request");
   const subjects: Field[] = [];
-  const directories: Field[] = [];
   for (const source of [doc, input, child(input, "rawInput"), request]) {
     for (const field of source?.children ?? []) {
       if (!field.quoted) continue;
       const name = lookup(labels, field.name);
-      if (name === "cwd") directories.push(field);
       if (name && bodyFields.has(name)) subjects.push(field);
     }
   }
-  const [directory] = directories;
-  if (directories.length === 1 && directory && projectPath && directory.value === projectPath)
-    hidden.add(directory);
-  if (request?.children?.length && request.children.every((f) => hidden.has(f)))
-    hidden.add(request);
   return subjects.length === 1 ? subjects[0] : undefined;
 }
 
-function rowsOf(
-  doc: Field,
-  t: Translate,
-  { hidden, translated }: ReturnType<typeof metadata>,
-  projectPath?: string,
-) {
-  const main = mainField(doc, hidden, projectPath);
+function rowsOf(doc: Field, t: Translate, { hidden, translated }: ReturnType<typeof metadata>) {
+  const main = mainField(doc);
   const rows: ReviewRow[] = [];
   const stack = [{ field: doc, parent: doc, depth: 0 }];
   while (stack.length) {
@@ -538,16 +543,17 @@ export function reviewFields(
   offered: readonly Action[],
   local?: ApprovalBlockProps["local"],
 ) {
-  const doc = parse(text);
+  const { doc, fields } = parse(text) ?? { fields: [] };
   const kind = titleKind(doc, local?.title ?? "");
-  const actions = sessionOnly(doc)
+  const actions = sessionOnly(fields)
     ? offered
     : offered.filter((a) => a.kind === "once" || a.kind === "reject");
   const title = fillCopy(t(`local.title.${kind}`), { agent });
   if (!doc) return { title, actions, rows: undefined };
-  const facts = metadata(doc, t, kind, actions, local?.missing);
-  let rows = rowsOf(doc, t, facts, local?.place ? local.projectPath : undefined);
-  if (!rows.length) {
+  const facts = metadata(doc, t, kind, actions, local);
+  omitRepeatedFields(fields, facts.hidden, local?.place ? local.projectPath : undefined);
+  let rows = rowsOf(doc, t, facts);
+  if (!rows.some((row) => row.value !== "")) {
     // A title or a location alone cannot stand in for the entire request.
     facts.hidden.clear();
     rows = rowsOf(doc, t, facts);

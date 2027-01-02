@@ -58,6 +58,7 @@ export function Thread({
   localName,
   localAvatar,
   localPlace,
+  localTargetKey,
   localProjectPath,
   entries,
   read,
@@ -187,6 +188,7 @@ export function Thread({
       localName,
       localAvatar,
       localPlace,
+      localTargetKey,
       localProjectPath,
       info,
       reasoningOf,
@@ -226,6 +228,7 @@ export function Thread({
       localName,
       localAvatar,
       localPlace,
+      localTargetKey,
       localProjectPath,
       info,
       reasoningOf,
@@ -500,6 +503,7 @@ function EntryNode({
           agentName={c.localName}
           avatar={c.localAvatar}
           place={c.localPlace}
+          targetKey={c.localTargetKey}
           projectPath={c.localProjectPath}
         />
       );

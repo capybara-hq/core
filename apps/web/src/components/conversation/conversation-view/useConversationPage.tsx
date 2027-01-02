@@ -206,6 +206,7 @@ function ConversationThread({
         orgId={orgId}
         conversationId={conversationId}
         localName={external?.label}
+        localTargetKey={external?.extension === "local-agents" ? external.targetKey : undefined}
         localAvatar={localAvatar}
         localPlace={[deviceLabel, conv.conversation?.project?.name].filter(Boolean).join(" · ")}
         localProjectPath={

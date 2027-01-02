@@ -163,11 +163,13 @@ function ExternalRequestCardContent({
   agentName,
   avatar,
   place,
+  targetKey,
   projectPath,
 }: {
   agentName?: string | undefined;
   avatar?: AvatarValue | undefined;
   place?: string | undefined;
+  targetKey?: string | undefined;
   projectPath?: string | undefined;
   orgId: string;
   conversationId: string;
@@ -254,6 +256,7 @@ function ExternalRequestCardContent({
         local={{
           avatar,
           place,
+          targetKey,
           projectPath,
           missing: !status ? item.review?.missing : undefined,
           title: item.title,

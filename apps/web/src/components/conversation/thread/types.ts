@@ -20,6 +20,7 @@ export type ThreadProps = {
   localName?: string | undefined;
   localAvatar?: AvatarValue | undefined;
   localPlace?: string | undefined;
+  localTargetKey?: string | undefined;
   localProjectPath?: string | undefined;
   /** The timeline after `groupProcess` (lib/process.ts): a run's process is one `process` entry. */
   entries: ThreadEntry[];
@@ -130,6 +131,7 @@ export type EntryContext = {
   localName?: string | undefined;
   localAvatar?: AvatarValue | undefined;
   localPlace?: string | undefined;
+  localTargetKey?: string | undefined;
   localProjectPath?: string | undefined;
   info: ReadonlyMap<string, ToolInfo>;
   reasoningOf(m: ModelRef): boolean | undefined;
