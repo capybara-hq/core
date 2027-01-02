@@ -1,6 +1,9 @@
-import { Fragment, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { guardActivation } from "../controls/activation";
+import { Markdown } from "../display/markdown";
 import { useDesignT } from "../provider";
+import { ConversationPage } from "../templates/conversation-page";
+import type { ConversationPageProps } from "../templates/conversation-page/types";
 import { WorkspaceComposer } from "./composer";
 import { HitArea, WaitingMark, WorkingMark, WorkspaceIcon } from "./glyphs";
 import { WorkspaceNotice } from "./home";
@@ -10,36 +13,43 @@ function InlineProse({
   text,
   replyRef,
 }: Pick<WorkspaceThreadEntry, "replyRef"> & { text: string }) {
-  const parts: { offset: number; text: string; code: boolean }[] = [];
-  let cursor = 0;
-  for (const segment of text.split(/(`[^`]+`)/g)) {
-    const isCode = segment.startsWith("`") && segment.endsWith("`") && segment.length > 2;
-    parts.push({
-      offset: cursor,
-      text: isCode ? segment.slice(1, -1) : segment,
-      code: isCode,
-    });
-    cursor += segment.length;
-  }
   return (
-    <p ref={replyRef} data-part="prose" className="cb-ws-p">
-      <span className="cb-ws-msg-text">
-        {parts.map((part) =>
-          part.code ? (
-            <code key={part.offset} className="cb-ws-mono">
-              {part.text}
-            </code>
-          ) : (
-            <Fragment key={part.offset}>{part.text}</Fragment>
-          ),
-        )}
-      </span>
-    </p>
+    <Markdown
+      text={text}
+      paragraph={(content) => (
+        <p ref={replyRef} data-part="prose" className="cb-ws-p">
+          <span className="cb-ws-msg-text">{content}</span>
+        </p>
+      )}
+    />
+  );
+}
+
+export function WorkspaceHandoff({
+  onComputer,
+  needsComputer,
+}: {
+  onComputer: () => void;
+  needsComputer: boolean | undefined;
+}) {
+  const t = useDesignT();
+  return (
+    <button
+      type="button"
+      data-part="handoff"
+      className="cb-ws-btn cb-ws-handoff"
+      data-variant={needsComputer ? "outline" : undefined}
+      onKeyDownCapture={guardActivation}
+      onClick={onComputer}
+    >
+      <WorkspaceIcon name="monitor-smartphone" size={14} />
+      {t("ws.thread.newWithComputer")}
+      <HitArea />
+    </button>
   );
 }
 
 function ThreadEntryItem({ entry }: { entry: WorkspaceThreadEntry }) {
-  const t = useDesignT();
   if (entry.content) return <>{entry.content}</>;
   if (entry.kind === "user") {
     return (
@@ -48,18 +58,7 @@ function ThreadEntryItem({ entry }: { entry: WorkspaceThreadEntry }) {
           <span className="cb-ws-msg-text">{entry.text ?? ""}</span>
         </div>
         {entry.onComputer && (
-          <button
-            type="button"
-            data-part="handoff"
-            className="cb-ws-btn cb-ws-handoff"
-            data-variant={entry.needsComputer ? "outline" : undefined}
-            onKeyDownCapture={guardActivation}
-            onClick={entry.onComputer}
-          >
-            <WorkspaceIcon name="monitor-smartphone" size={14} />
-            {t("ws.thread.newWithComputer")}
-            <HitArea />
-          </button>
+          <WorkspaceHandoff onComputer={entry.onComputer} needsComputer={entry.needsComputer} />
         )}
       </>
     );
@@ -161,7 +160,29 @@ function ThreadFooter({
 }
 
 /** Shared V2 direct conversation thread + composer. */
-export function WorkspaceThread({
+type ConversationThreadProps = Pick<WorkspaceThreadProps, "composer" | "notice" | "above"> & {
+  conversation: ConversationPageProps;
+};
+export function WorkspaceThread(props: WorkspaceThreadProps | ConversationThreadProps) {
+  if ("conversation" in props) {
+    return (
+      <ConversationPage
+        {...props.conversation}
+        workspace
+        composer={
+          <>
+            {props.above}
+            {props.notice && <WorkspaceNotice modelNotice={props.notice} />}
+            <WorkspaceComposer {...props.composer} />
+          </>
+        }
+      />
+    );
+  }
+  return <WorkspaceEntries {...props} />;
+}
+
+function WorkspaceEntries({
   entries,
   footerTime,
   onCopy,

@@ -1,3 +1,4 @@
+import katex from "katex";
 import type {
   Definition,
   ImageReference,
@@ -13,10 +14,20 @@ import type {
 } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
+import { mathFromMarkdown } from "mdast-util-math";
 import { cjkFriendlyExtension } from "micromark-extension-cjk-friendly";
 import { gfmStrikethroughCjkFriendly } from "micromark-extension-cjk-friendly-gfm-strikethrough";
 import { gfm } from "micromark-extension-gfm";
-import { type CSSProperties, Fragment, type JSX, type ReactNode, useMemo, useRef } from "react";
+import { math } from "micromark-extension-math";
+import {
+  type CSSProperties,
+  Fragment,
+  type JSX,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useRef,
+} from "react";
 import { FileChip } from "../conversation/files";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
@@ -36,6 +47,8 @@ export type MarkdownProps = {
   onOpenPath?(path: string): void;
   /** Appended inside the last block, after its text (the streaming cursor). */
   tail?: ReactNode;
+  /** Preserve the host paragraph when the entire message fits in one. */
+  paragraph?(content: ReactNode): JSX.Element;
 };
 
 /** Body rows a Markdown table shows before "N more rows". */
@@ -59,8 +72,32 @@ export function isHttpUrl(url: string): boolean {
  * punctuation opens and closes emphasis, which plain CommonMark's flanking rules refuse. The
  * strikethrough extension must come after `gfm()`. Display only: the text itself is unchanged.
  */
-const MD_EXTENSIONS = [gfm(), cjkFriendlyExtension(), gfmStrikethroughCjkFriendly()];
-const MDAST_EXTENSIONS = [gfmFromMarkdown()];
+const MD_EXTENSIONS = [math(), gfm(), cjkFriendlyExtension(), gfmStrikethroughCjkFriendly()];
+const MDAST_EXTENSIONS = [mathFromMarkdown(), gfmFromMarkdown()];
+
+// Native MathML keeps formulas selectable and accessible without injected HTML or fonts.
+// Keep the node intact while subsequent streaming tokens update the rest of the reply.
+function Formula({ value, display = false }: { value: string; display?: boolean }) {
+  const render = useCallback(
+    (node: HTMLSpanElement | null) => {
+      if (!node) return;
+      try {
+        katex.render(value, node, {
+          output: "mathml",
+          displayMode: display,
+          trust: false,
+          maxSize: 20,
+          maxExpand: 500,
+          throwOnError: true,
+        });
+      } catch {
+        node.textContent = value;
+      }
+    },
+    [display, value],
+  );
+  return <span ref={render} className={display ? "cb-md-formula" : undefined} />;
+}
 
 function parse(text: string): Root {
   return fromMarkdown(text, { extensions: MD_EXTENSIONS, mdastExtensions: MDAST_EXTENSIONS });
@@ -155,6 +192,8 @@ function inline(node: PhrasingContent, ctx: Ctx, depth: number, key: number): Re
       return <del key={key}>{kids(node)}</del>;
     case "break":
       return <br key={key} />;
+    case "inlineMath":
+      return <Formula key={key} value={node.value} />;
     case "inlineCode":
       return ctx.onOpenPath !== undefined && ctx.paths.has(node.value) ? (
         chip(node.value, ctx, key)
@@ -361,6 +400,8 @@ function block(
       ) : (
         <ul key={key}>{listItems(node, ctx, depth + 1, tail)}</ul>
       );
+    case "math":
+      return withTail(<Formula key={key} value={node.value} display />, tail, key);
     case "code":
       return withTail(
         <CodeBlock
@@ -393,7 +434,7 @@ function block(
   }
 }
 
-export function Markdown({ text, paths, onOpenPath, tail }: MarkdownProps): JSX.Element {
+export function Markdown({ text, paths, onOpenPath, tail, paragraph }: MarkdownProps): JSX.Element {
   const t = useDesignT();
   const tree = useMemo(() => parse(text), [text]);
   const defs = useMemo(() => {
@@ -414,6 +455,14 @@ export function Markdown({ text, paths, onOpenPath, tail }: MarkdownProps): JSX.
     moreRows: (n) => (n === 1 ? t("conv.moreRow") : t("conv.moreRows").replace("{n}", String(n))),
     taskLabel: (done) => t(done ? "conv.taskDone" : "conv.taskTodo"),
   };
+  const first = tree.children[0];
+  if (paragraph && tree.children.length === 1 && first?.type === "paragraph")
+    return paragraph(
+      <>
+        {phrasing(first.children, ctx, 1)}
+        {tail}
+      </>,
+    );
   const content = blocks(tree.children, ctx, 0, tail);
   return (
     <div className="cb-md" data-part="markdown">

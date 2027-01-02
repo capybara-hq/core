@@ -11,6 +11,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import type { ReactNode, RefObject } from "react";
+import { useContext } from "react";
 import { type Agent, avatarValue } from "../../../lib/agents";
 import { targetAvatar } from "../../../lib/conversation-targets";
 import type { ExternalConversationView, ExternalDisplayState } from "../../../lib/conversations";
@@ -32,6 +33,7 @@ import { LeftoverBubbles, PendingBubbles } from "../PendingBubbles";
 import { useConversationPermission } from "../PermissionPicker";
 import { useRightAreaSlot } from "../RightArea";
 import { Thread } from "../Thread";
+import { WorkspaceActions } from "../thread/WorkspaceActions";
 import { useComposerUsage } from "../useComposerUsage";
 import { useConversation } from "../useConversation";
 import { useRootPermissionSubscription } from "../useRootPermissionSubscription";
@@ -189,6 +191,7 @@ function ConversationThread({
   onRetry: ReturnType<typeof useConversationActions>["retry"];
   slotThread: RightAreaSlot["thread"] | undefined;
 }) {
+  const workspace = useContext(WorkspaceActions);
   return (
     <>
       <StartedBy orgId={orgId} taskId={conv.conversation?.automationId ?? null} />
@@ -228,7 +231,7 @@ function ConversationThread({
         }}
         {...(tl.active || conv.conversation?.localReadOnly || conv.conversation?.directReadOnly
           ? {}
-          : { onRetry })}
+          : { onRetry: workspace?.retry ?? onRetry })}
         {...(slotThread ?? {})}
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
@@ -344,7 +347,7 @@ export function useConversationPage(
   orgId: string,
   conversationId: string,
   composer: RefObject<ComposerControl | null>,
-): { page: ConversationPageProps; dialogs: ReactNode } {
+) {
   const t = useTranslations("chat");
   const ts = useTranslations("subagents");
   const locale = useLocale() === "zh" ? "zh" : "en";
@@ -513,7 +516,7 @@ export function useConversationPage(
     reasoningOf: selection.reasoningOf,
   });
 
-  return buildConversationPageProps({
+  const built = buildConversationPageProps({
     orgId,
     conversationId,
     conv,
@@ -585,4 +588,5 @@ export function useConversationPage(
     permissionDialog: permission.dialog,
     localDialog: local.dialog,
   });
+  return { ...built, conv, tl, permission, deviceLabel, contextPct, actions };
 }

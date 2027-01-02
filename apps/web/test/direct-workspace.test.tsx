@@ -3,7 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ChatView from "../src/app/(app)/chat/[conversationId]/view";
 import NewChatView from "../src/app/(app)/view";
+import { Thread } from "../src/components/conversation/Thread";
 import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
+import { groupProcess } from "../src/lib/process";
+import type { TimelineEntry } from "../src/lib/timeline";
 import { DEFAULT_LIMITS } from "../src/lib/uploads";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
 import {
@@ -17,7 +20,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation, router } from "./support/navigation";
-import { ME } from "./support/render";
+import { ME, renderPage } from "./support/render";
 import { NOT_READY, renderFrame, shellOf } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -355,4 +358,287 @@ it.each([
   expect(view.container.querySelector(".cb-ws")).toBeNull();
   expect(screen.getByText("Legacy entry")).toBeTruthy();
   expect(posts(calls)).toEqual([]);
+});
+
+function history(...events: ReturnType<typeof ev>[]) {
+  return {
+    [`GET ${base}/conversations/c1/events`]: () =>
+      json(200, { events, turnsBefore: 0, people: {} }),
+  };
+}
+
+it("renders structured replies with the same semantic and safe Markdown as a conversation", async () => {
+  const text = [
+    "## Findings",
+    "- one",
+    "- two",
+    "",
+    "| left | right |",
+    "| --- | --- |",
+    "| 42 | ok |",
+    "",
+    "~~~ts",
+    "const answer = 42;",
+    "~~~",
+    "",
+    "> quoted",
+    "",
+    "Inline $x^2$",
+    "",
+    "$$",
+    "\\frac{1}{2}",
+    "$$",
+    "",
+    "[docs](https://example.org) [bad](javascript:alert)",
+  ].join("\n");
+  const { container } = thread(
+    history(
+      userMsg(1, "request"),
+      runStarted(2),
+      ev(3, "assistant_message", {
+        step: 1,
+        content: [
+          { type: "thinking", text: "thought" },
+          { type: "text", text },
+        ],
+        stopReason: "end_turn",
+      }),
+      ev(4, "run_finished", { consumedUpToSeq: 1, reason: "end_turn" }),
+    ),
+  );
+  await screen.findByRole("heading", { name: "Findings" });
+  expect(screen.getByRole("log").getAttribute("aria-live")).toBe("polite");
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
+  expect(screen.getByRole("table").textContent).toContain("42");
+  expect(container.querySelector("pre code")?.textContent).toContain("answer");
+  expect(container.querySelector("blockquote")?.textContent).toContain("quoted");
+  expect(container.querySelector("math msup")).toBeTruthy();
+  expect(container.querySelector("math mfrac")).toBeTruthy();
+  expect(screen.getByRole("link", { name: "docs" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "bad" })).toBeNull();
+  expect(container.querySelector('[data-entry="process"]')).toBeTruthy();
+});
+
+it("retries the failed run from its inline error without visiting the classic page", async () => {
+  const { calls, container } = thread({
+    ...history(
+      userMsg(1, "hello"),
+      runStarted(2),
+      ev(3, "run_failed", { error: { code: "model.timeout", message: "upstream timeout" } }),
+    ),
+    [`POST ${base}/conversations/c1/messages`]: () => json(201, { event: userMsg(4, "hello") }),
+  });
+  await waitFor(() =>
+    expect(container.querySelector('[data-run-status="failed"]')?.textContent).toMatch(/time/i),
+  );
+  fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+  await waitFor(() => expect(calls.some((c) => c.url.endsWith("/messages"))).toBe(true));
+  expect(bodyOf(calls.find((c) => c.url.endsWith("/messages")) as Call)).toMatchObject({
+    retryOf: 1,
+    text: "hello",
+  });
+  expect(router.push).not.toHaveBeenCalled();
+});
+
+it("keeps every timeline kind in the shared thread or its expandable groups", () => {
+  api();
+  const expiresAt = "2031-03-20T04:12:00Z";
+  const sample = {
+    user: { kind: "user", key: "user", seq: 1, text: "Request", files: [], attachments: [] },
+    thinking: {
+      kind: "thinking",
+      key: "thinking",
+      text: "Considering",
+      seconds: 2,
+      live: false,
+      model: null,
+    },
+    tools: {
+      kind: "tools",
+      key: "tools",
+      rows: [
+        {
+          row: { id: "t", kind: "command", name: "Bash", status: "done" },
+          toolKey: "Bash",
+          callId: "t",
+          input: { command: "pwd" },
+          outputId: null,
+        },
+      ],
+    },
+    "network-facts": {
+      kind: "network-facts",
+      key: "network",
+      callId: "t",
+      hosts: [{ host: "example.org", layer: "org" }],
+    },
+    divider: {
+      kind: "divider",
+      key: "compaction",
+      divider: "compacted",
+      summary: "Summary",
+      savedTokens: 42,
+    },
+    prose: { kind: "prose", key: "answer", text: "Answer", streaming: false, narration: false },
+    files: {
+      kind: "files",
+      key: "files",
+      images: [],
+      others: [
+        {
+          id: "f",
+          name: "answer.txt",
+          contentType: "text/plain",
+          size: 4,
+          callId: "t",
+          sourcePath: "answer.txt",
+        },
+      ],
+    },
+    subagents: {
+      kind: "subagents",
+      key: "children",
+      rows: [
+        {
+          input: {},
+          callId: "s",
+          row: {
+            id: "child",
+            agentType: "review",
+            description: "Review",
+            status: "waiting",
+            toolCalls: 1,
+          },
+        },
+      ],
+    },
+    "subagent-wait": {
+      kind: "subagent-wait",
+      key: "waiting",
+      subagent: { id: "child", name: "Reviewer" },
+      wait: "approval",
+      toolKey: "Bash",
+      ended: true,
+    },
+    task: { kind: "task", key: "task", text: "Child task", seq: 11 },
+    delivery: {
+      kind: "delivery",
+      key: "report",
+      subagentId: "child",
+      name: "Reviewer",
+      delivery: "report",
+      text: "Review complete",
+    },
+    "skill-report": { kind: "skill-report", key: "skill", text: "Skill result" },
+    background: {
+      kind: "background",
+      key: "background",
+      taskId: "job",
+      description: "Tests",
+      status: "completed",
+      exitCode: 0,
+    },
+    approval: {
+      kind: "approval",
+      key: "approval",
+      item: {
+        approvalId: "a",
+        callId: "a",
+        toolKey: "Bash",
+        input: {},
+        expiresAt,
+        decided: null,
+        decidedAt: null,
+      },
+    },
+    question: {
+      kind: "question",
+      key: "question",
+      item: {
+        questionId: "q",
+        callId: "q",
+        expiresAt,
+        form: { title: "Question", fields: [] },
+        answered: null,
+      },
+    },
+    connect: {
+      kind: "connect",
+      key: "connect",
+      item: { requestId: "c", callId: "c", connectorId: "service", connectorName: "Service" },
+    },
+    // Only local agent sessions receive these from the external protocol.
+    "external-request": {
+      kind: "external-request",
+      key: "request",
+      item: { requestId: "r", title: "External", options: [], answered: null, closed: null },
+    },
+    "external-notice": { kind: "external-notice", key: "version", code: "version_unknown" },
+    card: {
+      kind: "card",
+      key: "card",
+      callId: "t",
+      plugin: "demo",
+      view: "details",
+      placement: "output",
+    },
+    "device-code": {
+      kind: "device-code",
+      key: "login",
+      callId: "l",
+      url: "https://example.org",
+      code: "ABCD",
+    },
+    handoff: {
+      kind: "handoff",
+      key: "link",
+      callId: "h",
+      title: "Open",
+      target: { type: "link", url: "https://example.org" },
+    },
+    reveal: { kind: "reveal", key: "invite", callId: "i", runId: "r", reveal: "invitation_link" },
+    run: {
+      kind: "run",
+      key: "end",
+      runId: "r",
+      at: expiresAt,
+      durationMs: 4000,
+      model: null,
+      tokens: null,
+      status: "stopped",
+      byAccountId: null,
+    },
+  } satisfies { [K in TimelineEntry["kind"]]: Extract<TimelineEntry, { kind: K }> };
+  const entries = groupProcess(Object.values(sample));
+  const keys = entries.flatMap((e) => {
+    if (e.kind === "process") return e.steps.map((s) => s.key);
+    if (e.kind === "pending") return e.items.map((s) => s.key);
+    return [e.key];
+  });
+  expect(keys).toEqual(Object.values(sample).map((e) => e.key));
+  const { container } = renderPage(
+    <Thread
+      orgId="o1"
+      conversationId="c1"
+      entries={entries}
+      info={new Map()}
+      reasoningOf={() => true}
+      renderCard={() => "Plugin output"}
+    />,
+  );
+  expect(
+    Array.from(container.querySelectorAll("[data-entry]"), (node) =>
+      node.getAttribute("data-entry"),
+    ),
+  ).toEqual(entries.map((e) => e.kind));
+  fireEvent.click(screen.getByText("Show"));
+  fireEvent.click(screen.getByText("Report"));
+  for (const label of [
+    "Child task",
+    "Review complete",
+    "Skill result",
+    "Plugin output",
+    "answer.txt",
+  ])
+    expect(container.textContent).toContain(label);
 });

@@ -16,7 +16,7 @@ import {
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import { cancelLocalSend } from "../../../lib/conversations";
 import { type PersonRef, usePersonLookup } from "../../../lib/people";
 import { catchUpEvents, conversationQuery } from "../../../lib/query/conversation";
@@ -26,6 +26,7 @@ import { fileDownloadUrl } from "../../../lib/uploads";
 import { useErrorMessage } from "../../../lib/use-error-message";
 import { useOpenDownload } from "../../SessionFilePreview";
 import { useSession } from "../../shell/session";
+import { WorkspaceActions } from "../thread/WorkspaceActions";
 import { type EntryContext, imageSrcOf } from "./types";
 
 type UserTimelineEntry = Extract<TimelineEntry, { kind: "user" }>;
@@ -181,6 +182,7 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
   const onOpenFile = c.has.openFile ? (id: string) => c.cb.current.onOpenFile?.(id) : undefined;
   const srcOf = (id: string) => imageSrcOf(c, id);
 
+  const workspace = useContext(WorkspaceActions);
   const atts = buildUserAttachments(e, srcOf);
   // The message's images, all navigable in the viewer; the one it shows is `zoomId`.
   const pictures = e.files.filter((f) => f.kind === "image");
@@ -251,6 +253,7 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
             }
           : {})}
       />
+      {workspace?.conversationId === c.conversationId && workspace.afterUser(e)}
       {pictures.length > 0 ? (
         <ImageViewer
           open={zoomIndex >= 0}

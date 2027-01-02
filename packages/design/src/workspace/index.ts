@@ -23,7 +23,7 @@ export {
 } from "./overlays";
 export { WorkspaceShell } from "./shell";
 export { WorkspaceListControl, WorkspaceSidebar } from "./sidebar";
-export { WorkspaceThread } from "./thread";
+export { WorkspaceHandoff, WorkspaceThread } from "./thread";
 export type {
   WorkspaceActivityStatus,
   WorkspaceAvatarSource,

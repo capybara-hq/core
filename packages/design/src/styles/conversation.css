@@ -161,6 +161,10 @@ button.cb-tool-line:focus-visible {
   line-height: var(--cb-type-prose-line);
   overflow-wrap: anywhere;
 }
+.cb-md-formula {
+  display: block;
+  overflow-x: auto;
+}
 .cb-md > * {
   margin: 0;
 }

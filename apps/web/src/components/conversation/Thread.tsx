@@ -1,6 +1,15 @@
 "use client";
 
-import { Disclosure, Prose, Reply, RunRow, Stack, SubagentGroup, Text } from "@capybara-hq/design";
+import {
+  Disclosure,
+  Prose,
+  Reply,
+  RunRow,
+  Stack,
+  SubagentGroup,
+  Text,
+  UserBubble,
+} from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import {
   memo,
@@ -433,10 +442,10 @@ function EntryNode({
       );
     }
     case "task":
-      if (e.skills === undefined) return renderTask?.(e) ?? null;
+      if (e.skills === undefined) return renderTask?.(e) ?? <UserBubble text={e.text} />;
       return (
         <>
-          {renderTask?.(e) ?? null}
+          {renderTask?.(e) ?? <UserBubble text={e.text} />}
           {e.skills.map((s) => (
             <Disclosure key={s.label} summary={t("templateSkill", { skill: s.label })}>
               <Text variant="small" tone="muted" pre>
@@ -511,5 +520,9 @@ function EntryNode({
       return <BackgroundEntry e={e} onOpenTask={onOpenTask} />;
     case "run":
       return <RunEntry e={e} c={c} />;
+    default: {
+      const unreachable: never = e;
+      return unreachable;
+    }
   }
 }

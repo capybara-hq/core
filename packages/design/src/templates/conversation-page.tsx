@@ -196,6 +196,7 @@ export function ConversationPage({
   history,
   working,
   queue,
+  workspace,
   composer,
   announce,
   properties,
@@ -282,6 +283,7 @@ export function ConversationPage({
     <div
       ref={root}
       className="cb-template cb-conv-page"
+      data-workspace={workspace || undefined}
       data-template="ConversationPage"
       data-right={pushed ? "pushed" : right}
       data-right-full={full ? "true" : undefined}
@@ -297,11 +299,13 @@ export function ConversationPage({
           onClickCapture={rememberOpener}
           {...getMainInertProps(pushed, inShell)}
         >
-          <ConversationTitleBar
-            newConversation={newConversation}
-            titleBar={titleBar}
-            loadingTitle={loading?.title === true}
-          />
+          {!workspace && (
+            <ConversationTitleBar
+              newConversation={newConversation}
+              titleBar={titleBar}
+              loadingTitle={loading?.title === true}
+            />
+          )}
           <div className="cb-conv-cols">
             {showFullPlaceholder ? (
               // the content area the maximised panel slot lies over (below)

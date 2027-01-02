@@ -1711,3 +1711,28 @@
   color: var(--cb-ink);
   text-align: start;
 }
+
+.cb-conv-page[data-workspace] .cb-md-code,
+.cb-ws-p .cb-md-code {
+  font: 12px / 18px var(--cb-ws-mono);
+  padding: 0;
+  background: none;
+}
+.cb-conv-page[data-workspace] {
+  --cb-layout-chat: 728px;
+}
+.cb-conv-page[data-workspace] .cb-conv-composer {
+  max-width: none;
+  padding: 0;
+}
+.cb-conv-page[data-workspace] .cb-prose {
+  font-size: 14px;
+  line-height: 24px;
+}
+.cb-conv-page[data-workspace] .cb-ws-handoff {
+  display: flex;
+  margin: 0 0 0 auto;
+}
+.cb-conv-page[data-workspace] [data-entry="user"]:hover .cb-ws-handoff {
+  opacity: 1;
+}
