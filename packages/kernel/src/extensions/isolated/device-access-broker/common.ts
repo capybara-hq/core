@@ -9,8 +9,6 @@ import {
   isFileSystemGoneError,
   isSandboxGoneError,
   isSandboxOperationOutcomeUnknownError,
-  isSandboxScopeDeniedError,
-  isSandboxWorkUnsettledError,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
 import { personOf } from "../../../device-access/person-handles.js";
@@ -44,17 +42,44 @@ export function refuse(): never {
   throw new IsolatedRpcError("refused");
 }
 
+/**
+ * Classifies, reads correlation metadata, and logs a broker refusal without ever throwing,
+ * so callers can unconditionally run {@link refuse}.
+ */
+export function recordBrokerRefusal(
+  log: BrokerRefusalLogger | undefined,
+  stage: "broker.auth" | "broker.device_access",
+  scope: Invocation,
+  classify: () => RefusalReason | undefined,
+  relayId?: string,
+): void {
+  if (!log) return;
+  try {
+    let reason: RefusalReason | undefined;
+    try {
+      reason = classify();
+    } catch {
+      reason = "CHECK_FAILED";
+    }
+    if (reason === undefined) return;
+    logRefusal(log, {
+      stage,
+      reason,
+      correlationId: scope.refusalCorrelation?.correlationId,
+      attempt: scope.refusalCorrelation?.attempt,
+      relayId,
+    });
+  } catch {
+    // Classification, correlation lookup, and logging must never alter refusal semantics.
+  }
+}
+
 function refuseAuth(
   log: BrokerRefusalLogger | undefined,
   scope: Invocation,
   reason: RefusalReason,
 ): never {
-  logRefusal(log, {
-    stage: "broker.auth",
-    reason,
-    correlationId: scope.refusalCorrelation?.correlationId,
-    attempt: scope.refusalCorrelation?.attempt,
-  });
+  recordBrokerRefusal(log, "broker.auth", scope, () => reason);
   return refuse();
 }
 
@@ -63,10 +88,10 @@ function classifyBrokerRefusal(
   scope: Invocation,
   signal: AbortSignal,
   timedOut: boolean,
-): RefusalReason {
+): RefusalReason | undefined {
   if (timedOut) return "TRANSPORT_UNAVAILABLE";
   if (signal.aborted) {
-    return scope.authoritySignal?.aborted ? "GRANT_STALE" : "TRANSPORT_UNAVAILABLE";
+    return scope.authoritySignal?.aborted ? "GRANT_STALE" : undefined;
   }
   if (
     isDeviceOfflineError(error) ||
@@ -78,10 +103,7 @@ function classifyBrokerRefusal(
   ) {
     return "TRANSPORT_UNAVAILABLE";
   }
-  if (error instanceof IsolatedGrantUncertain || isSandboxScopeDeniedError(error)) {
-    return "GRANT_STALE";
-  }
-  if (isSandboxWorkUnsettledError(error)) return "DRAIN_STOP_PENDING";
+  if (error instanceof IsolatedGrantUncertain) return "GRANT_STALE";
   if (
     isSandboxGoneError(error) ||
     isFileSystemGoneError(error) ||
@@ -90,13 +112,8 @@ function classifyBrokerRefusal(
     return "IDENTITY_CHANGED";
   }
   if (error instanceof IsolatedRpcError) {
-    if (
-      error.code === "deadline" ||
-      error.code === "cancelled" ||
-      error.code === "closed" ||
-      error.code === "draining" ||
-      error.code === "overloaded"
-    ) {
+    if (error.code === "cancelled" || error.code === "closed") return undefined;
+    if (error.code === "deadline" || error.code === "draining" || error.code === "overloaded") {
       return "TRANSPORT_UNAVAILABLE";
     }
     if (error.code === "refused" && scope.authoritySignal?.aborted) {
@@ -278,13 +295,13 @@ export async function answer(
       const failure = routeApiFailure(method, error.code);
       if (failure) return { ok: false, error: failure };
     }
-    logRefusal(log, {
-      stage: "broker.device_access",
-      reason: classifyBrokerRefusal(error, scope, signal, timedOut),
-      correlationId: scope.refusalCorrelation?.correlationId,
-      attempt: scope.refusalCorrelation?.attempt,
+    recordBrokerRefusal(
+      log,
+      "broker.device_access",
+      scope,
+      () => classifyBrokerRefusal(error, scope, signal, timedOut),
       relayId,
-    });
+    );
     return refuse();
   } finally {
     clearTimeout(timer);

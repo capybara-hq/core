@@ -5806,4 +5806,328 @@ describe("refusal reason diagnostics", () => {
       resetRefusalRateLimiter();
     }
   });
+
+  it.each(["first", "final"] as const)(
+    "preserves take refusal phase and CHECK_FAILED when %s local check throws inside authenticateIsolatedItem",
+    async (which) => {
+      setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+      const gw = a.app.get(DialInGateway);
+      const gwLog = vi.spyOn(gw.log, "warn");
+      const machines = a.app.get(DialInMachines);
+      const actualMaxFrame = gw.maxFrameBytes.bind(gw);
+      const actualDispatch = machines.dispatchGeneration.bind(machines);
+      let throwNextMaxFrame = false;
+      let armOnNextDispatch = false;
+      const maxFrameSpy = vi.spyOn(gw, "maxFrameBytes").mockImplementation(() => {
+        if (throwNextMaxFrame) {
+          throwNextMaxFrame = false;
+          throw new Error(`local check ${which} exploded`);
+        }
+        return actualMaxFrame();
+      });
+      const dispatchSpy = vi
+        .spyOn(machines, "dispatchGeneration")
+        .mockImplementation(async (...args) => {
+          const gen = await actualDispatch(...args);
+          if (armOnNextDispatch) {
+            armOnNextDispatch = false;
+            throwNextMaxFrame = true;
+          }
+          return gen;
+        });
+      try {
+        const x = await setup();
+        const c = await x.capture();
+        const id = c.gateway.requestId();
+        const claimed = which === "first" ? barrier(a, "claim", true) : undefined;
+        try {
+          if (which === "final") armOnNextDispatch = true;
+          const sent = transmit(c);
+          if (claimed) {
+            await claimed.hit;
+            throwNextMaxFrame = true;
+            claimed.release();
+          }
+          expect(isDeviceRequestNotSent(await sent)).toBe(true);
+        } finally {
+          c.dispose();
+        }
+        const state = await x.cache.hgetall(x.keys.state(id));
+        expect(state.phase).toBe("refused");
+        expect(state.refusal).toBe("take");
+        expect(state.closed).toBeUndefined();
+        expect(state.ended).toBeUndefined();
+        expect(requests(x.socket)).toEqual([]);
+        expect(refusalRecords(gwLog)).toContainEqual({
+          stage: "gateway.take",
+          reason: "CHECK_FAILED",
+          relayId: id,
+        });
+      } finally {
+        dispatchSpy.mockRestore();
+        maxFrameSpy.mockRestore();
+        gwLog.mockRestore();
+        resetRefusalRateLimiter();
+      }
+    },
+  );
+
+  it.each(["first", "final"] as const)(
+    "closes reply and blocks duplicate reply success when %s local check throws inside authenticateIsolatedItem",
+    async (which) => {
+      setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+      const gw = a.app.get(DialInGateway);
+      const gwLog = vi.spyOn(gw.log, "warn");
+      const machines = a.app.get(DialInMachines);
+      const actualMaxFrame = gw.maxFrameBytes.bind(gw);
+      const actualDispatch = machines.dispatchGeneration.bind(machines);
+      let throwNextMaxFrame = false;
+      let armOnNextDispatch = false;
+      const maxFrameSpy = vi.spyOn(gw, "maxFrameBytes").mockImplementation(() => {
+        if (throwNextMaxFrame) {
+          throwNextMaxFrame = false;
+          throw new Error(`reply local check ${which} exploded`);
+        }
+        return actualMaxFrame();
+      });
+      const dispatchSpy = vi
+        .spyOn(machines, "dispatchGeneration")
+        .mockImplementation(async (...args) => {
+          const gen = await actualDispatch(...args);
+          if (armOnNextDispatch) {
+            armOnNextDispatch = false;
+            throwNextMaxFrame = true;
+          }
+          return gen;
+        });
+      try {
+        const x = await setup();
+        const c = await x.capture();
+        const id = c.gateway.requestId();
+        const actualHmget = x.cache.hmget.bind(x.cache);
+        let armOnHmget = false;
+        const hmgetSpy = vi.spyOn(x.cache, "hmget").mockImplementation((async (
+          ...args: Parameters<typeof actualHmget>
+        ) => {
+          const result = await actualHmget(...args);
+          if (armOnHmget && String(args[0]) === x.keys.state(id)) {
+            armOnHmget = false;
+            throwNextMaxFrame = true;
+          }
+          return result;
+        }) as typeof actualHmget);
+        try {
+          const sent = transmit(c);
+          const req = await waitFor(async () => requests(x.socket)[0]);
+          expect(req.id).toBe(id);
+          if (which === "first") armOnHmget = true;
+          else armOnNextDispatch = true;
+          await completedReply(x.socket, req.id, { ok: true, result: x.debt.pair.expected });
+
+          const afterFirst = await x.cache.hgetall(x.keys.state(id));
+          expect(afterFirst.phase).toBe("may-have-sent");
+          expect(afterFirst.refusal).toBeUndefined();
+          expect(afterFirst.closed).toBe("1");
+          expect(afterFirst.ended).toBeUndefined();
+          expect(refusalRecords(gwLog)).toContainEqual({
+            stage: "gateway.reply",
+            reason: "CHECK_FAILED",
+            relayId: id,
+          });
+
+          // Repeating the exact same reply must not turn into a successful answer.
+          await completedReply(x.socket, req.id, { ok: true, result: x.debt.pair.expected });
+          const afterSecond = await x.cache.hgetall(x.keys.state(id));
+          expect(afterSecond.phase).toBe("may-have-sent");
+          expect(afterSecond.refusal).toBeUndefined();
+          expect(afterSecond.closed).toBe("1");
+          expect(afterSecond.ended).toBe("1");
+          expect(await x.cache.get(x.keys.result(id))).toBeNull();
+          expect(await sent).toSatisfy(isSandboxOperationOutcomeUnknownError);
+        } finally {
+          hmgetSpy.mockRestore();
+          c.dispose();
+        }
+      } finally {
+        dispatchSpy.mockRestore();
+        maxFrameSpy.mockRestore();
+        gwLog.mockRestore();
+        resetRefusalRateLimiter();
+      }
+    },
+  );
+
+  it("does not log refusal when ANSWER succeeds and post-answer publish fails", async () => {
+    setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+    const gw = a.app.get(DialInGateway);
+    const gwLog = vi.spyOn(gw.log, "warn");
+    const actualPublish = gw.bus.publish.bind(gw.bus);
+    let failTopic: string | undefined;
+    const publishSpy = vi.spyOn(gw.bus, "publish").mockImplementation(async (topic, payload) => {
+      if (failTopic && topic === failTopic) {
+        failTopic = undefined;
+        throw new Error("bus publish failed after answer");
+      }
+      return actualPublish(topic, payload);
+    });
+    try {
+      const x = await setup();
+      const c = await x.capture();
+      const id = c.gateway.requestId();
+      try {
+        const sent = transmit(c);
+        const req = await waitFor(async () => requests(x.socket)[0]);
+        failTopic = `device.res.${id}`;
+        await completedReply(x.socket, req.id, { ok: true, result: x.debt.pair.expected });
+        expect(await x.cache.hget(x.keys.state(id), "phase")).toBe("answered");
+        expect(refusalRecords(gwLog).filter((r) => r.relayId === id)).toEqual([]);
+        await sent;
+      } finally {
+        c.dispose();
+      }
+    } finally {
+      publishSpy.mockRestore();
+      gwLog.mockRestore();
+      resetRefusalRateLimiter();
+    }
+  });
+
+  it("does not log DRAIN_STOP_PENDING when draining flips from true to false before send", async () => {
+    setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+    const gw = a.app.get(DialInGateway);
+    const gwLog = vi.spyOn(gw.log, "warn");
+    try {
+      const x = await setup();
+      const { connections } = x.socket.gateway as unknown as {
+        connections: ReadonlySet<{ connectionId: string; draining: boolean }>;
+      };
+      const conn = required(
+        [...connections].find((entry) => entry.connectionId === x.socket.ready.connectionId),
+      );
+      conn.draining = true;
+      const c = await x.capture();
+      const id = c.gateway.requestId();
+      const reserved = barrier(a, "reserve", true);
+      try {
+        const sent = transmit(c);
+        await reserved.hit;
+        conn.draining = false;
+        reserved.release();
+        await waitFor(async () => {
+          const hits = refusalRecords(gwLog).filter(
+            (r) => r.stage === "gateway.write" && r.relayId === id,
+          );
+          return hits.length > 0 ? hits : undefined;
+        });
+        expect(requests(x.socket)).toEqual([]);
+        expect(refusalRecords(gwLog)).not.toContainEqual({
+          stage: "gateway.write",
+          reason: "DRAIN_STOP_PENDING",
+          relayId: id,
+        });
+        expect(refusalRecords(gwLog)).toContainEqual({
+          stage: "gateway.write",
+          reason: "CHECK_FAILED",
+          relayId: id,
+        });
+        c.dispose();
+        await sent;
+      } finally {
+        c.dispose();
+      }
+    } finally {
+      gwLog.mockRestore();
+      resetRefusalRateLimiter();
+    }
+  });
+
+  it.each(["claim", "reserve"] as const)(
+    "logs CHECK_FAILED rather than LEASE_LOST when %s returns 0",
+    async (script) => {
+      setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+      const gw = a.app.get(DialInGateway);
+      const gwLog = vi.spyOn(gw.log, "warn");
+      const redis = gw.redis;
+      const actualEval = redis.eval.bind(redis);
+      try {
+        const x = await setup();
+        const c = await x.capture();
+        const id = c.gateway.requestId();
+        let armed = true;
+        const evalSpy = vi.spyOn(redis, "eval").mockImplementation((async (
+          ...args: Parameters<typeof actualEval>
+        ) => {
+          if (armed && String(args[0]).includes(`isolated:${script}`)) {
+            armed = false;
+            return 0;
+          }
+          return actualEval(...args);
+        }) as typeof actualEval);
+        try {
+          const sent = transmit(c);
+          const stage = script === "claim" ? "gateway.take" : "gateway.write";
+          await waitFor(async () => {
+            const hits = refusalRecords(gwLog).filter((r) => r.stage === stage && r.relayId === id);
+            return hits.length > 0 ? hits : undefined;
+          });
+          expect(refusalRecords(gwLog)).toContainEqual({
+            stage,
+            reason: "CHECK_FAILED",
+            relayId: id,
+          });
+          expect(refusalRecords(gwLog)).not.toContainEqual({
+            stage,
+            reason: "LEASE_LOST",
+            relayId: id,
+          });
+          c.dispose();
+          await sent;
+        } finally {
+          evalSpy.mockRestore();
+          c.dispose();
+        }
+      } finally {
+        gwLog.mockRestore();
+        resetRefusalRateLimiter();
+      }
+    },
+  );
+
+  it.each(["caller", "close"] as const)(
+    "does not log gateway.write refusal when a pending probe ends via normal %s",
+    async (mode) => {
+      setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+      const gw = a.app.get(DialInGateway);
+      const gwLog = vi.spyOn(gw.log, "warn");
+      try {
+        const x = await networkSetup();
+        const id = x.c.gateway.requestId();
+        try {
+          const { connections } = x.socket.gateway as unknown as {
+            connections: ReadonlySet<{
+              connectionId: string;
+              probes: Map<string, { cancel(): void }>;
+              shutdown(): Promise<void>;
+            }>;
+          };
+          const conn = required(
+            [...connections].find((entry) => entry.connectionId === x.socket.ready.connectionId),
+          );
+          expect(conn.probes.size).toBe(1);
+          if (mode === "caller") {
+            for (const probe of conn.probes.values()) probe.cancel();
+          } else {
+            await conn.shutdown();
+          }
+          expect(isDeviceRequestNotSent(await x.sent)).toBe(true);
+          expect(refusalRecords(gwLog).filter((r) => r.relayId === id)).toEqual([]);
+        } finally {
+          x.c.dispose();
+        }
+      } finally {
+        gwLog.mockRestore();
+        resetRefusalRateLimiter();
+      }
+    },
+  );
 });

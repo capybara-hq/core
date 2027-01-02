@@ -58,15 +58,19 @@ interface DispatchGateRow {
 function classifyDispatchRefusal(
   row: DispatchGateRow | undefined,
   barrier: boolean,
+  target: DispatchTarget,
 ): RefusalReason {
   if (!row) return "IDENTITY_CHANGED";
   if (row.has_legacy_fence || row.has_enrollment_debt) return "DRAIN_STOP_PENDING";
   if (!row.network_ok) return "GRANT_STALE";
   if (row.has_host_stop_owed) return "HOST_STOP_OWED";
-  if (row.has_stopping_binding) return barrier ? "DRAIN_STOP_PENDING" : "SERVICE_STOP_PENDING";
+  if (row.has_stopping_binding) {
+    if (barrier) return "DRAIN_STOP_PENDING";
+    return !target.tag && (target.service || target.tree) ? "SERVICE_STOP_PENDING" : "CHECK_FAILED";
+  }
   if (!row.ceiling_ok || row.has_withdrawal) return "GRANT_STALE";
   if (row.has_revoked_private_host) return barrier ? "DRAIN_STOP_PENDING" : "GRANT_STALE";
-  if (row.has_revoked_intent) return barrier ? "DRAIN_STOP_PENDING" : "SERVICE_STOP_PENDING";
+  if (row.has_revoked_intent && barrier) return "DRAIN_STOP_PENDING";
   return "CHECK_FAILED";
 }
 
@@ -259,7 +263,7 @@ export async function queryDispatchGeneration(
   if (dispatchGateAdmits(row)) return dispatchPair(row.generation, row.consent_revision);
   if (onRefused) {
     try {
-      onRefused(classifyDispatchRefusal(row, barrier));
+      onRefused(classifyDispatchRefusal(row, barrier, target));
     } catch {
       // Diagnostic callback failure must never alter admission results.
     }

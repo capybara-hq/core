@@ -195,70 +195,49 @@ function isIsolatedAdmitted(
   );
 }
 
-type AuthResult = { allowed: true } | { allowed: false; reason: RefusalReason };
-
 /** Check the credential and current drain rules without letting a control finish drain. */
 async function authenticateIsolatedItem(
   conn: ConnectionContext,
   item: IsolatedItem,
-): Promise<AuthResult> {
+): Promise<RefusalReason | undefined> {
   const {
     pin,
     request: { body },
   } = item;
+  if (!conn.fixture) return "LEASE_LOST";
   const pinReason = localPinRefusalReason(conn, pin);
-  if (!conn.fixture || pinReason !== undefined) {
-    return { allowed: false, reason: pinReason ?? "LEASE_LOST" };
-  }
+  if (pinReason !== undefined) return pinReason;
   const target = dispatchTarget(body);
-  let facts: Awaited<ReturnType<typeof isolatedFacts>>;
-  try {
-    facts = await isolatedFacts(
-      conn.fixture.db,
-      conn.deviceId,
-      isolatedFactsTarget(target, body),
-      {
-        machineId: conn.identity.machineId,
-        connectionId: conn.connectionId,
-        maxFrameBytes: pin.maxFrameBytes,
-        programRunId: pin.programRunId,
-      },
-      conn.token,
-    );
-  } catch {
-    return { allowed: false, reason: "CHECK_FAILED" };
-  }
+  const facts = await isolatedFacts(
+    conn.fixture.db,
+    conn.deviceId,
+    isolatedFactsTarget(target, body),
+    {
+      machineId: conn.identity.machineId,
+      connectionId: conn.connectionId,
+      maxFrameBytes: pin.maxFrameBytes,
+      programRunId: pin.programRunId,
+    },
+    conn.token,
+  );
 
   let dispatchReason: RefusalReason | undefined;
-  let generation: string | undefined;
-  try {
-    generation = await conn.gw.machines.dispatchGeneration(
-      conn.identity,
-      conn.credential,
-      cleanupBody(body),
-      conn.draining,
-      target,
-      (reason) => {
-        dispatchReason = reason;
-      },
-    );
-  } catch {
-    return { allowed: false, reason: "CHECK_FAILED" };
-  }
-  if (generation === undefined) {
-    return { allowed: false, reason: dispatchReason ?? "CHECK_FAILED" };
-  }
-  if (generation !== pin.dispatchGeneration) {
-    return { allowed: false, reason: "GRANT_STALE" };
-  }
+  const generation = await conn.gw.machines.dispatchGeneration(
+    conn.identity,
+    conn.credential,
+    cleanupBody(body),
+    conn.draining,
+    target,
+    (reason) => {
+      dispatchReason = reason;
+    },
+  );
+  if (generation === undefined) return dispatchReason ?? "CHECK_FAILED";
+  if (generation !== pin.dispatchGeneration) return "GRANT_STALE";
   if (!isDeepStrictEqual(pin, facts.pin) || !isDeepStrictEqual(body, facts.body)) {
-    return { allowed: false, reason: "IDENTITY_CHANGED" };
+    return "IDENTITY_CHANGED";
   }
-  const finalPinReason = localPinRefusalReason(conn, pin);
-  if (finalPinReason !== undefined) {
-    return { allowed: false, reason: finalPinReason };
-  }
-  return { allowed: true };
+  return localPinRefusalReason(conn, pin);
 }
 
 async function verifyIsolatedHead(
@@ -291,14 +270,31 @@ async function verifyIsolatedHead(
   return { item, raw: head, mac };
 }
 
+function postReserveRefusalReason(
+  conn: ConnectionContext,
+  pin: IsolatedPin,
+  drain: boolean,
+  usable: boolean,
+): RefusalReason | undefined {
+  const pinReason = localPinRefusalReason(conn, pin);
+  if (pinReason !== undefined) return pinReason;
+  if (drain !== conn.draining) return conn.draining ? "DRAIN_STOP_PENDING" : "CHECK_FAILED";
+  if (!usable) return "TRANSPORT_UNAVAILABLE";
+  return undefined;
+}
+
 async function writeIsolatedItem(
   conn: ConnectionContext,
   item: IsolatedItem,
   run: ReturnType<typeof isolatedCommand>,
   valid: () => boolean,
+  cancelled: () => boolean = () => false,
 ): Promise<void> {
+  const logWrite = (reason: RefusalReason) => {
+    if (!cancelled()) logGatewayRefusal(conn, "gateway.write", reason, item.id);
+  };
   const failWrite = (reason: RefusalReason): never => {
-    logGatewayRefusal(conn, "gateway.write", reason, item.id);
+    logWrite(reason);
     throw new WriteRefusedError();
   };
   const clock = await transitClock(() => conn.gw.redis.time());
@@ -306,23 +302,15 @@ async function writeIsolatedItem(
   const fits = (now: number) =>
     now < item.expiresAt &&
     stagedLaunchFits(item, now, answerMarginMs(conn.gw.graceMs(), conn.gw.leaseTtlMs()));
-  const auth = await authenticateIsolatedItem(conn, item);
-  if (!auth.allowed) failWrite(auth.reason);
+  const authReason = await authenticateIsolatedItem(conn, item);
+  if (authReason !== undefined) failWrite(authReason);
   if (!valid() || !fits(clock("end"))) failWrite("TRANSPORT_UNAVAILABLE");
-  if ((await run(RESERVE)) !== 1) failWrite("LEASE_LOST");
+  if ((await run(RESERVE)) !== 1) failWrite("CHECK_FAILED");
   // No yield from the final socket checks through send. A spent reservation stays uncertain.
   const end = clock("end");
-  const finalPin = localPinRefusalReason(conn, item.pin);
-  if (finalPin !== undefined) {
-    logGatewayRefusal(conn, "gateway.write", finalPin, item.id);
-    return;
-  }
-  if (drain !== conn.draining) {
-    logGatewayRefusal(conn, "gateway.write", "DRAIN_STOP_PENDING", item.id);
-    return;
-  }
-  if (!valid() || !fits(end)) {
-    logGatewayRefusal(conn, "gateway.write", "TRANSPORT_UNAVAILABLE", item.id);
+  const stopReason = postReserveRefusalReason(conn, item.pin, drain, valid() && fits(end));
+  if (stopReason !== undefined) {
+    logWrite(stopReason);
     return;
   }
   const req = isolatedFrame(item, end);
@@ -330,7 +318,7 @@ async function writeIsolatedItem(
   if (Buffer.byteLength(text) <= item.pin.maxFrameBytes && fits(clock("end")) && valid()) {
     conn.socket.send(text);
   } else {
-    logGatewayRefusal(conn, "gateway.write", "TRANSPORT_UNAVAILABLE", item.id);
+    logWrite("TRANSPORT_UNAVAILABLE");
   }
 }
 
@@ -342,25 +330,25 @@ function probeIsolatedItem(
 ): void {
   const payload = probeKey(item.id);
   const key = payload.toString("hex");
-  const pinReason = localPinRefusalReason(conn, item.pin);
-  if (conn.probes.size >= 32 || conn.probes.has(key)) {
-    logGatewayRefusal(conn, "gateway.write", "TRANSPORT_UNAVAILABLE", item.id);
-    throw new WriteRefusedError();
-  }
-  if (pinReason !== undefined) {
-    logGatewayRefusal(conn, "gateway.write", pinReason, item.id);
+  const reason =
+    conn.probes.size >= 32 || conn.probes.has(key)
+      ? "TRANSPORT_UNAVAILABLE"
+      : localPinRefusalReason(conn, item.pin);
+  if (reason !== undefined) {
+    logGatewayRefusal(conn, "gateway.write", reason, item.id);
     throw new WriteRefusedError();
   }
   const wall = Date.now();
   const start = performance.now();
   let consumed = false;
+  let cancelled = false;
   const finish = () => {
     clearTimeout(timer);
     conn.probes.delete(key);
   };
-  const cancel = () => {
+  const cancel = (cancelReason?: RefusalReason) => {
     finish();
-    logGatewayRefusal(conn, "gateway.write", "TRANSPORT_UNAVAILABLE", item.id);
+    if (cancelReason) logGatewayRefusal(conn, "gateway.write", cancelReason, item.id);
     void refuse();
   };
   const valid = () => {
@@ -375,14 +363,17 @@ function probeIsolatedItem(
     );
   };
   const probe = {
-    cancel,
+    cancel: () => {
+      cancelled = true;
+      cancel();
+    },
     pong: () => {
       if (consumed) return;
       consumed = true;
       void conn
-        .inOrg(() => writeIsolatedItem(conn, item, run, valid))
+        .inOrg(() => writeIsolatedItem(conn, item, run, valid, () => cancelled))
         .catch((err) => {
-          if (!(err instanceof WriteRefusedError)) {
+          if (!cancelled && !(err instanceof WriteRefusedError)) {
             logGatewayRefusal(conn, "gateway.write", "CHECK_FAILED", item.id);
           }
           return refuse();
@@ -390,12 +381,12 @@ function probeIsolatedItem(
         .finally(finish);
     },
   };
-  const timer = setTimeout(cancel, TRANSPORT_BOUND_MS);
+  const timer = setTimeout(() => cancel("TRANSPORT_UNAVAILABLE"), TRANSPORT_BOUND_MS);
   conn.probes.set(key, probe);
   try {
     conn.socket.ping(payload);
   } catch {
-    cancel();
+    cancel("TRANSPORT_UNAVAILABLE");
   }
 }
 
@@ -430,7 +421,7 @@ export async function takeIsolatedItem(conn: ConnectionContext, cap: number): Pr
       return false;
     }
     if ((await run(CLAIM)) !== 1) {
-      logGatewayRefusal(conn, "gateway.take", "LEASE_LOST", item.id);
+      logGatewayRefusal(conn, "gateway.take", "CHECK_FAILED", item.id);
       return false;
     }
     const refuse = async (phase: "take" | "write" = "write") => {
@@ -439,9 +430,11 @@ export async function takeIsolatedItem(conn: ConnectionContext, cap: number): Pr
     try {
       // A refused fact check (revoked machine, foreign actor, changed body) is a refusal at
       // take like a stale generation: nothing has been reserved or written yet.
-      const auth = await authenticateIsolatedItem(conn, item);
-      if (!auth.allowed) {
-        logGatewayRefusal(conn, "gateway.take", auth.reason, item.id);
+      const authReason = await authenticateIsolatedItem(conn, item).catch(
+        (): RefusalReason => "CHECK_FAILED",
+      );
+      if (authReason !== undefined) {
+        logGatewayRefusal(conn, "gateway.take", authReason, item.id);
         await refuse("take");
         return true;
       }
@@ -498,6 +491,11 @@ export async function handleIsolatedReply(
   )
     return false;
   const keys = isolatedKeys(conn.deviceId, conn.connectionId);
+  let skipCatchLog = false;
+  const logReplyRefusal = (reason: RefusalReason, relayId = frame.id) => {
+    skipCatchLog = true;
+    logGatewayRefusal(conn, "gateway.reply", reason, relayId);
+  };
   try {
     const [raw, mac] = await conn.gw.redis.hmget(keys.state(frame.id), "raw", "mac");
     if (!raw || !mac) return false;
@@ -507,30 +505,35 @@ export async function handleIsolatedReply(
       isIsolatedAdmitted(conn, i, frame.id, raw, mac, now),
     );
     if (frame.id !== item.id) return true;
-    const auth = await authenticateIsolatedItem(conn, item);
+    const authReason = await authenticateIsolatedItem(conn, item).catch(
+      (): RefusalReason => "CHECK_FAILED",
+    );
     const pinReason = localPinRefusalReason(conn, item.pin);
     if (pinReason !== undefined) {
-      logGatewayRefusal(conn, "gateway.reply", pinReason, item.id);
+      logReplyRefusal(pinReason, item.id);
       return true;
     }
     const run = isolatedCommand(conn.gw.redis, conn.token, { item, raw, mac });
-    if (!auth.allowed) {
-      logGatewayRefusal(conn, "gateway.reply", auth.reason, item.id);
+    if (authReason !== undefined) {
+      logReplyRefusal(authReason, item.id);
       if ((await run(CLOSE)) === 1)
         await conn.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
       return true;
     }
     const answer = JSON.stringify({ type: "res", id: frame.id, body: frame.body });
     if (Buffer.byteLength(answer) > conn.effectiveCap) {
-      logGatewayRefusal(conn, "gateway.reply", "TRANSPORT_UNAVAILABLE", item.id);
+      logReplyRefusal("TRANSPORT_UNAVAILABLE", item.id);
       return true;
     }
     const answered = await run(ANSWER, answer);
-    if (answered === 1) await conn.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
-    if (answered === 1 || answered === 2) await releaseKilledExecs(conn, item, frame.body);
+    if (answered === 1 || answered === 2) {
+      skipCatchLog = true;
+      if (answered === 1) await conn.gw.bus.publish(deviceResTopic(frame.id), { id: frame.id });
+      await releaseKilledExecs(conn, item, frame.body);
+    }
     return true;
   } catch {
-    logGatewayRefusal(conn, "gateway.reply", "CHECK_FAILED", frame.id);
+    if (!skipCatchLog) logGatewayRefusal(conn, "gateway.reply", "CHECK_FAILED", frame.id);
     return true;
   }
 }

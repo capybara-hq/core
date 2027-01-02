@@ -690,6 +690,65 @@ it("dispatchGeneration keeps exact admission equivalence and reports single-snap
     .where("id", "=", machineId)
     .execute();
 
+  // 9. Tag-only stopping binding (no service) -> CHECK_FAILED when !barrier, DRAIN_STOP_PENDING when barrier
+  const tagBindingId = randomUUID();
+  await db
+    .insertInto("device_work_bindings")
+    .values({
+      id: tagBindingId,
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      instance_id: deviceId,
+      machine_id: machineId,
+      epoch: "e1",
+      tag: "tag-stop-1",
+      required_scope: "{}",
+      status: "stopping",
+    })
+    .execute();
+  expect(await check(false, false, { tag: "tag-stop-1" })).toEqual({
+    generation: undefined,
+    reasons: ["CHECK_FAILED"],
+  });
+  expect(await check(false, true)).toEqual({
+    generation: undefined,
+    reasons: ["DRAIN_STOP_PENDING"],
+  });
+  await db
+    .deleteFrom("device_work_bindings")
+    .where("org_id", "=", orgId)
+    .where("id", "=", tagBindingId)
+    .execute();
+
+  // 10. Revoked exec intent with only a tag (no service) -> CHECK_FAILED when !barrier, DRAIN_STOP_PENDING when barrier
+  const intentId = randomUUID();
+  const intentTag = "01950000-0000-7000-8000-000000000001";
+  await sql`INSERT INTO capybara.sandbox_operation_intents
+    (operation_id,org_id,account_id,device_id,ordinal,method,input_hash,epochs,provider,provider_version,
+     deadline,retain_until,state,execution_id,revoke_acknowledged,outcome_unknown,instance_created_at,
+     instance_id,instance_machine_id,tag,rules)
+    VALUES (${intentId},${orgId},${accountId},${deviceId},0,'exec','input','{}','fake-dial-in','1',
+     now(),now()+interval '1 day','revoked','execution',false,false,now(),
+     ${deviceId},${machineId},${intentTag},'{}')`.execute(raw);
+  expect(await check(false, false, { tag: intentTag })).toEqual({
+    generation: undefined,
+    reasons: ["CHECK_FAILED"],
+  });
+  expect(await check(false, true)).toEqual({
+    generation: undefined,
+    reasons: ["DRAIN_STOP_PENDING"],
+  });
+  expect(
+    (await check(false, false, { tag: "01950000-0000-7000-8000-000000000002" })).generation,
+  ).toBe("[null,null]");
+  expect((await check(true, true)).generation).toBe("[null,null]");
+  await db
+    .deleteFrom("sandbox_operation_intents")
+    .where("org_id", "=", orgId)
+    .where("operation_id", "=", intentId)
+    .execute();
+
   // Admitted again once all blockers cleared.
   expect((await check(false, false)).generation).toBe("[null,null]");
 });

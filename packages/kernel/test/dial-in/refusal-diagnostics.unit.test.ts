@@ -23,6 +23,7 @@ import {
   liveCall,
   personOwner,
   personUse,
+  recordBrokerRefusal,
   remainingMs,
 } from "../../src/extensions/isolated/device-access-broker/common.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
@@ -169,12 +170,12 @@ describe("refusal-diagnostics", () => {
         {
           name: "SandboxWorkUnsettledError",
           err: new SandboxWorkUnsettledError(sensitiveMsg),
-          expected: "DRAIN_STOP_PENDING",
+          expected: "CHECK_FAILED",
         },
         {
           name: "SandboxScopeDeniedError",
           err: new SandboxScopeDeniedError(sensitiveMsg),
-          expected: "GRANT_STALE",
+          expected: "CHECK_FAILED",
         },
         {
           name: "IsolatedGrantUncertain",
@@ -373,6 +374,165 @@ describe("refusal-diagnostics", () => {
     expect(warn.mock.calls.every(([, fields]) => REFUSAL_STAGES.includes(fields.stage))).toBe(true);
     expect(warn.mock.calls.every(([, fields]) => REFUSAL_REASONS.includes(fields.reason))).toBe(
       true,
+    );
+  });
+
+  it("does not log refusal on normal caller cancellation or normal connection close", async () => {
+    setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+    const warn = vi.fn();
+
+    // Normal caller abort without authoritySignal abort -> still refuses, logs nothing
+    const ac = new AbortController();
+    const pending = answer(makeScope(), ac.signal, () => new Promise(() => {}), undefined, {
+      warn,
+    });
+    ac.abort();
+    await expect(pending).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof IsolatedRpcError &&
+        e.code === "refused" &&
+        e.message === "Isolated RPC call refused",
+    );
+    expect(warn).not.toHaveBeenCalled();
+
+    // Normal RPC cancellation / close -> still refuses, logs nothing
+    for (const code of ["cancelled", "closed"] as const) {
+      warn.mockClear();
+      await expect(
+        answer(
+          makeScope(),
+          new AbortController().signal,
+          () => {
+            throw new IsolatedRpcError(code);
+          },
+          undefined,
+          { warn },
+        ),
+      ).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof IsolatedRpcError &&
+          e.code === "refused" &&
+          e.message === "Isolated RPC call refused",
+      );
+      expect(warn, code).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps RPC error code refused when error getters, classification, correlation lookup, or logging throw", async () => {
+    setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+    const warn = vi.fn();
+
+    // 1. Error object whose getters throw when predicates inspect code / name
+    const badCodeError = Object.defineProperty(new Error("boom"), "code", {
+      get() {
+        throw new Error("code getter exploded");
+      },
+    });
+    const badNameObject = Object.defineProperty({}, "name", {
+      get() {
+        throw new Error("name getter exploded");
+      },
+    });
+    for (const err of [badCodeError, badNameObject]) {
+      warn.mockClear();
+      await expect(
+        answer(
+          makeScope(),
+          new AbortController().signal,
+          () => {
+            throw err;
+          },
+          undefined,
+          { warn },
+        ),
+      ).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof IsolatedRpcError &&
+          e.code === "refused" &&
+          e.message === "Isolated RPC call refused",
+      );
+    }
+
+    // 2. Classification throws (directly in helper and via scope.authoritySignal getter in answer)
+    warn.mockClear();
+    expect(() =>
+      recordBrokerRefusal({ warn }, "broker.device_access", makeScope(), () => {
+        throw new Error("classifier exploded");
+      }),
+    ).not.toThrow();
+    expect(warn).toHaveBeenCalledWith("Isolated device dispatch refused", {
+      stage: "broker.device_access",
+      reason: "CHECK_FAILED",
+    });
+
+    const ac = new AbortController();
+    const badAuthorityScope = makeScope();
+    Object.defineProperty(badAuthorityScope, "authoritySignal", {
+      get() {
+        throw new Error("authoritySignal getter exploded");
+      },
+    });
+    const pending = answer(badAuthorityScope, ac.signal, () => new Promise(() => {}), undefined, {
+      warn,
+    });
+    ac.abort();
+    await expect(pending).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof IsolatedRpcError &&
+        e.code === "refused" &&
+        e.message === "Isolated RPC call refused",
+    );
+
+    // 3. Correlation getter throws on both answer() and auth refusal helpers
+    const badCorrelationScope = makeScope();
+    Object.defineProperty(badCorrelationScope, "refusalCorrelation", {
+      get() {
+        throw new Error("refusalCorrelation getter exploded");
+      },
+    });
+    await expect(
+      answer(
+        badCorrelationScope,
+        new AbortController().signal,
+        () => {
+          throw new Error("regular failure");
+        },
+        undefined,
+        { warn },
+      ),
+    ).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof IsolatedRpcError &&
+        e.code === "refused" &&
+        e.message === "Isolated RPC call refused",
+    );
+    expect(() =>
+      liveCall(badCorrelationScope, "org-1", { callId: "c1", conversationId: "conv-1" }, "refuse", {
+        warn,
+      }),
+    ).toThrow(IsolatedRpcError);
+
+    // 4. Logger write throws -> still IsolatedRpcError("refused")
+    const throwingLog = {
+      warn: () => {
+        throw new Error("logger write exploded");
+      },
+    };
+    await expect(
+      answer(
+        makeScope(),
+        new AbortController().signal,
+        () => {
+          throw new Error("backend failure");
+        },
+        undefined,
+        throwingLog,
+      ),
+    ).rejects.toSatisfy(
+      (e: unknown) =>
+        e instanceof IsolatedRpcError &&
+        e.code === "refused" &&
+        e.message === "Isolated RPC call refused",
     );
   });
 
