@@ -71,7 +71,7 @@ export function externalCallJob(
   suffix?:
     | `wake-${string}`
     | "next"
-    | "after-stop"
+    | `after-stop-${string}`
     | "resume"
     | "tail"
     | `stall${number}`
@@ -80,7 +80,7 @@ export function externalCallJob(
     | `rotation-${number}`,
 ): OutboxJob<ExternalCallJobData> {
   let data = d;
-  if (suffix === "after-stop") data = { ...d, resume: true, afterStopAt: Date.now() };
+  if (suffix?.startsWith("after-stop-")) data = { ...d, resume: true, afterStopAt: Date.now() };
   else if (suffix === "resume") data = { ...d, resume: true };
   const key = d.call === "answer" ? idPart(d.requestId ?? "") : String(d.seq ?? 0);
   return {
