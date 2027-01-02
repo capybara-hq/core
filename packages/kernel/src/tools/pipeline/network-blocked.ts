@@ -8,7 +8,6 @@ import type { AppendEvent } from "../../conversations/event-log.js";
 import type { ReviewRecord } from "../../conversations/events.js";
 import { coversExpansion, liveDelegation } from "../../devices/live-delegation.js";
 import { ApiError } from "../../errors.js";
-import { clipText } from "../../extensions/hooks.js";
 import {
   type ApprovalRecord,
   type NetworkAskDetail,
@@ -278,7 +277,7 @@ function buildNetworkAskDetail(
       class: "private",
       deviceId: reportDeviceId,
       hosts: askHosts,
-      command: typeof given.command === "string" ? clipText(given.command, 2000) : "",
+      command: typeof given.command === "string" ? given.command : "",
       description: typeof given.description === "string" ? given.description : null,
       appliesAt,
       result: kept,

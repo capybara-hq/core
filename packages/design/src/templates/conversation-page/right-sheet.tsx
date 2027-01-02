@@ -8,6 +8,7 @@ import {
   type Ref,
   useRef,
 } from "react";
+import { overlayKeys } from "../../controls/activation";
 import { IconButton } from "../../controls/button";
 import { PropertiesPanel, PropertySection, RightPanel } from "../../conversation/panels";
 import { RightFullContext, RightPushedContext } from "../../conversation/right-full";
@@ -287,6 +288,7 @@ function SheetContent({
 }) {
   return (
     <RD.Content
+      {...overlayKeys}
       {...rest}
       ref={contentRef}
       className="cb-conv-sheet"

@@ -1,5 +1,6 @@
 import * as RD from "@radix-ui/react-dialog";
 import { type JSX, type KeyboardEvent, type ReactNode, useState } from "react";
+import { guardActivation } from "../controls/activation";
 import { Button } from "../controls/button";
 import { Icon } from "../icons/icon";
 import { BottomSheetContent, BottomSheetFrame, SheetOptionList } from "../overlays/bottom-sheet";
@@ -216,7 +217,8 @@ function PlaceSheetBody({
  */
 function moveWithoutPicking(e: KeyboardEvent<HTMLElement>, onPick: (id: string) => void): void {
   const target = e.target;
-  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+  guardActivation(e);
+  if (e.isPropagationStopped()) return;
   if (!(target instanceof HTMLInputElement) || target.type !== "radio") return;
   const radios = [
     ...e.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)'),

@@ -8,7 +8,7 @@
  * - otherwise tests run for the changed workspace packages, everything that depends on them
  *   (all dependency kinds, transitively), and every package whose tests load an affected plugin by
  *   path (tools/ci/test-plugins.json, kept honest by `pnpm check`); web / visual / e2e / docker run
- *   only when one of their input packages changed, the device's OS sandbox jobs only when the
+ *   when an input package changes (visual also reads reference sources), the device OS jobs when the
  *   device or the SDK's device files changed.
  *
  * Erasable TypeScript only (no enums, no parameter properties): CI runs this file with plain
@@ -427,7 +427,15 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
   const changedOrPlan = collectChangedPackages(files, ws);
   if (!(changedOrPlan instanceof Set)) return changedOrPlan;
   const changed = changedOrPlan;
-  if (changed.size === 0) return planNone("docs-only change");
+  // The visual job reads the live reference sources directly. Editing them alone needs
+  // neither a second web build nor the full-stack e2e job.
+  const referenceChanged = files.some((file) =>
+    file.trim().startsWith("docs/design/reference/src/"),
+  );
+  if (changed.size === 0) {
+    if (referenceChanged) return { ...planNone("design reference change"), visual: true };
+    return planNone("docs-only change");
+  }
 
   const { byDir, dependents, depsOf } = buildWorkspaceGraph(ws);
   // Tests: changed packages, their dependents, and packages whose tests load an affected plugin.
@@ -447,7 +455,7 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
     test: testDirs.length > 0,
     shards: testDirs.includes("packages/kernel") ? FULL_SHARDS : 1,
     web,
-    visual: web,
+    visual: web || referenceChanged,
     e2e: manifestChanged || hits(["apps/web", "apps/capybara", ...e2ePlugins]),
     docker:
       manifestChanged ||

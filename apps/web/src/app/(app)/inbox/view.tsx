@@ -15,7 +15,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useState } from "react";
 import { PendingConnectorDialog } from "../../../components/agent/PendingConnectorDialog";
 import { useApprovalResume } from "../../../components/approval-card/resume";
-import { approvalSubject, clippedNetworkCommand } from "../../../components/approval-card/review";
+import { approvalSubject, privateCommandOf } from "../../../components/approval-card/review";
 import { ErrorFrame } from "../../../components/ErrorFrame";
 import { NoAccess } from "../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
@@ -159,8 +159,8 @@ function useInboxApproval(
     },
     () => void qc.cancelQueries({ queryKey: approvalQ.queryKey, exact: true }),
   );
-  const subject = approvalSubject(current);
-  const review = useApprovalText(subject ?? clippedNetworkCommand(current) ?? "", listed?.id);
+  const subject = privateCommandOf(current) ? undefined : approvalSubject(current);
+  const review = useApprovalText(subject ?? "", listed?.id);
 
   return {
     subject,

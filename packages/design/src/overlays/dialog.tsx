@@ -1,6 +1,7 @@
 import * as RD from "@radix-ui/react-dialog";
 import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 import { FIELDS } from "../controls/a11y";
+import { overlayKeys } from "../controls/activation";
 import { Button, IconButton } from "../controls/index";
 import { Input } from "../controls/inputs";
 import { Icon } from "../icons/icon";
@@ -9,7 +10,6 @@ import { useHaptics } from "../native";
 import { useDesignT } from "../provider";
 import { useClassForm } from "../shell/class-forms";
 import { useFocusReturn } from "./focus-return";
-import { preventDismissDuringComposition } from "./ime-escape";
 import { FIRST_FOCUSABLE, focusOnOpen } from "./quiet-focus";
 import { useOverlayHistory } from "./use-overlay-history";
 
@@ -97,8 +97,8 @@ export function Dialog({
   title,
   size = 480,
   footer,
-  initialFocus = "primary",
   danger,
+  initialFocus = danger ? "cancel" : "primary",
   describedBy,
   closeBlocked = false,
   compactForm,
@@ -134,7 +134,7 @@ export function Dialog({
           data-part="dialog"
           data-danger={danger ? "true" : undefined}
           aria-describedby={describedBy}
-          onEscapeKeyDown={preventDismissDuringComposition}
+          {...overlayKeys}
           onCloseAutoFocus={focusReturn.restore}
           onOpenAutoFocus={(e) => {
             focusReturn.capture();

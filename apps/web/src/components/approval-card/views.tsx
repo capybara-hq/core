@@ -30,6 +30,7 @@ import { lang } from "../../lib/tool-label";
 import { Person } from "../Person";
 import { SiteApprovalBody } from "../SiteApprovalBody";
 import type { CommandLead, escalationOf, LoopbackAsk, Outcome, permissionScopeOf } from "./parsers";
+import { privateCommandOf, privateReview } from "./review";
 
 type ApprovalTranslator = ReturnType<typeof useTranslations<"approval">>;
 type SiteApproval = NonNullable<ReturnType<typeof siteApprovalOf>>;
@@ -138,7 +139,15 @@ export function resolvePrivateDevice(
   return view.device.name.trim() || t("network.thisDevice");
 }
 
+function privateHint(view: Approval | null | undefined, device: string, t: ApprovalTranslator) {
+  const command = privateCommandOf(view);
+  if (!command) return t("network.privateHint", { device });
+  if (privateReview(view)) return t("network.privateCommand");
+  return t(command.reason === "too_large" ? "network.tooLarge" : "network.unverified");
+}
+
 export function resolveNetworkBlockProps({
+  view,
   privateHost,
   state,
   netAsk,
@@ -147,6 +156,7 @@ export function resolveNetworkBlockProps({
   privateDevice,
   t,
 }: {
+  view: Approval | null | undefined;
   privateHost: boolean;
   state: ApprovalState;
   netAsk: (NetworkAsk & { service?: true }) | undefined;
@@ -154,18 +164,26 @@ export function resolveNetworkBlockProps({
   retiredPublic: boolean;
   privateDevice: string;
   t: ApprovalTranslator;
-}): Partial<Pick<ApprovalBlockProps, "network" | "scopeLabels">> {
+}): Partial<Pick<ApprovalBlockProps, "network" | "scopeLabels" | "scopeHints">> {
   if (privateHost && state.kind === "pending" && netAsk !== undefined) {
+    const command = privateCommandOf(view);
     return {
       network: {
+        ...(command && { variant: "private-command" as const }),
         hosts: netAsk.hosts,
         command: netAsk.command,
         ...(netAsk.emptyCommand ? { emptyCommand: true } : {}),
-        ...(netAsk.incomplete ? { incomplete: true } : {}),
+        reviewId: privateReview(view)?.digest,
         title: t("network.privateAsk", { host: netAsk.hosts.join(", ") }),
-        body: t("network.privateHint", { device: privateDevice }),
+        body: privateHint(view, privateDevice, t),
       },
       scopeLabels: { always: t("network.remember") },
+      ...(command && {
+        scopeHints: {
+          once: t("network.privateOnceHint"),
+          always: t("network.privateRememberHint", { device: privateDevice }),
+        },
+      }),
     };
   }
   if (network === undefined) return {};

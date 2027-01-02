@@ -3211,7 +3211,8 @@ button.cb-property-row {
   .cb-hcard-actions {
     align-items: stretch;
   }
-  .cb-hcard-actions > .cb-btn {
+  .cb-hcard-actions > .cb-btn,
+  .cb-hcard[data-variant="private-command"] .cb-hcard-choice > .cb-btn {
     flex: 1 1 0;
     min-width: 0;
     padding-inline: var(--cb-space-2);
@@ -3224,12 +3225,22 @@ button.cb-property-row {
   .cb-hcard-actions > .cb-hcard-note {
     flex: 0 0 100%;
   }
+  .cb-hcard[data-variant="private-command"] .cb-hcard-choice {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+    align-items: stretch;
+    overflow-wrap: anywhere;
+  }
   /* a request with more than two choice buttons (up to eight) stacks them, one full-width
      button per row, instead of slivers in one row */
   .cb-hcard-actions[data-stack="true"] {
     flex-direction: column;
   }
-  .cb-hcard-actions[data-stack="true"] > .cb-btn {
+  .cb-hcard-actions[data-stack="true"] > .cb-btn,
+  .cb-hcard[data-variant="private-command"]
+    .cb-hcard-actions[data-stack="true"]
+    > .cb-hcard-choice {
     flex: 0 0 auto;
     width: 100%;
   }

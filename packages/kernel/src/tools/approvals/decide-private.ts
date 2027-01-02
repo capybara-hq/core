@@ -5,6 +5,7 @@ import { coversExpansion, liveDelegation } from "../../devices/live-delegation.j
 import { clipText } from "../../extensions/hooks.js";
 import { audit } from "../../identity/audit.js";
 import { commandSubject, hintApproval, lockConversationOf } from "./helpers.js";
+import { privateCommandReview } from "./private-command.js";
 import { type ApprovalsDeps, networkAskHosts, notFound, toRecord } from "./records.js";
 import type { ApprovalRecord, CommandNetworkAskDetail, NetworkAskDetail } from "./types.js";
 
@@ -81,6 +82,11 @@ export async function decidePrivateAskCore(
   )
     throw new Error(`approval ${id} is no private address ask`);
   if (before.status !== "pending" || locked.expired) return null;
+  if (
+    decision.approve &&
+    (!before.scopes.includes("once") || !privateCommandReview(detail).complete)
+  )
+    return null;
   const asked = [...new Set(networkAskHosts(detail))];
   if (
     decision.approve &&

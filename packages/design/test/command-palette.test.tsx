@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type CommandGroup, CommandPalette, DesignProvider } from "../src/index";
@@ -184,4 +184,46 @@ describe("CommandPalette empty state", () => {
     await userEvent.setup().click(link);
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
+});
+
+it("waits for a second Enter when a refresh removes the selected command", async () => {
+  const run = vi.fn();
+  const view = (ids: string[]) => (
+    <DesignProvider locale="en">
+      <CommandPalette
+        open
+        onOpenChange={noop}
+        groups={[{ label: "Group", items: ids.map((id) => ({ id, label: id, onSelect: run })) }]}
+      />
+    </DesignProvider>
+  );
+  const { rerender } = render(view(["Apple", "Pear"]));
+  const field = screen.getByRole("combobox");
+  expect(screen.getByRole("option", { selected: true }).textContent).toBe("Apple");
+  rerender(view(["Pear"]));
+  expect(screen.getByRole("option", { selected: true }).textContent).toBe("Pear");
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(run).not.toHaveBeenCalled();
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(run).toHaveBeenCalledOnce();
+});
+
+it("accepts explicit navigation to the sole replacement command", () => {
+  const run = vi.fn();
+  const view = (ids: string[]) => (
+    <DesignProvider locale="en">
+      <CommandPalette
+        open
+        onOpenChange={noop}
+        groups={[{ label: "Group", items: ids.map((id) => ({ id, label: id, onSelect: run })) }]}
+      />
+    </DesignProvider>
+  );
+  const { rerender } = render(view(["Apple", "Pear"]));
+  const field = screen.getByRole("combobox");
+  rerender(view(["Pear"]));
+  expect(screen.getByRole("option", { selected: true }).textContent).toBe("Pear");
+  fireEvent.keyDown(field, { key: "ArrowDown" });
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(run).toHaveBeenCalledOnce();
 });

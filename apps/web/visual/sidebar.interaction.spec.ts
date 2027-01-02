@@ -617,3 +617,26 @@ test.describe("touch conversation groups", () => {
     });
   }
 });
+
+test("Escape from a sibling control returns to Conversations while search keeps its caret", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 840, height: 900 });
+  await openInteractive(page, "/dev/ui/templates/list");
+  const trigger = page
+    .locator('[data-part="sidebar"][data-mode="rail"]')
+    .getByRole("button", { name: "会话" });
+  const sheet = page.locator('[data-part="conversations-sheet"]');
+  const search = page.locator(".cb-table-toolbar input").first();
+  const scope = page.getByRole("combobox", { name: "来源" });
+  for (const target of [scope, search]) {
+    await trigger.press("Enter");
+    await expect(sheet).toBeVisible();
+    await target.focus();
+    await expect(target).toBeFocused();
+    await expect(sheet).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await expect(target === scope ? trigger : search).toBeFocused();
+  }
+});
