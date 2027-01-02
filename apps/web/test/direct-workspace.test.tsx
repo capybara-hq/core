@@ -839,10 +839,10 @@ it("keeps a rejected or uncertain follow-up beside its own retry and never merge
   await screen.findByText("Delivery unconfirmed");
   expect(screen.getAllByText("question")).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await screen.findByText("Dismiss failed message");
+  await screen.findByText("Restore");
   expect(input().value).toBe("later");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-  await waitFor(() => expect(screen.queryByText("Dismiss failed message")).toBeNull());
+  await waitFor(() => expect(screen.queryByText("Restore")).toBeNull());
   await waitFor(() => expect(count).toBe(3));
   expect(new Set(calls.filter((c) => c.url.endsWith("/messages")).map((c) => c.body)).size).toBe(1);
   expect(input().value).toBe("later");
@@ -1259,4 +1259,153 @@ it("does not render settled history again for typing or streaming tokens", async
   await delta(" more");
   await screen.findByText("streaming more");
   expect(counts()).toEqual(before);
+});
+
+function delayedResponse() {
+  let finish: (r: Response) => void = () => {};
+  const promise = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  return { finish, promise };
+}
+it("finishes the first delivery after leaving without redirecting or locking home", async () => {
+  const request = delayedResponse();
+  const calls = api(() => request.promise);
+  const frame = home();
+  await type("first");
+  fireEvent.click(send());
+  fireEvent.change(input(), { target: { value: "transfer this" } });
+  await waitFor(() => expect(posts(calls)).toHaveLength(1));
+  resetNavigation("/conversations");
+  const shell = shellOf(ME, { readiness: { ...NOT_READY, directChat: "enabled" } });
+  frame.update(shell, <div />);
+  const groups = () => calls.filter((c) => c.url.includes("/conversations/groups")).length;
+  const before = groups();
+  request.finish(accepted());
+  await waitFor(() =>
+    expect(readDirectDraft(directDraftKey("a1", "o1", "c1"))).toEqual(["transfer this"]),
+  );
+  expect(frame.client.getQueryData(keys.org("o1").conversation("c1").row())).toMatchObject({
+    id: "c1",
+  });
+  await waitFor(() => expect(groups()).toBeGreaterThan(before));
+  expect(router.push).not.toHaveBeenCalled();
+  expect(router.replace).not.toHaveBeenCalled();
+  resetNavigation("/");
+  frame.update(
+    shell,
+    <NewChatView preferredAgent={null} draft={null} locationRef={null} fileIds={[]} />,
+  );
+  await type("next");
+  expect(screen.queryByText("Delivery unconfirmed")).toBeNull();
+});
+
+it("replaces the handoff draft in browser history on success", async () => {
+  window.history.replaceState(null, "", "/?new=handoff&computer=1");
+  api();
+  home();
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Choose a computer"));
+  await user.click(await screen.findByText("No computer"));
+  await type("a new chat");
+  fireEvent.click(send());
+  await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c1"));
+  expect(router.push).not.toHaveBeenCalled();
+});
+
+function deliveryView(
+  first: boolean,
+  post: (c: Call) => Response | Promise<Response>,
+  extra: Parameters<typeof stubApi>[0] = {},
+) {
+  if (!first) return thread({ [`POST ${base}/conversations/c1/messages`]: post, ...extra });
+  const calls = api(post, extra);
+  return { ...home(), calls };
+}
+for (const first of [true, false]) {
+  const kind = first ? "first" : "reply";
+  it(`restores refused ${kind} text alongside later typing after reload and uses the new model`, async () => {
+    const denied = () => json(403, { error: { code: "forbidden", message: "Denied" } });
+    const view = deliveryView(first, denied);
+    await type("refused");
+    fireEvent.click(send());
+    fireEvent.change(input(), { target: { value: "later" } });
+    await screen.findByText("Message not sent");
+    view.unmount();
+    const { calls } = deliveryView(first, denied);
+    await screen.findByText("Fake 1");
+    expect(screen.queryByText("Delivery unconfirmed")).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
+    expect(input().value).toBe("refused\n\nlater");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Fake 1"));
+    await user.click(await screen.findByText("Fake 2"));
+    fireEvent.click(send());
+    await screen.findByText("Message not sent");
+    const payload = (list: Call[]) => {
+      const data = bodyOf(
+        list.find((c) => c.method === "POST" && /messages?$/.test(c.url)) as Call,
+      ) as { message?: unknown };
+      return (first ? data.message : data) as { clientMessageId: string };
+    };
+    expect(payload(calls)).toMatchObject({
+      text: "refused\n\nlater",
+      model: { ...model, model: "fake-2" },
+    });
+    expect(payload(calls).clientMessageId).not.toBe(payload(view.calls).clientMessageId);
+  });
+  it(`keeps the file-only ${kind} bubble and frozen retry after reload`, async () => {
+    const extra = {
+      [`GET ${base}/files/limits`]: () => json(200, DEFAULT_LIMITS),
+      [`GET ${base}/files`]: () =>
+        json(200, {
+          files: [{ id: "f1", name: "summary.txt", contentType: "text/plain", size: 13 }],
+          next: null,
+        }),
+    };
+    const offline = () => {
+      throw new TypeError("offline");
+    };
+    const view = deliveryView(first, offline, extra);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Add" }));
+    await user.click(await screen.findByText("summary.txt"));
+    fireEvent.click(send());
+    await screen.findByText("Delivery unconfirmed");
+    view.unmount();
+    const next = deliveryView(first, offline, extra);
+    await screen.findByText("Delivery unconfirmed");
+    expect(await screen.findByText("summary.txt")).toBeTruthy();
+    const sent = (calls: Call[]) =>
+      calls.filter((c) => c.method === "POST" && /messages?$/.test(c.url));
+    expect(sent(next.calls)).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(sent(next.calls)).toHaveLength(1));
+    expect(sent(next.calls)[0]?.body).toEqual(sent(view.calls)[0]?.body);
+  });
+}
+
+it("marks the refused attachment in the reply editor on restore", async () => {
+  thread({
+    [`POST ${base}/conversations/c1/messages`]: () =>
+      json(400, {
+        error: { code: "file.not_ready", message: "Not ready", details: [{ fileId: "f1" }] },
+      }),
+    [`GET ${base}/files/limits`]: () => json(200, DEFAULT_LIMITS),
+    [`GET ${base}/files`]: () =>
+      json(200, {
+        files: [{ id: "f1", name: "summary.txt", contentType: "text/plain", size: 13 }],
+        next: null,
+      }),
+  });
+  await type("with a file");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Add" }));
+  await user.click(await screen.findByText("summary.txt"));
+  fireEvent.click(send());
+  await screen.findByText("Message not sent");
+  fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+  expect(input().value).toBe("with a file");
+  expect(send().disabled).toBe(true);
+  expect(screen.getByText("summary.txt")).toBeTruthy();
 });

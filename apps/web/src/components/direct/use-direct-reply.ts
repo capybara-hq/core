@@ -1,114 +1,148 @@
 "use client";
 
 import type { WorkspaceModelNotice } from "@capybara-hq/design";
+import { useTranslations } from "next-intl";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { MessageInput } from "../../lib/conversations";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { newClientMessageId } from "../conversation/ComposerBar";
 import type { useConversationTimeline } from "../conversation/conversation-view/useConversationTimeline";
 import type { ConversationState } from "../conversation/useConversation";
+import {
+  type Attempt,
+  forgetAttempt,
+  ownsAttempt,
+  readAttempt,
+  restoredText,
+  storeAttempt,
+} from "./direct-attempt";
 import { useDirectDraft } from "./use-direct-draft";
 import { useDirectFiles } from "./use-direct-files";
 import type { useDirectOptions } from "./use-direct-options";
-
-function readAttempt(key: string): MessageInput | undefined {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
-    if (typeof saved?.text === "string" && typeof saved.clientMessageId === "string") return saved;
-  } catch {}
-}
-
 export function useDirectReply(
   orgId: string,
-  id: string,
+  conversationId: string,
   conv: ConversationState,
   options: ReturnType<typeof useDirectOptions>,
   tl: ReturnType<typeof useConversationTimeline>,
 ) {
-  const draft = useDirectDraft(orgId, id);
+  const draft = useDirectDraft(orgId, conversationId);
   const key = `${draft.key}:reply`;
-  const [pending, setPending] = useState<MessageInput>();
+  const [pending, setPending] = useState<Attempt>();
   const busy = useRef(false);
   const [sending, setSending] = useState(false);
   const explain = useErrorMessage();
   const files = useDirectFiles(orgId, !!pending);
   const { add, drop } = tl.pending;
+  const [hint, setHint] = useState<string>();
+  const t = useTranslations();
   const clear = useCallback(
     (id: string) => {
       drop(id);
       setPending(undefined);
-      try {
-        sessionStorage.removeItem(key);
-      } catch {}
+      forgetAttempt(key, id);
     },
     [key, drop],
   );
-  const restore = useRef(post);
-  useLayoutEffect(() => {
-    restore.current = post;
-  });
-  useLayoutEffect(() => {
-    const saved = readAttempt(key);
-    setPending(saved);
-    if (saved) add(saved, () => void restore.current(saved));
-  }, [key, add]);
-  const confirmed =
-    pending &&
-    conv.events.some(
-      (e) => e.type === "user_message" && e.payload.clientMessageId === pending.clientMessageId,
-    );
-  useLayoutEffect(() => {
-    if (!confirmed || !pending) return;
-    clear(pending.clientMessageId);
-    files.sent();
-  }, [confirmed, pending, clear, files.sent]);
 
-  async function post(message: MessageInput) {
-    if (busy.current) return;
-    busy.current = true;
-    setSending(true);
-    const id = message.clientMessageId;
-    tl.sentHere.set(id, Date.now());
-    const visible = { ...message, display: files.display };
-    add(visible);
-    const result = await conv.send(message, "pending");
-    if (!draft.mounted.current) return;
-    busy.current = false;
-    setSending(false);
-    // Only the event (from POST or SSE) replaces the optimistic row. A
-    // successful request can resolve before the query observer repaints.
-    if (result.ok) return;
-    tl.sentHere.delete(id);
-    add(
-      visible,
-      () => void restore.current(message),
-      result.unconfirmed
-        ? undefined
-        : {
-            reason: result.reason ?? explain(result.error),
-            dismiss: () => clear(id),
-          },
-    );
+  function restore(attempt: Attempt) {
+    draft.change(restoredText(attempt.message.text, draft.current.current));
+    if (attempt.message.files?.length && !files.display.files.length) setHint(t("direct.reattach"));
+    clear(attempt.message.clientMessageId);
   }
-  const onSend = () => {
-    const text = draft.current.current;
-    if (files.blocked(text) || busy.current || pending || options.blocked) return;
+  function retry(attempt: Attempt) {
+    if (options.blocked) return;
+    if (!attempt.refusal) return void post(attempt);
+    const { text, files: ids } = attempt.message;
     const message = {
       text,
       clientMessageId: newClientMessageId(),
+      ...(ids && { files: ids }),
       ...options.pick,
-      ...files.message,
     };
-    try {
-      sessionStorage.setItem(key, JSON.stringify(message));
-    } catch {
-      // The in-memory attempt can still be reconciled from the live event log.
+    // Retrying the exact same selection need not change its idempotency key.
+    if (
+      JSON.stringify(attempt.message) ===
+      JSON.stringify({ ...message, clientMessageId: attempt.message.clientMessageId })
+    )
+      message.clientMessageId = attempt.message.clientMessageId;
+    void post({ message, files: attempt.files });
+  }
+  const actions = useRef({ restore, retry });
+  useLayoutEffect(() => {
+    actions.current = { restore, retry };
+  });
+  const show = useCallback(
+    (attempt: Attempt) => {
+      add(
+        { ...attempt.message, display: { files: attempt.files } },
+        () => actions.current.retry(attempt),
+        attempt.refusal
+          ? {
+              reason: attempt.refusal,
+              restore: true,
+              dismiss: () => actions.current.restore(attempt),
+            }
+          : undefined,
+      );
+    },
+    [add],
+  );
+  useLayoutEffect(() => {
+    const saved = readAttempt(key);
+    setPending(saved);
+    if (saved) show(saved);
+  }, [key, show]);
+  const id = pending?.message.clientMessageId;
+  const confirmed =
+    id && conv.events.some((e) => e.type === "user_message" && e.payload.clientMessageId === id);
+  useLayoutEffect(() => {
+    if (!confirmed || !id) return;
+    clear(id);
+    files.sent();
+  }, [confirmed, id, clear, files.sent]);
+
+  async function post(attempt: Attempt) {
+    if (busy.current) return;
+    if (!storeAttempt(key, attempt)) {
+      setHint(t("direct.storage"));
+      return;
     }
-    setPending(message);
-    draft.change("");
-    void post(message);
+    busy.current = true;
+    setPending(attempt);
+    setSending(true);
+    const { message } = attempt;
+    const id = message.clientMessageId;
+    if (pending && pending.message.clientMessageId !== id) drop(pending.message.clientMessageId);
+    tl.sentHere.set(id, Date.now());
+    add({ ...message, display: { files: attempt.files } });
+    const result = await conv.send(message, "pending");
+    busy.current = false;
+    if (draft.mounted.current) setSending(false);
+    if (result.ok || !ownsAttempt(key, id)) return;
+    tl.sentHere.delete(id);
+    const failed = result.unconfirmed
+      ? attempt
+      : { ...attempt, refusal: result.reason ?? explain(result.error) };
+    storeAttempt(key, failed);
+    if (!draft.mounted.current) return;
+    if (!result.unconfirmed) files.failed(result.error);
+    setPending(failed);
+    show(failed);
+  }
+  const onSend = () => {
+    const text = draft.current.current;
+    if (files.blocked(text) || busy.current || pending || options.blocked || conv.stopping) return;
+    const message = {
+      text,
+      clientMessageId: newClientMessageId(),
+      ...files.message,
+      ...options.pick,
+    };
+    void post({ message, ...files.display });
+    if (busy.current) draft.change("");
   };
   let notice: WorkspaceModelNotice | undefined;
+  if (hint) notice = { message: hint };
   if (conv.error && !options.notice) notice = { message: conv.error };
   return {
     notice,
@@ -116,7 +150,10 @@ export function useDirectReply(
       ...files.editor,
       onSend,
       value: draft.text,
-      onChange: draft.change,
+      onChange: (text: string) => {
+        setHint(undefined);
+        draft.change(text);
+      },
       sendDisabled:
         options.blocked ||
         sending ||

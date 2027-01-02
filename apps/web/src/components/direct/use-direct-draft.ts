@@ -38,7 +38,8 @@ export function useDirectDraft(orgId: string, id: string, first = false) {
   }
   function transfer(conversationId: string) {
     target.current = directDraftKey(account, orgId, conversationId);
-    if (current.current) saveDirectDraft(target.current, [current.current]);
+    const latest = mounted.current ? [current.current] : readDirectDraft(key);
+    if (latest.some(Boolean)) saveDirectDraft(target.current, latest);
     saveDirectDraft(key, []);
   }
   return { key, text, current, change, transfer, mounted };

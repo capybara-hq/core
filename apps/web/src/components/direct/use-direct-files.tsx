@@ -59,7 +59,13 @@ export function useDirectFiles(orgId: string, locked: boolean) {
   );
   return {
     editor: { attachments, hasFiles: !locked && files.length > 0, addMenu },
-    display: { files: files.map((f) => ({ name: f.name, kind: "file" as const })) },
+    display: {
+      files: files.map((f) => {
+        const type = f.file?.type ?? f.contentType ?? "";
+        const kind: "image" | "file" = type.startsWith("image/") ? "image" : "file";
+        return { name: f.name, kind, type };
+      }),
+    },
     message: ids.length ? { files: ids } : {},
     blocked: (text: string) => drafts.blocking || (!text.trim() && !ids.length),
     sent: () => drafts.removeSent(files.map((f) => f.key)),

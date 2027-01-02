@@ -33,7 +33,7 @@ import { skillChipLabel } from "../../lib/skills";
 import { useErrorMessage } from "../../lib/use-error-message";
 import type { ComposerControl, ComposerMessage } from "./ComposerBar";
 
-type Rejection = { reason: string; dismiss(): void };
+type Rejection = { reason: string; dismiss(): void; restore?: true };
 
 /** A message sent from this view that the log does not hold yet (conversation send spec §2.1). */
 export type PendingSend = {
@@ -236,7 +236,7 @@ export function PendingBubbles({
                   onClickCapture={prepareAction}
                   onClick={p.rejected.dismiss}
                 >
-                  {t("chat.dismissRejected")}
+                  {p.rejected.restore ? t("direct.restore") : t("chat.dismissRejected")}
                 </Button>
               )}
             </Stack>
