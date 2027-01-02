@@ -207,7 +207,9 @@ export function useInvalidationStream(orgId: string): { connected: boolean } {
           // The rollout may have changed while disconnected. Home has no
           // conversation stream to signal a change to the active frame.
           const k = keys.org(orgId);
-          invalidate(qc, [...all, k.readiness(), k.directChat()]);
+          for (const key of [k.readiness(), k.directChat()])
+            if (qc.getQueryState(key)) all.push(key);
+          invalidate(qc, all);
           details.refresh();
         } else
           for (const queryKey of all)
