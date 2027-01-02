@@ -6131,3 +6131,61 @@ describe("refusal reason diagnostics", () => {
     },
   );
 });
+
+it.each(["offline", "publication", "malformed", "ordinary", "unknown"])(
+  "certifies only an isolated answer with offline preflight proof (%s)",
+  async (scenario) => {
+    const s = await seam();
+    const { cache, deviceId } = s.x;
+    const conversationId = randomUUID();
+    const lease = deviceLeaseKey(deviceId);
+    const publication = deviceTransportKey(deviceId, required(await cache.get(lease)));
+    const captureSpy = vi.spyOn(s.x.caller, "capture");
+    if (scenario === "malformed") await cache.set(publication, "{}", "PX", 60000);
+    else if (scenario === "unknown")
+      captureSpy.mockRejectedValueOnce(new Error("Isolated dispatch refused"));
+    else await cache.del(scenario === "publication" ? publication : lease);
+    const admission = {
+      orgId,
+      deviceId,
+      accountId: s.owner,
+      conversationId,
+      service: "local-agents.agents",
+      placementId: randomUUID(),
+      treeId: randomUUID(),
+      initiator: "person",
+      root: "/work",
+      cwd: "/work",
+      agent: "codex",
+      mode: "read-only",
+      modeDigest: "1f02e8ecd58f89c06ff6ebac4885947bbace17e3da81851df5bd9d9df23b097e",
+      action: {
+        kind: "answer",
+        turnId: "m",
+        requestId: "q",
+        optionId: "no",
+        decision: "deny",
+        route: "web",
+      },
+    } as const;
+    const before = requests(s.x.socket).length;
+    const result = await scoped(() =>
+      s.as(accountAuthority({ accountId: s.owner, conversationId }))((p, signal) =>
+        p.serviceRequest?.(s.h, admission.service, Buffer.from("answer"), {
+          timeoutMs: 5000,
+          signal,
+          ...(scenario !== "ordinary" && { admission }),
+        }),
+      ),
+    ).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(result).toBeInstanceOf(Error);
+    expect(requests(s.x.socket)).toHaveLength(before);
+    expect(captureSpy).toHaveBeenCalledTimes(1);
+    expect(isDeviceRequestNotSent(result)).toBe(["offline", "publication"].includes(scenario));
+    if (isDeviceRequestNotSent(result))
+      expect(result).toMatchObject({ cause: { code: "device.offline" } });
+  },
+);

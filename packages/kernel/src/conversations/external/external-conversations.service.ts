@@ -531,7 +531,7 @@ export class ExternalConversationsService {
 
   /** Settle abandoned answers and re-owe stalled messages once per sweep window. */
   async resumeStalled(signal?: AbortSignal): Promise<number> {
-    await this.answers.sweep(signal);
+    await this.answers.sweepSafely(signal);
     return resumeStalledDeliveries(
       this.db,
       this.log,

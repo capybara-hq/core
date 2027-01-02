@@ -245,7 +245,7 @@ function parseExpectedWork(
 function parseServiceRequestOp(
   method: DeviceHostMethod,
   named: Record<string, unknown>,
-): { op: "service.request"; timeoutMs: number } | undefined {
+): { op: "service.request"; timeoutMs: number; answer?: true } | undefined {
   if (method !== "serviceRequest") return undefined;
   const timeoutMs = named.timeoutMs;
   if (
@@ -256,7 +256,12 @@ function parseServiceRequestOp(
   ) {
     refused();
   }
-  return { op: "service.request", timeoutMs };
+  const admission = named.admission as { action?: { kind?: unknown } } | undefined;
+  return {
+    op: "service.request",
+    timeoutMs,
+    ...(admission?.action?.kind === "answer" && { answer: true as const }),
+  };
 }
 
 function resolveCaptureMs(input: {

@@ -61,6 +61,10 @@ local publication=ARGV[1]..h
 if redis.call('PTTL',publication)<=0 then return nil end
 return {h,redis.call('GET',publication)}`;
 
+// SAMPLE returns nil only when the lease or its publication is missing or expired.
+// The caller knows whether this was a preflight read or a post-send recheck.
+export class MissingIsolatedRoute extends Error {}
+
 export async function sample(redis: Redis, deviceId: string, cap: number) {
   const reply = await redis.eval(
     SAMPLE,
@@ -68,6 +72,7 @@ export async function sample(redis: Redis, deviceId: string, cap: number) {
     deviceLeaseKey(deviceId),
     deviceTransportKey(deviceId, ""),
   );
+  if (reply === null) throw new MissingIsolatedRoute();
   if (!Array.isArray(reply) || reply.length !== 2) refused();
   const holder = z.uuid().parse(reply[0]);
   const { isolatedV1: _, draining: __, ...transport } = publication.parse(JSON.parse(reply[1]));

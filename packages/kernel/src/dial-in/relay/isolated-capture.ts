@@ -14,7 +14,7 @@ import { currentStore } from "../../infra/database/transaction-host.js";
 import { recordRelayId } from "../../infra/logging/refusal-diagnostics.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { LocalGateway } from "../../sandbox/provider-transports/local.js";
-import { DeviceRequestNotSentError } from "../../sandbox/request-not-sent.js";
+import { DeviceRequestNotSentError, OfflineBeforeEnqueue } from "../../sandbox/request-not-sent.js";
 import { SERVICE_REQUEST_MAX_MS } from "../../sandbox/service-request-budget.js";
 import { isStreamBinding, type StreamBinding } from "../../sandbox/stream-binding.js";
 import { signAdmission } from "../admission-mac.js";
@@ -44,6 +44,7 @@ import {
   ISOLATED_UNARY_CAPTURE_MS,
   isolatedCommand,
   isolatedRefuse,
+  MissingIsolatedRoute,
   ONCE_MARKER_TTL_MS,
   RESULT,
   refused,
@@ -66,7 +67,7 @@ export type FixtureHost = {
 export type CaptureWork =
   | ExpectedWork
   | { op: "service.ensure"; name: string }
-  | { op: "service.request"; timeoutMs: number };
+  | { op: "service.request"; timeoutMs: number; answer?: true };
 
 export type CaptureOperation = Exclude<Operation, { work: unknown }> | "work";
 
@@ -479,8 +480,18 @@ export async function captureIsolated(
         return send(JSON.stringify(expected), signal);
       },
     };
-  } catch {
+  } catch (error) {
     lifetime.abort();
+    // Only the initial samples run here. The returned send closure owns
+    // ENQUEUE and reconciles any ambiguous failure against the relay.
+    if (
+      error instanceof MissingIsolatedRoute &&
+      expectedWork?.op === "service.request" &&
+      expectedWork.answer
+    ) {
+      const cause = new OfflineBeforeEnqueue(deviceId);
+      throw new DeviceRequestNotSentError(cause.message, { cause });
+    }
     refused();
   }
 }
