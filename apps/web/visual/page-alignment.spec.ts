@@ -1,7 +1,14 @@
 import { expect, type Page } from "@playwright/test";
 import { PAGE_IDS, pageBlockIds, pageOptions } from "../reference/pages";
 import { ACCEPTED_PAGES, UNIMPLEMENTED_PAGES } from "./page-acceptance";
-import { capture, checkPair, compareScreen, hoverSidebar, openScreen } from "./page-comparison";
+import {
+  capture,
+  checkHovers,
+  checkPair,
+  compareScreen,
+  hoverSidebar,
+  openScreen,
+} from "./page-comparison";
 import { compareParts, partBoxes } from "./page-parts";
 import { checkTargets } from "./page-targets";
 import { openWholePage, THEMES } from "./reference-page";
@@ -382,7 +389,14 @@ test("checks a revealed action on another desktop page", async ({ context }) => 
         console.error("revealed action hovered");
     });
   });
-  await expect(checkPair(context, "page-plugins-list", "dark", "design")).rejects.toThrow(
-    "revealed action hovered",
-  );
+  const id = "page-plugins-list";
+  const [page, other] = await Promise.all([context.newPage(), context.newPage()]);
+  const ready = await Promise.all([page, other].map((p) => openScreen(p, id, "dark", "design")));
+  await expect(
+    checkHovers(page, other, async (part) => {
+      const [a, b] = await Promise.all([capture(page, id, "hover"), capture(other, id, "hover")]);
+      await Promise.all(ready.map((check) => check()));
+      await compareScreen(other, part, a, b);
+    }),
+  ).rejects.toThrow("revealed action hovered");
 });

@@ -5254,7 +5254,9 @@ foreground, background, underlying surface, borders, shadow and corner radius ex
 the tag, role, label, clipping, text overflow, white space, scrollability, scroll offsets and
 center hit. Diagnostics name the page, part, property and both values.
 
-On desktop, hover the first visible control of each part kind on both pages and compare again.
+For desktop React comparisons, hover the first visible control of each reference part and variant
+on both pages and compare again. Hide tooltip overlays on both sides during hover comparisons
+because the component visual tests cover tooltips.
 Include actions revealed on hover. Skip hover on touch screens. On the React page, follow Tab
 through the visible controls and check the design focus ring (§2.5). The catalog root applies
 the V2 background, kerning and numeral settings and signals hydration. Wait for that signal

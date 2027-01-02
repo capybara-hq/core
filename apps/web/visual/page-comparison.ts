@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from "@playwright/test";
 import { pageViewport } from "../reference/pages";
 import { checkReducedMotion, observeRender } from "../reference/ready";
+import { checkFocus } from "./page-focus";
 import { compareParts, partBoxes } from "./page-parts";
 import { checkTargets } from "./page-targets";
 import { blockIds, openWholePage, type Theme } from "./reference-page";
@@ -38,6 +39,10 @@ export async function capture(page: Page, id: string, pointer: "rest" | "hover" 
   if (pointer === "rest") await page.mouse.move(-1, -1);
   if (pointer === "hover")
     await page.evaluate(async () => {
+      // Let the hover style commit before enumerating even 0.01ms transitions.
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
       await Promise.all(
         document
           .getAnimations()
@@ -133,7 +138,7 @@ export async function checkPair(
     }
     await match();
     if (pageViewport(id).width === 390) await checkTargets(other, id);
-    else await checkHovers(page, other, match);
+    else if (source === "react") await checkHovers(page, other, match);
     if (source === "react") await checkFocus(other, id);
     await Promise.all([leftReady(), rightReady()]);
   } finally {
@@ -163,78 +168,55 @@ function hoverTargets(page: Page) {
       const y = Math.floor((Math.max(0, box.top) + Math.min(innerHeight, box.bottom)) / 2);
       if (!el.contains(document.elementFromPoint(x, y))) return [];
       const reveals = [...el.querySelectorAll(selector)].some((child) => !visible(child));
-      return [{ part, x, y, index, reveals }];
+      // Only the reference chooses variants. React may use different class names.
+      const kind = JSON.stringify([
+        part,
+        el.getAttribute("class"),
+        el.getAttribute("data-variant"),
+        reveals,
+      ]);
+      return [{ part, x, y, index, kind }];
     });
   });
 }
 
-async function checkHovers(page: Page, other: Page, match: (part: string) => Promise<void>) {
-  const initial = await hoverTargets(page);
-  const seen = new Set<string>();
-  async function hover(target: (typeof initial)[number]) {
-    const { part, x, y } = target;
-    await Promise.all([page.mouse.move(x, y), other.mouse.move(x, y)]);
-    await match(part);
-  }
-  for (const target of initial) {
-    const kind = target.part + (target.reveals ? "/actions" : "");
-    if (seen.has(kind)) continue;
-    seen.add(kind);
-    await hover(target);
-    // A revealed button has its own hover style even when another button
-    // with that data-part was already visible at rest.
-    for (const action of await hoverTargets(page)) {
-      if (!initial.some((el) => el.index === action.index)) await hover(action);
-    }
-  }
-}
-
-async function checkFocus(page: Page, id: string) {
-  await page.mouse.move(-1, -1);
-  const seen = await page.evaluateHandle(() => new Set<Element>());
+export async function checkHovers(page: Page, other: Page, match: (part: string) => Promise<void>) {
+  const styles = await Promise.all(
+    [page, other].map((p) =>
+      p.addStyleTag({
+        content: '.cb-tooltip, [role="tooltip"] { display: none !important }',
+      }),
+    ),
+  );
   try {
-    // Follow the browser's tab order, including focus traps, until it cycles.
-    for (;;) {
-      await page.keyboard.press("Tab");
-      const result = await page.evaluate(async (visited) => {
-        const el = document.activeElement;
-        if (!el || visited.has(el)) return "done";
-        visited.add(el);
-        if (
-          el === document.body ||
-          !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-        )
-          return;
-        // base.css keeps a 0.01ms transition on reduced-motion controls.
-        await Promise.all(
-          el
-            .getAnimations()
-            .filter((a) => a instanceof CSSTransition)
-            .map((a) => a.finished),
-        );
-        const css = getComputedStyle(el);
-        const row = el.matches('[role="row"], [role="option"], [role="listitem"], tr, li');
-        const probe = document.createElement("span");
-        probe.style.color = "var(--cb-accent)";
-        document.body.append(probe);
-        const accent = getComputedStyle(probe).color;
-        probe.remove();
-        const width = row ? "1px" : "2px";
-        const offset = row ? "-1px" : "2px";
-        if (
-          el.matches(":focus-visible") &&
-          css.outlineStyle === "solid" &&
-          css.outlineWidth === width &&
-          css.outlineColor === accent &&
-          css.outlineOffset === offset
-        )
-          return;
-        return `${el.getAttribute("data-part") ?? el.localName} focus: expected ${width} solid ${accent} offset ${offset}, actual ${css.outline} offset ${css.outlineOffset}`;
-      }, seen);
-      if (result === "done") return;
-      if (result) throw new Error(`${id} ${result}`);
+    const initial = await hoverTargets(page);
+    const actions = new Set(initial.map((el) => el.index));
+    const seen = new Set<string>();
+    async function hover(target: (typeof initial)[number]) {
+      const { part, x, y } = target;
+      await Promise.all([page.mouse.move(x, y), other.mouse.move(x, y)]);
+      await match(part);
+    }
+    for (const target of initial) {
+      const { kind } = target;
+      if (seen.has(kind)) continue;
+      seen.add(kind);
+      await hover(target);
+      // A revealed button has its own hover style even when another button
+      // with that data-part was already visible at rest.
+      for (const action of await hoverTargets(page)) {
+        if (actions.has(action.index)) continue;
+        actions.add(action.index);
+        await hover(action);
+      }
     }
   } finally {
-    await seen.dispose();
+    await Promise.all(
+      styles.map((style) =>
+        style.evaluate((el) => {
+          el.parentNode?.removeChild(el);
+        }),
+      ),
+    );
   }
 }

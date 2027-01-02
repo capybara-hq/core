@@ -6,6 +6,7 @@ const product = "apps/web/src/app/(app)/settings/members/view.tsx";
 const component = "packages/design/src/controls/field.tsx";
 const stylesheet = "packages/design/src/styles/conversation-page.css";
 const statuses = "apps/web/visual/page-acceptance.ts";
+const emptyLists = "export const ACCEPTED_PAGES=[]; export const UNIMPLEMENTED_PAGES=[];";
 it.each([
   reference,
   "packages/design/src/fixtures/pages.ts",
@@ -25,9 +26,9 @@ it.each([
 ])("blocks %s in the same PR as either product tree", (standard) => {
   expect(checkPageStandards([standard])).toEqual([]);
   for (const implementation of [product, component, stylesheet]) {
-    expect(checkPageStandards([standard, implementation, statuses])).toMatchObject([
-      { file: implementation, rule: "mixed-page-standards" },
-    ]);
+    expect(
+      checkPageStandards([standard, implementation, statuses], false, { after: emptyLists }),
+    ).toMatchObject([{ file: implementation, rule: "mixed-page-standards" }]);
   }
 });
 it("allows component and responsive changes alongside legacy spec and catalog edits", () => {
@@ -45,7 +46,9 @@ it("allows component and responsive changes alongside legacy spec and catalog ed
 });
 it("allows a status transition with implementation and catalog registration", () => {
   expect(
-    checkPageStandards([statuses, product, "apps/web/src/dev/catalog/whole-pages.ts"]),
+    checkPageStandards([statuses, product, "apps/web/src/dev/catalog/whole-pages.ts"], false, {
+      after: emptyLists,
+    }),
   ).toEqual([]);
 });
 it("allows references to use the shared fixtures and full-screen catalog", () => {
@@ -68,12 +71,13 @@ it("protects V2 acceptance rules without blocking legacy component tables", () =
   expect(mixed("")).toHaveLength(1);
 });
 
-const accepted = 'export const ACCEPTED_PAGES: readonly string[] = ["page-chat-new"];';
+const accepted =
+  'export const ACCEPTED_PAGES: readonly string[] = ["page-chat-new"]; export const UNIMPLEMENTED_PAGES=[];';
 it("blocks demoting or deleting accepted pages, including a same-size swap", () => {
   for (const after of [
     "",
     accepted.replace("new", "first"),
-    `${accepted.replace('"page-chat-new"', "")}export const UNIMPLEMENTED_PAGES=["page-chat-new"];`,
+    emptyLists.replace("UNIMPLEMENTED_PAGES=[]", 'UNIMPLEMENTED_PAGES=["page-chat-new"]'),
   ]) {
     expect(
       checkPageStandards([statuses, product], false, { before: accepted, after }),
@@ -91,4 +95,31 @@ it("blocks token deletions and edits but allows pure additions", () => {
   ]);
   expect(checkPageStandards([tokens], false, { tokenDeletions: 1 })).toEqual([]);
   expect(checkPageStandards([tokens, product], false, { tokenDeletions: 0 })).toEqual([]);
+});
+
+it.each([
+  ["empty file", ""],
+  ["deleted file", undefined],
+  ["runtime removal", `${emptyLists}ACCEPTED_PAGES.pop();`],
+  ["import", `import "./helper";${emptyLists}`],
+  ["another export", `${emptyLists}export const EXTRA=[];`],
+  ["missing pending list", "export const ACCEPTED_PAGES=[];"],
+  [
+    "dynamic pending list",
+    emptyLists.replace("UNIMPLEMENTED_PAGES=[]", "UNIMPLEMENTED_PAGES=load()"),
+  ],
+  ["spread", emptyLists.replace("ACCEPTED_PAGES=[]", "ACCEPTED_PAGES=[...ids]")],
+  ["non-string element", emptyLists.replace("ACCEPTED_PAGES=[]", "ACCEPTED_PAGES=[1]")],
+  ["mutable export", emptyLists.replace("const", "let")],
+])("rejects a nonliteral acceptance manifest: %s", (_, after) => {
+  for (const files of [[statuses], [statuses, product]])
+    expect(checkPageStandards(files, false, { before: emptyLists, after })).toMatchObject([
+      { rule: "invalid-page-acceptance" },
+    ]);
+});
+it("only a missing baseline represents an empty accepted list", () => {
+  expect(checkPageStandards([statuses, product], false, { after: emptyLists })).toEqual([]);
+  expect(
+    checkPageStandards([statuses, product], false, { before: "", after: emptyLists }),
+  ).toHaveLength(1);
 });
