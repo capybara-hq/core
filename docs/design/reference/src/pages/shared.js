@@ -1,5 +1,7 @@
 import { fixture, icons, avatars, logo } from "./assets.js";
 const {
+  computer,
+  direct,
   bots: BOT,
   sessions: SES,
   artifacts: ART,
@@ -99,28 +101,43 @@ const mark = (s) =>
           ? i("clock-3", "s")
           : "";
 SES.codex.st = () => S.code;
-SES.docs.st = () => S.doc;
+if (S.direct) {
+  Object.assign(BOT.xiaoli, direct.assistant);
+  BOT.recon.l = BOT.recon.role;
+  BOT.duty.l = BOT.duty.role;
+  delete SES.docs;
+  Object.assign(SES.limits, { k: 1, m: direct.limits });
+  Object.assign(SES.note, { k: 1, m: direct.note });
+  if (S.np) {
+    SES.n2 = direct.n2;
+    S.chats = ["n2"];
+  }
+  if (S.qv) {
+    SES.n1 = { ...direct.n1, st: () => (S.halt ? "" : "run") };
+    S.chats = ["n1"];
+  }
+} else SES.docs.st = () => S.doc;
+const member = S.direct ? direct.member : members[0][0];
+const organization = S.direct ? direct.organization : "示例组织";
+const localTool = () => S.direct && direct.tools.find(([name]) => name === S.who)?.[1];
+if (localTool()) S.dev = computer;
 SES.slow.st = () => "run";
 
 const waits = () =>
   [
     S.code === "wait" && ["codex", "Codex 想运行命令"],
-    S.ti === "wait" && ["xiaoli", "提测内容等你看"],
-    S.duty === "wait" && ["duty", "要不要重启网关"],
+    !S.direct && S.ti === "wait" && ["xiaoli", "提测内容等你看"],
+    !S.direct && S.duty === "wait" && ["duty", "要不要重启网关"],
   ].filter(Boolean);
-const bst = (k) =>
-  k === "duty"
-    ? S.duty === "wait"
-      ? "wait"
-      : ""
-    : k !== "xiaoli"
-      ? ""
-      : S.code === "wait" || S.ti === "wait"
-        ? "wait"
-        : S.code === "run" || S.doc === "run"
-          ? "run"
-          : "";
+const bst = (k) => {
+  if (S.direct) return "";
+  if (k === "duty") return S.duty === "wait" ? "wait" : "";
+  if (k !== "xiaoli") return "";
+  if (S.code === "wait" || S.ti === "wait") return "wait";
+  return S.code === "run" || S.doc === "run" ? "run" : "";
+};
 const bln = (k) => {
+  if (S.direct) return BOT[k].l;
   if (k === "duty" && S.duty !== "wait") return "已按你说的处理";
   if (k !== "xiaoli") return BOT[k].l;
   if (S.code === "wait") return "等你：Codex 想运行命令";
@@ -133,6 +150,11 @@ const bln = (k) => {
       : "都做完了";
 };
 export {
+  computer,
+  direct,
+  member,
+  organization,
+  localTool,
   S,
   BOT,
   SES,
