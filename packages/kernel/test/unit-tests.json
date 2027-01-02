@@ -85,6 +85,7 @@
   "dial-in/observation-connection.test.ts",
   "dial-in/observation-lane.test.ts",
   "dial-in/once-approval.test.ts",
+  "dial-in/refusal-diagnostics.unit.test.ts",
   "dial-in/restart-binding.test.ts",
   "dial-in/restart-ingress.test.ts",
   "dial-in/session-read-binding.test.ts",

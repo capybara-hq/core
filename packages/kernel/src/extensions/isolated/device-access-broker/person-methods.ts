@@ -10,7 +10,15 @@ import {
   parseServiceStatus,
 } from "../codecs/device-access.js";
 import type { Transfer } from "../service-upload.js";
-import { answer, type Dispatch, personOwner, personUse, refuse, remainingMs } from "./common.js";
+import {
+  answer,
+  type BrokerRefusalLogger,
+  type Dispatch,
+  personOwner,
+  personUse,
+  refuse,
+  remainingMs,
+} from "./common.js";
 import { bytesReply, roomBesides, type TransferBudget, takeUpload } from "./transfers.js";
 
 /**
@@ -23,22 +31,23 @@ import { bytesReply, roomBesides, type TransferBudget, takeUpload } from "./tran
 export function personMethods(
   api: () => NonNullable<KernelExtensionContext["deviceAccess"]>,
   budget: TransferBudget,
+  log?: BrokerRefusalLogger,
 ): Record<string, Dispatch> {
   return {
     "deviceAccess.personalDevices": async (args, org, scope, signal, requester) => {
       if (args.length !== 1) return refuse();
       const sent = parsePersonalDevicesRequest(args[0]);
-      const owner = personOwner(scope, org, requester);
+      const owner = personOwner(scope, org, requester, log);
       // only the invocation's own person (wiring design, "Methods and scopes")
       if (sent.orgId !== owner.orgId || sent.accountId !== owner.accountId) return refuse();
-      const reply = await answer(scope, signal, () => api().personalDevices(owner));
+      const reply = await answer(scope, signal, () => api().personalDevices(owner), undefined, log);
       if (!reply.ok) return reply;
       return { ok: true, value: parsePersonalDevices(reply.value) } satisfies DeviceAccessReply;
     },
     "deviceAccess.ensureHostService": async (args, org, scope, signal, requester) => {
       if (args.length !== 1) return refuse();
       const frame = parseHostEnsure(args[0]);
-      const at = personUse(scope, org, requester, frame.at);
+      const at = personUse(scope, org, requester, frame.at, log);
       const total = frame.spec.files.reduce((sum, [, size]) => sum + size, 0);
       if ((total === 0) !== (frame.upload === undefined)) return refuse();
       const upload =
@@ -55,6 +64,7 @@ export function personMethods(
           signal,
           () => api().ensureHostService(at, { ...frame.spec, files }),
           "ensureHostService",
+          log,
         );
         if (!reply.ok) return reply;
         return { ok: true, value: parseServiceStatus(reply.value) } satisfies DeviceAccessReply;
@@ -65,7 +75,7 @@ export function personMethods(
     "deviceAccess.hostRequest": async (args, org, scope, signal, requester) => {
       if (args.length < 1 || args.length > 2) return refuse();
       const frame = parseHostRequest(args[0]);
-      const at = personUse(scope, org, requester, frame.at);
+      const at = personUse(scope, org, requester, frame.at, log);
       let body: Uint8Array = new Uint8Array(0);
       let upload: Transfer | undefined;
       if (frame.upload !== undefined) {
@@ -87,13 +97,18 @@ export function personMethods(
         return refuse();
       }
       try {
-        const reply = await answer(scope, signal, () =>
-          api().hostRequest(at, {
-            service: frame.service,
-            body,
-            timeoutMs: serviceRequestTimeout(frame.timeoutMs, remainingMs(scope)),
-            ...(frame.ifRunning !== undefined && { ifRunning: frame.ifRunning }),
-          }),
+        const reply = await answer(
+          scope,
+          signal,
+          () =>
+            api().hostRequest(at, {
+              service: frame.service,
+              body,
+              timeoutMs: serviceRequestTimeout(frame.timeoutMs, remainingMs(scope, log)),
+              ...(frame.ifRunning !== undefined && { ifRunning: frame.ifRunning }),
+            }),
+          undefined,
+          log,
         );
         upload?.release();
         if (!reply.ok) return reply;

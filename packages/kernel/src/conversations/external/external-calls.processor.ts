@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { OnWorkerEvent, Processor, WorkerHost } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { DelayedError, type Job, type Worker } from "bullmq";
 import { LockService } from "../../infra/lock/lock.service.js";
+import { withExternalCallCorrelation } from "../../infra/logging/refusal-diagnostics.js";
 import { EXTERNAL_CALL_OPTS } from "../../infra/outbox/job-options.js";
 import { runJob } from "../../infra/queue/run-job.js";
 import { LockedCron } from "../../infra/schedule/locked-cron.decorator.js";
@@ -48,6 +50,7 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
   // Per-worker capacity only. All work, ownership and retry state stay in
   // BullMQ and Postgres. Slow automatic stops may use two of the eight slots.
   private recovering = 0;
+  private readonly attemptCorrelations = new WeakMap<Job<ExternalCallJobData>, string>();
 
   constructor(
     @Inject(ExternalConversationsService)
@@ -75,38 +78,43 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
       return;
     }
     const last = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
-    return runJob(EXTERNAL_CALLS_QUEUE, job, async () => {
-      if (d.call === "stop" && d.stopRecovery) {
-        if (this.recovering < 2) {
-          this.recovering++;
-          try {
-            if ((await this.external.deliver(job.data, true, this.stopping.signal)) !== "busy")
-              return;
-          } finally {
-            this.recovering--;
+    const correlationId = randomUUID();
+    const attempt = job.attemptsMade + 1;
+    this.attemptCorrelations.set(job, correlationId);
+    return withExternalCallCorrelation({ correlationId, attempt }, () =>
+      runJob(EXTERNAL_CALLS_QUEUE, job, async () => {
+        if (d.call === "stop" && d.stopRecovery) {
+          if (this.recovering < 2) {
+            this.recovering++;
+            try {
+              if ((await this.external.deliver(job.data, true, this.stopping.signal)) !== "busy")
+                return;
+            } finally {
+              this.recovering--;
+            }
           }
+          await job.moveToDelayed(Date.now() + 2000 + Math.floor(Math.random() * 1000), token);
+          throw new DelayedError();
         }
-        await job.moveToDelayed(Date.now() + 2000 + Math.floor(Math.random() * 1000), token);
-        throw new DelayedError();
-      }
-      const result = await this.external.deliver(job.data, last, this.stopping.signal);
-      if (typeof result === "object") {
-        await job.moveToDelayed(result.delayUntil, token);
-        throw new DelayedError();
-      }
-      // The holder may be an obsolete click. Keep this stop even on its
-      // last attempt and recheck the boundary after acquiring the lock.
-      if (result === "busy" && d.call === "stop") {
-        await job.moveToDelayed(Date.now() + 750, token);
-        throw new DelayedError();
-      }
-      // The holder can skip an offline or backing-off head. Retain that job's
-      // attempt count when contention prevented dispatch, even on the last try.
-      if (result === "busy" && d.call === "send" && (d.resume || job.attemptsMade > 0)) {
-        await job.moveToDelayed(Date.now() + EXTERNAL_CALL_OPTS.backoff.delay, token);
-        throw new DelayedError();
-      }
-    });
+        const result = await this.external.deliver(job.data, last, this.stopping.signal);
+        if (typeof result === "object") {
+          await job.moveToDelayed(result.delayUntil, token);
+          throw new DelayedError();
+        }
+        // The holder may be an obsolete click. Keep this stop even on its
+        // last attempt and recheck the boundary after acquiring the lock.
+        if (result === "busy" && d.call === "stop") {
+          await job.moveToDelayed(Date.now() + 750, token);
+          throw new DelayedError();
+        }
+        // The holder can skip an offline or backing-off head. Retain that job's
+        // attempt count when contention prevented dispatch, even on the last try.
+        if (result === "busy" && d.call === "send" && (d.resume || job.attemptsMade > 0)) {
+          await job.moveToDelayed(Date.now() + EXTERNAL_CALL_OPTS.backoff.delay, token);
+          throw new DelayedError();
+        }
+      }),
+    );
   }
 
   /** Starts consuming (worker role, after the extensions loaded). */
@@ -123,11 +131,13 @@ export class ExternalCallsProcessor extends WorkerHost<Worker<ExternalCallJobDat
   @OnWorkerEvent("failed")
   failed(job: Job<ExternalCallJobData> | undefined, err: Error): void {
     if (!job) return;
+    const correlationId = this.attemptCorrelations.get(job);
     this.log.warn("external call failed; retrying", {
       jobId: job.id,
       conversationId: job.data.conversationId,
       call: job.data.call,
       attempt: job.attemptsMade,
+      ...(correlationId !== undefined && { correlationId }),
       error: errMsg(err),
     });
   }

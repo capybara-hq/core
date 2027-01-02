@@ -82,6 +82,7 @@ import { admissionContext, DialInRelay, isDeviceRequestNotSent } from "../../src
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import type { DeviceWorkCall } from "../../src/extensions/isolated/codecs/device-arguments.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
+import { answer } from "../../src/extensions/isolated/device-access-broker/common.js";
 import { heldDeviceStreams } from "../../src/extensions/isolated/device-provider-stream.js";
 import {
   DeviceCleanupAllowance,
@@ -92,6 +93,7 @@ import {
   invokeIsolatedDevice,
   isolatedRevision,
 } from "../../src/extensions/isolated/revision.js";
+import { IsolatedRpcError } from "../../src/extensions/isolated/rpc.js";
 import * as sandboxLauncher from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { sha256Hex } from "../../src/identity/hash.js";
@@ -100,6 +102,11 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
+import {
+  createRefusalRateLimiter,
+  resetRefusalRateLimiter,
+  setRefusalRateLimiter,
+} from "../../src/infra/logging/refusal-diagnostics.js";
 import { OUTBOX_BACKOFF, OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OUTBOX_FAST_PATH_SETTLED } from "../../src/infra/outbox/outbox.module.js";
 import { OutboxRelay } from "../../src/infra/outbox/outbox.relay.js";
@@ -5641,4 +5648,162 @@ it("relays exec, kill and stopTree from api+worker to a gateway-only holder", as
   } finally {
     for (const close of cleanup) await close();
   }
+});
+
+describe("refusal reason diagnostics", () => {
+  const refusalRecords = (gwLog: { mock: { calls: unknown[][] } }) =>
+    gwLog.mock.calls
+      .filter((call) => call[0] === "Isolated device dispatch refused")
+      .map((call) => call[1] as Record<string, unknown>);
+
+  it("logs correlated gateway.take and broker.device_access refusals via existing relayId", async () => {
+    setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+    const gwLog = vi.spyOn(a.app.get(DialInGateway).log, "warn");
+    const brokerWarn = vi.fn();
+    try {
+      const x = await setup();
+      const correlationId = randomUUID();
+      let takeRelayId = "";
+      const block = barrier(a, "take");
+      await expect(
+        answer(
+          {
+            mode: "org",
+            orgId,
+            deadline: performance.now() + 10_000,
+            refusalCorrelation: { correlationId, attempt: 1 },
+          },
+          new AbortController().signal,
+          async () => {
+            const c = await x.capture();
+            takeRelayId = c.gateway.requestId();
+            try {
+              const sending = transmit(c);
+              await block.hit;
+              await advance(x.m);
+              block.release();
+              const err = await sending;
+              throw err;
+            } finally {
+              c.dispose();
+            }
+          },
+          "ensureHostService",
+          { warn: brokerWarn },
+        ),
+      ).rejects.toSatisfy(
+        (e: unknown) =>
+          e instanceof IsolatedRpcError &&
+          e.code === "refused" &&
+          e.message === "Isolated RPC call refused",
+      );
+      expect(refusalRecords(gwLog)).toContainEqual({
+        stage: "gateway.take",
+        reason: "GRANT_STALE",
+        relayId: takeRelayId,
+      });
+      expect(brokerWarn).toHaveBeenCalledWith("Isolated device dispatch refused", {
+        stage: "broker.device_access",
+        reason: "TRANSPORT_UNAVAILABLE",
+        relayId: takeRelayId,
+        correlationId,
+        attempt: 1,
+      });
+      expect(requests(x.socket)).toEqual([]);
+    } finally {
+      gwLog.mockRestore();
+      resetRefusalRateLimiter();
+    }
+  });
+
+  it("logs gateway.write refusal with relayId when grant changes after take", async () => {
+    setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+    const gwLog = vi.spyOn(a.app.get(DialInGateway).log, "warn");
+    try {
+      const x = await setup();
+      const c = await x.capture();
+      const writeRelayId = c.gateway.requestId();
+      const machines = a.app.get(DialInMachines);
+      const actual = machines.dispatchGeneration.bind(machines);
+      const checked = gate();
+      const go = gate();
+      releases.add(go.open);
+      const guard = vi
+        .spyOn(machines, "dispatchGeneration")
+        .mockImplementationOnce(async (...args) => {
+          const generation = await actual(...args);
+          checked.open();
+          await go.promise;
+          return generation;
+        });
+      try {
+        const sent = transmit(c);
+        await checked.promise;
+        await advance(x.m);
+        go.open();
+        expect(isDeviceRequestNotSent(await sent)).toBe(true);
+      } finally {
+        guard.mockRestore();
+        c.dispose();
+      }
+      expect(refusalRecords(gwLog)).toContainEqual({
+        stage: "gateway.write",
+        reason: "GRANT_STALE",
+        relayId: writeRelayId,
+      });
+      expect(requests(x.socket)).toEqual([]);
+    } finally {
+      gwLog.mockRestore();
+      resetRefusalRateLimiter();
+    }
+  });
+
+  it("logs gateway.reply refusal with relayId without adding fields to the wire frame", async () => {
+    setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+    const gwLog = vi.spyOn(a.app.get(DialInGateway).log, "warn");
+    try {
+      const x = await setup();
+      const c = await x.capture();
+      const replyRelayId = c.gateway.requestId();
+      const sent = transmit(c);
+      const req = await waitFor(async () => requests(x.socket)[0]);
+      expect(req.id).toBe(replyRelayId);
+      // Wire frame carries no extra diagnostic fields.
+      expect(Object.keys(req).sort()).toEqual(["body", "deadlineMs", "id", "type"]);
+      await advance(x.m);
+      await completedReply(x.socket, req.id, { ok: true, result: x.debt.pair.expected });
+      expect(await sent).toSatisfy(isSandboxOperationOutcomeUnknownError);
+      c.dispose();
+      expect(refusalRecords(gwLog)).toContainEqual({
+        stage: "gateway.reply",
+        reason: "GRANT_STALE",
+        relayId: replyRelayId,
+      });
+    } finally {
+      gwLog.mockRestore();
+      resetRefusalRateLimiter();
+    }
+  });
+
+  it("keeps gateway refusal semantics intact when the logger throws", async () => {
+    setRefusalRateLimiter(createRefusalRateLimiter({ maxPerWindow: 100 }));
+    const gwLog = vi.spyOn(a.app.get(DialInGateway).log, "warn").mockImplementation(() => {
+      throw new Error("gateway log sink down");
+    });
+    try {
+      const x = await setup();
+      const c = await x.capture();
+      const block = barrier(a, "take");
+      const sent = transmit(c);
+      await block.hit;
+      await advance(x.m);
+      block.release();
+      expect(isDeviceRequestNotSent(await sent)).toBe(true);
+      expect(requests(x.socket)).toEqual([]);
+      c.dispose();
+    } finally {
+      gwLog.mockRestore();
+      resetRefusalRateLimiter();
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import type { IsolatedCapacity } from "../../../config/capacity-presets.js";
 import type { LocalReadScope } from "../../../device-access/local-read-person.js";
+import type { ExternalCallCorrelation } from "../../../infra/logging/refusal-diagnostics.js";
 import type { LinkedSignal } from "../../../linked-signal.js";
 import type { ViewerSnapshot } from "../../../ui/viewer-binding.js";
 import type { CapacityView, LaneBackend, SandboxStartOptions } from "../backend.js";
@@ -99,6 +100,8 @@ export interface Invocation {
   /** Scheduling metadata supplied only by the kernel dispatcher. */
   admission?: AdmissionIdentity | undefined;
   diagnosticCallId?: string | undefined;
+  /** Host-internal correlation for external-call refusal diagnostics (never sent to child). */
+  refusalCorrelation?: ExternalCallCorrelation | undefined;
   /** When the traced call's preflight ended (`invoke-scope`, #2308); diagnostics only. */
   diagnosticScopeAt?: number | undefined;
   orgAdmissionPolicy?: OrgAdmissionPolicy | undefined;
