@@ -1,4 +1,28 @@
 {
+  "direct": {
+    "disabled": "Direct chat is off.",
+    "noBots": "No Bots yet",
+    "other": "Other chat options",
+    "noComputers": "No computers connected",
+    "all": "All conversations",
+    "back": "Back to active conversations",
+    "sending": "Sending…",
+    "loadFailed": "Could not load chat options.",
+    "storage": "Allow tab storage before sending so your message can be recovered after a reload.",
+    "changed": "That choice is no longer available. Select another option.",
+    "restore": "Restore",
+    "model": "Choose a model",
+    "connectors": "Connectors",
+    "details": "Conversation details",
+    "computer": "Computer",
+    "contactPlatform": "No model is available. Contact a super admin to enable one.",
+    "contactOrg": "No model is available. Contact an organization admin to set one up.",
+    "noOwner": "Direct chat needs an organization owner. Contact a super admin.",
+    "chooseComputer": "Choose a computer",
+    "selectFirst": "Choose your computer for this new chat. The original chat stays unchanged.",
+    "reattach": "Only the visible text was copied. Reattach files and references before sending.",
+    "unavailableComputer": "That computer is unavailable. Choose another computer or check the connection."
+  },
   "owner": {
     "identity": "You own {device}",
     "personalDevice": "Your personal device",

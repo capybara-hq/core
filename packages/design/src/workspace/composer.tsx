@@ -1,4 +1,5 @@
 import { activationKeys, guardActivation } from "../controls/activation";
+import { Spinner } from "../conversation/prose";
 import { useDesignT } from "../provider";
 import { isTouchPointer } from "../shell/pointer";
 import {
@@ -13,10 +14,18 @@ import { WorkspaceMenu } from "./overlays";
 import type { WorkspaceComposerChip, WorkspaceComposerProps } from "./types";
 
 function ExtrasChip({ chip }: { chip: WorkspaceComposerChip }) {
+  if (!chip.onClick && !chip.menuItems?.length)
+    return (
+      <span data-part="chip" className="cb-ws-chip" data-static="true">
+        {chip.icon && <WorkspaceIcon name={chip.icon} size={14} />}
+        {chip.id === "computer" ? <span className="cb-ws-cut">{chip.label}</span> : chip.label}
+      </span>
+    );
   const button = (
     <button
       type="button"
       data-part="chip"
+      data-connectors={chip.id === "connectors" || undefined}
       className={chip.hideOnCompact ? "cb-ws-chip cb-ws-hide" : "cb-ws-chip"}
       onKeyDownCapture={guardActivation}
       onClick={chip.menuItems ? undefined : chip.onClick}
@@ -27,7 +36,11 @@ function ExtrasChip({ chip }: { chip: WorkspaceComposerChip }) {
       ) : null}
       {chip.tool ? <ToolGlyph tool={chip.tool} colored /> : null}
       {chip.icon ? <WorkspaceIcon name={chip.icon} size={14} /> : null}
-      {chip.label}
+      {chip.id === "connectors" || chip.id === "where" ? (
+        <span className="cb-ws-cut">{chip.label}</span>
+      ) : (
+        chip.label
+      )}
     </button>
   );
 
@@ -93,8 +106,11 @@ export function WorkspaceComposer({
   onSend,
   onStop,
   running = false,
+  stopping = false,
   sendDisabled = false,
   addMenu,
+  attachments,
+  hasFiles,
   modeLabel,
   modeMenu,
   model,
@@ -103,9 +119,11 @@ export function WorkspaceComposer({
   contextPercent,
 }: WorkspaceComposerProps) {
   const t = useDesignT();
-  const hasDraft = value.trim().length > 0;
+  const hasDraft = hasFiles || value.trim().length > 0;
   const stopMode = running && !hasDraft;
-  const canSend = hasDraft && !sendDisabled;
+  const stopIcon = stopping ? <Spinner /> : <StopMark />;
+  const stopLabel = stopping ? t("background.stopping") : t("ws.composer.stop");
+  const canSend = hasDraft && !sendDisabled && !stopping;
   const ready = stopMode || canSend;
 
   return (
@@ -113,6 +131,7 @@ export function WorkspaceComposer({
       <div className="cb-ws-col">
         <div data-part="composer" className="cb-ws-comp">
           <div data-part="composer-field" className="cb-ws-field">
+            {attachments}
             <textarea
               ref={inputRef}
               data-part="composer-input"
@@ -158,7 +177,9 @@ export function WorkspaceComposer({
                     type="button"
                     data-part="chip"
                     className="cb-ws-chip"
+                    disabled={!modeMenu.length}
                     title={t("ws.composer.permission")}
+                    aria-label={`${t("ws.composer.permission")} · ${modeLabel}`}
                     onKeyDownCapture={guardActivation}
                   >
                     <HitArea />
@@ -177,12 +198,13 @@ export function WorkspaceComposer({
                   type="button"
                   data-part="icon-button"
                   className="cb-ws-ib"
-                  aria-label={t("ws.composer.stop")}
-                  title={t("ws.composer.stop")}
+                  disabled={stopping}
+                  aria-label={stopLabel}
+                  title={stopLabel}
                   onKeyDownCapture={guardActivation}
                   onClick={onStop}
                 >
-                  <StopMark />
+                  {stopIcon}
                   <HitArea />
                 </button>
               ) : null}
@@ -192,15 +214,15 @@ export function WorkspaceComposer({
                 data-part="send"
                 className="cb-ws-send"
                 data-ready={ready ? "true" : undefined}
-                disabled={stopMode ? false : sendDisabled}
-                aria-label={stopMode ? t("ws.composer.stop") : t("ws.composer.send")}
+                disabled={stopping || (!stopMode && sendDisabled)}
+                aria-label={stopMode ? stopLabel : t("ws.composer.send")}
                 onKeyDownCapture={guardActivation}
                 onClick={() => {
                   if (stopMode) onStop?.();
                   else if (canSend) onSend();
                 }}
               >
-                {stopMode ? <StopMark /> : <WorkspaceIcon name="arrow-up" size={16} />}
+                {stopMode ? stopIcon : <WorkspaceIcon name="arrow-up" size={16} />}
                 <HitArea />
               </button>
             </div>

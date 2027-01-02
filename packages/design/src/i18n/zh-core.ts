@@ -444,6 +444,8 @@ export const zhCore = {
   "tool.exitCode": "退出码 {code}",
   "tool.doneCount": " · 已完成 {n} 个",
   "tool.failed": "失败",
+  "tool.computerRequired": "需要电脑",
+  "tool.needsComputer": "这一步需要电脑。请用电脑新开一段，当前会话仍然不用电脑。",
   "tool.errorMark": "调用返回了错误",
   "tool.unconfirmed": "结果未确认",
   "tool.cancelled": "已取消",

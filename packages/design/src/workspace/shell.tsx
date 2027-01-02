@@ -43,6 +43,7 @@ function TitleControl({ titleBar }: { titleBar?: WorkspaceTitleBarProps | undefi
 
 /** Shared V2 outer workspace shell: sidebar, drawer scrim, title bar, main panel and toast. */
 export function WorkspaceShell({
+  fillViewport,
   sidebar,
   titleBar,
   collapsed = false,
@@ -166,6 +167,7 @@ export function WorkspaceShell({
     <>
       <div
         className="cb-ws"
+        data-viewport={fillViewport}
         data-collapsed={collapsed ? "true" : undefined}
         data-drawer={isDrawerOpen ? "true" : undefined}
       >

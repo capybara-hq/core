@@ -1,5 +1,5 @@
 export { WorkspaceComposer } from "./composer";
-export { formatWorkspaceCopy } from "./copy";
+export { formatWorkspaceCopy, workspaceTimeFormatter } from "./copy";
 export {
   ActivityMark,
   ContextRing,
@@ -22,8 +22,8 @@ export {
   WorkspaceToast,
 } from "./overlays";
 export { WorkspaceShell } from "./shell";
-export { WorkspaceSidebar } from "./sidebar";
-export { WorkspaceThread } from "./thread";
+export { WorkspaceListControl, WorkspaceSidebar } from "./sidebar";
+export { WorkspaceHandoff, WorkspaceThread } from "./thread";
 export type {
   WorkspaceActivityStatus,
   WorkspaceAvatarSource,

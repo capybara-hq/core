@@ -1,10 +1,13 @@
 "use client";
 
 import { ConversationPage } from "@capybara-hq/design";
+import { useContext } from "react";
 import {
   NewConversationWorkspace,
   useNewConversationPage,
 } from "../../components/conversation/NewConversation";
+import { DirectContext } from "../../components/direct/DirectFrame";
+import { DirectHome } from "../../components/direct/DirectHome";
 import type { LocationRef } from "../../lib/conversations";
 
 type Props = {
@@ -16,6 +19,13 @@ type Props = {
 };
 
 export default function NewChatView(props: Props) {
+  const id = useContext(DirectContext);
+  if (id !== null)
+    return (
+      <NewConversationWorkspace>
+        {(orgId) => <DirectHome orgId={orgId} id={id} key={id} />}
+      </NewConversationWorkspace>
+    );
   return (
     <NewConversationWorkspace>
       {(orgId) => (

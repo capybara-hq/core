@@ -3,6 +3,8 @@ import type { ThreadHistoryProps } from "../../conversation/thread-history";
 import type { TitleBarProps } from "../../conversation/title-bar";
 
 export type ConversationPageProps = {
+  /** The workspace supplies its own title bar. */
+  workspace?: boolean;
   titleBar: TitleBarProps;
   /**
    * A new conversation (nothing created yet; spec §5.4, agent profile design §4): top to bottom

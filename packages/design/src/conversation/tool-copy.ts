@@ -233,3 +233,7 @@ export function summarizeTools(rows: readonly SummaryRow[], locale: Locale): str
 }
 
 export { fmt as fillCopy };
+
+export function computerRequiredText(locale: Locale): string {
+  return messages[locale]["tool.needsComputer"];
+}

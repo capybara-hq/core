@@ -16,7 +16,7 @@ import {
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import { cancelLocalSend } from "../../../lib/conversations";
 import { type PersonRef, usePersonLookup } from "../../../lib/people";
 import { catchUpEvents, conversationQuery } from "../../../lib/query/conversation";
@@ -26,6 +26,7 @@ import { fileDownloadUrl } from "../../../lib/uploads";
 import { useErrorMessage } from "../../../lib/use-error-message";
 import { useOpenDownload } from "../../SessionFilePreview";
 import { useSession } from "../../shell/session";
+import { WorkspaceActions } from "../thread/WorkspaceActions";
 import { type EntryContext, imageSrcOf } from "./types";
 
 type UserTimelineEntry = Extract<TimelineEntry, { kind: "user" }>;
@@ -181,7 +182,14 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
   const onOpenFile = c.has.openFile ? (id: string) => c.cb.current.onOpenFile?.(id) : undefined;
   const srcOf = (id: string) => imageSrcOf(c, id);
 
-  const atts = buildUserAttachments(e, srcOf);
+  const workspace = useContext(WorkspaceActions);
+  const sending =
+    e.seq === -1
+      ? workspace?.pending.find((p) => p.clientMessageId === e.clientMessageId)
+      : undefined;
+  const atts: BubbleAttachment[] = sending
+    ? sending.files.map((f, i) => ({ ...f, id: `pending:${i}`, downloadable: false }))
+    : buildUserAttachments(e, srcOf);
   // The message's images, all navigable in the viewer; the one it shows is `zoomId`.
   const pictures = e.files.filter((f) => f.kind === "image");
   const zoomIndex = pictures.findIndex((f) => f.attachmentId === zoomId);
@@ -210,6 +218,7 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
   return (
     <>
       <UserBubble
+        queued={!!sending}
         {...(e.segments !== undefined
           ? {
               segments: e.segments,
@@ -231,6 +240,7 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
                   items={atts}
                   onImageError={onImageError}
                   onOpen={(id) => {
+                    if (sending) return;
                     const file = e.files.find((f) => f.attachmentId === id);
                     // An image zooms in the page; another upload opens in the right panel
                     // once the files list has it (downloads otherwise: before the list is
@@ -251,6 +261,12 @@ export function UserEntry({ e, c }: { e: UserTimelineEntry; c: EntryContext }): 
             }
           : {})}
       />
+      {sending && !sending.retry && (
+        <Text variant="small" tone="muted">
+          {t("status.sending")}
+        </Text>
+      )}
+      {workspace?.conversationId === c.conversationId && workspace.afterUser(e)}
       {pictures.length > 0 ? (
         <ImageViewer
           open={zoomIndex >= 0}

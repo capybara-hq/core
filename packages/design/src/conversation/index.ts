@@ -299,6 +299,7 @@ export {
   type TokenLikeSpan,
 } from "./token-like";
 export {
+  computerRequiredText,
   type SummaryPart,
   type SummaryRow,
   streamProgressText,

@@ -39,6 +39,7 @@ export interface Conversation {
   kind: ConversationKind;
   entry?: "bot" | "direct" | "target";
   directReadOnly?: true;
+  devicePolicy?: "none" | "auto" | "selected";
   /** The public Bot, absent on direct and local conversations. */
   agentId: string | null;
   /** The local agent a conversation is held with; null for every other kind. */
@@ -60,6 +61,7 @@ export interface Conversation {
   titleSource: "generated" | "manual" | null;
   selection?: Selection;
   lastSeq: number;
+  archivedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   /** A sub-agent conversation's parent (null or absent for a chat conversation). */
@@ -121,6 +123,7 @@ export type ConversationListRow = Conversation & {
  * (the kernel rejects `?q=`); `q` is cut to the kernel's 100 characters.
  */
 export type ConversationSearch = {
+  entry?: "direct" | "bot" | "target";
   q?: string;
   state?: "all" | "running" | "waiting";
   archived?: boolean;

@@ -206,6 +206,7 @@ function query(opts: Record<string, string | number | undefined>): string {
 const searchQuery = (s: ConversationSearch) => {
   const q = s.q?.trim().slice(0, 100);
   return {
+    entry: s.entry,
     q: q === "" ? undefined : q,
     state: s.state === undefined || s.state === "all" ? undefined : s.state,
     archived: s.archived === true ? "1" : undefined,

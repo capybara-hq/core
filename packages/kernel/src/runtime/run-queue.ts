@@ -77,31 +77,36 @@ export class RunQueue {
   // Record the hold before accepting jobs. Concurrent worker starts are idempotent.
   async holdDirectQueues(): Promise<void> {
     if (this.config.get().directChat) return;
+    // Advance over committed prefixes. A pass that reaches the end must
+    // check again from the beginning for late inserts with smaller IDs.
     let after: string | undefined;
     do {
       after = await this.holdDirectBatch(after);
-    } while (after);
+    } while (after !== undefined);
   }
 
   // Lock in the same order on every replica. Wait for contended rows: skipping
   // one could admit jobs before another worker commits its hold.
   @Transactional({ propagation: "requires_new" })
-  private async holdDirectBatch(after: string | undefined): Promise<string | undefined> {
+  private async holdDirectBatch(after?: string): Promise<string | undefined> {
     return asPlatform("hold queued direct messages on worker startup", async () => {
       // org-filter: deployment-wide hold on direct queues before starting consumers
-      const batch = await this.db
+      const scan = this.db
         .selectFrom("conversations")
         .select("id")
         .where("id", "in", this.db.selectFrom("conversation_queue").select("conversation_id"))
         .where("queue_paused", "=", false)
         .where("kind", "=", "chat")
         .where(directChatSql)
-        .$call((q) => (after ? q.where("id", ">", after) : q))
         .orderBy("id")
         .limit(100)
-        .forUpdate()
-        .execute();
-      if (batch.length === 0) return undefined;
+        .forUpdate();
+      // Wrap only on an empty page, so a transaction never takes locks
+      // in reverse order. Every nonempty batch pauses its rows before returning.
+      let batch = await (after === undefined ? scan : scan.where("id", ">", after)).execute();
+      if (!batch.length && after !== undefined) batch = await scan.execute();
+      const last = batch.at(-1);
+      if (!last) return undefined;
       // org-filter: deployment-wide update of the locked direct queues above
       await this.db
         .updateTable("conversations")
@@ -112,7 +117,7 @@ export class RunQueue {
           batch.map((row) => row.id),
         )
         .execute();
-      return batch.at(-1)?.id;
+      return last.id;
     });
   }
 

@@ -13,10 +13,20 @@ import type {
 } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
+import { mathFromMarkdown } from "mdast-util-math";
 import { cjkFriendlyExtension } from "micromark-extension-cjk-friendly";
 import { gfmStrikethroughCjkFriendly } from "micromark-extension-cjk-friendly-gfm-strikethrough";
 import { gfm } from "micromark-extension-gfm";
-import { type CSSProperties, Fragment, type JSX, type ReactNode, useMemo, useRef } from "react";
+import { math } from "micromark-extension-math";
+import {
+  type CSSProperties,
+  Fragment,
+  type JSX,
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useRef,
+} from "react";
 import { FileChip } from "../conversation/files";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
@@ -36,6 +46,8 @@ export type MarkdownProps = {
   onOpenPath?(path: string): void;
   /** Appended inside the last block, after its text (the streaming cursor). */
   tail?: ReactNode;
+  /** Preserve the host paragraph when the entire message fits in one. */
+  paragraph?(content: ReactNode): JSX.Element;
 };
 
 /** Body rows a Markdown table shows before "N more rows". */
@@ -59,8 +71,120 @@ export function isHttpUrl(url: string): boolean {
  * punctuation opens and closes emphasis, which plain CommonMark's flanking rules refuse. The
  * strikethrough extension must come after `gfm()`. Display only: the text itself is unchanged.
  */
-const MD_EXTENSIONS = [gfm(), cjkFriendlyExtension(), gfmStrikethroughCjkFriendly()];
-const MDAST_EXTENSIONS = [gfmFromMarkdown()];
+// Reject a doubtful pair at tokenization time. Markdown can then still
+// interpret escapes, links and code between the two literal dollar signs.
+function formulaSyntax() {
+  const extension = math();
+  const inline = extension.text?.[36];
+  if (!inline || Array.isArray(inline)) return math({ singleDollarTextMath: false });
+  const tokenize = inline.tokenize;
+  inline.tokenize = function (effects, ok, nok) {
+    return tokenize.call(
+      this,
+      effects,
+      (next) => {
+        const token = this.events.at(-1)?.[1];
+        if (token?.type !== "mathText") return nok(next);
+        const source = this.sliceSerialize(token);
+        if (next !== null && next > 0 && /[A-Za-z0-9_]/.test(String.fromCodePoint(next)))
+          return nok(next);
+        const size = source.startsWith("$$") ? 2 : 1;
+        return obviousFormula(source.slice(size, -size)) ? ok(next) : nok(next);
+      },
+      nok,
+    );
+  };
+  return extension;
+}
+
+function obviousFormula(value: string) {
+  if (!value || value.trim() !== value || /[\r\n$]/.test(value)) return false;
+  // Preserve currency ranges, environment variables and ordinary prose.
+  if (/^[A-Z][A-Z0-9_]+\b/.test(value) || /^\d+(?:[.,]\d+)?\/[a-z]{2,}/i.test(value)) return false;
+  if (/^[a-z][a-z0-9]*[_/]\w+[:/]?$/i.test(value) && !/^[a-z][_/][a-z0-9]$/i.test(value))
+    return false;
+  return (
+    /^[a-zA-Zα-ωΑ-Ω]$/.test(value) ||
+    /\\[a-zA-Z]+/.test(value) ||
+    /[a-zA-Zα-ωΑ-Ω0-9)]\s*[=+\-*/^_<>×÷±≤≥]\s*[\w({α-ωΑ-Ω]/.test(value)
+  );
+}
+
+const MD_EXTENSIONS = [
+  formulaSyntax(),
+  gfm(),
+  cjkFriendlyExtension(),
+  gfmStrikethroughCjkFriendly(),
+];
+const MDAST_EXTENSIONS = [mathFromMarkdown(), gfmFromMarkdown()];
+
+// Native MathML keeps formulas selectable and accessible without injected HTML or fonts.
+// Keep the node intact while subsequent streaming tokens update the rest of the reply.
+type Katex = typeof import("katex").default;
+let loaded: Katex | undefined;
+function Formula({
+  value,
+  source,
+  display = false,
+}: {
+  value: string;
+  source: string;
+  display?: boolean;
+}) {
+  const render = useCallback(
+    (node: HTMLSpanElement | null) => {
+      if (!node) return;
+      let active = true;
+      function paint(katex: Katex) {
+        if (!active || !node) return;
+        try {
+          katex.render(value, node, {
+            output: "mathml",
+            displayMode: display,
+            trust: false,
+            maxSize: 20,
+            maxExpand: 500,
+            throwOnError: true,
+          });
+        } catch {
+          node.textContent = source;
+        }
+      }
+      if (loaded) paint(loaded);
+      else {
+        node.textContent = source;
+        void import("katex").then(
+          ({ default: katex }) => {
+            loaded = katex;
+            paint(katex);
+          },
+          () => {
+            if (active) node.textContent = source;
+          },
+        );
+      }
+      return () => {
+        active = false;
+      };
+    },
+    [display, value, source],
+  );
+  return <span ref={render} className={display ? "cb-md-formula" : undefined} />;
+}
+
+function formula(node: Extract<Nodes, { type: "math" | "inlineMath" }>, ctx: Ctx, key: number) {
+  const source = ctx.source.slice(node.position?.start.offset, node.position?.end.offset);
+  const display = node.type === "math";
+  // Micromark accepts an opening fence through EOF. Never typeset a
+  // partial block as tokens arrive, or mistake a price for fence metadata.
+  if (display && !/^(\${2,})[ \t]*\r?\n[\s\S]*\n[ \t]*\1[ \t]*$/.test(source))
+    return (
+      <span key={key} className="cb-md-formula">
+        {source}
+      </span>
+    );
+  return <Formula key={key} source={source} value={node.value} display={display} />;
+}
 
 function parse(text: string): Root {
   return fromMarkdown(text, { extensions: MD_EXTENSIONS, mdastExtensions: MDAST_EXTENSIONS });
@@ -78,6 +202,7 @@ function plain(node: Nodes): string {
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 type Ctx = {
+  source: string;
   defs: Map<string, Definition>;
   paths: ReadonlySet<string>;
   pathRe: RegExp | null;
@@ -155,6 +280,8 @@ function inline(node: PhrasingContent, ctx: Ctx, depth: number, key: number): Re
       return <del key={key}>{kids(node)}</del>;
     case "break":
       return <br key={key} />;
+    case "inlineMath":
+      return formula(node, ctx, key);
     case "inlineCode":
       return ctx.onOpenPath !== undefined && ctx.paths.has(node.value) ? (
         chip(node.value, ctx, key)
@@ -361,6 +488,8 @@ function block(
       ) : (
         <ul key={key}>{listItems(node, ctx, depth + 1, tail)}</ul>
       );
+    case "math":
+      return withTail(formula(node, ctx, key), tail, key);
     case "code":
       return withTail(
         <CodeBlock
@@ -393,7 +522,7 @@ function block(
   }
 }
 
-export function Markdown({ text, paths, onOpenPath, tail }: MarkdownProps): JSX.Element {
+export function Markdown({ text, paths, onOpenPath, tail, paragraph }: MarkdownProps): JSX.Element {
   const t = useDesignT();
   const tree = useMemo(() => parse(text), [text]);
   const defs = useMemo(() => {
@@ -407,6 +536,7 @@ export function Markdown({ text, paths, onOpenPath, tail }: MarkdownProps): JSX.
     return list.length === 0 ? null : new RegExp(list.map(escapeRe).join("|"), "g");
   }, [paths, onOpenPath]);
   const ctx: Ctx = {
+    source: text,
     defs,
     paths: paths ?? new Set(),
     pathRe,
@@ -414,6 +544,14 @@ export function Markdown({ text, paths, onOpenPath, tail }: MarkdownProps): JSX.
     moreRows: (n) => (n === 1 ? t("conv.moreRow") : t("conv.moreRows").replace("{n}", String(n))),
     taskLabel: (done) => t(done ? "conv.taskDone" : "conv.taskTodo"),
   };
+  const first = tree.children[0];
+  if (paragraph && tree.children.length === 1 && first?.type === "paragraph")
+    return paragraph(
+      <>
+        {phrasing(first.children, ctx, 1)}
+        {tail}
+      </>,
+    );
   const content = blocks(tree.children, ctx, 0, tail);
   return (
     <div className="cb-md" data-part="markdown">

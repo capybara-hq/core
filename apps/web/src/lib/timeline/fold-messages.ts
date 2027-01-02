@@ -100,6 +100,7 @@ function buildUserEntry(
     files,
     // with tokens the references are in the sentence, not chips
     attachments: inline.length > 0 ? [] : (e.payload.attachments ?? []),
+    ...(e.payload.clientMessageId && { clientMessageId: e.payload.clientMessageId }),
     authorAccountId: e.payload.authorAccountId,
   };
   if (inline.length > 0) {

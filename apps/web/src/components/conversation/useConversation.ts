@@ -548,6 +548,7 @@ export function useConversation(
 
   const unresolved = useRef(new Set<string>());
   const sendMutation = useAppMutation({
+    failOffline: row.data?.entry === "direct",
     fn: async (m: MessageInput) => {
       const logged = () =>
         qc

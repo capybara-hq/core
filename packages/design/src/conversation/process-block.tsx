@@ -1,9 +1,11 @@
 import { type JSX, type ReactNode, useId, useState } from "react";
+import { guardActivation } from "../controls/activation";
 import { formatDuration } from "../display/duration";
 import { Markdown } from "../display/markdown";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
 import { useDesignLink, useDesignLocale, useDesignT } from "../provider";
+import { HitArea, WorkspaceIcon } from "../workspace/glyphs";
 import { RailList, type RailRow, useRailRow } from "./process-rail";
 import { Spinner } from "./prose";
 import { fillCopy } from "./tool-copy";
@@ -18,6 +20,8 @@ import { RailPlanning } from "./working-line";
 export type ProcessIcon = { name: IconName } | { src: string };
 
 export type ProcessBlockProps = {
+  workspace?: boolean;
+  singleTool?: { extra?: ReactNode; durationMs?: number | null } | undefined;
   state: "unknown" | "running" | "waiting" | "finished" | "stopped" | "failed";
   /** A split run can close blocks before its end. Keep their statuses empty until
    * the final block can announce and the others fall silent. Defaults to announce. */
@@ -38,6 +42,7 @@ export type ProcessBlockProps = {
     thoughts: number;
     tools: number;
     errors: number;
+    needsComputer?: boolean;
     /** False when an ended run includes pending, cancelled or interrupted calls. */
     allDone?: boolean;
     pinned?: { title: string; badge?: string };
@@ -191,7 +196,51 @@ function ProcessLiveLine({
   );
 }
 
+function WorkspaceProcessLine({
+  tool,
+  elapsedMs,
+  label,
+  open,
+  railId,
+  onToggle,
+  errors,
+}: {
+  tool: ProcessBlockProps["singleTool"];
+  elapsedMs: number | null;
+  label: string;
+  open: boolean;
+  railId: string;
+  onToggle(): void;
+  errors: JSX.Element | null;
+}) {
+  const locale = useDesignLocale();
+  const ms = tool?.durationMs ?? elapsedMs;
+  const meta = ms === null ? undefined : formatDuration(ms, locale, { live: ms >= 1000 });
+  const name = typeof tool?.extra === "string" && !errors ? tool.extra : undefined;
+  return (
+    <button
+      type="button"
+      className="cb-ws-tool"
+      data-part="tool-row"
+      aria-expanded={open}
+      aria-controls={open ? railId : undefined}
+      onKeyDownCapture={guardActivation}
+      onClick={onToggle}
+    >
+      <WorkspaceIcon name="chevron-right" size={14} />
+      <span className="cb-ws-cut">{name || label}</span>
+      {meta && <span className="cb-ws-hide">· {meta}</span>}
+      {errors}
+      <HitArea />
+    </button>
+  );
+}
+
 function ProcessIdleLine({
+  workspace,
+  tool,
+  elapsedMs,
+  summary,
   state,
   kinds,
   open,
@@ -202,6 +251,10 @@ function ProcessIdleLine({
   parts,
   errors,
 }: {
+  workspace: boolean | undefined;
+  tool: ProcessBlockProps["singleTool"];
+  elapsedMs: number | null;
+  summary: ProcessBlockProps["summary"];
   state: "unknown" | "finished" | "stopped" | "failed";
   kinds: ProcessBlockProps["kinds"];
   open: boolean;
@@ -212,6 +265,25 @@ function ProcessIdleLine({
   parts: string[];
   errors: JSX.Element | null;
 }): JSX.Element {
+  const t = useDesignT();
+  if (workspace && state === "finished" && summary.tools > 0) {
+    const parts = buildSummaryParts(true, false, null, summary, t);
+    const count =
+      summary.tools === 1
+        ? t("process.tools1")
+        : fillCopy(t("process.tools"), { n: summary.tools });
+    return (
+      <WorkspaceProcessLine
+        tool={tool}
+        label={[completedLabel || count, ...parts].join(" · ")}
+        elapsedMs={elapsedMs}
+        open={open}
+        railId={railId}
+        onToggle={onToggle}
+        errors={errors}
+      />
+    );
+  }
   const chips = kinds.slice(0, MAX_PROCESS_CHIPS);
   return (
     <button
@@ -390,6 +462,8 @@ function useCompletionAnnouncement(
 }
 
 export function ProcessBlock({
+  workspace,
+  singleTool,
   state,
   completion = "announce",
   current,
@@ -435,6 +509,7 @@ export function ProcessBlock({
       <span className="cb-tool-errors" data-part="tool-errors">
         <ErrorDot label={errorLabel} />
         <span aria-hidden="true">{summary.errors}</span>
+        {summary.needsComputer && <span>{t("tool.computerRequired")}</span>}
       </span>
     ) : null;
 
@@ -457,6 +532,10 @@ export function ProcessBlock({
     />
   ) : (
     <ProcessIdleLine
+      workspace={workspace}
+      tool={singleTool}
+      elapsedMs={elapsedMs}
+      summary={summary}
       state={state}
       kinds={kinds}
       open={open}

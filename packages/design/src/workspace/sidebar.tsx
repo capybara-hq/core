@@ -141,6 +141,15 @@ function GroupHeader({ group }: { group: WorkspaceConversationGroup }) {
   const t = useDesignT();
   const [menuOpen, setMenuOpen] = useState(false);
 
+  if (!group.onNewSession && !group.menuItems?.length)
+    return (
+      <div data-part="group-label" className="cb-ws-row" data-kind="folder">
+        <WorkspaceIcon name={group.icon} size={16} />
+        <span data-part="label" className="cb-ws-lbl cb-ws-cut">
+          {group.label}
+        </span>
+      </div>
+    );
   return (
     // biome-ignore lint/a11y/useSemanticElements: group header contains nested action buttons and matches V2 div[role=button]
     <div
@@ -211,7 +220,7 @@ function GroupHeader({ group }: { group: WorkspaceConversationGroup }) {
 function BotRow({ bot }: { bot: WorkspaceBotItem }) {
   const t = useDesignT();
   const [menuOpen, setMenuOpen] = useState(false);
-  const count = bot.sessions?.length ?? 0;
+  const count = bot.sessionTotal ?? bot.sessions?.length ?? 0;
   const open = Boolean(bot.expanded);
   const showStatus = Boolean(bot.status) && !(open && bot.status === "run");
   const restMark = showStatus && bot.status ? <ActivityMark status={bot.status} /> : null;
@@ -322,6 +331,7 @@ function BotRow({ bot }: { bot: WorkspaceBotItem }) {
             {bot.sessions.map((session) => (
               <ConversationRow key={session.id} item={session} />
             ))}
+            {bot.afterSessions}
           </div>
         </div>
       ) : null}
@@ -371,8 +381,12 @@ export function WorkspaceSidebar({
   pinnedItems,
   pinnedBots,
   bots,
+  botTotal = bots.length,
+  afterBots,
+  afterGroups,
   botsEmpty,
   onCreateBot,
+  emptyBotSummary,
   sessionCount,
   groups,
   sessionsEmpty,
@@ -445,14 +459,16 @@ export function WorkspaceSidebar({
         ) : null}
 
         <div data-part="convlist-section-label" className="cb-ws-sec">
-          {t("ws.section.bots")} {botsEmpty ? null : <i>{bots.length}</i>}
+          {t("ws.section.bots")} {botsEmpty || botTotal === null ? null : <i>{botTotal}</i>}
           <span className="cb-ws-sp" />
           <span className="cb-ws-acts">
-            <SidebarIconButton icon="plus" label={t("ws.bot.new")} onClick={onCreateBot} />
+            {onCreateBot && (
+              <SidebarIconButton icon="plus" label={t("ws.bot.new")} onClick={onCreateBot} />
+            )}
           </span>
         </div>
 
-        {botsEmpty ? (
+        {botsEmpty && onCreateBot ? (
           // biome-ignore lint/a11y/useSemanticElements: empty bot slot matches approved V2 div[role=button] reference
           <div
             data-part="agent-row"
@@ -473,13 +489,14 @@ export function WorkspaceSidebar({
                 {t("ws.bot.new")}
               </div>
               <div data-part="agent-summary" className="cb-ws-bot-ln">
-                {t("ws.bot.emptySummary")}
+                {emptyBotSummary ?? t("ws.bot.emptySummary")}
               </div>
             </div>
           </div>
         ) : (
           bots.map((bot) => <BotRow key={bot.id} bot={bot} />)
         )}
+        {afterBots}
 
         <div data-part="convlist-section-label" className="cb-ws-sec">
           {t("ws.section.sessions")}{" "}
@@ -502,8 +519,10 @@ export function WorkspaceSidebar({
                 {group.items.map((item) => (
                   <ConversationRow key={item.id} item={item} />
                 ))}
+                {group.afterItems}
               </Fragment>
             ))}
+            {afterGroups}
             {archivedCount !== undefined ? (
               // biome-ignore lint/a11y/useSemanticElements: archived group row matches approved V2 div[role=button] reference
               <div
@@ -596,5 +615,30 @@ export function WorkspaceSidebar({
         />
       </div>
     </aside>
+  );
+}
+
+export function WorkspaceListControl({
+  label,
+  onClick,
+}: {
+  label: string;
+  onClick?: (() => void) | undefined;
+}) {
+  if (!onClick)
+    return (
+      <p role="status" className="cb-ws-empty">
+        {label}
+      </p>
+    );
+  return (
+    <button
+      type="button"
+      className="cb-ws-row cb-ws-list-control"
+      onKeyDownCapture={guardActivation}
+      onClick={onClick}
+    >
+      {label}
+    </button>
   );
 }

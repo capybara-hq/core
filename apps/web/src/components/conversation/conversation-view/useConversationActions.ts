@@ -156,11 +156,11 @@ export function useConversationActions(opts: {
     busy: boolean;
     pick: typeof selection.pending;
   } | null>(null);
-  const retry = (d: FailedRun) => {
+  const retry = (d: FailedRun, requested = selection.pending) => {
     if (d.retry === null || d.retried) return;
     const key = JSON.stringify([orgId, conversationId, d.key]);
     if (retryState.current?.key !== key)
-      retryState.current = { key, id: newClientMessageId(), busy: false, pick: selection.pending };
+      retryState.current = { key, id: newClientMessageId(), busy: false, pick: requested };
     const attempt = retryState.current;
     if (attempt.busy) return;
     attempt.busy = true;

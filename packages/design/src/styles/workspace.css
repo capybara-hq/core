@@ -25,6 +25,10 @@
   transition: grid-template-columns 0.2s var(--cb-ws-ease);
 }
 
+.cb-ws[data-viewport="true"] {
+  height: 100dvh;
+}
+
 .cb-ws[data-collapsed="true"] {
   grid-template-columns: 0 minmax(0, 1fr);
 }
@@ -147,7 +151,8 @@
 }
 
 /* Keep 1px LCD subpixel antialiasing fringes inside the ellipsis clip box on Linux FreeType. */
-.cb-ws-org .cb-ws-cut {
+.cb-ws-org .cb-ws-cut,
+.cb-ws-strip .cb-ws-chip:not([data-connectors]) > .cb-ws-cut {
   padding-inline: 2px;
   margin-inline: -2px;
 }
@@ -840,6 +845,20 @@
   white-space: nowrap;
 }
 
+.cb-ws-handoff {
+  position: relative;
+  align-self: flex-end;
+  margin-top: -20px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .cb-ws-handoff:not([data-variant]):not(:focus-visible):not(:hover) {
+    opacity: 0;
+  }
+  .cb-ws-u:hover + .cb-ws-handoff:not([data-variant]) {
+    opacity: 1;
+  }
+}
+
 .cb-ws-btn:hover {
   background: var(--cb-hover);
   color: var(--cb-ink);
@@ -919,6 +938,7 @@
   color: inherit;
 }
 
+.cb-ws-strip .cb-ws-chip > .cb-ws-s:has(+ .cb-ws-cut:last-child),
 .cb-ws-chip .cb-ws-s:last-child {
   color: var(--cb-subtle);
   width: 12px;
@@ -1062,6 +1082,12 @@
   line-height: 18px;
 }
 
+.cb-ws-tip[data-retry-text] .cb-ws-sp {
+  overflow-wrap: anywhere;
+  max-height: 25dvh;
+  overflow-y: auto;
+}
+
 .cb-ws-tip {
   display: flex;
   align-items: center;
@@ -1079,6 +1105,9 @@
 
 /* Overlays: menu, dialog, palette, toast */
 .cb-ws-menu {
+  max-height: var(--radix-dropdown-menu-content-available-height, 100dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: var(--cb-z-popover);
   min-width: 200px;
   max-width: 280px;
@@ -1478,6 +1507,7 @@
     .cb-ws-ma button,
     .cb-ws-tip button,
     .cb-ws-thread .cb-ws-btn,
+    .cb-conv-page[data-workspace] .cb-ws-handoff,
     .cb-ws-dlg .cb-ws-cmd button,
     .cb-ws-dlg .cb-ws-fa button,
     .cb-ws-side .cb-ws-acts button,
@@ -1498,6 +1528,7 @@
       .cb-ws-ma button,
       .cb-ws-tip button,
       .cb-ws-thread .cb-ws-btn,
+      .cb-conv-page[data-workspace] .cb-ws-handoff,
       .cb-ws-dlg .cb-ws-cmd button,
       .cb-ws-dlg .cb-ws-fa button,
       .cb-ws-side .cb-ws-acts button,
@@ -1557,6 +1588,11 @@
     width: 44px;
   }
 
+  /* Reserve the full left hit extension for Stop, clear of the model picker. */
+  .cb-ws-ctl .cb-ws-ib:has(+ .cb-ws-send) {
+    margin-inline-start: 11px;
+  }
+
   .cb-ws-ctl .cb-ws-send > [data-hit] {
     left: -7px;
     right: -7px;
@@ -1567,7 +1603,8 @@
     right: -8px;
   }
 
-  .cb-ws-thread .cb-ws-btn > [data-hit] {
+  .cb-ws-thread .cb-ws-btn > [data-hit],
+  .cb-conv-page[data-workspace] .cb-ws-handoff > [data-hit] {
     top: -10px;
   }
 
@@ -1679,4 +1716,116 @@
   .cb-ws-wave i:nth-child(2n) {
     transform: translateY(-4px);
   }
+}
+
+.cb-ws-list-control {
+  width: 100%;
+  min-height: 44px;
+  color: var(--cb-ink);
+  text-align: start;
+}
+
+.cb-ws-p .cb-md-code {
+  --cb-font-code: var(--cb-ws-mono);
+  font-family: var(--cb-font-code);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  padding: 0;
+  background: none;
+}
+.cb-conv-page[data-workspace] {
+  --cb-layout-chat: 728px;
+}
+.cb-conv-page[data-workspace] .cb-conv-composer {
+  max-width: none;
+  padding: 0;
+}
+.cb-conv-page[data-workspace] .cb-prose {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 24px;
+}
+.cb-conv-page[data-workspace] .cb-prose .cb-md > p:only-child {
+  white-space: pre-wrap;
+}
+.cb-conv-page[data-workspace] .cb-ws-handoff {
+  display: flex;
+  margin: 0 0 0 auto;
+}
+.cb-conv-page[data-workspace] [data-entry="user"]:hover .cb-ws-handoff {
+  opacity: 1;
+}
+
+.cb-conv-page[data-workspace] .cb-conv-main {
+  background: transparent;
+  border-radius: 0;
+}
+/* Empty project anchor before a conversation without a folder. */
+.cb-conv-page[data-workspace] .cb-conv-thread > div:first-child:empty {
+  display: none;
+}
+/* The workspace panel already supplies the outer inset and the paper. */
+.cb-conv-page[data-workspace] {
+  padding: 0 0 var(--cb-keyboard-inset, 0px);
+}
+.cb-conv-page[data-workspace] .cb-conv-scroll {
+  padding-block: 32px 40px;
+  --cb-thread-fade: none;
+}
+.cb-conv-page[data-workspace] .cb-bubble {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  padding: 8px 13px;
+  max-width: 78%;
+  border-radius: 14px;
+  --cb-layout-bubble-clamp: 176px;
+}
+/* Leave room for the first and last glyphs' antialiasing inside
+   the eight-line clamp without changing the wrap width. */
+.cb-conv-page[data-workspace] .cb-bubble-body[data-expanded="false"] {
+  padding-inline: 2px;
+  margin-inline: -2px;
+}
+.cb-conv-page[data-workspace] .cb-user-msg:not([data-interjection]) .cb-bubble {
+  background: var(--cb-bubble-user);
+}
+.cb-conv-page[data-workspace] [data-entry="user"] {
+  padding-bottom: 20px;
+}
+.cb-conv-page[data-workspace] [data-entry="user"]:not(:first-child) {
+  margin-top: 16px;
+}
+.cb-conv-page[data-workspace] [data-entry="user"] .cb-ws-handoff {
+  margin-top: 12px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .cb-conv-page[data-workspace] [data-entry="user"] .cb-ws-handoff:not([data-variant]) {
+    height: 24px;
+    margin-block: 0 -24px;
+  }
+}
+.cb-conv-page[data-workspace] .cb-reply {
+  gap: 12px;
+}
+.cb-conv-page[data-workspace] .cb-reply .cb-ws-handoff {
+  margin: 0;
+  align-self: flex-start;
+}
+.cb-conv-page[data-workspace]
+  .cb-stack[data-gap="12"]
+  > [data-entry="process"]:has(.cb-ws-tool)
+  + [data-entry] {
+  margin-top: 0;
+}
+
+/* content-visibility on entries must not clip the copy button's optical
+   alignment or the extended touch targets. */
+.cb-conv-page[data-workspace] [data-entry] {
+  overflow-clip-margin: 16px;
+}
+.cb-ws-strip .cb-ws-chip[data-connectors] {
+  max-width: 45%;
+  flex-shrink: 1;
 }

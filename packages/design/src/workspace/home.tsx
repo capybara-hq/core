@@ -14,10 +14,12 @@ function activateItem(event: KeyboardEvent<HTMLElement>, onSelect: () => void) {
 
 /** Shared V2 home surface for new-chat, first-time onboarding, and no-model states. */
 export function WorkspaceHome({
+  pending,
   greeting,
   showLake = true,
   composer,
   modelNotice,
+  extraNotice,
   recentTitle,
   recentItems,
   onboardingCards,
@@ -26,31 +28,17 @@ export function WorkspaceHome({
     <>
       {showLake ? <div data-part="lake" className="cb-ws-lake" /> : null}
       <div data-part="greeting" className="cb-ws-home">
-        <h1 data-part="heading">{greeting}</h1>
+        {pending ? (
+          <div className="cb-ws-col">{pending}</div>
+        ) : (
+          <h1 data-part="heading">{greeting}</h1>
+        )}
         <WorkspaceComposer {...composer} />
-        {modelNotice ? (
-          <div className="cb-ws-col">
-            <div data-part="model-notice" className="cb-ws-tip">
-              <WorkspaceIcon name="triangle-alert" size={14} />
-              <span className="cb-ws-sp">{modelNotice.message}</span>
-              {modelNotice.actionLabel && modelNotice.onAction ? (
-                <button
-                  type="button"
-                  data-part="button"
-                  className="cb-ws-btn"
-                  onKeyDownCapture={guardActivation}
-                  onClick={modelNotice.onAction}
-                >
-                  {modelNotice.actionLabel}
-                  <HitArea />
-                </button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
+        {modelNotice ? <WorkspaceNotice modelNotice={modelNotice} /> : null}
+        {extraNotice && <WorkspaceNotice modelNotice={extraNotice} />}
         <div className="cb-ws-col">
           <div className="cb-ws-rec">
-            {recentItems && recentItems.length > 0 ? (
+            {!pending && recentItems && recentItems.length > 0 ? (
               <>
                 {recentTitle ? (
                   <div data-part="section-title" className="cb-ws-h2">
@@ -81,7 +69,7 @@ export function WorkspaceHome({
                 ))}
               </>
             ) : null}
-            {onboardingCards && onboardingCards.length > 0 ? (
+            {!pending && onboardingCards && onboardingCards.length > 0 ? (
               <div className="cb-ws-grid-three">
                 {onboardingCards.map((card) => (
                   // biome-ignore lint/a11y/useSemanticElements: V2 onboarding card matches approved div[role=button] reference
@@ -105,5 +93,32 @@ export function WorkspaceHome({
         </div>
       </div>
     </>
+  );
+}
+
+export function WorkspaceNotice({
+  modelNotice,
+}: {
+  modelNotice: NonNullable<WorkspaceHomeProps["modelNotice"]>;
+}) {
+  return (
+    <div className="cb-ws-col">
+      <div data-part="model-notice" data-retry-text={modelNotice.retryText} className="cb-ws-tip">
+        <WorkspaceIcon name="triangle-alert" size={14} />
+        <span className="cb-ws-sp">{modelNotice.message}</span>
+        {modelNotice.actionLabel && modelNotice.onAction ? (
+          <button
+            type="button"
+            data-part="button"
+            className="cb-ws-btn"
+            onKeyDownCapture={guardActivation}
+            onClick={modelNotice.onAction}
+          >
+            {modelNotice.actionLabel}
+            <HitArea />
+          </button>
+        ) : null}
+      </div>
+    </div>
   );
 }

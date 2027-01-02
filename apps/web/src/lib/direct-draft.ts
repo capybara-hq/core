@@ -2,7 +2,7 @@ import type { ComposerSegment, ComposerTokenKind } from "@capybara-hq/design";
 
 // sessionStorage is already scoped to this origin and tab. Never persist an
 // upload, resolved content, a permission decision or a delivery receipt here.
-const prefix = "capybara:direct-draft:";
+export const directDraftPrefix = "capybara:direct-draft:";
 const kinds: readonly ComposerTokenKind[] = [
   "connector",
   "resource",
@@ -13,7 +13,7 @@ const kinds: readonly ComposerTokenKind[] = [
 ];
 
 export function directDraftKey(account: string, org: string, conversation: string) {
-  return prefix + JSON.stringify([account, org, conversation]);
+  return directDraftPrefix + JSON.stringify([account, org, conversation]);
 }
 
 export function saveDirectDraft(key: string, segments: readonly ComposerSegment[]) {
@@ -57,11 +57,12 @@ export function readDirectDraft(key: string): ComposerSegment[] {
 }
 
 export function clearDirectDrafts(keepAccount?: string) {
-  const keep = keepAccount === undefined ? undefined : `${prefix}[${JSON.stringify(keepAccount)},`;
+  const keep =
+    keepAccount === undefined ? undefined : `${directDraftPrefix}[${JSON.stringify(keepAccount)},`;
   try {
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const key = sessionStorage.key(i);
-      if (key?.startsWith(prefix) && !(keep && key.startsWith(keep)))
+      if (key?.startsWith(directDraftPrefix) && !(keep && key.startsWith(keep)))
         sessionStorage.removeItem(key);
     }
   } catch {

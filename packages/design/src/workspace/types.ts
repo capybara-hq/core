@@ -55,6 +55,7 @@ export interface WorkspaceConversationGroup {
   icon: WorkspaceIconName;
   label: string;
   items: WorkspaceConversationItem[];
+  afterItems?: ReactNode;
   onNewSession?: (() => void) | undefined;
   menuItems?: WorkspaceMenuEntry[] | undefined;
 }
@@ -69,6 +70,8 @@ export interface WorkspaceBotItem {
   active?: boolean | undefined;
   expanded?: boolean | undefined;
   sessions?: WorkspaceConversationItem[] | undefined;
+  sessionTotal?: number | undefined;
+  afterSessions?: ReactNode;
   onSelect(): void;
   onToggleExpand?: (() => void) | undefined;
   onNewChat?: (() => void) | undefined;
@@ -90,7 +93,11 @@ export interface WorkspaceSidebarProps {
   pinnedItems?: WorkspaceConversationItem[] | undefined;
   pinnedBots?: WorkspaceBotItem[] | undefined;
   bots: WorkspaceBotItem[];
+  botTotal?: number | null | undefined;
+  afterBots?: ReactNode;
+  afterGroups?: ReactNode;
   botsEmpty?: boolean | undefined;
+  emptyBotSummary?: string;
   onCreateBot?: (() => void) | undefined;
   sessionCount?: number | undefined;
   groups: WorkspaceConversationGroup[];
@@ -124,6 +131,8 @@ export interface WorkspaceComposerChip {
 }
 
 export interface WorkspaceComposerProps {
+  attachments?: ReactNode;
+  hasFiles?: boolean;
   value: string;
   onChange(value: string): void;
   placeholder: string;
@@ -131,6 +140,7 @@ export interface WorkspaceComposerProps {
   onSend(): void;
   onStop?: (() => void) | undefined;
   running?: boolean | undefined;
+  stopping?: boolean | undefined;
   sendDisabled?: boolean | undefined;
   addMenu?: WorkspaceMenuEntry[] | undefined;
   modeLabel: string;
@@ -168,12 +178,15 @@ export interface WorkspaceOnboardingCard {
 }
 
 export interface WorkspaceModelNotice {
+  retryText?: boolean;
   message: string;
   actionLabel?: string | undefined;
   onAction?: (() => void) | undefined;
 }
 
 export interface WorkspaceHomeProps {
+  pending?: ReactNode;
+  extraNotice?: WorkspaceModelNotice | undefined;
   greeting: string;
   showLake?: boolean | undefined;
   composer: WorkspaceComposerProps;
@@ -191,6 +204,7 @@ export interface WorkspaceToolStep {
 }
 
 export interface WorkspaceToolSummary {
+  details?: ReactNode;
   id: string;
   label: string;
   meta?: string | undefined;
@@ -207,6 +221,12 @@ export interface WorkspaceThreadAction {
 }
 
 export interface WorkspaceThreadEntry {
+  needsComputer?: boolean;
+  onComputer?: (() => void) | undefined;
+  content?: ReactNode;
+  replyRef?: React.RefCallback<HTMLElement> | undefined;
+  footerTime?: string | undefined;
+  onCopy?: (() => void) | undefined;
   id: string;
   kind: "user" | "assistant" | "tool" | "action";
   text?: string | undefined;
@@ -215,6 +235,10 @@ export interface WorkspaceThreadEntry {
 }
 
 export interface WorkspaceThreadProps {
+  follow?: boolean;
+  above?: ReactNode;
+  below?: ReactNode;
+  notice?: WorkspaceModelNotice | undefined;
   entries: WorkspaceThreadEntry[];
   footerTime?: string | undefined;
   onCopy?: (() => void) | undefined;
@@ -247,6 +271,7 @@ export interface WorkspaceTitleBarProps {
 }
 
 export interface WorkspaceShellProps {
+  fillViewport?: boolean;
   sidebar: WorkspaceSidebarProps;
   titleBar?: WorkspaceTitleBarProps | undefined;
   collapsed?: boolean | undefined;

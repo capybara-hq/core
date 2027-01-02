@@ -1,10 +1,12 @@
 "use client";
 
 import { ConversationPage } from "@capybara-hq/design";
-import { useRef } from "react";
+import { useContext, useRef } from "react";
 import { ConnectionComposer } from "../../../../components/ConnectCard";
 import type { ComposerControl } from "../../../../components/conversation/ComposerBar";
 import { useConversationPage } from "../../../../components/conversation/ConversationView";
+import { DirectContext } from "../../../../components/direct/DirectFrame";
+import { DirectThread } from "../../../../components/direct/DirectThread";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { InitialPasswordContinuation } from "../../../../components/InitialPasswordReveal";
 import { NoAccess } from "../../../../components/NoAccess";
@@ -33,12 +35,17 @@ export default function ChatView({ conversationId }: { conversationId: string })
 }
 
 function Conversation({ orgId, conversationId }: { orgId: string; conversationId: string }) {
+  const direct = useContext(DirectContext);
   const row = usePageQuery(conversationQuery(orgId, conversationId));
   if (row.kind === "notFound") return <NotFound />;
   if (row.kind === "error") return <ErrorFrame reset={row.retry} />;
   return (
     <>
-      <Loaded orgId={orgId} conversationId={conversationId} />
+      {direct === conversationId ? (
+        <DirectThread orgId={orgId} id={conversationId} />
+      ) : (
+        <Loaded orgId={orgId} conversationId={conversationId} />
+      )}
       {row.kind === "ready" && (
         <InitialPasswordContinuation orgId={orgId} conversationId={conversationId} />
       )}

@@ -11,10 +11,12 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import type { ReactNode, RefObject } from "react";
+import { useContext, useMemo } from "react";
 import { type Agent, avatarValue } from "../../../lib/agents";
 import { targetAvatar } from "../../../lib/conversation-targets";
 import type { ExternalConversationView, ExternalDisplayState } from "../../../lib/conversations";
 import type { Device } from "../../../lib/devices";
+import type { ProcessEntry } from "../../../lib/process";
 import { agentsQuery } from "../../../lib/query/agents";
 import { retryOnMountOf } from "../../../lib/query/client";
 import { conversationDeviceQuery, modelsQuery } from "../../../lib/query/conversation";
@@ -32,6 +34,7 @@ import { LeftoverBubbles, PendingBubbles } from "../PendingBubbles";
 import { useConversationPermission } from "../PermissionPicker";
 import { useRightAreaSlot } from "../RightArea";
 import { Thread } from "../Thread";
+import { WorkspaceActions } from "../thread/WorkspaceActions";
 import { useComposerUsage } from "../useComposerUsage";
 import { useConversation } from "../useConversation";
 import { useRootPermissionSubscription } from "../useRootPermissionSubscription";
@@ -148,6 +151,60 @@ function waitingForLocalStart(conv: ReturnType<typeof useConversation>) {
   );
 }
 
+// Only the workspace projection elides a redundant refusal. The underlying
+// process remains in the timeline used by read tracking and run details.
+function coveredRefusal(block: ProcessEntry, index: number, answers: ReadonlyMap<string, number>) {
+  if (!block.runId || block.state !== "finished" || (answers.get(block.runId) ?? -1) <= index)
+    return false;
+  if (block.pinned.length || block.backgroundRunning || !block.steps.length) return false;
+  return block.steps.every(
+    (step) =>
+      step.kind === "tools" &&
+      step.rows.length > 0 &&
+      step.rows.every((tool) => tool.needsComputer && tool.row.status === "failed"),
+  );
+}
+
+// Keep the optimistic row inside the same keyed list as its receipt. The
+// event log stays authoritative for read positions, prompts and process grouping.
+function workspaceRows(
+  entries: ReturnType<typeof useConversationTimeline>["threadEntries"],
+  pending: ReturnType<typeof useConversationTimeline>["pending"]["shown"],
+  answers: ReadonlyMap<string, number>,
+) {
+  // The title's conversation details retain the full run ledger. Keep
+  // limits, compaction outcomes, errors and stops in the conversation.
+  const positions = new Map<string, number>();
+  if (answers.size)
+    entries.forEach((e, i) => {
+      if (
+        e.kind === "prose" &&
+        e.step &&
+        e.responseSeq !== undefined &&
+        answers.get(e.step.runId) === e.responseSeq
+      )
+        positions.set(e.step.runId, i);
+    });
+  const visible = entries.filter((e, index) => {
+    if (e.kind === "process") return !coveredRefusal(e, index, positions);
+    return e.kind !== "run" || e.status !== "ok" || e.compact || e.limit !== undefined;
+  });
+  if (!pending.length) return visible;
+  return [
+    ...visible,
+    ...pending.map((p) => ({
+      kind: "user" as const,
+      key: `client:${p.clientMessageId}`,
+      clientMessageId: p.clientMessageId,
+      seq: -1,
+      text: p.text,
+      attachments: [],
+      files: [],
+      pending: true as const,
+    })),
+  ];
+}
+
 function ConversationThread({
   orgId,
   conversationId,
@@ -189,6 +246,12 @@ function ConversationThread({
   onRetry: ReturnType<typeof useConversationActions>["retry"];
   slotThread: RightAreaSlot["thread"] | undefined;
 }) {
+  const workspace = useContext(WorkspaceActions);
+  const answers = workspace?.handoffAnswers;
+  const entries = useMemo(
+    () => (answers ? workspaceRows(tl.threadEntries, tl.pending.shown, answers) : tl.threadEntries),
+    [answers, tl.threadEntries, tl.pending.shown],
+  );
   return (
     <>
       <StartedBy orgId={orgId} taskId={conv.conversation?.automationId ?? null} />
@@ -212,7 +275,7 @@ function ConversationThread({
       <Thread
         orgId={orgId}
         conversationId={conversationId}
-        entries={tl.threadEntries}
+        entries={entries}
         read={tl.read}
         {...(tl.latestPrompt ? { latestPrompt: tl.latestPrompt } : {})}
         info={tl.info}
@@ -226,18 +289,26 @@ function ConversationThread({
           // a sub-agent conversation's trajectory is gated on the parent's agent: no link
           trajectory: !conv.conversation?.parentConversationId && !isExternal,
         }}
-        {...(tl.active || conv.conversation?.localReadOnly || conv.conversation?.directReadOnly
+        {...(workspace?.blocked ||
+        tl.active ||
+        conv.conversation?.localReadOnly ||
+        conv.conversation?.directReadOnly
           ? {}
-          : { onRetry })}
+          : { onRetry: workspace?.retry ?? onRetry })}
         {...(slotThread ?? {})}
       />
       {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
       <PendingBubbles
-        items={tl.pending.shown}
+        items={workspace ? tl.pending.shown.filter((p) => p.retry) : tl.pending.shown}
+        feedbackOnly={!!workspace}
         composer={composer}
-        readOnly={conv.conversation?.localReadOnly || conv.conversation?.directReadOnly}
+        readOnly={
+          workspace?.blocked ||
+          conv.conversation?.localReadOnly ||
+          conv.conversation?.directReadOnly
+        }
       />
-      {tl.delivery ? (
+      {tl.delivery && !(workspace && tl.pending.shown.length) ? (
         // The page's persistent status region announces this line once.
         <div aria-hidden="true">
           <Text variant="small" tone="muted">
@@ -344,7 +415,7 @@ export function useConversationPage(
   orgId: string,
   conversationId: string,
   composer: RefObject<ComposerControl | null>,
-): { page: ConversationPageProps; dialogs: ReactNode } {
+) {
   const t = useTranslations("chat");
   const ts = useTranslations("subagents");
   const locale = useLocale() === "zh" ? "zh" : "en";
@@ -513,7 +584,7 @@ export function useConversationPage(
     reasoningOf: selection.reasoningOf,
   });
 
-  return buildConversationPageProps({
+  const built = buildConversationPageProps({
     orgId,
     conversationId,
     conv,
@@ -585,4 +656,5 @@ export function useConversationPage(
     permissionDialog: permission.dialog,
     localDialog: local.dialog,
   });
+  return { ...built, conv, tl, permission, deviceLabel, contextPct, actions };
 }

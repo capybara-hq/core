@@ -33,7 +33,7 @@ import { skillChipLabel } from "../../lib/skills";
 import { useErrorMessage } from "../../lib/use-error-message";
 import type { ComposerControl, ComposerMessage } from "./ComposerBar";
 
-type Rejection = { reason: string; dismiss(): void };
+type Rejection = { reason: string; dismiss(): void; restore?: true };
 
 /** A message sent from this view that the log does not hold yet (conversation send spec §2.1). */
 export type PendingSend = {
@@ -100,10 +100,12 @@ export function usePendingSends(events: readonly ConversationEvent[] | undefined
 /** The pending bubbles after the thread: the user bubble in the queued pattern's pending look. */
 export function PendingBubbles({
   items,
+  feedbackOnly = false,
   composer,
   readOnly,
 }: {
   readOnly?: boolean | undefined;
+  feedbackOnly?: boolean;
   items: readonly PendingSend[];
   composer?: RefObject<ComposerControl | null>;
 }) {
@@ -176,27 +178,29 @@ export function PendingBubbles({
           onPointerCancel={endPress}
           onPointerLeave={endPress}
         >
-          <UserBubble
-            {...(p.segments !== undefined ? { segments: p.segments } : { text: p.text })}
-            queued
-            {...(p.skill !== undefined ? { skill: p.skill } : {})}
-            {...(p.files.length > 0
-              ? {
-                  attachments: (
-                    <BubbleAttachments
-                      items={p.files.map(
-                        (f, i): BubbleAttachment => ({
-                          id: `${p.clientMessageId}:${i}`,
-                          kind: f.kind,
-                          name: f.name,
-                          ...(f.type !== undefined ? { type: f.type } : {}),
-                        }),
-                      )}
-                    />
-                  ),
-                }
-              : {})}
-          />
+          {!feedbackOnly && (
+            <UserBubble
+              {...(p.segments !== undefined ? { segments: p.segments } : { text: p.text })}
+              queued
+              {...(p.skill !== undefined ? { skill: p.skill } : {})}
+              {...(p.files.length > 0
+                ? {
+                    attachments: (
+                      <BubbleAttachments
+                        items={p.files.map(
+                          (f, i): BubbleAttachment => ({
+                            id: `${p.clientMessageId}:${i}`,
+                            kind: f.kind,
+                            name: f.name,
+                            ...(f.type !== undefined ? { type: f.type } : {}),
+                          }),
+                        )}
+                      />
+                    ),
+                  }
+                : {})}
+            />
+          )}
           {p.retry && (
             <Stack direction="row" align="center" gap={8} wrap>
               <div role="alert" id={alertId(p)}>
@@ -232,7 +236,7 @@ export function PendingBubbles({
                   onClickCapture={prepareAction}
                   onClick={p.rejected.dismiss}
                 >
-                  {t("chat.dismissRejected")}
+                  {p.rejected.restore ? t("direct.restore") : t("chat.dismissRejected")}
                 </Button>
               )}
             </Stack>

@@ -13,7 +13,7 @@ import {
   useNow,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
-import { Fragment, type ReactNode, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useContext, useMemo, useState } from "react";
 import {
   type ProcessEntry,
   type RailItem,
@@ -38,6 +38,7 @@ import {
 } from "./process-helpers";
 import { ToolStep } from "./ToolStep";
 import { type BlockUi, clockMs, type EntryCallbacks, type EntryContext } from "./types";
+import { WorkspaceActions } from "./WorkspaceActions";
 
 function renderStepBody(
   it: RailItem,
@@ -175,6 +176,12 @@ export function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): Rea
   const kindOf = (r: TimelineTool) =>
     toolKind(c.info.get(r.toolKey), r.row.kind, c.orgId, kindLabel, locale);
 
+  const workspace = useContext(WorkspaceActions);
+  const first = items[0];
+  const single =
+    first?.kind === "tool" && first.tools.length === 1 && items.length === 1
+      ? first.tools[0]?.row
+      : undefined;
   const summary = summarizeProcessItems(items, kindOf, t, locale);
   const label = useThrottled(
     summary.current,
@@ -220,6 +227,8 @@ export function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): Rea
 
   return (
     <ProcessBlock
+      workspace={workspace?.conversationId === c.conversationId}
+      singleTool={single}
       state={b.state}
       completion={b.completion ?? "pending"}
       {...(label !== null ? { current: label } : {})}
@@ -231,6 +240,9 @@ export function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): Rea
         tools: summary.tools,
         allDone: summary.allDone,
         errors: summary.errors,
+        needsComputer: items.some(
+          (item) => item.kind === "tool" && item.tools.some((tool) => tool.needsComputer),
+        ),
         ...(pinnedSummary !== undefined ? { pinned: pinnedSummary } : {}),
       }}
       kinds={summary.kinds.slice(0, MAX_PROCESS_CHIPS)}

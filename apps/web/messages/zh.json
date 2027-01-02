@@ -1,4 +1,28 @@
 {
+  "direct": {
+    "disabled": "直接聊已关闭。",
+    "noBots": "还没有 Bot",
+    "other": "其他会话方式",
+    "noComputers": "还没有连接电脑",
+    "all": "全部会话",
+    "back": "返回当前会话列表",
+    "sending": "发送中…",
+    "loadFailed": "加载对话选项失败。",
+    "storage": "请允许此标签页使用存储空间，以便刷新后恢复消息。",
+    "changed": "之前的选择已不可用，请重新选择。",
+    "restore": "放回输入框",
+    "model": "选择模型",
+    "connectors": "连接器",
+    "details": "会话详情",
+    "computer": "电脑",
+    "contactPlatform": "没有可用的模型，请联系超级管理员启用模型。",
+    "contactOrg": "没有可用的模型，请联系组织管理员配置模型。",
+    "noOwner": "组织缺少所有者，暂时无法直接聊，请联系超级管理员。",
+    "chooseComputer": "选择电脑",
+    "selectFirst": "请为这段新会话选择自己的电脑。原会话保持不变。",
+    "reattach": "仅复制了可见文字，发送前请重新添加文件和引用。",
+    "unavailableComputer": "所选电脑不可用，请换一台或检查连接。"
+  },
   "owner": {
     "identity": "你拥有设备 {device}",
     "personalDevice": "你的个人设备",

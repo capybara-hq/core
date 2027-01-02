@@ -476,11 +476,7 @@ it("skips suggestion jobs when a direct turn finishes after shutdown", async () 
   }
 });
 
-it("holds direct queues in bounded transactions across concurrent worker starts", async () => {
-  const disable = enableDirectChat();
-  const root = await openDirect("echo:seed").finally(disable);
-  await waitForTerminal(dbA, root);
-  const ids = Array.from({ length: 205 }, () => randomUUID());
+async function seedDirectQueues(root: string, ids: string[], db = rawA) {
   await sql`WITH chats AS (
     INSERT INTO capybara.conversations(id,org_id,agent_id,account_id,source,device_policy)
     SELECT unnest(${ids}::text[]),org_id,agent_id,account_id,source,device_policy
@@ -488,7 +484,15 @@ it("holds direct queues in bounded transactions across concurrent worker starts"
     RETURNING id,account_id
   )
   INSERT INTO capybara.conversation_queue(id,conversation_id,account_id,position,text,content,client_message_id)
-  SELECT id,id,account_id,1,'held','[]',id FROM chats`.execute(rawA);
+  SELECT id,id,account_id,1,'held','[]',id FROM chats`.execute(db);
+}
+
+it("holds direct queues in bounded transactions across concurrent worker starts", async () => {
+  const disable = enableDirectChat();
+  const root = await openDirect("echo:seed").finally(disable);
+  await waitForTerminal(dbA, root);
+  const ids = Array.from({ length: 205 }, () => randomUUID());
+  await seedDirectQueues(root, ids);
   await Promise.all([a, b].map((replica) => replica.app.get(RunQueue).holdDirectQueues()));
   const rows = await dbA
     .selectFrom("conversations")
@@ -504,4 +508,37 @@ it("holds direct queues in bounded transactions across concurrent worker starts"
   const batches = new Set(txs);
   expect(batches.size).toBeGreaterThan(1);
   expect(txs.filter((tx, i) => tx !== txs[i - 1])).toHaveLength(batches.size);
+});
+
+it("holds a queued direct conversation with a smaller id inserted between batches", async () => {
+  const disable = enableDirectChat();
+  const root = await openDirect("echo:seed").finally(disable);
+  await waitForTerminal(dbA, root);
+  const smaller = `0${randomUUID().slice(1)}`;
+  const firstPage = Array.from({ length: 100 }, () => `f${randomUUID().slice(1)}`).sort();
+  await seedDirectQueues(root, firstPage);
+
+  // Let the first transaction commit, then add a queue on the other replica
+  // before the next transaction chooses its rows.
+  const worker = a.app.get(RunQueue);
+  const batches = worker as unknown as { holdDirectBatch(...args: unknown[]): Promise<unknown> };
+  const batch = batches.holdDirectBatch.bind(worker);
+  const first = vi.spyOn(batches, "holdDirectBatch").mockImplementationOnce(async (...args) => {
+    const result = await batch(...args);
+    await seedDirectQueues(root, [smaller], rawB);
+    return result;
+  });
+  try {
+    await worker.holdDirectQueues();
+    // Continue beyond the committed prefix before wrapping for late inserts.
+    expect(first.mock.calls[1]?.[0]).toBe(firstPage.at(-1));
+  } finally {
+    first.mockRestore();
+  }
+  const row = await dbA
+    .selectFrom("conversations")
+    .select(["queue_paused", "queue_pause_reason"])
+    .where("id", "=", smaller)
+    .executeTakeFirstOrThrow();
+  expect(row).toEqual({ queue_paused: true, queue_pause_reason: "direct_disabled" });
 });

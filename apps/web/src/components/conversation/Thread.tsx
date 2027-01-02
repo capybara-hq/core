@@ -1,12 +1,22 @@
 "use client";
 
-import { Disclosure, Prose, Reply, RunRow, Stack, SubagentGroup, Text } from "@capybara-hq/design";
+import {
+  Disclosure,
+  Prose,
+  Reply,
+  RunRow,
+  Stack,
+  SubagentGroup,
+  Text,
+  UserBubble,
+} from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import {
   memo,
   type ReactNode,
   type RefCallback,
   useCallback,
+  useContext,
   useMemo,
   useRef,
   useState,
@@ -41,6 +51,7 @@ import {
   type ToolChoices,
 } from "./thread/types";
 import { UserEntry } from "./thread/UserEntry";
+import { WorkspaceActions } from "./thread/WorkspaceActions";
 
 export { RevealEntry } from "./thread/PendingView";
 export { PlanningBlock } from "./thread/ProcessView";
@@ -262,7 +273,7 @@ export function Thread({
                 : entry;
             return (
               <EntryView
-                key={e.key}
+                key={e.kind === "user" && e.clientMessageId ? `client:${e.clientMessageId}` : e.key}
                 e={e}
                 c={ctx}
                 replyRef={
@@ -350,6 +361,8 @@ function ProseEntry({
   replyRef: RefCallback<HTMLDivElement> | undefined;
   onOpenFile: ((id: string) => void) | undefined;
 }): ReactNode {
+  const scope = useContext(WorkspaceActions);
+  const workspace = scope?.conversationId === c.conversationId ? scope : null;
   const { paths, filePaths } = c;
   const prose = (
     <div
@@ -374,8 +387,9 @@ function ProseEntry({
   );
   // Keep the timestamp and controls outside the assistant message's copy boundary.
   return !e.narration && !e.streaming && e.at !== undefined && e.text.trim() !== "" ? (
-    <Reply markdown={e.text} at={e.at}>
+    <Reply markdown={e.text} at={e.at} workspace={!!workspace}>
       {prose}
+      {e.responseSeq !== undefined && workspace?.afterReply(e.responseSeq)}
     </Reply>
   ) : (
     prose
@@ -433,10 +447,10 @@ function EntryNode({
       );
     }
     case "task":
-      if (e.skills === undefined) return renderTask?.(e) ?? null;
+      if (e.skills === undefined) return renderTask?.(e) ?? <UserBubble text={e.text} />;
       return (
         <>
-          {renderTask?.(e) ?? null}
+          {renderTask?.(e) ?? <UserBubble text={e.text} />}
           {e.skills.map((s) => (
             <Disclosure key={s.label} summary={t("templateSkill", { skill: s.label })}>
               <Text variant="small" tone="muted" pre>
@@ -511,5 +525,9 @@ function EntryNode({
       return <BackgroundEntry e={e} onOpenTask={onOpenTask} />;
     case "run":
       return <RunEntry e={e} c={c} />;
+    default: {
+      const unreachable: never = e;
+      return unreachable;
+    }
   }
 }

@@ -42,6 +42,7 @@ import { useAdminExtensionPages } from "../admin-nav";
 import { CreateOrgDialog } from "../CreateOrgDialog";
 import { useShellBanner } from "../client-ext/registry";
 import { RunStateProvider, useRunStateValue } from "../client-ext/run-state";
+import { DirectGate } from "../direct/DirectFrame";
 import { useClientComponent, useSlotHasClientCode } from "../extension-ui/ClientComponentBlock";
 import { ExtensionSlot, useSlotContributions } from "../extension-ui/ExtensionSlot";
 import { LeaveOrgDialog } from "../LeaveOrgDialog";
@@ -219,15 +220,28 @@ function OrgFrame({
   const errorMessage = useErrorMessage();
   const toast = useToast();
   const { orgId } = org;
+  const { connected: live } = useInvalidationStream(orgId);
   const readinessQ = readinessQuery(orgId);
+  // The availability query can be collected while the rollout is off.
+  const observedDirect = useRef<string | null>(null);
   // A failed readiness read draws the shell (as the server's `null` did).
   const readiness =
-    useQuery({ ...readinessQ, retryOnMount: retryOnMountOf(readinessQ.queryKey) }).data ?? null;
+    useQuery({
+      ...readinessQ,
+      retryOnMount: retryOnMountOf(readinessQ.queryKey),
+      // An HTTP 503 during a restart can leave EventSource CLOSED until
+      // foreground. Keep a direct workspace current even without another open.
+      refetchInterval: (q) => {
+        if (live || !isChatSurface(pathname)) return false;
+        return q.state.data?.directChat || observedDirect.current === orgId ? 15_000 : false;
+      },
+    }).data ?? null;
+  useEffect(() => {
+    if (readiness?.directChat) observedDirect.current = orgId;
+  }, [orgId, readiness?.directChat]);
   const onError = (e: unknown) =>
     toast.error(e instanceof NoCurrentOrgError ? t("shell.noCurrentOrg") : errorMessage(e));
   const { conversations, recent } = useSidebarLists(orgId, pathname, me.account.id, onError);
-  // inbox, request and capability hints of the account (one stream per browser per org)
-  const { connected: live } = useInvalidationStream(orgId);
   const pending = usePendingApprovals(orgId, live);
   const extensions = useExtensions(orgId, locale);
   // native notifications for new inbox items, in the desktop shell only
@@ -557,7 +571,20 @@ function ShellFrame({
   });
   const body = desktopOnly === undefined ? children : <GatedChildren>{children}</GatedChildren>;
 
-  return (
+  const content = (
+    <>
+      <SessionContext.Provider value={session}>
+        <SetupContext.Provider value={{ active: false, readiness: setupState, recheck: reload }}>
+          <PageLevelContext.Provider value={pathLevel(pathname)}>{body}</PageLevelContext.Provider>
+        </SetupContext.Provider>
+        {dialogs}
+      </SessionContext.Provider>
+      {workspaceOrg === null ? null : (
+        <ExtensionSlot slot="shell.overlay" args={{ orgId: workspaceOrg }} />
+      )}
+    </>
+  );
+  const legacy = (body: ReactNode = content) => (
     <AppShell
       collapsed={sidebarChoice.collapsed}
       onCollapsedChange={sidebarChoice.choose}
@@ -588,15 +615,23 @@ function ShellFrame({
       singleScheme={singleScheme}
       {...(desktopOnly === undefined ? {} : { desktopOnly })}
     >
-      <SessionContext.Provider value={session}>
-        <SetupContext.Provider value={{ active: false, readiness: setupState, recheck: reload }}>
-          <PageLevelContext.Provider value={pathLevel(pathname)}>{body}</PageLevelContext.Provider>
-        </SetupContext.Provider>
-        {dialogs}
-      </SessionContext.Provider>
-      {workspaceOrg === null ? null : (
-        <ExtensionSlot slot="shell.overlay" args={{ orgId: workspaceOrg }} />
-      )}
+      {body}
     </AppShell>
+  );
+  if (!currentOrg) return legacy();
+  return (
+    <SessionContext.Provider value={session}>
+      <DirectGate
+        enabled={readiness?.directChat === "enabled"}
+        legacy={legacy}
+        org={currentOrg}
+        lists={conversations}
+        orgMenu={orgItems}
+        personal={personalMenu}
+      >
+        {banner}
+        {content}
+      </DirectGate>
+    </SessionContext.Provider>
   );
 }
