@@ -556,6 +556,29 @@ describe("local stop attribution", () => {
     treeId: "tree",
     turnId: "a",
   });
+  it("shows a blocked service for an undelivered message and start", () => {
+    const rows = buildExternalTimeline(
+      [
+        first,
+        ev(2, "external_turn", { state: "failed", code: "start_failed", stopUnconfirmed: true }),
+        second,
+        ev(4, "external_send_result", {
+          messageId: "b",
+          outcome: "unavailable",
+          stopUnconfirmed: true,
+        }),
+      ],
+      "codex",
+      "idle",
+      false,
+      [],
+    );
+    expect(rows).toMatchObject([
+      { kind: "user" },
+      { failureCode: "stop_unconfirmed" },
+      { kind: "user", localSend: { status: "stop_unconfirmed" } },
+    ]);
+  });
   it("keeps cancellation, non-delivery and uncertainty with their own queued inputs", () => {
     const rows = buildExternalTimeline(
       [

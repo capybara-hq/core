@@ -488,7 +488,7 @@ describe("a conversation target call's host service calls (5.1e PR 4p)", () => {
       );
       await expect(ensure()).rejects.toMatchObject({
         code: "host_service_stop_unconfirmed",
-        message: "Device access was refused",
+        message: expect.stringMatching(/cannot confirm|no confirmed stop/i),
       });
       // A target reading only the original code still handles the refusal.
       ensureHostService.mockRejectedValueOnce(review);

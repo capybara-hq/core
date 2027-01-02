@@ -1,5 +1,14 @@
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
+import { type DeviceOwner, readEnrollment, serverAllows } from "../../devices/owner-consent.js";
+
+export function intentMismatch(
+  current: string,
+  dispatched: Date | null,
+  intent: string | null | undefined,
+) {
+  return intent === undefined ? dispatched !== null : intent !== current;
+}
 
 export function isHostRotation(p: { status: string; rotation_from: string | null }) {
   return (
@@ -8,6 +17,16 @@ export function isHostRotation(p: { status: string; rotation_from: string | null
     p.status === "retired" ||
     (p.status === "installing" && p.rotation_from !== null)
   );
+}
+
+export async function localServiceState(
+  db: KernelSchemaDb,
+  w: DeviceOwner,
+  state: HostState | undefined,
+) {
+  if (state && state !== "not_started") return state;
+  if (!(await readEnrollment(db, w))) return undefined;
+  return (await serverAllows(db, w, "hostServices")) ? state : "unauthorized";
 }
 
 export type HostState =
@@ -48,6 +67,8 @@ export async function agentServiceStates(
     .select([
       "p.device_id",
       "p.status",
+      "p.placement_id as current",
+      "h.device_id as intent_device",
       "p.rotation_from",
       "p.install_dispatched_at",
       "h.stop_owed_at",
@@ -79,16 +100,22 @@ export async function agentServiceStates(
   for (const row of rows) {
     if (row.recovering && (row.status === "sealed" || row.status === "retiring"))
       states.set(row.device_id, "retiring");
-    else if (row.recovering && row.status === "retired")
-      states.set(row.device_id, row.confirmed ? "not_started" : "stop_unconfirmed");
+    else if (row.recovering && (row.status === "retired" || row.status === "stopped"))
+      states.set(
+        row.device_id,
+        row.confirmed || row.install_dispatched_at === null ? "not_started" : "stop_unconfirmed",
+      );
     else if (isHostRotation(row)) states.set(row.device_id, "restarting");
     else if (row.stopping) states.set(row.device_id, "stopping");
     else if (row.stop_owed_at) states.set(row.device_id, "service_stopping");
     else if (
       extension === "local-agents" &&
       row.status === "installing" &&
-      row.install_dispatched_at &&
-      !row.placement_id
+      intentMismatch(
+        row.current,
+        row.install_dispatched_at,
+        row.intent_device ? row.placement_id : undefined,
+      )
     )
       states.set(row.device_id, "stop_unconfirmed");
     else if (

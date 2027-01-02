@@ -37,6 +37,7 @@ export function ConversationComposer({
   conversation,
   agent,
   ownerDevice,
+  reviewing,
   isExternal,
   isRoot,
   active,
@@ -70,6 +71,7 @@ export function ConversationComposer({
   conversation: Conversation | undefined;
   agent: Agent | undefined;
   ownerDevice: string | null;
+  reviewing: boolean;
   isExternal: boolean;
   isRoot: boolean;
   active: boolean;
@@ -109,6 +111,9 @@ export function ConversationComposer({
   const isForeignOwner =
     conversation === undefined ||
     (conversation.accountId !== undefined && conversation.accountId !== session.me.account.id);
+  const service = local.device?.serviceState;
+  const hideServiceNotice = hideService(reviewing, conversation, session.me.account.id, service);
+
   const composerConversationId = isForeignOwner ? undefined : conversationId;
 
   let composerSelection = cloudSelection(
@@ -131,7 +136,7 @@ export function ConversationComposer({
       ) : (
         permissionNotice
       )}
-      <LocalServiceNotice device={local.device} inConversation />
+      <LocalServiceNotice hidden={hideServiceNotice} device={local.device} inConversation />
       <StopNotice
         conversation={conversation}
         uncertain={uncertain}
@@ -209,6 +214,19 @@ export function ConversationComposer({
   );
 }
 
+function hideService(
+  reviewing: boolean,
+  conversation: Conversation | undefined,
+  accountId: string,
+  service: string | undefined,
+) {
+  return Boolean(
+    reviewing ||
+      (conversation?.accountId === accountId &&
+        conversation.localStop &&
+        service === "service_stopping"),
+  );
+}
 function StopNotice({
   conversation,
   active,

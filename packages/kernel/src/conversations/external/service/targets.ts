@@ -5,9 +5,12 @@ import {
   localAgentModePolicy,
   type TargetOption,
 } from "@capybara-hq/plugin-sdk";
-import { agentServiceStates, type HostState } from "../../../device-access/host-services/state.js";
+import {
+  agentServiceStates,
+  type HostState,
+  localServiceState,
+} from "../../../device-access/host-services/state.js";
 import type { ConversationDevices } from "../../../devices/conversation-devices.js";
-import { serverAllows } from "../../../devices/owner-consent.js";
 import type { DialInRelay } from "../../../dial-in/relay.js";
 import type { CapabilityAvailability } from "../../../extensions/capability-availability.js";
 import type { ExtensionDisplayNames } from "../../../extensions/display-name.js";
@@ -26,6 +29,7 @@ import {
   targetUnavailable,
   validTargets,
 } from "./shared.js";
+import { deviceOffline } from "./stop-recovery.js";
 
 /** One target the new conversation page lists (`GET …/conversation-targets`). */
 export interface ConversationTargetItem {
@@ -138,9 +142,12 @@ export async function listTargetsForAccount(
         );
         const targets = validTargets(deps.log, p.extension, raw);
         const states = await findServiceStates(deps.db, orgId, accountId, p.extension, targets);
-        for (const [id, state] of states)
-          if (state === "retiring" && !(await deps.relay.online(id)))
-            states.set(id, "retiring_offline");
+        await Promise.all(
+          Array.from(states, async ([id, state]) => {
+            if (state === "retiring" && (await deviceOffline(deps.relay, id)))
+              states.set(id, "retiring_offline");
+          }),
+        );
         return { p, targets, states };
       } catch (err) {
         deps.log.warn("conversation target provider left out of the list", {
@@ -189,15 +196,13 @@ async function findServiceStates(
   if (extension === "local-agents") {
     const ids = new Set(targets.flatMap((t) => t.devices.map((d) => d.deviceId)));
     for (const deviceId of ids) {
-      const state = states.get(deviceId);
-      if (
-        (!state ||
-          state === "not_started" ||
-          state === "pending" ||
-          state === "stop_unconfirmed") &&
-        !(await serverAllows(db.db, { orgId, accountId, deviceId }, "hostServices"))
-      )
-        states.set(deviceId, "unauthorized");
+      const state = await localServiceState(
+        db.db,
+        { orgId, accountId, deviceId },
+        states.get(deviceId),
+      );
+      if (state) states.set(deviceId, state);
+      else states.delete(deviceId);
     }
   }
   return states;

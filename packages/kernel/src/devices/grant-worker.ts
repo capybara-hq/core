@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  DeviceAccessError,
   parseLowerCeilingAck,
   parseMachineConsent,
   parseTreeStop,
@@ -9,6 +10,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { clearStops } from "../conversations/external/service/stop-recovery.js";
 import { HostPlacements } from "../device-access/host-placements.js";
+import { recoveryOf, recoveryWriter } from "../device-access/host-services/recovery.js";
 import { acknowledgeLocalStop } from "../device-access/local-launches.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { audit } from "../identity/audit.js";
@@ -106,13 +108,50 @@ export class GrantWorker {
   }
 
   private async handleRotate(job: Extract<GrantJob, { kind: "rotate" }>) {
-    const status = await this.rotation(job);
-    if (!status) return;
-    if (status !== "retired") {
+    let status = await this.rotation(job);
+    if (typeof status === "string" && status !== "retired") {
       if (!(await this.placements.retire(job))) throw deferred();
-      if ((await this.rotation(job)) !== "retired") return;
+      status = await this.rotation(job);
     }
-    if (!(await this.placements.replace(job))) throw deferred();
+    if (typeof status === "object") {
+      // A legacy worker may have consumed the device reply without storing it.
+      // Ask the original enrollment again. An archive alone proves nothing.
+      if (status.verify) {
+        try {
+          await this.placements.retire(job);
+        } catch {
+          return this.park(job, status.saved);
+        }
+        status = await this.rotation(job);
+        if (typeof status !== "object" || status.verify) return;
+      }
+      try {
+        await this.placements.replace(job);
+      } catch (err) {
+        if (!(err instanceof DeviceAccessError)) throw err;
+      }
+      // A successful replacement has already consumed the record. A deterministic
+      // refusal leaves it visible but must not authorize another attempt.
+      return this.park(job, status.saved);
+    }
+    if (status === "retired" && !(await this.placements.replace(job))) throw deferred();
+  }
+
+  @Transactional()
+  private async park(k: PlacementKey, saved: unknown) {
+    await recoveryWriter(this.db.db, k.placementId);
+    await this.db
+      .updateTable("device_service_placements")
+      .set({
+        next_spec: sql`jsonb_set(jsonb_set(jsonb_set(next_spec,'{recovery,parked}','true'),
+        '{recovery,digest}',coalesce(next_spec #> '{recovery,digest}',next_spec->'digest')),
+        '{digest}','"!recovery"')`,
+      })
+      .where("org_id", "=", k.orgId)
+      .where("placement_id", "=", k.placementId)
+      .where("status", "in", ["retired", "stopped"])
+      .where(sql<boolean>`next_spec=${JSON.stringify(saved)}::jsonb`)
+      .execute();
   }
 
   private async handleStop(job: Extract<GrantJob, { kind: "stop" }>) {
@@ -256,6 +295,18 @@ export class GrantWorker {
         .executeTakeFirst());
     if (!p || p.account_id !== device.owner_account_id) return;
     const resuming = p.status === "installing" && p.rotation_from === k.placementId;
+    const recovery = recoveryOf(p);
+    if (p.status === "stopped") {
+      // An ordinary stop can settle debt but never grants replacement authority.
+      if (
+        !recovery ||
+        !p.install_dispatched_at ||
+        recovery.recovery.parked ||
+        recovery.recovery.stoppedPlacement === p.placement_id
+      )
+        return;
+      return { saved: p.next_spec, verify: true };
+    }
     if (!resuming && !["sealed", "retiring", "retired"].includes(p.status)) return;
     const debt = await this.db
       .selectFrom("device_work_bindings")
@@ -269,6 +320,10 @@ export class GrantWorker {
     if (!resuming && p.status !== "retired") return p.status;
     // Only a placement handed to the machine is replaced: one never sent ran nothing to carry on.
     if (!resuming && p.install_dispatched_at === null) return;
+    if (recovery && !resuming) {
+      if (recovery.recovery.parked) return;
+      return { saved: p.next_spec, verify: recovery.recovery.stoppedPlacement !== p.placement_id };
+    }
     // Explicit retirement archives uncertainty. It never authorizes replacement.
     // Check current consent for the desired digest, then R6 revalidates at ensure.
     const next = p.next_spec as { digest?: unknown } | null;

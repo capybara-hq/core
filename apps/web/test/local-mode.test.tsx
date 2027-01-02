@@ -86,6 +86,8 @@ async function setup({
   locale = "en",
   restarting = false,
   serviceState,
+  review,
+  localStop,
   revision = 7,
   mode = "opaque-0",
   owner = true,
@@ -99,6 +101,8 @@ async function setup({
   locale?: "en" | "zh";
   restarting?: boolean;
   serviceState?: string;
+  review?: boolean;
+  localStop?: "online";
   revision?: number | null;
   mode?: string;
   owner?: boolean;
@@ -114,6 +118,8 @@ async function setup({
     kind: "external",
     agentId: null,
     deviceId,
+    ...(review && { localStartReview: { remainingMs: 60000 }, lastSeq: 1 }),
+    ...(localStop && { localStop }),
     external: {
       ...external(revision, mode, revoked === "before"),
       ...(archivedMode && { archivedMode }),
@@ -136,7 +142,18 @@ async function setup({
             }
           : row,
       ),
-    [`GET ${base}/events`]: () => json(200, { events: [] }),
+    [`GET ${base}/events`]: () =>
+      json(200, {
+        events: review
+          ? [
+              {
+                seq: 1,
+                type: "external_user_message",
+                payload: { messageId: "m1", text: "ask", deliverySeq: 1 },
+              },
+            ]
+          : [],
+      }),
     [`GET ${org}/conversation-targets`]: () => json(200, targets(restarting, serviceState)),
     [`POST ${base}/messages`]:
       send ??
@@ -683,3 +700,37 @@ it.each(["unauthorized", "stop_unconfirmed", "retiring", "retiring_offline"])(
     expect(writes()).toHaveLength(0);
   },
 );
+
+it("recovery guidance avoids duplicate service instructions during a review", async () => {
+  await setup({ review: true, serviceState: "pending" });
+  await screen.findByText("Waiting for your approval to start the local agent service.");
+  await screen.findByRole("button", { name: "Mode: Choice 0" });
+  expect(screen.queryByText(en.chat.localServicePending)).toBeNull();
+});
+it("recovery guidance avoids a second stop notice", async () => {
+  await setup({ localStop: "online", serviceState: "service_stopping" });
+  await screen.findByText(en.chat.external.send.stopOnline);
+  await screen.findByRole("button", { name: "Mode: Choice 0" });
+  expect(screen.queryByText(en.chat.localServiceShuttingDown)).toBeNull();
+});
+it("recovery guidance takes priority over reselecting a disabled mode", async () => {
+  const { writes } = await setup({ serviceState: "stop_unconfirmed", revoked: "before" });
+  await screen.findByText(en.chat.localStopUnconfirmed);
+  sendComposer("keep");
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  await waitFor(() => expect(draftText()).toBe("keep"));
+  expect(screen.queryByText(en.chat.reconfirmMode)).toBeNull();
+});
+it("recovery guidance warns about concurrent writes on every new device route", () => {
+  for (const messages of [en, zh]) {
+    const chat = messages.chat;
+    for (const message of [
+      chat.localStopUnconfirmed,
+      chat.localRetiring,
+      chat.localRetiringOffline,
+    ]) {
+      expect(message).toMatch(/if permitted|若允许创建设备/i);
+      expect(message).toMatch(/same local directory|同一个本地目录/i);
+    }
+  }
+});

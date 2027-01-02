@@ -61,6 +61,7 @@ export interface Resolved {
 export interface InstallAttempt {
   first: boolean;
   ordinaryLocal: boolean;
+  previouslyDenied: boolean;
   /** Preserve all six fractional digits through the return trip to Postgres. */
   dispatchedAt: string;
   generation: number;

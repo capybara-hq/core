@@ -129,6 +129,18 @@ export async function beginInstallTx(
     // A concurrent first refusal can clear the marker and remove our intent.
     await requireIntent(host, k, k.extension, k.service, k.placementId);
   }
+  const previouslyDenied =
+    ordinaryLocal &&
+    p.install_dispatched_at === null &&
+    !!(await host.db
+      .selectFrom("device_host_service_starts")
+      .select("state")
+      .where("org_id", "=", k.orgId)
+      .where("device_id", "=", k.deviceId)
+      .where("placement_id", "=", k.placementId)
+      .where("state", "=", "denied")
+      .executeTakeFirst());
+  if (k.requireUnsent && previouslyDenied) throw superseded();
   // Publish waiting together with the possible-send marker. A failed acquisition of
   // the device before this point must leave an ordinary installation retryable.
   await recordHostStart(host.db, k, k.placementId, "waiting");
@@ -150,6 +162,7 @@ export async function beginInstallTx(
   return {
     first: p.install_dispatched_at === null && p.status === "installing",
     ordinaryLocal,
+    previouslyDenied,
     dispatchedAt: row.attempt,
     generation: p.generation,
   };
@@ -176,6 +189,8 @@ export async function skipFirstInstallTx(
     .returning("status")
     .executeTakeFirst();
   if (!cleared && first.ordinaryLocal) throw superseded();
+  if (cleared?.status === "installing" && first.previouslyDenied)
+    return recordHostStart(host.db, k, k.placementId, "denied");
   if (cleared?.status === "installing")
     await host.db
       .deleteFrom("device_host_service_starts")

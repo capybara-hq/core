@@ -1,4 +1,5 @@
 import { ApiClientError } from "../../lib/api";
+import type { Conversation } from "../../lib/conversations";
 
 export function refreshAfterRefusal(error: unknown, extension: string | undefined) {
   if (!(error instanceof ApiClientError)) return false;
@@ -28,6 +29,16 @@ export function failureText(
   if (typeof failure !== "object") return failure;
   if ("draftError" in failure) return failure.draftError;
   return failure.revision === revision ? reconfirm : undefined;
+}
+
+export function modeRevision(external: Conversation["external"] | undefined) {
+  return external?.extension === "local-agents" && external.unconfirmedMode !== undefined
+    ? external.modeRevision
+    : undefined;
+}
+
+export function isModeFailure(failure: ConversationFailure, revision: number | undefined) {
+  return typeof failure === "object" && "revision" in failure && failure.revision === revision;
 }
 
 export function isDraftError(failure: ConversationFailure) {

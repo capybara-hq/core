@@ -548,6 +548,7 @@ export function useConversationPage(
     ),
     composer: ({ sendDisabled }) => (
       <ConversationComposer
+        reviewing={reviewing && !!ownerDevice}
         orgId={orgId}
         conversationId={conversationId}
         sendDisabled={sendDisabled}
@@ -560,7 +561,13 @@ export function useConversationPage(
         active={tl.active}
         delivering={tl.delivery !== null}
         waitHint={reviewing ? "hold" : tl.waitHint}
-        error={conv.error}
+        error={
+          conv.reconfirmingMode &&
+          local.device?.serviceState &&
+          local.device.serviceState !== "not_started"
+            ? undefined
+            : conv.error
+        }
         permissionNotice={permission.notice}
         stop={conv.stop}
         stopping={conv.stopping}

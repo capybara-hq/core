@@ -297,11 +297,16 @@ export async function holdRotatingStartTx(
     .where("p.machine_id", "=", consent.machineId)
     .where("p.epoch", "=", consent.epoch)
     .where(sql<boolean>`(p.status IN ('sealed', 'retiring', 'retired')
-      OR (p.status = 'stopped' AND p.next_spec IS NOT NULL)
+      OR (p.status = 'stopped' AND (p.next_spec IS NOT NULL OR c.placement_id = p.placement_id))
       OR (p.status = 'installing' AND p.generation > 1))`)
     .where(sql<boolean>`(
-      p.next_spec - 'revisions' - 'recovery' = c.scope - 'revisions'
-      OR (p.next_spec IS NULL AND p.digest = ${consent.digest}
+      (p.status='stopped' AND p.next_spec IS NULL AND c.placement_id=p.placement_id
+        AND c.decision->>'generation'=p.generation::text
+        AND c.decision->>'planHash'=encode(sha256(convert_to(c.scope::text,'UTF8')),'hex'))
+      OR (CASE WHEN p.next_spec #> '{recovery,digest}' IS NOT NULL THEN
+        jsonb_set(p.next_spec,'{digest}',p.next_spec #> '{recovery,digest}') ELSE p.next_spec END)
+        - 'revisions' - 'recovery' = c.scope - 'revisions'
+      OR (p.status<>'stopped' AND p.next_spec IS NULL AND p.digest = ${consent.digest}
           AND p.spec = c.scope - 'revisions' - 'machineId' - 'epoch' - 'ceilingRevision')
     )`)
     .where((eb) =>
@@ -393,6 +398,8 @@ export async function classifyLocalMessageError(
   const proof = receipt === "approved" ? skippedStart : undefined;
   const restarting = err instanceof DeviceAccessError && err.code === "host_service_restarting";
   if (receipt === "pending") return "done";
+  if (err instanceof DeviceAccessError && err.code === "host_service_stop_unconfirmed")
+    return "drop";
   // Admission rejects a stale epoch even if the mode survived registration.
   // Recheck only on failure to keep successful online sends on the same path.
   if (originalEnrollment && conv.device_id && (!receipt || receipt === "retry")) {

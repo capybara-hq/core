@@ -30,6 +30,7 @@ import {
   STOP_JOB_DEVICE_TIMEOUT_MS,
 } from "./errors.js";
 import { readPlacement } from "./placements.js";
+import { recoveryWriter } from "./recovery.js";
 import {
   type HostAt,
   type HostServiceHost,
@@ -68,15 +69,16 @@ export async function retirePlacement(
   host: HostServiceHost,
   k: PlacementKey,
   accountId: string,
+  verifyOnly = false,
 ): Promise<boolean> {
   return host.locks.run(
     placementLockKey(k.deviceId, k.extension, k.service),
     { ttlMs: PLACEMENT_LOCK_TTL_MS, waitMs: PLACEMENT_LOCK_WAIT_MS },
     async () => {
-      if (!(await host.changeStatus(k, "retiring"))) return false;
+      if (!verifyOnly && !(await host.changeStatus(k, "retiring"))) return false;
       // the retirement is the kernel's own stop: the worker's, on the allowlist
       await host.stopExact(k, useOf(k.orgId, accountId, k.deviceId, null, WORKER_AUTHORITY));
-      return host.changeStatus(k, "retired");
+      return verifyOnly || host.changeStatus(k, "retired");
     },
   );
 }
@@ -102,6 +104,7 @@ export async function stopOriginTx(
         .onRef("m.id", "=", "p.machine_id"),
     )
     .select(["p.machine_id", "p.status", "p.install_dispatched_at", "p.epoch", "p.account_id"])
+    .select(sql<boolean>`p.next_spec ? 'recovery'`.as("recovering"))
     .select(sql<string>`m.consent->>'epoch'`.as("live_epoch"))
     .where("p.org_id", "=", k.orgId)
     .where("p.device_id", "=", k.deviceId)
@@ -150,7 +153,8 @@ export async function stopOriginTx(
   if (ack && ack.mark !== mark) throw restarting();
   // Owner retirement can also produce "retired". Only a matching device reply
   // permits a changed ordinary installation to continue automatically.
-  if (ack && p.status === "retiring" && mark === null)
+  if (ack && p.recovering) {
+    await recoveryWriter(host.db, k.placementId);
     await host.db
       .updateTable("device_service_placements")
       .set({
@@ -160,6 +164,7 @@ export async function stopOriginTx(
       .where("placement_id", "=", k.placementId)
       .where(sql<boolean>`next_spec ? 'recovery'`)
       .execute();
+  }
   if ((ack || unsent) && row) {
     await host.db
       .deleteFrom("device_host_services")

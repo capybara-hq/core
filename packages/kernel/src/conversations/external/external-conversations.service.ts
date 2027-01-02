@@ -553,8 +553,8 @@ export class ExternalConversationsService {
       log: this.log,
       holdUnsentAnswer: (d) => this.holdUnsentAnswer(d),
       markDelivered: (d, seq) => this.markDelivered(d, seq),
-      dropAndNotify: (d, seq) =>
-        dropAndNotifyDelivery(this.eventLog, (job, s) => this.dropIn(job, s), d, seq),
+      dropAndNotify: (d, seq, id) =>
+        dropAndNotifyDelivery(this.eventLog, this.dropIn.bind(this), d, seq, id),
     };
   }
 
@@ -643,8 +643,8 @@ export class ExternalConversationsService {
   }
 
   @Transactional()
-  private async dropIn(d: ExternalCallJobData, seq: number): Promise<number | null> {
-    return dropDeliveryTx(this.db, this.eventLog, this.outbox, d, seq);
+  private async dropIn(d: ExternalCallJobData, seq: number, blockedMessage?: string) {
+    return dropDeliveryTx(this.db, this.eventLog, this.outbox, d, seq, blockedMessage);
   }
 
   // ---- the mirror (ctx.conversations, for the providing extension) ----

@@ -527,7 +527,7 @@
       "target_fields": "These options don't fit the chosen agent. Reload the page and try again.",
       "local_service_not_started": "Start the local agent service in settings first.",
       "local_service_restarting": "Restarting the local agent service",
-      "local_service_stop_unconfirmed": "The previous start has no confirmed stop, so the service cannot be reinstalled yet. If permitted, create a new device in device settings to continue. Existing chats stay on the original device.",
+      "local_service_stop_unconfirmed": "The previous start has no confirmed stop, so the service cannot be reinstalled yet. If permitted, create a new device in device settings to continue. Existing chats stay on the original device. Until the old service is confirmed stopped, avoid using the same local directory on the new device to prevent simultaneous edits.",
       "local_target_not_ready": "The local tool is not ready. Check its sign-in status, version and detection progress in settings.",
       "local_service_unauthorized": "Allow host services in the settings for this computer.",
       "local_service_pending": "The local agent service was asked to start but has not replied. Check again in settings. If it still cannot start after a computer restart, contact your administrator.",
@@ -2070,6 +2070,7 @@
         "started": "Delivery has started and cannot be cancelled. You can still stop the task.",
         "archived": "The conversation was archived. The message was not delivered.",
         "signed_out": "The computer signed out. The message was not delivered.",
+        "stop_unconfirmed": "The message was not delivered. The computer has not confirmed that the previous service stopped. Check device settings.",
         "unavailable": "The device or its permissions changed. The message was not delivered. Check the device and its permissions.",
         "uncertain": "Delivery could not be confirmed. Check the task on your computer before resending."
       },
@@ -2117,6 +2118,7 @@
         "stopped": "Stopped. This message was not handled. Send it again if you still need it.",
         "process_exited": "The local agent stopped or disconnected. Restart it and try again.",
         "target_unavailable": "The local agent is unavailable. Check the device connection and resend your message.",
+        "stop_unconfirmed": "The message was not delivered. The computer has not confirmed that the previous service stopped. Check device settings.",
         "start_failed": "The local agent could not start this conversation. Check the device connection and agent settings, then start a new conversation."
       },
       "setup": {
@@ -2435,9 +2437,9 @@
     "localServiceShuttingDown": "The local agent service is stopping. Try again shortly.",
     "localServiceUnauthorized": "Allow host services in the settings for this computer.",
     "localDeviceSettings": "Device settings",
-    "localStopUnconfirmed": "The previous start has no confirmed stop, so the service cannot be reinstalled yet. If permitted, create a new device in device settings to continue. Existing chats stay on the original device.",
-    "localRetiring": "Waiting for this computer to confirm the previous service has stopped before installing the update. If it cannot confirm, create a new device in device settings to continue. Existing chats stay on the original device.",
-    "localRetiringOffline": "Bring the original computer online to confirm the previous service has stopped. If it cannot confirm, create a new device in device settings to continue. Existing chats stay on the original device.",
+    "localStopUnconfirmed": "The previous start has no confirmed stop, so the service cannot be reinstalled yet. If permitted, create a new device in device settings to continue. Existing chats stay on the original device. Until the old service is confirmed stopped, avoid using the same local directory on the new device to prevent simultaneous edits.",
+    "localRetiring": "Waiting for this computer to confirm the previous service has stopped before installing the update. If permitted, create a new device in device settings to continue. Existing chats stay on the original device. Until the old service is confirmed stopped, avoid using the same local directory on the new device to prevent simultaneous edits.",
+    "localRetiringOffline": "Bring the original computer online to confirm the previous service has stopped. If permitted, create a new device in device settings to continue. Existing chats stay on the original device. Until the old service is confirmed stopped, avoid using the same local directory on the new device to prevent simultaneous edits.",
     "localServicePending": "The local agent service was asked to start but has not replied. Check again in settings. If it still cannot start after a computer restart, contact your administrator.",
     "noLaunch": "Refresh the available local modes before starting."
   },

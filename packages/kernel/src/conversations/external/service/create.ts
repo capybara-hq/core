@@ -5,11 +5,14 @@ import type {
   TargetOption,
 } from "@capybara-hq/plugin-sdk";
 import type { ExternalRef, LocalTitleCandidate } from "../../../db/kernel-schema.js";
-import { agentServiceStates } from "../../../device-access/host-services/state.js";
+import {
+  agentServiceStates,
+  localServiceState,
+} from "../../../device-access/host-services/state.js";
 import type { ConversationDevices } from "../../../devices/conversation-devices.js";
 import { lockSelectedDevice } from "../../../devices/conversation-policy.js";
 import type { DeviceProjectsService } from "../../../devices/device-projects.service.js";
-import { serverAllows } from "../../../devices/owner-consent.js";
+import { readEnrollment } from "../../../devices/owner-consent.js";
 import { ApiError } from "../../../errors.js";
 import type { CapabilityAvailability } from "../../../extensions/capability-availability.js";
 import type { ExtensionPointDefaults, PointProvider } from "../../../extensions/point-defaults.js";
@@ -440,7 +443,7 @@ async function readExternalView(
 async function checkServiceForStart(db: KernelDb, conv: CreateConversationInput) {
   const { orgId, accountId, deviceId } = conv;
   const states = await agentServiceStates(db.db, orgId, accountId, "local-agents", deviceId);
-  const state = states.get(deviceId);
+  const state = await localServiceState(db.db, conv, states.get(deviceId));
   if (state === "stopping" || state === "service_stopping")
     throw new ApiError(
       "conversation.local_service_stopping",
@@ -461,7 +464,7 @@ async function checkServiceForStart(db: KernelDb, conv: CreateConversationInput)
       "conversation.local_service_pending",
       "The local agent service start has not been confirmed.",
     );
-  if (!(await serverAllows(db.db, conv, "hostServices")))
+  if (state === "unauthorized")
     throw new ApiError(
       "conversation.local_service_unauthorized",
       "Check the host service permission for this device.",
@@ -471,7 +474,7 @@ async function checkServiceForStart(db: KernelDb, conv: CreateConversationInput)
       "conversation.local_service_not_started",
       "Start the local agent service in settings first.",
     );
-  if (conv.targetReady === false)
+  if (conv.targetReady === false || !(await readEnrollment(db.db, conv)))
     throw new ApiError(
       "conversation.local_target_not_ready",
       "The local tool is not ready. Check its sign-in, version and detection status.",

@@ -621,7 +621,10 @@ type EventBody =
       type: "external_notice";
       payload: { noticeId: string; code: ExternalNoticeCode };
     }
-  | { type: "external_send_result"; payload: { messageId: string; outcome: LocalSendResult } }
+  | {
+      type: "external_send_result";
+      payload: { messageId: string; outcome: LocalSendResult; stopUnconfirmed?: boolean };
+    }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
   | {
       type: "external_activity";
@@ -660,6 +663,7 @@ type EventBody =
         treeId?: string;
         /** Context tokens reported at the end of a successful, bound turn. */
         contextWindow?: { used: number; total: number };
+        stopUnconfirmed?: boolean;
         code?: ExternalTurnFailureCode;
         diagnostic?: string;
         error?: string;

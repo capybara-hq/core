@@ -32,13 +32,15 @@ export function serviceMessage(device: TargetDeviceOptions | undefined) {
 export function LocalServiceNotice({
   device,
   inConversation,
+  hidden,
 }: {
   device: TargetDeviceOptions | undefined;
   inConversation?: boolean;
+  hidden?: boolean;
 }) {
   const t = useTranslations("chat");
   const key = serviceMessage(device);
-  if (!key || !device) return null;
+  if (hidden || !key || !device) return null;
   if (inConversation && (key === "localServiceStopping" || key === "restarting")) return null;
   return (
     <Stack direction="row" align="center" gap={8} wrap>

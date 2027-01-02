@@ -28,25 +28,9 @@ type Runtime = Services & {
   relay: Pick<DialInRelay, "online">;
 };
 
-export async function deviceOffline(relay: Runtime["relay"], deviceId: string) {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const check = relay.online(deviceId);
-    check.catch(() => {});
-    const online = await Promise.race([
-      check,
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), 250);
-      }),
-    ]);
-    return online === undefined ? undefined : !online;
-  } catch {
-    return undefined;
-  } finally {
-    clearTimeout(timer);
-  }
-}
+import { deviceOffline } from "../../../dial-in/device-offline.js";
 
+export { deviceOffline };
 // Service acknowledgements and restart wakes enter without a conversation
 // lock. Only the former can settle by click position alone.
 export async function settleClick(deps: Services, d: Scope, acknowledgedSeq?: number) {

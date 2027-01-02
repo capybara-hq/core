@@ -35,7 +35,10 @@ import { ExternalCallsProcessor } from "../../src/conversations/external/externa
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { localStartReviews } from "../../src/conversations/external/local-start-reviews.js";
 import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
-import { stoppedTurnFinished } from "../../src/conversations/external/service/delivery-local.js";
+import {
+  classifyLocalMessageError,
+  stoppedTurnFinished,
+} from "../../src/conversations/external/service/delivery-local.js";
 import {
   currentLocalReadBinding,
   revalidateLocalReadBinding,
@@ -58,7 +61,7 @@ import {
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
 import { HostServiceGate, lockHostDevice } from "../../src/device-access/host-gate.js";
-import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
+import { HostIntents, hostPlan, unpack } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
 import { placementLockKey } from "../../src/device-access/host-services/errors.js";
 import { HostServiceAccess } from "../../src/device-access/host-services.js";
@@ -67,8 +70,10 @@ import { claimHeldSend, enrollmentKey } from "../../src/device-access/local-send
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { readLockedRestartProjection } from "../../src/device-access/restart/locked.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { changeAuthority } from "../../src/devices/grant-lifecycle.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
 import { GrantWorker } from "../../src/devices/grant-worker.js";
+import { requireEnrollment, serverAllows, staleDecision } from "../../src/devices/owner-consent.js";
 import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { deviceLeaseKey, deviceResKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
@@ -8209,7 +8214,7 @@ describe("local installation plan changes", () => {
             db,
           );
         if (action === "grant")
-          await sql`UPDATE capybara.device_service_placements SET next_spec=jsonb_set(next_spec,'{caller,localReadGrant,generation}','0') WHERE org_id=${orgId} AND placement_id=${p.placement_id}`.execute(
+          await sql`WITH writer AS MATERIALIZED (SELECT set_config('capybara.recovery_placement',${p.placement_id},true)) UPDATE capybara.device_service_placements SET next_spec=jsonb_set(next_spec,'{caller,localReadGrant,generation}','0') FROM writer WHERE org_id=${orgId} AND placement_id=${p.placement_id}`.execute(
             db,
           );
         const replacement = withOrgScope(orgId, () => host.replace(key));
@@ -8293,5 +8298,754 @@ describe("local installation plan changes", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+// Pin the pre-recovery GrantRepair predicate from d6afb8583. Old replicas execute this
+// independently of the queue producer and fall back to the original digest on NULL.
+const oldDuePlacement = sql<boolean>`updated_at<=now()-interval '1 minute'
+  AND NOT EXISTS (SELECT FROM capybara.device_work_bindings b
+    WHERE b.org_id=device_service_placements.org_id AND b.device_id=device_service_placements.device_id
+      AND b.placement_id=device_service_placements.placement_id AND b.status<>'stopped')
+  AND (status IN ('sealed','retiring') OR (
+    (status='retired' OR (status='installing' AND rotation_from IS NOT NULL))
+    AND EXISTS (SELECT FROM capybara.device_owner_consents c
+      JOIN capybara.device_machines m ON m.org_id=c.org_id AND m.device_id=c.device_id AND m.id=c.machine_id
+      JOIN capybara.device_owner_consents enabled ON enabled.org_id=c.org_id AND enabled.device_id=c.device_id
+        AND enabled.machine_id=c.machine_id AND enabled.epoch=c.epoch AND enabled.kind='hostServices'
+        AND enabled.revoked_at IS NULL
+      WHERE c.org_id=device_service_placements.org_id AND c.device_id=device_service_placements.device_id
+        AND m.revoked_at IS NULL AND m.consent->>'epoch'=c.epoch AND m.consent->>'hostServices'='true'
+        AND c.revoked_at IS NULL AND c.kind='service'
+        AND c.service=device_service_placements.extension||'.'||device_service_placements.service
+        AND c.files_digest=coalesce(device_service_placements.next_spec->>'digest',device_service_placements.digest))))`;
+
+describe("rolling recovery", () => {
+  const upgrade = { ...echoHostServiceSpec(), args: ["new"] };
+  const changed = { ...echoHostServiceSpec(), files: { "echo.mjs": Buffer.from("v3") } };
+  function key(s: Recovery, id: string) {
+    return {
+      orgId,
+      deviceId: s.deviceId,
+      extension: "local-agents",
+      service: "agents",
+      placementId: id,
+    };
+  }
+  async function sealed() {
+    const s = await recoverLocalSession();
+    const { placement: p } = await loseInstallReply(s, true);
+    const hold = vi.spyOn(b.app.get(HostPlacements), "retire").mockResolvedValue(false);
+    onTestFinished(() => {
+      hold.mockRestore();
+    });
+    await expect(s.click(a, upgrade)).rejects.toMatchObject({
+      code: "host_service_stop_unconfirmed",
+    });
+    return { s, p, k: key(s, p.placement_id), hold };
+  }
+  async function retireWithoutEvidence(s: Recovery) {
+    await sql`UPDATE capybara.device_service_placements SET status='retired',updated_at=now()-interval '2 minutes' WHERE org_id=${orgId} AND device_id=${s.deviceId}`.execute(
+      db,
+    );
+    await sql`DELETE FROM capybara.device_host_services WHERE org_id=${orgId} AND device_id=${s.deviceId}`.execute(
+      db,
+    );
+  }
+  async function review(s: Recovery) {
+    await expect(s.click(a, changed)).rejects.toMatchObject({ code: "host_consent_missing" });
+    return db
+      .selectFrom("device_host_decisions")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", s.deviceId)
+      .where("kind", "=", "start")
+      .where("closed_at", "is", null)
+      .executeTakeFirstOrThrow();
+  }
+  async function restoreLegacyDigest(placementId: string) {
+    await withOrgScope(orgId, () =>
+      a.app.get(TransactionHost).run(async () => {
+        const conn = a.app.get(KernelDb).db;
+        await sql`SELECT set_config('capybara.recovery_placement',${placementId},true)`.execute(
+          conn,
+        );
+        await sql`UPDATE capybara.device_service_placements SET next_spec=jsonb_set(next_spec #- '{recovery,digest}','{digest}',next_spec #> '{recovery,digest}') WHERE org_id=${orgId} AND placement_id=${placementId}`.execute(
+          conn,
+        );
+      }),
+    );
+  }
+  function approve(s: Recovery, intentId: string) {
+    return s.second({ method: "POST", url: s.decisions, payload: { intentId, allow: true } });
+  }
+  it("recovery migration rejects the old approval overwrite and rolls back the transaction", async () => {
+    const { s, p } = await sealed();
+    const r = await review(s);
+    await retireWithoutEvidence(s);
+    const before = await s.placement();
+    const intentId = r.id,
+      allow = true;
+    const w = { orgId, deviceId: s.deviceId, accountId: s.accountId };
+    // Legacy HostIntents.decide and applyAllowedDecision, including the grant and outbox
+    // writes that must not survive a rejected overwrite.
+    const legacy = withOrgScope(orgId, () =>
+      a.app.get(TransactionHost).run(async () => {
+        const conn = a.app.get(KernelDb).db;
+        await a.app.get(OwnerLock).lock(w);
+        const r = await conn
+          .updateTable("device_host_decisions")
+          .set({
+            closed_at: sql<Date>`clock_timestamp()`,
+            decision: JSON.stringify({ actor: w.accountId, allow }),
+          })
+          .where("org_id", "=", w.orgId)
+          .where("device_id", "=", w.deviceId)
+          .where("account_id", "=", w.accountId)
+          .where("kind", "=", "start")
+          .where("id", "=", intentId)
+          .where("closed_at", "is", null)
+          .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+          .returning(["scope", "conversation_id", "turn_id"])
+          .executeTakeFirst();
+        if (!r) throw staleDecision();
+        const scope = r.scope as ReturnType<typeof hostPlan> & {
+          machineId: string;
+          epoch: string;
+          ceilingRevision: number;
+          revisions: number[];
+        };
+        unpack(scope);
+        const { machineId, epoch, service, digest } = scope;
+        const current = await requireEnrollment(conn, w, scope, allow ? "grant" : "reduce");
+        if (allow && !current.ceiling.hostServices) throw staleDecision();
+        const evidence = {
+          intentId,
+          service,
+          digest,
+          allow,
+          accountId: w.accountId,
+          machineId,
+          epoch,
+        };
+        const rows = await conn
+          .selectFrom("device_owner_consents")
+          .selectAll()
+          .where("org_id", "=", w.orgId)
+          .where("device_id", "=", w.deviceId)
+          .where("account_id", "=", w.accountId)
+          .where("machine_id", "=", machineId)
+          .where("epoch", "=", epoch)
+          .orderBy("revision", "desc")
+          .execute();
+        const prior = [
+          rows.find((r) => r.kind === "hostServices"),
+          rows.find((r) => r.kind === "service" && r.service === service),
+        ];
+
+        for (const [index, kind] of (["hostServices", "service"] as const).entries()) {
+          const prev = prior[index];
+          if ((prev?.revision ?? 0) !== scope.revisions[index]) throw staleDecision();
+          if (prev && !prev.revoked_at) {
+            if (index === 0) continue;
+            await conn
+              .updateTable("device_owner_consents")
+              .set({ revoked_at: sql<Date>`clock_timestamp()`, revoked_reason: "replaced" })
+              .where("org_id", "=", w.orgId)
+              .where("id", "=", prev.id)
+              .execute();
+            await changeAuthority(
+              conn,
+              a.app.get(OutboxService),
+              w.orgId,
+              "service-consent",
+              prev.id,
+              "consent_superseded",
+            );
+          }
+          await conn
+            .insertInto("device_owner_consents")
+            .values({
+              id: randomUUID(),
+              org_id: w.orgId,
+              account_id: w.accountId,
+              device_id: w.deviceId,
+              kind,
+              machine_id: machineId,
+              epoch,
+              revision: (prev?.revision ?? 0) + 1,
+              decision: JSON.stringify(evidence),
+              ...(index === 1 && { service, files_digest: digest }),
+            })
+            .execute();
+        }
+        // Rotation must remain owed even if the one-shot start job never reaches prepare.
+        const extension = scope.caller.extension;
+        const old = await conn
+          .selectFrom("device_service_placements")
+          .selectAll()
+          .where("org_id", "=", w.orgId)
+          .where("device_id", "=", w.deviceId)
+          .where("extension", "=", extension)
+          .where("service", "=", scope.spec.name)
+          .forUpdate()
+          .executeTakeFirst();
+        if (
+          old &&
+          old.status !== "stopped" &&
+          (old.digest !== digest || old.machine_id !== machineId || old.epoch !== epoch)
+        ) {
+          await conn
+            .updateTable("device_service_placements")
+            .set({ next_spec: JSON.stringify(scope) })
+            .where("org_id", "=", w.orgId)
+            .where("placement_id", "=", old.placement_id)
+            .execute();
+        }
+      }),
+    );
+    await expect(legacy).rejects.toThrow(/recovery/);
+    expect(await s.placement()).toEqual(before);
+    expect(
+      await db
+        .selectFrom("outbox")
+        .select("job_id")
+        .where("org_id", "=", orgId)
+        .where("job_id", "=", `device-host-intent-${intentId}`)
+        .execute(),
+    ).toEqual([]);
+    expect(
+      await withOrgScope(orgId, () =>
+        serverAllows(a.app.get(KernelDb).db, w, "service", s.service, p.digest),
+      ),
+    ).toBe(true);
+    expect(
+      (
+        await db
+          .selectFrom("device_host_decisions")
+          .select("closed_at")
+          .where("org_id", "=", orgId)
+          .where("id", "=", r.id)
+          .executeTakeFirstOrThrow()
+      ).closed_at,
+    ).toBeNull();
+    const response = await approve(s, r.id);
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error.code).toBe("conversation.local_service_stop_unconfirmed");
+    expect(
+      (
+        await db
+          .selectFrom("device_host_decisions")
+          .select("closed_at")
+          .where("org_id", "=", orgId)
+          .where("id", "=", r.id)
+          .executeTakeFirstOrThrow()
+      ).closed_at,
+    ).not.toBeNull();
+    expect(s.installs()).toHaveLength(1);
+  });
+  it.each(["missing", "withdrawn", "unsent-mark"])(
+    "recovery migration fences an old worker before dispatch (%s)",
+    async (mode) => {
+      const { s, p, k } = await sealed();
+      if (mode === "withdrawn") {
+        expect(await withOrgScope(orgId, () => a.app.get(HostPlacements).retire(k))).toBe(true);
+        await s.change(3, false);
+        await s.change(4, true);
+      } else await retireWithoutEvidence(s);
+      await restoreLegacyDigest(k.placementId);
+      const old = await s.placement();
+      // Replay the legacy prepare write even if a queued worker already read a usable plan.
+      const legacy = withOrgScope(orgId, () =>
+        a.app.get(TransactionHost).run(async () => {
+          const conn = a.app.get(KernelDb).db;
+          if (mode === "unsent-mark")
+            await sql`SELECT set_config('capybara.recovery_placement',${old.placement_id},true)`.execute(
+              conn,
+            );
+          // Feed the pre-fence format to the original GrantWorker.rotation predicate.
+          const plan = hostPlan(s.caller, { ...upgrade, name: "agents" });
+          const p = old;
+          const rotation = k.placementId,
+            w = { accountId: s.accountId, orgId },
+            machineId = p.machine_id,
+            epoch = p.epoch;
+          if (p.status !== "retired" || p.install_dispatched_at === null) return;
+          const next = p.next_spec as { digest?: unknown } | null;
+          const digest = next === null ? p.digest : next.digest;
+          const who = { orgId: k.orgId, deviceId: k.deviceId, accountId: p.account_id };
+          if (
+            typeof digest !== "string" ||
+            !(await serverAllows(conn, who, "service", `${k.extension}.${k.service}`, digest))
+          )
+            return;
+          if (rotation && old?.placement_id !== rotation) throw staleDecision();
+          const placementId = randomUUID(),
+            generation = (old?.generation ?? 0) + 1;
+          const values = {
+            account_id: w.accountId,
+            machine_id: machineId,
+            epoch,
+            digest,
+            placement_id: placementId,
+            generation,
+            rotation_from: rotation ?? null,
+            next_spec: null,
+            spec: JSON.stringify(plan),
+            install_dispatched_at: null,
+            status: "installing" as const,
+            reservations: 0,
+            updated_at: sql<Date>`clock_timestamp()`,
+          };
+          if (old)
+            await conn
+              .updateTable("device_service_placements")
+              .set(values)
+              .where("org_id", "=", w.orgId)
+              .where("placement_id", "=", old.placement_id)
+              .execute();
+        }),
+      );
+      await expect(legacy).rejects.toThrow(/recovery/);
+      expect((await s.placement()).placement_id).toBe(p.placement_id);
+      expect(s.installs()).toHaveLength(1);
+    },
+  );
+  it("keeps an archived recovery out of legacy repair and the replacement worker", async () => {
+    const { s, p } = await sealed();
+    await retireWithoutEvidence(s);
+    const due = await db
+      .selectFrom("device_service_placements")
+      .select(oldDuePlacement.as("due"))
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", p.placement_id)
+      .executeTakeFirstOrThrow();
+    const next = (await s.placement()).next_spec as { digest?: unknown };
+    expect(due.due).toBe(false);
+    expect(
+      typeof next.digest === "string" &&
+        (await withOrgScope(orgId, () =>
+          serverAllows(
+            a.app.get(KernelDb).db,
+            { orgId, deviceId: s.deviceId, accountId: s.accountId },
+            "service",
+            s.service,
+            next.digest as string,
+          ),
+        )),
+    ).toBe(false);
+    expect(s.installs()).toHaveLength(1);
+  });
+  it.each(["account", "machine", "epoch", "owed", "archived"])(
+    "recovery review refuses %s before creating a decision",
+    async (mode) => {
+      const { s, p } = await sealed();
+      if (mode === "archived") await retireWithoutEvidence(s);
+      else if (mode === "owed")
+        await sql`UPDATE capybara.device_host_services SET stop_owed_at=now() WHERE org_id=${orgId} AND device_id=${s.deviceId}`.execute(
+          db,
+        );
+      else
+        await db
+          .updateTable("device_service_placements")
+          .set({
+            [mode === "machine" ? "machine_id" : mode === "account" ? "account_id" : "epoch"]:
+              randomUUID(),
+          })
+          .where("org_id", "=", orgId)
+          .where("placement_id", "=", p.placement_id)
+          .execute();
+      await expect(s.click(a, changed)).rejects.toMatchObject({
+        code: "host_service_stop_unconfirmed",
+      });
+      expect(
+        await db
+          .selectFrom("device_host_decisions")
+          .select("id")
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", s.deviceId)
+          .where("kind", "=", "start")
+          .where("closed_at", "is", null)
+          .execute(),
+      ).toEqual([]);
+    },
+  );
+  it("recovery review closes a raced approval with a visible conflict", async () => {
+    const { s } = await sealed();
+    const r = await review(s);
+    await retireWithoutEvidence(s);
+    const result = await approve(s, r.id);
+    expect(result.statusCode, result.body).toBe(409);
+    expect(result.json().error.code).toBe("conversation.local_service_stop_unconfirmed");
+    const pending = await s.second({ method: "GET", url: s.decisions });
+    expect(pending.json().pending).toHaveLength(0);
+    expect(s.installs()).toHaveLength(1);
+  });
+  it("closes a recovery review when the ceiling changed before approval", async () => {
+    const { s } = await sealed();
+    const r = await review(s);
+    await sql`UPDATE capybara.device_machines SET consent=jsonb_set(consent,'{revision}','2'), consent_revision=2 WHERE org_id=${orgId} AND id=${s.machineId}`.execute(
+      db,
+    );
+    const reply = await approve(s, r.id);
+    expect(reply.statusCode, reply.body).toBe(409);
+    expect(
+      (
+        await db
+          .selectFrom("device_host_decisions")
+          .select("closed_at")
+          .where("org_id", "=", orgId)
+          .where("id", "=", r.id)
+          .executeTakeFirstOrThrow()
+      ).closed_at,
+    ).not.toBeNull();
+    expect(s.installs()).toHaveLength(1);
+  });
+  it("recovery refusal survives a second unsent final gate", async () => {
+    const s = await recoverLocalSession();
+    setFakeHostConsent(s.deviceId, s.service, false);
+    await expect(s.click(b)).rejects.toMatchObject({ code: "host_consent_missing" });
+    setFakeHostConsent(s.deviceId, s.service, true);
+    const guard = a.app.get(HostServiceGate);
+    const admit = guard.admit.bind(guard);
+    const spy = vi
+      .spyOn(guard, "admit")
+      .mockImplementationOnce(admit)
+      .mockRejectedValueOnce(new DeviceAccessError("provider_unavailable", "final gate"));
+    try {
+      await expect(s.click(a)).rejects.toThrow("final gate");
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await s.view())?.hostServiceStarts).toMatchObject([{ state: "denied" }]);
+    await expect(s.ensure(b)).rejects.toThrow();
+    expect(s.installs()).toHaveLength(1);
+  });
+  it("recovery review discards an unsent predecessor without leaving next_spec", async () => {
+    const s = await recoverLocalSession();
+    const failed = vi
+      .spyOn(a.app.get(HostServiceGate), "admit")
+      .mockRejectedValueOnce(Error("probe"));
+    try {
+      await expect(s.click(a)).rejects.toThrow();
+    } finally {
+      failed.mockRestore();
+    }
+    const r = await review(s);
+    const hold = vi
+      .spyOn(b.app.get(HostServiceAccess), "retryHostIntent")
+      .mockResolvedValue(undefined);
+    try {
+      expect((await approve(s, r.id)).statusCode).toBe(201);
+      expect((await s.placement()).next_spec).toBeNull();
+    } finally {
+      hold.mockRestore();
+    }
+  });
+  it("recovers a first send skipped after approval sealed the placement", async () => {
+    const s = await recoverLocalSession();
+    const guard = a.app.get(HostServiceGate);
+    const admit = guard.admit.bind(guard);
+    const hold = vi.spyOn(b.app.get(HostPlacements), "retire").mockResolvedValue(false);
+    const spy = vi
+      .spyOn(guard, "admit")
+      .mockImplementationOnce(admit)
+      .mockImplementationOnce(async () => {
+        const intents = b.app.get(HostIntents);
+        const who = { orgId, deviceId: s.deviceId, accountId: s.accountId };
+        const request = await withOrgScope(orgId, () =>
+          intents.prepare(who, hostPlan(s.caller, { ...changed, name: "agents" }), true),
+        );
+        if (typeof request !== "object" || !("intentId" in request)) throw Error("missing review");
+        expect((await approve(s, request.intentId)).statusCode).toBe(201);
+        expect((await s.placement()).status).toBe("sealed");
+        throw new DeviceAccessError("provider_unavailable", "final gate");
+      });
+    try {
+      await expect(s.click(a)).rejects.toThrow("final gate");
+      const old = await s.placement();
+      expect(old.install_dispatched_at).toBeNull();
+      expect(
+        await withOrgScope(orgId, () => a.app.get(HostPlacements).retire(key(s, old.placement_id))),
+      ).toBe(true);
+      expect((await s.target())?.serviceState).toBe("not_started");
+      expect((await s.placement()).next_spec).not.toHaveProperty("recovery.stoppedPlacement");
+      await expect(s.click(a, changed)).resolves.toMatchObject({ state: "running" });
+      expect(s.installs()).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+      hold.mockRestore();
+    }
+  });
+
+  it.each(["withdraw", "ceiling", "grant", "unverified", "legacy receipt"])(
+    "parks a deterministic refusal or verifies a legacy receipt (%s)",
+    async (mode) => {
+      const { s, p, k, hold } = await sealed();
+      const host = a.app.get(HostPlacements);
+      const worker = b.app.get(GrantWorker);
+      const job = { ...k, kind: "rotate" as const };
+      if (mode === "unverified") {
+        await retireWithoutEvidence(s);
+        s.connected.onRequest(async () => ({
+          ok: false,
+          error: { kind: "error", message: "Unverified host placement" },
+        }));
+      } else {
+        expect(await withOrgScope(orgId, () => host.retire(k))).toBe(true);
+        if (mode === "withdraw") {
+          await s.change(3, false);
+          await s.change(4, true);
+        }
+        if (mode === "ceiling")
+          await sql`UPDATE capybara.device_machines SET consent=jsonb_set(consent,'{revision}','2'), consent_revision=2 WHERE org_id=${orgId} AND id=${s.machineId}`.execute(
+            db,
+          );
+        if (mode === "grant" || mode === "legacy receipt") {
+          await withOrgScope(orgId, () =>
+            a.app.get(TransactionHost).run(async () => {
+              const conn = a.app.get(KernelDb).db;
+              await sql`SELECT set_config('capybara.recovery_placement',${k.placementId},true)`.execute(
+                conn,
+              );
+              const mutation =
+                mode === "grant"
+                  ? sql`jsonb_set(next_spec,'{caller,localReadGrant,generation}','0')`
+                  : sql`next_spec #- '{recovery,stoppedPlacement}'`;
+              await sql`UPDATE capybara.device_service_placements SET next_spec=${mutation} WHERE org_id=${orgId} AND placement_id=${p.placement_id}`.execute(
+                conn,
+              );
+            }),
+          );
+        }
+      }
+      hold.mockRestore();
+      const n = s.connected.requests.length;
+      await withOrgScope(orgId, () => worker.process(job));
+      if (mode === "legacy receipt") {
+        expect(s.connected.requests.slice(n)).toContainEqual(
+          expect.objectContaining({ op: "service.stopHost" }),
+        );
+        expect(s.installs()).toHaveLength(2);
+        return;
+      }
+      expect(s.installs()).toHaveLength(1);
+      expect(await s.target()).toMatchObject({
+        serviceState: mode === "unverified" ? "stop_unconfirmed" : "not_started",
+      });
+      await sql`UPDATE capybara.device_service_placements SET updated_at=now()-interval '2 minutes' WHERE org_id=${orgId} AND placement_id=${p.placement_id}`.execute(
+        db,
+      );
+      const out = vi.spyOn(b.app.get(OutboxService), "add");
+      try {
+        await withOrgScope(orgId, () => b.app.get(GrantRepair).repair(orgId));
+        expect(out.mock.calls.map(([v]) => v.data)).not.toContainEqual(
+          expect.objectContaining({ placementId: k.placementId }),
+        );
+      } finally {
+        out.mockRestore();
+      }
+      if (mode !== "unverified") expect((await s.click(a, upgrade)).state).toBe("running");
+    },
+  );
+  it.each(["revoke", "logout", "device", "account", "org", "stop"])(
+    "permits legacy permission reduction for %s",
+    async (mode) => {
+      const { s, k } = await sealed();
+      const devices = a.app.get(DevicesService);
+      const machine = a.app.get(DialInMachines);
+      if (mode === "revoke") {
+        await s.change(3, false);
+        expect(
+          await withOrgScope(orgId, () =>
+            serverAllows(
+              a.app.get(KernelDb).db,
+              { orgId, deviceId: s.deviceId, accountId: s.accountId },
+              "hostServices",
+            ),
+          ),
+        ).toBe(false);
+      } else if (mode === "stop") {
+        // The old stop transaction consumes a receipt without updating next_spec.
+        await withOrgScope(orgId, () => a.app.get(HostPlacements).retire(k));
+        expect(fakeHostServiceRunning(s.deviceId, s.service)).toBe(false);
+      } else {
+        const discard = new Error("rollback temporary deletion");
+        await expect(
+          withOrgScope(orgId, () =>
+            a.app.get(TransactionHost).run(async () => {
+              const conn = a.app.get(KernelDb).db;
+              if (mode === "logout")
+                expect(
+                  await machine.logOut({
+                    orgId,
+                    accountId: s.accountId,
+                    deviceId: s.deviceId,
+                    machineId: s.machineId,
+                  }),
+                ).toBe(true);
+              if (mode === "device") await devices.remove(orgId, s.accountId, s.deviceId);
+              if (mode === "account") {
+                await sql`UPDATE capybara.accounts SET erasure_requested=true,status='disabled' WHERE id=${s.accountId}`.execute(
+                  conn,
+                );
+                await devices.retireForErasure(orgId, s.accountId, s.deviceId);
+              }
+              if (mode === "org") {
+                await sql`UPDATE capybara.orgs SET deleted_at=now() WHERE id=${orgId}`.execute(
+                  conn,
+                );
+                // Isolate this machine for the org erasure batch.
+                await sql`UPDATE capybara.device_machines SET revoked_at=now() WHERE org_id=${orgId} AND id<>${s.machineId} AND revoked_at IS NULL`.execute(
+                  conn,
+                );
+                expect(await devices.revokeOrgMachine(orgId)).toBe(true);
+              }
+              const row = await conn
+                .selectFrom("device_service_placements")
+                .selectAll()
+                .where("org_id", "=", orgId)
+                .where("placement_id", "=", k.placementId)
+                .executeTakeFirstOrThrow();
+              expect(row.status).toBe("stopped");
+              expect(row.next_spec).toHaveProperty("recovery");
+              if (mode === "account" || mode === "org")
+                await conn
+                  .deleteFrom("device_service_placements")
+                  .where("org_id", "=", orgId)
+                  .where("device_id", "=", s.deviceId)
+                  .executeTakeFirstOrThrow();
+              throw discard;
+            }),
+          ),
+        ).rejects.toBe(discard);
+      }
+      expect(s.installs()).toHaveLength(1);
+    },
+  );
+  it("rechecks an ordinary legacy stop without automatically restarting it", async () => {
+    const { s, p, k, hold } = await sealed();
+    const out = vi.spyOn(b.app.get(OutboxService), "add");
+    try {
+      // The sweep uses SKIP LOCKED. Keep the legacy write and the scan in
+      // the same transaction so a queued rotate cannot claim this row first.
+      await withOrgScope(orgId, () =>
+        b.app.get(TransactionHost).run(async () => {
+          const conn = b.app.get(KernelDb).db;
+          await conn
+            .updateTable("device_service_placements")
+            .set({ status: "stopped", updated_at: sql`now()-interval '2 minutes'` })
+            .where("org_id", "=", orgId)
+            .where("placement_id", "=", p.placement_id)
+            .execute();
+          await conn
+            .deleteFrom("device_host_services")
+            .where("org_id", "=", orgId)
+            .where("placement_id", "=", p.placement_id)
+            .execute();
+          await b.app.get(GrantRepair).repair(orgId);
+          expect(out.mock.calls.map(([j]) => j.data)).toContainEqual(
+            expect.objectContaining({ placementId: p.placement_id }),
+          );
+        }),
+      );
+    } finally {
+      out.mockRestore();
+      hold.mockRestore();
+    }
+    await withOrgScope(orgId, () => b.app.get(GrantWorker).process({ ...k, kind: "rotate" }));
+    expect((await s.placement()).next_spec).toMatchObject({
+      recovery: { stoppedPlacement: p.placement_id },
+    });
+    expect(s.installs()).toHaveLength(1);
+    expect((await s.target()).serviceState).toBe("not_started");
+  });
+  it("keeps a parked pre-upgrade archive out of both repair scans", async () => {
+    const { s, p, k, hold } = await sealed();
+    await retireWithoutEvidence(s);
+    await restoreLegacyDigest(k.placementId);
+    s.connected.onRequest(async () => ({
+      ok: false,
+      error: { kind: "error", message: "Unverified host placement" },
+    }));
+    hold.mockRestore();
+    await withOrgScope(orgId, () => b.app.get(GrantWorker).process({ ...k, kind: "rotate" }));
+    const due = await db
+      .selectFrom("device_service_placements")
+      .select(oldDuePlacement.as("due"))
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", p.placement_id)
+      .executeTakeFirstOrThrow();
+    expect(due.due).toBe(false);
+    expect((await s.placement()).next_spec).toMatchObject({ recovery: { parked: true } });
+    expect(s.installs()).toHaveLength(1);
+  });
+  it("recovery state retains the device on Redis failure", async () => {
+    const { s } = await sealed();
+    const spy = vi.spyOn(b.app.get(DialInRelay), "online").mockRejectedValue(Error("unavailable"));
+    try {
+      expect(await s.target()).toMatchObject({ serviceState: "retiring" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+  it("recovery state reports mismatched intent and preserves uncertainty over missing access", async () => {
+    const s = await recoverLocalSession();
+    const { placement: p } = await loseInstallReply(s, false);
+    await sql`UPDATE capybara.device_host_services SET placement_id=${randomUUID()} WHERE org_id=${orgId} AND placement_id=${p.placement_id}`.execute(
+      db,
+    );
+    expect(await s.target()).toMatchObject({ serviceState: "stop_unconfirmed" });
+    await expect(s.click(a)).rejects.toMatchObject({ code: "host_service_stop_unconfirmed" });
+    await sql`UPDATE capybara.device_owner_consents SET revoked_at=now(),revoked_reason='owner' WHERE org_id=${orgId} AND device_id=${s.deviceId} AND kind='hostServices' AND revoked_at IS NULL`.execute(
+      db,
+    );
+    expect(await s.target()).toMatchObject({ serviceState: "stop_unconfirmed" });
+    expect((await s.fresh()).json().error.code).toBe("conversation.local_service_stop_unconfirmed");
+  });
+  it("recovery state does not suggest granting access to a signed-out machine", async () => {
+    const s = await recoverLocalSession();
+    await sql`UPDATE capybara.devices SET logged_out_at=now() WHERE org_id=${orgId} AND id=${s.deviceId}`.execute(
+      db,
+    );
+    expect((await s.target())?.serviceState).not.toBe("unauthorized");
+  });
+  it("recovery delivery records a visible failure on the first blocked send", async () => {
+    const s = await sendSession();
+    const provider = await withOrgScope(orgId, () =>
+      b.app
+        .get(ExtensionPointDefaults)
+        .providerOf<ConversationTarget>(orgId, "conversation-target", "local-agents"),
+    );
+    if (!provider) throw Error("missing local target");
+    const send = vi
+      .spyOn(provider.impl, "send")
+      .mockRejectedValue(new DeviceAccessError("host_service_stop_unconfirmed", "blocked"));
+    try {
+      const messageId = await s.send("cannot start");
+      await waitFor(() => s.delivered(2));
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(await s.results()).toEqual([
+        { messageId, outcome: "unavailable", stopUnconfirmed: true },
+      ]);
+      expect(s.received).toHaveLength(1);
+    } finally {
+      send.mockRestore();
+    }
+  });
+  it("recovery delivery drops only a proven unsent message", async () => {
+    const s = await recoverLocalSession();
+    const action = await withOrgScope(orgId, () =>
+      classifyLocalMessageError(
+        a.app.get(KernelDb),
+        { orgId, conversationId: s.conversationId, call: "send", seq: 3 },
+        { account_id: s.accountId, device_id: s.deviceId } as never,
+        randomUUID(),
+        false,
+        undefined,
+        new DeviceAccessError("host_service_stop_unconfirmed", "blocked"),
+      ),
+    );
+    expect(action).toBe("drop");
   });
 });

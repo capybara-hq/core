@@ -314,11 +314,15 @@ export async function grantRotationAuthority(
         p.status === "retired" &&
         p.install_dispatched_at !== null;
       const resuming = p.rotation_from === rotation.placementId && p.status === "installing";
-      const plan = (p.next_spec ?? p.spec) as { service?: unknown; digest?: unknown } | null;
+      const plan = (p.next_spec ?? p.spec) as {
+        service?: unknown;
+        digest?: unknown;
+        recovery?: { digest?: unknown };
+      } | null;
       return (
         (retired || resuming) &&
         plan?.service === rotation.spec.service &&
-        plan.digest === rotation.spec.digest
+        (plan.recovery?.digest ?? plan.digest) === rotation.spec.digest
       );
     },
   });
