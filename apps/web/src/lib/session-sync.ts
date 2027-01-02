@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { clearDirectDrafts } from "./direct-draft";
 
 /** What changed in the session, as told to the other tabs (web-SSR spec §3.2). */
 export type SessionChange = "signed-in" | "signed-out" | "org-switched";
@@ -29,6 +30,7 @@ function openChannel(): BroadcastChannel | null {
 
 /** Tells the other tabs of this browser that the session changed. */
 export function broadcastSession(kind: SessionChange): void {
+  if (kind !== "org-switched") clearDirectDrafts();
   const message: Message = { kind, from: TAB, at: Date.now() };
   const channel = openChannel();
   if (channel !== null) {
@@ -62,7 +64,10 @@ export function useSessionSync(onSignedChange: () => void, onOrgSwitched: () => 
     const handle = (m: unknown) => {
       if (!isMessage(m) || m.from === TAB) return;
       if (m.kind === "org-switched") org.current();
-      else signed.current();
+      else {
+        clearDirectDrafts();
+        signed.current();
+      }
     };
     const channel = openChannel();
     if (channel !== null) {

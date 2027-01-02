@@ -6,8 +6,10 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import ChatPage from "../src/app/(app)/chat/[conversationId]/page";
 import { navigateBrowser } from "../src/lib/browser";
+import { clearDirectDrafts, directDraftKey, readDirectDraft } from "../src/lib/direct-draft";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
+import { broadcastSession } from "../src/lib/session-sync";
 import { bodyOf, type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { draftText, pressComposer, sendComposer, typeComposer } from "./support/composer";
 import {
@@ -466,10 +468,39 @@ describe("the conversation page (ConversationPage)", () => {
       await toggle(false);
       expect(await screen.findByRole("button", { name: resume })).toBeTruthy();
       expect(draftText()).toBe("still typing");
+      clearDirectDrafts();
       expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
       expect(posts(calls, `${BASE}/queue/resume`)).toHaveLength(0);
     },
   );
+
+  it("restores only the owner's unsent direct draft after a reload and clears it on sign-out", async () => {
+    const direct = CONV("c1", { entry: "direct", agentId: null, title: "History" });
+    let locked = false;
+    const calls = api({
+      [`GET ${BASE}`]: () =>
+        json(200, { conversation: { ...direct.conversation, directReadOnly: locked } }),
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hello")] }),
+    });
+    const key = directDraftKey("a1", "o1", "c1");
+    const chat = await renderChat();
+    typeComposer("across reloads");
+    chat.unmount();
+    broadcastSession("org-switched");
+    expect(readDirectDraft(directDraftKey("a2", "o1", "c1"))).toEqual([]);
+    expect(readDirectDraft(directDraftKey("a1", "o2", "c1"))).toEqual([]);
+    locked = true;
+    const suspended = await renderChat();
+    expect(await screen.findByText(en.chat.directReadOnly)).toBeTruthy();
+    expect(readDirectDraft(key)).toEqual(["across reloads"]);
+    suspended.unmount();
+    locked = false;
+    await renderChat();
+    expect(draftText()).toBe("across reloads");
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
+    broadcastSession("signed-out");
+    expect(readDirectDraft(key)).toEqual([]);
+  });
 
   it("a stop whose request fails says so inline, once, and logs the browser's reason (AC5)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

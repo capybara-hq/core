@@ -31,6 +31,7 @@ import {
 } from "react";
 import type { ConnectorPrompt } from "../../lib/connectors";
 import { focusWhenPossible } from "../../lib/deferred-focus";
+import { readDirectDraft, saveDirectDraft } from "../../lib/direct-draft";
 import { invocableSkillsQuery } from "../../lib/query/conversation";
 import type { InvocableSkill } from "../../lib/skills";
 import type { PromptSuggestion } from "../../lib/stream";
@@ -130,6 +131,7 @@ export function ComposerBar({
   placeholder,
   sendDisabled,
   suspended,
+  draftStorageKey,
   initialDraft,
   onBlocked,
   onCompact,
@@ -181,6 +183,7 @@ export function ComposerBar({
   sendDisabled?: boolean;
   /** Keep the draft mounted while the deployment suspends direct chat. */
   suspended?: boolean | undefined;
+  draftStorageKey?: string | undefined;
   /** A failed send's draft to start from (read at mount). */
   initialDraft?: ComposerDraft | undefined;
   /** ↵ with a draft while `sendDisabled` (the caller says why; the draft stays). */
@@ -283,10 +286,29 @@ export function ComposerBar({
   const skill = resolveCurrentSkill(skillToken, pickedSkill, skills);
 
   /** Replaces the draft (the editor follows: a restore, a removal). */
-  const putSegments = useCallback((next: ComposerSegment[]) => {
-    segmentsNow.current = next;
-    setSegments(next);
-  }, []);
+  const putSegments = useCallback(
+    (next: ComposerSegment[]) => {
+      segmentsNow.current = next;
+      setSegments(next);
+      if (draftStorageKey) saveDirectDraft(draftStorageKey, next);
+    },
+    [draftStorageKey],
+  );
+
+  // The conversation is keyed by owner, organization and thread. Its row may
+  // arrive after hydration. Never overwrite typing that beat that response.
+  useLayoutEffect(() => {
+    if (!draftStorageKey) return;
+    if (segmentsNow.current.length > 0) {
+      saveDirectDraft(draftStorageKey, segmentsNow.current);
+      return;
+    }
+    const saved = readDirectDraft(draftStorageKey);
+    if (saved.length) {
+      segmentsNow.current = saved;
+      setSegments(saved);
+    }
+  }, [draftStorageKey]);
 
   const projectAt = useRef(projectKey);
   useEffect(() => {
@@ -498,8 +520,7 @@ export function ComposerBar({
       onChange={(next) => {
         // any edit ends the suggestion for this run, also one that empties the draft
         dismissSuggestion();
-        segmentsNow.current = next;
-        setSegments(next);
+        putSegments(next);
         // a menu opened without a trigger (+) goes with any edit
         setMenu((cur) => (cur !== null && !cur.trigger ? null : cur));
       }}
