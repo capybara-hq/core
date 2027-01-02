@@ -49,6 +49,14 @@ describe("ApprovalBlock (§6.16.11)", () => {
     expect(container.querySelector('[data-part="summary"]')).toBeNull();
   });
 
+  it("also gates commands in a tool input", async () => {
+    const command = `echo ${"甲".repeat(400)}`;
+    wrap(<ApprovalBlock {...pending({ input: { command } })} />);
+    expect(screen.queryByRole("button", { name: "批准" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "查看全文" }));
+    expect(screen.getByRole("button", { name: "批准" })).toBeTruthy();
+  });
+
   it("offers only the scopes the request allows", () => {
     wrap(<ApprovalBlock {...pending({ scopes: ["once"] })} />);
     expect(screen.getByRole("button", { name: "批准" })).toBeTruthy();
@@ -285,14 +293,52 @@ describe("the command review variant (auto mode spec §5.4)", () => {
     expect(code.textContent).toBe("路径/tmp/outside.txt");
   });
 
-  it("clips the command to the card's 300 characters", () => {
-    const long = `echo ${"x".repeat(500)}`;
-    const { container } = wrap(
-      <ApprovalBlock {...ask({ command: { kind: "command", command: long, reason: "r" } })} />,
+  it("allows 300 code points including emoji and a literal ellipsis in one step", async () => {
+    const onApprove = vi.fn();
+    const command = `${"中".repeat(298)}🦊…`;
+    wrap(
+      <ApprovalBlock {...ask({ command: { kind: "command", command, reason: "r" }, onApprove })} />,
     );
-    const shown = container.querySelector('[data-part="code-block"] code')?.textContent ?? "";
-    expect(Array.from(shown)).toHaveLength(300);
-    expect(shown.endsWith("…")).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: "允许一次" }));
+    expect(onApprove).toHaveBeenCalledWith("once");
+  });
+
+  it("allows ten CRLF lines in one step without a preview", async () => {
+    const command = `echo start${"\r\n".repeat(9)}echo end`;
+    const onApprove = vi.fn();
+    const { container } = wrap(
+      <ApprovalBlock {...ask({ command: { kind: "command", command, reason: "r" }, onApprove })} />,
+    );
+    expect(container.querySelector("pre")?.textContent).toBe(command);
+    expect(screen.queryByRole("button", { name: "查看全文" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "允许一次" }));
+    expect(onApprove).toHaveBeenCalledWith("once");
+  });
+
+  it("reveals both ends of 301 code points before any grant, including keyboard activation", async () => {
+    const prefix = `${"中".repeat(149)}🦊${"x".repeat(150)}`;
+    const onApprove = vi.fn();
+    const card = (tail: string) => (
+      <ApprovalBlock
+        {...ask({ command: { kind: "command", command: prefix + tail, reason: "r" }, onApprove })}
+      />
+    );
+    const { container, rerender } = wrap(card("甲"));
+    expect(container.textContent).toContain("🦊");
+    expect(container.textContent).toContain("中间省略了 1 个字符");
+    expect(container.textContent).toContain("甲");
+    expect(screen.queryByRole("button", { name: /允许/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "拒绝" })).toHaveProperty("disabled", false);
+    screen.getByRole("button", { name: "查看全文" }).focus();
+    await userEvent.keyboard("{Control>}{Enter}{/Control}{Enter}");
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(screen.getByText(`${prefix}甲`)).toBeTruthy();
+    expect(container.querySelector('[data-part="code-block-copy"]')).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "本会话允许同类" }));
+    expect(onApprove).toHaveBeenCalledWith("session");
+    rerender(<DesignProvider locale="zh">{card("乙")}</DesignProvider>);
+    expect(container.textContent).toContain("乙");
+    expect(screen.getByRole("button", { name: "查看全文" })).toBeTruthy();
   });
 
   it.each([

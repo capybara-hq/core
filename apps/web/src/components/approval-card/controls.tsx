@@ -13,6 +13,7 @@ import {
   scopesFor,
 } from "../../lib/approvals";
 import { invalidateLive } from "../../lib/query/client";
+import { approvalQuery } from "../../lib/query/conversation";
 import { inboxChangeKeys } from "../../lib/query/inbox";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
@@ -88,6 +89,7 @@ function personFieldErrors(e: unknown, leakCopy: string): Record<string, string>
 export function useDecide(orgId: string) {
   // The person's typed values travel in a ref, never as mutation variables: TanStack keeps those
   // in the mutation cache.
+  const sending = useRef(false);
   const inputsRef = useRef<Record<string, string> | undefined>(undefined);
   const qc = useQueryClient();
   const session = useSession();
@@ -131,6 +133,8 @@ export function useDecide(orgId: string) {
         onFieldErrors(errors: Record<string, string>, leaked: boolean): void;
       },
     ) => {
+      if (sending.current) return null;
+      sending.current = true;
       setPending(decision);
       inputsRef.current = decision === "approve" ? person?.inputs : undefined;
       try {
@@ -155,11 +159,15 @@ export function useDecide(orgId: string) {
         toast.error(errorMessage(e));
         // most likely decided or superseded meanwhile: the card and the inbox read it again
         // (never a second decision)
-        for (const queryKey of [keys.org(orgId).approval(id), ...inboxChangeKeys(orgId)]) {
+        await qc
+          .fetchQuery({ ...approvalQuery(orgId, id), staleTime: 0, retry: false })
+          .catch(() => undefined);
+        for (const queryKey of inboxChangeKeys(orgId)) {
           void qc.invalidateQueries({ queryKey });
         }
         return null;
       } finally {
+        sending.current = false;
         inputsRef.current = undefined;
         setPending(undefined);
         // Another viewer may already have decided, even if this request failed.

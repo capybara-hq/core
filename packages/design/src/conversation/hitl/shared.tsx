@@ -3,9 +3,6 @@ import { type PersonLike, PersonName } from "../../display/person-name";
 import { useMobileSizes } from "../../shell/touch";
 import { fillCopy } from "../tool-copy";
 
-/** How much of a network ask's command the card shows. */
-export const NETWORK_COMMAND_MAX = 300;
-
 /** Paths longer than this are middle-truncated in the working-root line. */
 export const WORKING_ROOT_MAX = 64;
 
@@ -80,12 +77,6 @@ export function richCopy(tpl: string, vars: Record<string, string | number> = {}
 /** The plain text of {@link richCopy} (an accessible name). */
 export function plainCopy(tpl: string, vars: Record<string, string | number> = {}): string {
   return fillCopy(tpl.replace(/`/g, ""), vars);
-}
-
-/** A command clipped for the card. */
-export function clipCommand(command: string, max = NETWORK_COMMAND_MAX): string {
-  const chars = Array.from(command);
-  return chars.length <= max ? command : `${chars.slice(0, max - 1).join("")}…`;
 }
 
 export function stackActions(count: number): "true" | undefined {
