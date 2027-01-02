@@ -1080,10 +1080,13 @@
   line-height: 18px;
 }
 
-.cb-ws-tip {
+.cb-ws-tip[data-retry-text] .cb-ws-sp {
   overflow-wrap: anywhere;
   max-height: 25dvh;
   overflow-y: auto;
+}
+
+.cb-ws-tip {
   display: flex;
   align-items: center;
   gap: 8px;

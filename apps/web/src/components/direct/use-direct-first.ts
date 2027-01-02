@@ -110,6 +110,7 @@ export function useDirectFirst(
   if (send.isPending || navigating) notice = { message: t("direct.sending") };
   else if (pending)
     notice = {
+      retryText: true,
       message: t("direct.retryFirst", { text: pending.text }),
       actionLabel: t("common.retry"),
       onAction: () => void deliver(pending),

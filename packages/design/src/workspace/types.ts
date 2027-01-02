@@ -175,6 +175,7 @@ export interface WorkspaceOnboardingCard {
 }
 
 export interface WorkspaceModelNotice {
+  retryText?: boolean;
   message: string;
   actionLabel?: string | undefined;
   onAction?: (() => void) | undefined;

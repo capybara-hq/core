@@ -76,6 +76,7 @@ export function useDirectReply(
   if (sending) notice = { message: labels("direct.sending") };
   else if (pending)
     notice = {
+      retryText: true,
       message: labels("direct.unknown", { text: pending.text }),
       actionLabel: labels("common.retry"),
       onAction: () => void post(pending),

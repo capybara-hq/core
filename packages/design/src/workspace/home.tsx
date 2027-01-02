@@ -98,7 +98,7 @@ export function WorkspaceNotice({
 }) {
   return (
     <div className="cb-ws-col">
-      <div data-part="model-notice" className="cb-ws-tip">
+      <div data-part="model-notice" data-retry-text={modelNotice.retryText} className="cb-ws-tip">
         <WorkspaceIcon name="triangle-alert" size={14} />
         <span className="cb-ws-sp">{modelNotice.message}</span>
         {modelNotice.actionLabel && modelNotice.onAction ? (
