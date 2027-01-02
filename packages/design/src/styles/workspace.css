@@ -1716,7 +1716,6 @@
   text-align: start;
 }
 
-.cb-conv-page[data-workspace] .cb-md-code,
 .cb-ws-p .cb-md-code {
   --cb-font-code: var(--cb-ws-mono);
   font-family: var(--cb-font-code);
@@ -1737,10 +1736,6 @@
   font-family: inherit;
   font-size: 14px;
   line-height: 24px;
-}
-/* Keep long identifiers intact in the Markdown table's horizontal scroller. */
-.cb-conv-page[data-workspace] .cb-md-table {
-  overflow-wrap: normal;
 }
 .cb-conv-page[data-workspace] .cb-prose .cb-md > p:only-child {
   white-space: pre-wrap;

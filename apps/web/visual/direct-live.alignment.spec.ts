@@ -165,3 +165,57 @@ for (const name of ["chat", "needs-computer", "first", "new"]) {
       }
     });
 }
+
+for (const width of [1440, 390]) {
+  for (const theme of THEMES) {
+    test(`direct markdown ${width} ${theme}`, async ({ context, page, baseURL }) => {
+      const { directApi, NOW } = await import("./direct-api");
+      const id = "page-direct-chat";
+      const identifier = `refund_${"payment_gateway_transaction_".repeat(4)}id`;
+      const reply = [
+        "退款成功时，状态码为 `S`。排查重复退款时可以核对以下字段。",
+        "",
+        "| 字段 | 含义 |",
+        "| --- | --- |",
+        `| ${identifier} | 原始交易标识符 |`,
+        "| status | 退款状态 |",
+      ].join("\n");
+      const errors: string[] = [];
+      if (!baseURL) throw new Error("Missing catalog URL");
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.clock.install({ time: NOW });
+      await context.addCookies([{ name: "cb-theme", value: theme, url: baseURL }]);
+      await directApi(page, id, errors, reply);
+      await page.goto(`/dev/ui/whole/${id}/live`);
+      const cell = page.getByRole("cell", { name: identifier, exact: true });
+      await expect(cell).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const code = page.locator(".cb-prose .cb-md-code");
+      await expect(code).toHaveText("S");
+      await expect(code).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      const layout = await cell.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const lines = Array.from(range.getClientRects());
+        const wrap = el.closest(".cb-md-table-wrap");
+        if (!wrap) throw new Error("Missing table scroller");
+        const { left, right } = wrap.getBoundingClientRect();
+        return {
+          wraps: lines.length > 1,
+          visible: lines.every(
+            (r) => r.left >= Math.max(0, left) && r.right <= Math.min(innerWidth, right),
+          ),
+          fits:
+            wrap.scrollWidth <= wrap.clientWidth &&
+            document.documentElement.scrollWidth <= innerWidth,
+        };
+      });
+      expect(layout).toEqual({ wraps: true, visible: true, fits: true });
+      expect(errors).toEqual([]);
+      await test.info().attach(`page-direct-markdown-${width}-${theme}-live`, {
+        body: await page.screenshot({ animations: "disabled", caret: "hide" }),
+        contentType: "image/png",
+      });
+    });
+  }
+}

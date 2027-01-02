@@ -65,7 +65,7 @@ const connectors = ["Slack", "GitHub"].map((name) => ({
 }));
 
 type Body<T> = T extends ConversationEvent ? Pick<T, "type" | "payload"> : never;
-function transcript(needs: boolean) {
+function transcript(needs: boolean, reply?: string) {
   const [question, answer] = needs ? direct.n2.m : direct.note;
   const events: ConversationEvent[] = [];
   const emit = (body: Body<ConversationEvent>, ago: number) => {
@@ -132,7 +132,11 @@ function transcript(needs: boolean) {
   emit(
     {
       type: "assistant_message",
-      payload: { step: 2, content: [{ type: "text", text: answer }], stopReason: "end_turn" },
+      payload: {
+        step: 2,
+        content: [{ type: "text", text: reply ?? answer }],
+        stopReason: "end_turn",
+      },
     },
     1,
   );
@@ -154,8 +158,8 @@ function transcript(needs: boolean) {
   return events;
 }
 
-function history(needs: boolean) {
-  const events = transcript(needs);
+function history(needs: boolean, reply?: string) {
+  const events = transcript(needs, reply);
   const row = (id: string, title: string, ago: number, extra: Record<string, unknown> = {}) => ({
     id,
     orgId: "o1",
@@ -242,9 +246,12 @@ function history(needs: boolean) {
   };
 }
 
-export async function directApi(page: Page, id: string, errors: string[]) {
+export async function directApi(page: Page, id: string, errors: string[], reply?: string) {
   const empty = id === "page-direct-first";
-  const { events, conversation, recent, groups } = history(id === "page-direct-needs-computer");
+  const { events, conversation, recent, groups } = history(
+    id === "page-direct-needs-computer",
+    reply,
+  );
   const responses: Record<string, unknown> = {
     "/me": me,
     "/readiness": { ...READY, agents: empty ? 0 : agents.length, directChat: "enabled" },
