@@ -5,6 +5,7 @@ import {
   isLocalRestartChallengeCurrent,
   type LocalRestartChallenge,
   type LocalRestartEvidence,
+  type LocalRestartHint,
   localRestartProofBytes,
 } from "@capybara-hq/plugin-sdk";
 import type { RestartOperation, RestartProbe } from "./services/supervisor/restart.js";
@@ -15,6 +16,7 @@ export interface RestartLink {
   services: ServiceSupervisor;
   connectionId: string;
   negotiated: boolean;
+  sendHint: (hint: LocalRestartHint) => void;
   platform: NodeJS.Platform;
   epoch: string;
   revision: number;
@@ -91,7 +93,8 @@ function bound(c: RestartOperation, e: Enrollment, l: RestartLink) {
     c.scope.orgId === e.cred.orgId &&
     c.scope.deviceId === e.cred.deviceId &&
     (c.type === "restart.cancel" ||
-      (c.phase === "prepare" ? c.bootId : c.observedBootId) === e.bootId.toLowerCase())
+      (c.bootId !== e.bootId.toLowerCase() &&
+        (c.phase === "prepare" || c.observedBootId === e.bootId.toLowerCase())))
   );
 }
 
@@ -135,6 +138,24 @@ export function createRestartResponder(
   const link = { ...connection };
   const { maxBytes, services, signal, revision, platform } = link;
   const { cred, stateDir, bootId, pin, key } = enrollment;
+  const negotiated =
+    link.negotiated === true && platform === "darwin" && maxBytes <= cred.maxFrameBytes;
+  const live = () => !signal.aborted && link.current() && enrollment.valid();
+  const hint = async () => {
+    if (!negotiated) return;
+
+    const candidate = await services.restartHint(
+      { stateDir, cred, platform, currentBootId: bootId, signal, revision, current: live },
+      {
+        machineId: enrollment.machineId,
+        scope: { orgId: cred.orgId, deviceId: cred.deviceId, epoch: link.epoch },
+      },
+    );
+    if (!candidate || !live()) return;
+    link.sendHint({ placementId: candidate.placementId, bootId: candidate.bootId });
+    return candidate.exitIdentity;
+  };
+  const placement = hint().catch(() => undefined);
   const cancellations = new CancellationQueue();
   type Proof = { scope: string; cancelled: boolean };
   const pendingProofs = new Set<Proof>();
@@ -155,18 +176,12 @@ export function createRestartResponder(
   return async (wire: Uint8Array): Promise<Uint8Array | undefined> => {
     let proof: Proof | undefined;
     try {
-      if (
-        link.negotiated !== true ||
-        platform !== "darwin" ||
-        maxBytes > cred.maxFrameBytes ||
-        signal.aborted
-      )
-        return;
+      if (!negotiated || signal.aborted) return;
       const start = sample();
       const c = decodeLocalRestartKernelFrame(wire, maxBytes);
+      if (!bound(c, enrollment, link)) return;
       if (c.type === "restart.cancel") {
-        const current = () => !signal.aborted && link.current() && enrollment.valid();
-        if (!bound(c, enrollment, link) || !current()) return;
+        if (!live()) return;
         // Suppress the exact in-flight proof immediately, even if earlier
         // cancellations are still draining. Committed receipts are separate.
         const scope = JSON.stringify(c.scope);
@@ -175,7 +190,7 @@ export function createRestartResponder(
         }
         // A cancellation is a one-way sequence fence, never evidence of a stop.
         await cancellations.enqueue(async () => {
-          if (!current()) return false;
+          if (!live()) return false;
           return services.recordRestart(
             {
               stateDir,
@@ -184,7 +199,7 @@ export function createRestartResponder(
               platform,
               signal,
               revision,
-              current,
+              current: live,
               now: () => sample().wall,
             },
             c,
@@ -192,9 +207,10 @@ export function createRestartResponder(
         });
         return;
       }
-      if (!supported(c) || !bound(c, enrollment, link)) return;
+      if (!supported(c)) return;
+
       const current = () => {
-        if (signal.aborted || !link.current() || !enrollment.valid()) return false;
+        if (!live()) return false;
         const { wall, tick } = sample();
         return (
           tick - start.tick < c.deadline - start.wall && isLocalRestartChallengeCurrent(c, wall)
@@ -216,10 +232,10 @@ export function createRestartResponder(
       }
       // Consume the identities and sample both clocks before waiting.
       // Queueing cannot extend the lease or preserve a lost enrollment.
-      if (cancellations.pending) {
-        await cancellations.pending;
-        if (!current()) return;
-      }
+      const hintedIdentity = await placement;
+      if (cancellations.pending) await cancellations.pending;
+      if (!current()) return;
+      if (c.phase === "prepare" && !hintedIdentity) return;
       const reply = evidence(c);
       encodeLocalRestartMachineFrame({ ...reply, proof: "0".repeat(128) }, maxBytes);
       const bytes = localRestartProofBytes(c, reply, pin);
@@ -238,6 +254,7 @@ export function createRestartResponder(
           signal,
           revision,
           current,
+          ...(hintedIdentity && { hintedIdentity }),
           recorded,
           now: () => sample().wall,
         },

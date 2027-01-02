@@ -19,6 +19,7 @@ import { SessionService } from "../../src/identity/sessions.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { waitFor } from "../helpers/runs.js";
 import {
+  hint,
   host,
   kernel,
   limit,
@@ -109,7 +110,7 @@ it("carries the original three pending conversations across a negotiated restart
         body: {
           roots: { workspace: "/w", skills: "/s", tmp: "/t" },
           sessionIsolation: false,
-          features: ["hostServices", "localRestartV1"],
+          features: ["hostServices", "localRestartV1Placement"],
           consent: { epoch: "epoch-1", revision: 1, hostServices: true, outsideSandbox: false },
         },
       }),
@@ -117,15 +118,18 @@ it("carries the original three pending conversations across a negotiated restart
     const first = await waitFor(async () => messages.shift(), 10000, "gateway ready");
     const ready = parseDialInKernelFrame(first.toString(), limit);
     if (ready.type !== "ready" || !ready.localRestartV1) throw Error("missing restart negotiation");
-    const challenge = await waitFor(
-      async () => {
-        const bytes = messages.shift();
-        if (!bytes || JSON.parse(bytes.toString()).type !== "restart.challenge") return;
-        return decodeLocalRestartKernelFrame(bytes, limit);
-      },
-      10000,
-      "restart challenge after ready",
-    );
+    socket.send(JSON.stringify({ type: "restart.hint", ...hint }));
+    const nextChallenge = () =>
+      waitFor(
+        async () => {
+          const bytes = messages.shift();
+          if (!bytes || JSON.parse(bytes.toString()).type !== "restart.challenge") return;
+          return decodeLocalRestartKernelFrame(bytes, limit);
+        },
+        10000,
+        "restart challenge after ready",
+      );
+    const challenge = await nextChallenge();
     if (challenge.type !== "restart.challenge") throw Error("missing challenge");
     expect(challenge.connectionId).toBe(ready.connectionId);
     expect(challenge.machineId).toBe(ready.machineId);
@@ -141,8 +145,9 @@ it("carries the original three pending conversations across a negotiated restart
       maxFrameBytes: ready.maxFrameBytes,
       programRunId,
       bootId,
+      hint,
     });
-    return { socket, challenge, closed };
+    return { socket, challenge, closed, nextChallenge };
   }
   try {
     const snapshot = await run(mustReserve);
@@ -169,7 +174,7 @@ it("carries the original three pending conversations across a negotiated restart
         url: `/api/v1/orgs/${owner.orgId}/devices/${owner.deviceId}/local-restart/check`,
         payload: { snapshotId: id },
       });
-    const before = await connect(snapshot.bootId);
+    const before = await connect(snapshot.currentBootId);
     expect((await check()).statusCode).toBe(409);
     expect(publication.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(await kernel.app.get(DeviceTargets).current(owner.deviceId)).toMatchObject({
@@ -183,18 +188,18 @@ it("carries the original three pending conversations across a negotiated restart
       10000,
       "committed preparation",
     );
-    const response = await check();
-    expect(response.statusCode).toBe(200);
-    expect(response.headers["cache-control"]).toContain("no-store");
-    expect(response.json()).toEqual({
-      state: "ready",
-      snapshotId: id,
-      checkedAt: expect.any(Number),
-      expiresAt: scope.expiresAt,
+    expect((await check()).statusCode).toBe(409);
+    const lost = await before.nextChallenge();
+    expect(lost).toMatchObject({
+      phase: "observe",
+      bootId,
+      observedBootId: snapshot.currentBootId,
+      connectionId: before.challenge.connectionId,
     });
+    if (lost.type !== "restart.challenge") throw Error("missing observation");
     before.socket.close();
     await before.closed;
-    const newBoot = randomUUID();
+    const newBoot = snapshot.currentBootId;
     const after = await connect(newBoot);
     expect(after.challenge).toMatchObject({
       scope: snapshot.scope,
@@ -203,8 +208,9 @@ it("carries the original three pending conversations across a negotiated restart
       phase: "observe",
     });
     expect(after.challenge.connectionId).not.toBe(before.challenge.connectionId);
+    expect(after.challenge.nonce).not.toBe(lost.nonce);
     expect((await check()).statusCode).toBe(409);
-    after.socket.send(first);
+    after.socket.send(proof(lost));
     await waitFor(async () => received.mock.calls.length === 2, 10000, "stale reply received");
     expect(await received.mock.results[1]?.value).toBe(false);
     expect((await run(() => read(id)))?.phase).toBe("prepared");

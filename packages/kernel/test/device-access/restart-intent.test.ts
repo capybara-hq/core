@@ -54,7 +54,12 @@ function context() {
     outbox: new OutboxService(base.transactions, base.db, async () => {}),
     targets: {
       restart: vi.fn(
-        async (_deviceId: string, _machineId: string): Promise<typeof route | null> => route,
+        async (
+          _deviceId: string,
+          _machineId: string,
+        ): ReturnType<
+          import("../../src/device-access/restart/route.js").RestartTargets["restart"]
+        > => route,
       ),
     },
   };
@@ -111,6 +116,11 @@ it("refuses revoked sessions and never reserves oversized work", async () => {
   });
   await expect(prepare(context(), { ...user, sessionId: revoked })).rejects.toThrow();
   const ctx = context();
+  ctx.targets.restart.mockResolvedValue({
+    ...route,
+    hint: { ...route.hint, placementId: "forged" },
+  });
+  expect(await prepare(ctx)).toBeUndefined();
   ctx.targets.restart.mockResolvedValue({ ...route, maxFrameBytes: 512 });
   expect(await prepare(ctx)).toBeUndefined();
   expect(await rows()).toEqual({ attempts: [], jobs: [] });
@@ -121,6 +131,8 @@ it("requires the live program and boot before saving", async () => {
     null,
     { ...route, machineId: randomUUID() },
     { ...route, programRunId: randomUUID() },
+    { ...route, hint: undefined },
+    { ...route, hint: { ...route.hint, bootId: route.bootId } },
     { ...route, bootId: randomUUID() },
   ]) {
     const ctx = context();

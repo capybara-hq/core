@@ -16,8 +16,7 @@ import { dirname, join } from "node:path";
 import { LOCAL_AGENT_PLACEMENT_TREE_LIMIT } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it } from "vitest";
 import { recordHostProcess } from "../src/services/host-launcher/records.js";
-import { Placements } from "../src/services/placements.js";
-import { inspectRestartEvidence, inspectRestartExit } from "../src/services/restart-evidence.js";
+import { inspectRestartEvidence } from "../src/services/restart-evidence.js";
 import { writePrivate } from "../src/state.js";
 
 const bootId = "bafbdedc-3743-4eee-8000-4237be6f70ec";
@@ -51,7 +50,8 @@ function fixture(ids = ["tree-b", "tree-a", "tree-c"]) {
     retired: "prior",
     retiredMachineId: machineId,
     retiredBootId: bootId,
-    launch: { token },
+    launch: "exited",
+    mutation: 3,
     pending: [...ids],
     stopping: [...ids].reverse(),
     stopped: ["past"],
@@ -76,72 +76,31 @@ function fixture(ids = ["tree-b", "tree-a", "tree-c"]) {
   bucket();
   chmodSync(deviceDir, 0o755);
   recordHostProcess(hostDir, service, host);
+  rmSync(hostFile);
   const expected = { ...original, service, treeIds: [...ids] };
   const request = {
     deviceDir,
     stateDir,
     expected,
     platform: "darwin" as const,
-    currentBootId: bootId,
-    phase: "prepare" as const,
+    currentBootId: nextBoot,
   };
   const read = () => inspectRestartEvidence(request);
   return { bucket, launcher, hostFile, placementFile, request, read };
 }
 
-it("preserves a pending observation, historical stops and immutable exact work without disclosing the launch token", () => {
-  const { read, request, placementFile, hostFile } = fixture();
-  const snapshot = () => [placementFile, hostFile].map((file) => readFileSync(file, "utf8"));
-  const before = snapshot();
+it("pins the checked bytes and identity, excluding all other placements and launchers", () => {
+  const { read, placementFile, bucket, launcher, hostFile } = fixture();
   const first = read();
-  expect(first).toEqual({
-    ...request.expected,
-    treeIds: ["tree-a", "tree-b", "tree-c"],
-    placementIdentity: expect.any(String),
-    launcherIdentity: expect.any(String),
-    exitDigest: expect.any(String),
-    fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
-  });
-  expect(Object.isFrozen(first)).toBe(true);
-  expect(Object.isFrozen(first?.treeIds)).toBe(true);
-  expect(JSON.stringify(first)).not.toContain(token);
-  expect(read()).toEqual(first);
-  request.expected.treeIds.pop();
-  expect(first?.treeIds).toHaveLength(3);
+  expect(first?.treeIds).toEqual(["tree-a", "tree-b", "tree-c"]);
+  bucket();
+  expect(read()?.exitDigest).toBe(first?.exitDigest);
+  expect(read()?.exitIdentity).not.toBe(first?.exitIdentity);
+  launcher();
   expect(read()).toBeUndefined();
-  expect(snapshot()).toEqual(before);
-});
-
-it("accepts the compact sweep rewrite with tracked descendants, and an absent optional unsent array", () => {
-  const { bucket, launcher, read } = fixture(["one"]);
-  bucket({ unsent: undefined });
-  launcher({ tracked: [418], starts: { 418: "1767000001000" }, observation: "session" });
-  expect(read()?.treeIds).toEqual(["one"]);
-});
-
-it("requires a changed boot and the complete prepared launch for capture", () => {
-  const { request, read, bucket, launcher } = fixture();
-  const prepared = read();
-  if (!prepared) throw Error("Missing fixture");
-  const capture = { ...request, phase: "capture" as const, currentBootId: nextBoot, prepared };
-  expect(inspectRestartEvidence(capture)).toEqual(prepared);
-  expect(inspectRestartEvidence({ ...request, currentBootId: nextBoot })).toBeUndefined();
-  expect(
-    inspectRestartEvidence({ ...capture, currentBootId: bootId.toUpperCase() }),
-  ).toBeUndefined();
-  expect(
-    inspectRestartEvidence({ ...capture, prepared: { ...prepared, generation: 9 } }),
-  ).toBeUndefined();
-  expect(
-    inspectRestartEvidence({ ...capture, prepared: { ...prepared, treeIds: ["tree-a"] } }),
-  ).toBeUndefined();
-  bucket({ stopped: ["different"] });
-  expect(read()).toBeDefined();
-  expect(inspectRestartEvidence(capture)).toBeUndefined();
-  bucket({ launch: { token: otherToken } });
-  launcher({ token: otherToken });
-  expect(read()).toBeDefined();
-  expect(inspectRestartEvidence(capture)).toBeUndefined();
+  rmSync(hostFile);
+  writePrivate(join(dirname(placementFile), "other.json"), "{}");
+  expect(read()).toBeUndefined();
 });
 
 it("checks the supplied scope before inspecting the launch", () => {
@@ -210,7 +169,9 @@ it("checks exact stopping, pending, unsent and historical stopped identities", (
     { unsent: null },
     { stopped: undefined },
     { launch: "never" },
-    { launch: "exited" },
+    { mutation: undefined },
+    { mutation: 0 },
+    { mutation: Number.MAX_SAFE_INTEGER },
     { launch: { token: otherToken } },
     { launch: { token, extra: true } },
     { retiredCurrent: true },
@@ -235,34 +196,6 @@ it("enforces the combined tree limit including historical IDs", () => {
   expect(read()?.treeIds).toEqual(ids);
 });
 
-it("rejects incomplete, mixed and non-Darwin launcher records", () => {
-  const { launcher, read } = fixture();
-  for (const changes of [
-    { pid: 1, pgid: 1 },
-    { pgid: 999 },
-    { startMs: 0 },
-    { token: otherToken },
-    { token: undefined },
-    { entry: "dist/main.cjs" },
-    { bootId: undefined },
-    { bootId: nextBoot },
-    { bootId: bootId.replace("-4eee-", "-1eee-") },
-    { containment: "cgroup" },
-    { group: {} },
-    { observation: "neverReleased" },
-    { observation: undefined },
-    { tracked: [418] },
-    { tracked: [417], starts: { 417: "123" } },
-    { tracked: [418, 418], starts: { 418: "123" } },
-    { tracked: [418], starts: { 419: "123" } },
-    { tracked: [418], starts: { 418: "bad" } },
-    { unknown: 0 },
-  ]) {
-    launcher(changes);
-    expect(read()).toBeUndefined();
-  }
-});
-
 it("leaves a matching ordinary receipt in place and ignores unrelated historical receipts", () => {
   const { request, read } = fixture();
   const dir = join(request.deviceDir, "svc-host", service, ".cap-tree-stops", hash(placementId));
@@ -280,7 +213,7 @@ it("leaves a matching ordinary receipt in place and ignores unrelated historical
   expect(read()).toBeUndefined();
 });
 
-for (const key of ["hostFile", "placementFile"] as const) {
+for (const key of ["placementFile"] as const) {
   it(`refuses duplicate, malformed and oversized JSON in ${key}`, () => {
     const f = fixture();
     const file = f[key];
@@ -291,7 +224,7 @@ for (const key of ["hostFile", "placementFile"] as const) {
       "[]",
       "{",
       text.replace("{", '{"bootId":"bad",'),
-      text.replace('"token":', '"token":"bad","token":'),
+
       " ".repeat(1_300_000),
     ]) {
       writeFileSync(file, malformed);
@@ -329,37 +262,6 @@ for (const key of ["hostFile", "placementFile"] as const) {
   });
 }
 
-it("rejects an identical rewrite of either prepared record and a changed connection", () => {
-  const { request, read, hostFile, bucket } = fixture();
-  const first = read();
-  if (!first) throw Error("Missing fixture");
-  bucket();
-  const second = read();
-  if (!second) throw Error("Missing fixture");
-  expect(second.fingerprint).not.toEqual(first.fingerprint);
-  expect(
-    inspectRestartEvidence({
-      ...request,
-      phase: "capture",
-      currentBootId: nextBoot,
-      prepared: first,
-    }),
-  ).toBeUndefined();
-  writePrivate(hostFile, readFileSync(hostFile, "utf8"));
-  expect(read()?.fingerprint).not.toEqual(second.fingerprint);
-  expect(
-    inspectRestartEvidence({
-      ...request,
-      phase: "capture",
-      currentBootId: nextBoot,
-      prepared: second,
-    }),
-  ).toBeUndefined();
-  const other = join(dirname(request.stateDir), "another");
-  renameSync(request.stateDir, other);
-  expect(inspectRestartEvidence({ ...request, stateDir: other })).toBeUndefined();
-});
-
 it("refuses a symlinked ancestor and writable roots, including in a normal device layout", () => {
   const { request, read } = fixture();
   for (const dir of [
@@ -379,110 +281,4 @@ it("refuses a symlinked ancestor and writable roots, including in a normal devic
     chmodSync(dir, 0o700);
     expect(read()).toBeDefined();
   }
-});
-
-for (const observation of ["pending", "session", "quiesced"]) {
-  it(`checks the descendant snapshot for a ${observation} launcher`, () => {
-    const { launcher, read } = fixture();
-    launcher({ observation, tracked: [], starts: {} });
-    expect(read()).toBeDefined();
-    launcher({ observation, tracked: [] });
-    expect(read()).toBeUndefined();
-    launcher({ observation, starts: {} });
-    expect(read()).toBeUndefined();
-    launcher({ observation });
-    if (observation === "pending") expect(read()).toBeDefined();
-    else expect(read()).toBeUndefined();
-  });
-}
-
-it("accepts legacy and sequenced records only when exit can advance the sequence", () => {
-  const { bucket, read } = fixture();
-  expect(read()).toBeDefined();
-  bucket({ mutation: 1 });
-  expect(read()).toBeDefined();
-  for (const mutation of [
-    null,
-    0,
-    -1,
-    1.5,
-    "1",
-    Number.MAX_SAFE_INTEGER - 3,
-    Number.MAX_SAFE_INTEGER - 2,
-    Number.MAX_SAFE_INTEGER - 1,
-    Number.MAX_SAFE_INTEGER,
-    Number.MAX_SAFE_INTEGER + 1,
-  ]) {
-    bucket({ mutation });
-    expect(read()).toBeUndefined();
-  }
-});
-
-it.each([undefined, 21, Number.MAX_SAFE_INTEGER - 4])(
-  "binds the exact exit bytes for sequence %s",
-  (mutation) => {
-    const { request, read, bucket, placementFile, hostFile } = fixture();
-    bucket({ mutation });
-    const candidate = read();
-    if (!candidate) throw Error("Missing candidate");
-    expect(candidate.placementIdentity).toMatch(/^[a-f0-9]{64}$/);
-    expect(candidate.launcherIdentity).toMatch(/^[a-f0-9]{64}$/);
-    const store = new Placements(request.deviceDir);
-    store.confirmExit(service, token);
-    expect(candidate.exitDigest).toBe(hash(readFileSync(placementFile, "utf8")));
-    const input = { ...request, candidate, currentBootId: nextBoot, observedBootId: nextBoot };
-    expect(inspectRestartExit(input)).toBeUndefined();
-    expect(inspectRestartExit({ ...input, launcher: "original" })).toBeDefined();
-    rmSync(hostFile);
-    const identity = inspectRestartExit(input);
-    expect(identity).toMatch(/^[a-f0-9]{64}$/);
-    expect(inspectRestartExit({ ...input, launcher: "original" })).toBeUndefined();
-    expect(inspectRestartExit({ ...input, currentBootId: bootId })).toBeUndefined();
-    expect(inspectRestartExit({ ...input, observedBootId: bootId })).toBeUndefined();
-    if (mutation === 21) {
-      store.begin(service, placementId, token);
-      store.confirmExit(service, token);
-      expect(inspectRestartExit(input)).toBeUndefined();
-    }
-  },
-);
-
-it("rejects a substituted launcher and altered projections after exit", () => {
-  const { request, read, hostFile } = fixture();
-  const candidate = read();
-  if (!candidate) throw Error("Missing candidate");
-  const input = { ...request, candidate, currentBootId: nextBoot, observedBootId: nextBoot };
-  new Placements(request.deviceDir).confirmExit(service, token);
-  writePrivate(hostFile, readFileSync(hostFile, "utf8"));
-  expect(inspectRestartExit({ ...input, launcher: "original" })).toBeUndefined();
-  expect(inspectRestartExit(input)).toBeUndefined();
-  rmSync(hostFile);
-  for (const changes of [
-    { treeIds: ["tree-a"] },
-    { generation: 7 },
-    { launcherIdentity: hash("new") },
-    { placementIdentity: hash("new") },
-    { exitDigest: hash("invalid") },
-    { extra: 1 },
-  ]) {
-    expect(
-      inspectRestartExit({ ...input, candidate: { ...candidate, ...changes } }),
-    ).toBeUndefined();
-  }
-});
-
-it("checks work independently of the private checksum and refuses a late receipt", () => {
-  const { request, read, hostFile } = fixture();
-  const candidate = read();
-  if (!candidate) throw Error("Missing candidate");
-  const input = { ...request, candidate, currentBootId: nextBoot, observedBootId: nextBoot };
-  new Placements(request.deviceDir).confirmExit(service, token);
-  rmSync(hostFile);
-  const { fingerprint: _, ...fields } = candidate;
-  const altered = { ...fields, generation: 6 };
-  const fingerprint = hash(JSON.stringify(["local-restart-v2", altered]));
-  expect(inspectRestartExit({ ...input, candidate: { ...altered, fingerprint } })).toBeUndefined();
-  const dir = join(request.deviceDir, "svc-host", service, ".cap-tree-stops", hash(placementId));
-  writePrivate(join(dir, hash("tree-b")), "malformed");
-  expect(inspectRestartExit(input)).toBeUndefined();
 });

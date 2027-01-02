@@ -30,7 +30,8 @@ let fixturePin: string | undefined;
 const generation = "9007199254740995";
 const owner: DeviceOwner = { orgId: "o", accountId: "a", deviceId: "d" };
 const limit = 524288;
-const reserve = () => reserveRestartSnapshot(host, owner, limit);
+export const hint = { placementId: "", bootId: randomUUID() };
+const reserve = () => reserveRestartSnapshot(host, owner, limit, hint);
 const read = (id: string) => readRestartSnapshot(host, owner, id, limit);
 beforeAll(async () => {
   [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -38,7 +39,9 @@ beforeAll(async () => {
   host = projectionHost(kernel);
   await run(async () => {
     const db = host.db.db;
-    await seedRestartWork(db, await seedRestartEnrollment(db, false, fixturePin));
+    const enrollment = await seedRestartEnrollment(db, false, fixturePin);
+    hint.placementId = enrollment.placementId;
+    await seedRestartWork(db, enrollment);
   });
 });
 function projectionHost({ app }: TestKernel): RestartProjectionHost & { outbox: OutboxService } {
@@ -187,14 +190,13 @@ async function observe(first: Awaited<ReturnType<typeof mustReserve>>, stopAtHel
       .where("org_id", "=", "o")
       .where("snapshot_id", "=", snapshot_id);
 
-  const next = randomUUID();
+  const next = first.currentBootId;
   // Exercise the guarded state machine with synthetic verified lease records.
   const issue = new Date(first.scope.expiresAt - 86400000);
   await verifiedLease(snapshot_id, issue, null);
   await update().set({ phase: "prepared" }).execute();
   expect(await reserve()).toBeUndefined();
-  expect((await read(snapshot_id))?.currentBootId).toBe(first.bootId);
-  await reboot(next);
+
   expect(await read(snapshot_id)).toMatchObject({
     phase: "prepared",
     scope: first.scope,
@@ -238,6 +240,7 @@ export async function preparationRoute() {
     .executeTakeFirstOrThrow();
   if (!row.program_run_id || !row.boot_id) throw Error("Missing fixture run");
   return {
+    hint,
     machineId: row.id,
     programRunId: row.program_run_id,
     bootId: row.boot_id,

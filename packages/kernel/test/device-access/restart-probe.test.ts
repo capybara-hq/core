@@ -8,6 +8,7 @@ import {
   restartClock,
 } from "../../src/device-access/restart/probe.js";
 import {
+  hint,
   host,
   isolated,
   limit,
@@ -27,6 +28,7 @@ function link(first: Awaited<ReturnType<typeof mustReserve>>): RestartLink {
     machineId: first.machineId,
     connectionId: randomUUID(),
     bootId: first.currentBootId,
+    hint,
     maxBytes: limit,
     negotiated: true,
     current: () => true,
@@ -55,6 +57,9 @@ it("reconstructs a challenge only for the current connection and immutable work"
     expect(await issueRestartProbe(host, active, id, "observe")).toBeUndefined();
     for (const change of [
       { current: () => false },
+      { hint: undefined },
+      { hint: { ...hint, placementId: "forged" } },
+      { hint: { ...hint, bootId: randomUUID() } },
       { negotiated: false },
       { maxBytes: 512 },
       { machineId: randomUUID() },
@@ -83,6 +88,9 @@ it("requires negotiated ownership and a current original boot before issuing", (
     const active = link(first);
     for (const change of [
       { current: () => false },
+      { hint: undefined },
+      { hint: { ...hint, placementId: "forged" } },
+      { hint: { ...hint, bootId: randomUUID() } },
       { negotiated: false },
       { maxBytes: 512 },
       { machineId: randomUUID() },
@@ -112,7 +120,9 @@ it("binds observation to the first changed boot without treating it as verified"
     const first = await mustReserve();
     const id = first.scope.snapshotId;
     await observe(first, true);
-    expect(await issueRestartProbe(host, link(first), id, "observe")).toBeUndefined();
+    expect(
+      await issueRestartProbe(host, { ...link(first), bootId: first.bootId }, id, "observe"),
+    ).toBeUndefined();
     const changed = await read(id);
     if (!changed) throw Error("missing prepared snapshot");
     const active = link(changed);

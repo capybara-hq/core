@@ -6,6 +6,7 @@ import {
   fstatSync,
   lstatSync,
   openSync,
+  readdirSync,
   readSync,
   realpathSync,
 } from "node:fs";
@@ -15,17 +16,16 @@ import { machineDirOfConnection } from "../connections.js";
 import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
 import { deviceDir } from "../state.js";
 import { HOST_DIGEST_RE } from "./host-consent.js";
-import { BOOT_UUID_RE, type HostProcessRecord, TOKEN_RE } from "./host-launcher/records.js";
-import { encodeMutation, exitBytes, nextMutation } from "./placement-mutation.js";
+import { BOOT_UUID_RE } from "./host-launcher/records.js";
+import { encodeMutation, nextMutation } from "./placement-mutation.js";
 import { checkRelativePath } from "./supervisor/fs.js";
-import { serviceCodeRoot } from "./supervisor/types.js";
 
 const SERVICE = "local-agents.agents";
 const MACHINE = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 // Up to 4096 IDs of 128 bytes in pending + stopped, and as many again in stopping.
 const MAX_PLACEMENT = 1_200_000;
-const MAX_LAUNCH = 256 * 1024;
+
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 
 export interface RestartWork {
@@ -40,12 +40,12 @@ export interface RestartWork {
   readonly treeIds: readonly string[];
 }
 
-/** Local to the device journal. Never return even the fingerprint to the platform. */
+/** Only the placement ID and installation boot may leave the machine as a hint. */
 export interface RestartCandidate extends RestartWork {
-  readonly placementIdentity: string;
-  readonly launcherIdentity: string;
+  readonly mutation: number;
   readonly exitDigest: string;
-  readonly fingerprint: string;
+  readonly exitIdentity: string;
+  readonly staged: string;
 }
 
 type Inspection = {
@@ -53,8 +53,7 @@ type Inspection = {
   stateDir: string;
   platform: NodeJS.Platform;
   currentBootId: string | undefined;
-  expected: RestartWork;
-} & ({ phase: "prepare"; prepared?: never } | { phase: "capture"; prepared: RestartCandidate });
+};
 
 function requireEvidence(ok: unknown): asserts ok {
   if (!ok) throw Error("Incomplete local restart evidence");
@@ -80,13 +79,13 @@ function checkedDirectory(dir: string, privateMode: boolean) {
   return stamp(st);
 }
 
-function readRecord(root: string, directory: string, limit: number) {
+function readRecord(root: string) {
   requireEvidence(root === resolve(root) && root === realpathSync.native(root));
   // Login creates the device root under the user's umask. Only placements
   // and the connection state are necessarily owner-only.
-  const privateMode = directory === HOST_RECORD_DIR_NAME;
+  const directory = "placements";
   const ancestor = checkedDirectory(dirname(root), false);
-  const parent = checkedDirectory(root, privateMode);
+  const parent = checkedDirectory(root, false);
   const dir = join(root, directory);
   const child = checkedDirectory(dir, true);
   const file = join(dir, `${SERVICE}.json`);
@@ -98,7 +97,7 @@ function readRecord(root: string, directory: string, limit: number) {
       (st.mode & 0o7777n) === 0o600n,
   );
   const size = Number(st.size);
-  requireEvidence(size > 0 && size <= limit);
+  requireEvidence(size > 0 && size <= MAX_PLACEMENT);
   const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     const sameFile = (other: BigIntStats) => stamp(st) === stamp(other);
@@ -109,25 +108,19 @@ function readRecord(root: string, directory: string, limit: number) {
     const text = bytes.toString("utf8", 0, size);
     requireEvidence(bytes.subarray(0, size).equals(Buffer.from(text)));
     const value: unknown = JSON.parse(text);
-    // Both writers use JSON.stringify. A trailing LF is present on the original
-    // host record but not a sweep rewrite. This also rejects duplicate keys at any depth.
-    const encoded = JSON.stringify(value);
-    requireEvidence(
-      text === encoded || (directory === HOST_RECORD_DIR_NAME && text === `${encoded}\n`),
-    );
+    requireEvidence(text === JSON.stringify(value));
+    const entries = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    requireEvidence(entries.length === 1 && entries[0] === basename(file));
     return {
-      // A same-content replacement is a different record. A mount's dev
-      // number, unlike a persisted inode, need not survive a reboot.
       text,
-      stamp: stamp(st),
       staged: stagedIdentity(st),
-      identity: [st.ino.toString(), st.ctimeNs.toString(), text],
+      identity: hash(JSON.stringify([stamp(st), text])),
       value,
       verify() {
         requireEvidence(
           realpathSync.native(root) === root &&
             ancestor === checkedDirectory(dirname(root), false) &&
-            parent === checkedDirectory(root, privateMode) &&
+            parent === checkedDirectory(root, false) &&
             child === checkedDirectory(dir, true),
         );
         requireEvidence(sameFile(lstatSync(file, { bigint: true })));
@@ -232,72 +225,6 @@ function matchWork(value: unknown, w: RestartWork) {
   return b;
 }
 
-function matchPlacement(value: unknown, w: RestartWork) {
-  const b = matchWork(value, w);
-  // Reserve writes for exit, finish, independent retirement and replacement.
-  const finished = nextMutation(nextMutation(b.mutation));
-  nextMutation(nextMutation(finished));
-  const { token } = record(b.launch, ["token"]);
-  requireEvidence(typeof token === "string" && TOKEN_RE.test(token));
-  return { token, exitDigest: hash(exitBytes(b)) };
-}
-
-function validPid(pid: unknown): pid is number {
-  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 1 && pid <= 2147483647;
-}
-
-function checkDescendants(h: Record<string, unknown>) {
-  // Only the initial pending record can precede track(). A completed scan
-  // persists both fields even when the process had no descendants.
-  if (h.observation === "pending" && h.tracked === undefined && h.starts === undefined) return;
-  requireEvidence(Array.isArray(h.tracked) && new Set(h.tracked).size === h.tracked.length);
-  requireEvidence(h.starts && typeof h.starts === "object" && !Array.isArray(h.starts));
-  const starts = h.starts as Record<string, unknown>;
-  requireEvidence(Object.keys(starts).length === h.tracked.length);
-  for (const pid of h.tracked) {
-    requireEvidence(validPid(pid) && pid !== h.pid);
-    const start = starts[pid];
-    requireEvidence(
-      typeof start === "string" && /^[1-9]\d*$/.test(start) && Number.isSafeInteger(Number(start)),
-    );
-  }
-}
-
-function matchLauncher(
-  value: unknown,
-  w: RestartWork,
-  deviceDir: string,
-  token: string,
-): asserts value is HostProcessRecord {
-  const h = record(value, [
-    "pid",
-    "pgid",
-    "entry",
-    "token",
-    "startMs",
-    "containment",
-    "bootId",
-    "observation",
-    "starts",
-    "tracked",
-  ]);
-  requireEvidence(h.containment === "process-group" && validPid(h.pid) && h.pgid === h.pid);
-  requireEvidence(
-    typeof h.startMs === "number" && Number.isSafeInteger(h.startMs) && h.startMs > 0,
-  );
-  requireEvidence(
-    h.entry === join(serviceCodeRoot(deviceDir), SERVICE, w.entry) &&
-      h.token === token &&
-      boot(h.bootId) === w.bootId,
-  );
-  // Pending is the durable pre-release observation and survives interrupted launches.
-  // It can identify a launch but cannot establish dispatch or same-boot quiescence.
-  requireEvidence(
-    h.observation === "pending" || h.observation === "session" || h.observation === "quiesced",
-  );
-  checkDescendants(h);
-}
-
 function noReceipts(deviceDir: string, w: RestartWork) {
   let dir = deviceDir;
   for (const part of ["svc-host", SERVICE, ".cap-tree-stops", hash(w.placementId)]) {
@@ -311,90 +238,47 @@ function noReceipts(deviceDir: string, w: RestartWork) {
     requireEvidence(!lstatSync(join(dir, hash(id)), { throwIfNoEntry: false }));
 }
 
-function checkedLaunch(input: Inspection) {
-  requireEvidence(input.platform === "darwin");
-  const machineDir = machineDirOfConnection(input.stateDir);
-  requireEvidence(input.deviceDir === deviceDir(machineDir, basename(input.stateDir)));
-  const w = validateWork(input.expected);
-  const current = boot(input.currentBootId);
-  if (input.phase === "prepare")
-    requireEvidence(input.prepared === undefined && current === w.bootId);
-  else requireEvidence(input.phase === "capture" && current !== w.bootId);
-  const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
-  const { token, exitDigest } = matchPlacement(placement.value, w);
-  const host = readRecord(input.stateDir, HOST_RECORD_DIR_NAME, MAX_LAUNCH);
-  matchLauncher(host.value, w, input.deviceDir, token);
-  noReceipts(input.deviceDir, w);
-  placement.verify();
-  host.verify();
-  return { w, placement, host, exitDigest, record: host.value };
-}
-
-/** Pin both files before the asynchronous observation. Never return this record over the wire. */
-export function pinRestartLaunch(input: Extract<Inspection, { phase: "prepare" }>) {
-  requireEvidence(input.phase === "prepare");
-  const { placement, host, record } = checkedLaunch(input);
-  // Lock-file creation and removal change the parent directory between
-  // observations. Reopen under the same strict checks and pin the files themselves.
-  return {
-    record,
-    verify() {
-      const next = checkedLaunch(input);
-      requireEvidence(
-        placement.stamp === next.placement.stamp && placement.text === next.placement.text,
-      );
-      requireEvidence(host.stamp === next.host.stamp && host.text === next.host.text);
-    },
-  };
-}
-
-/**
- * Called only under the device state and service locks, before launcher cleanup.
- * The caller checks occupants, live admission, enrollment and the platform's accepted
- * launch history independently. A pending ID can also originate in a stop request.
- * Capture requires the exact durable preparation, never a fresh post-boot snapshot.
- */
-export function inspectRestartEvidence(input: Inspection): RestartCandidate | undefined {
+/** Inspect under the state lock. Derive the hint and all subsequent checks
+ * from the same bounded private file. No launcher identity is reconstructed. */
+export function inspectRestartEvidence(
+  input: Inspection & { expected?: RestartWork },
+): RestartCandidate | undefined {
   try {
-    const { w, placement, host, exitDigest } = checkedLaunch(input);
-    const candidate = projection(
-      w,
-      hash(JSON.stringify(placement.identity)),
-      hash(JSON.stringify(host.identity)),
-      exitDigest,
+    requireEvidence(input.platform === "darwin");
+    requireEvidence(
+      input.deviceDir ===
+        deviceDir(machineDirOfConnection(input.stateDir), basename(input.stateDir)),
     );
-    if (input.phase === "capture")
-      requireEvidence(JSON.stringify(input.prepared) === JSON.stringify(candidate));
-    return candidate;
+    const verify = absentLauncher(input.stateDir);
+    const placement = readRecord(input.deviceDir);
+    const raw = placement.value as RestartWork & { pending: string[] };
+    const w = validateWork(input.expected ?? { ...raw, service: SERVICE, treeIds: raw.pending });
+    const b = matchWork(raw, w);
+    requireEvidence(b.launch === "exited" && typeof b.mutation === "number");
+    nextMutation(nextMutation(nextMutation(b.mutation)));
+    boot(input.currentBootId);
+    noReceipts(input.deviceDir, w);
+    placement.verify();
+    verify();
+    return Object.freeze({
+      ...w,
+      mutation: b.mutation,
+      exitDigest: hash(placement.text),
+      exitIdentity: placement.identity,
+      staged: placement.staged,
+    });
   } catch {
-    return undefined;
+    return;
   }
 }
 
-function projection(
-  w: RestartWork,
-  placementIdentity: string,
-  launcherIdentity: string,
-  exitDigest: string,
-) {
-  const fields = { ...w, placementIdentity, launcherIdentity, exitDigest };
-  return Object.freeze({
-    ...fields,
-    fingerprint: hash(JSON.stringify(["local-restart-v2", fields])),
-  });
-}
-
-/** Canonical private data only. Structural validation never grants authority. */
 export function validateRestartCandidate(value: RestartCandidate) {
-  const { placementIdentity, launcherIdentity, exitDigest } = value;
-  for (const id of [placementIdentity, launcherIdentity, exitDigest])
+  const { mutation, exitDigest, exitIdentity, staged } = value;
+  requireEvidence(typeof mutation === "number");
+  nextMutation(mutation);
+  for (const id of [exitDigest, exitIdentity, staged])
     requireEvidence(typeof id === "string" && /^[a-f0-9]{64}$/.test(id));
-  const candidate = projection(
-    validateWork(value),
-    placementIdentity,
-    launcherIdentity,
-    exitDigest,
-  );
+  const candidate = { ...validateWork(value), mutation, exitDigest, exitIdentity, staged };
   requireEvidence(JSON.stringify(candidate) === JSON.stringify(value));
   return candidate;
 }
@@ -405,66 +289,22 @@ function absentLauncher(stateDir: string) {
   const root = checkedDirectory(stateDir, true);
   const dir = join(stateDir, HOST_RECORD_DIR_NAME);
   const child = checkedDirectory(dir, true);
-  const file = join(dir, `${SERVICE}.json`);
-  requireEvidence(!lstatSync(file, { throwIfNoEntry: false }));
+  requireEvidence(!readdirSync(dir).length);
   return () => {
     requireEvidence(
       realpathSync.native(stateDir) === stateDir &&
         ancestor === checkedDirectory(dirname(stateDir), false) &&
         root === checkedDirectory(stateDir, true) &&
         child === checkedDirectory(dir, true) &&
-        !lstatSync(file, { throwIfNoEntry: false }),
+        !readdirSync(dir).length,
     );
   };
-}
-
-/** Under service serialization, compare only a captured projection. The original
- * launcher case is an intermediate cleanup checkpoint, never a completed exit.
- * The caller separately checks occupancy, scope, and journal durability.
- */
-export function inspectRestartExit(
-  input: Pick<Inspection, "deviceDir" | "stateDir" | "platform" | "currentBootId"> & {
-    candidate: RestartCandidate;
-    observedBootId: string;
-    staged?: string;
-    launcher?: "original";
-  },
-): string | undefined {
-  try {
-    requireEvidence(input.platform === "darwin");
-    const machineDir = machineDirOfConnection(input.stateDir);
-    requireEvidence(input.deviceDir === deviceDir(machineDir, basename(input.stateDir)));
-    const c = validateRestartCandidate(input.candidate);
-    const current = boot(input.currentBootId);
-    requireEvidence(current !== c.bootId && current === input.observedBootId);
-    const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
-    if (input.staged !== undefined) requireEvidence(placement.staged === input.staged);
-    requireEvidence(hash(placement.text) === c.exitDigest);
-    const exited = matchWork(placement.value, c);
-    requireEvidence(exited.launch === "exited" && exited.mutation !== undefined);
-    nextMutation(exited.mutation);
-    let verify: () => void;
-    if (input.launcher === "original") {
-      const host = readRecord(input.stateDir, HOST_RECORD_DIR_NAME, MAX_LAUNCH);
-      requireEvidence(hash(JSON.stringify(host.identity)) === c.launcherIdentity);
-      verify = host.verify;
-    } else {
-      requireEvidence(input.launcher === undefined);
-      verify = absentLauncher(input.stateDir);
-    }
-    noReceipts(input.deviceDir, c);
-    placement.verify();
-    verify();
-    return hash(JSON.stringify(placement.identity));
-  } catch {
-    return undefined;
-  }
 }
 
 /** Compare the old checkpoint or its exact authorized successor, never infer
  * release from an empty pending list. The caller holds both service and state locks. */
 export function inspectFinishProjection(
-  input: Pick<Inspection, "deviceDir" | "stateDir" | "platform" | "currentBootId">,
+  input: Inspection,
   candidate: RestartCandidate,
   observedBootId: string,
   decisionId: string,
@@ -481,8 +321,8 @@ export function inspectFinishProjection(
     input.deviceDir === deviceDir(machineDirOfConnection(input.stateDir), basename(input.stateDir)),
   );
   const verify = absentLauncher(input.stateDir);
-  const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
-  const identity = hash(JSON.stringify(placement.identity));
+  const placement = readRecord(input.deviceDir);
+  const identity = placement.identity;
   const digest = hash(placement.text);
   const projection = () => {
     if (afterDigest && digest === afterDigest) {

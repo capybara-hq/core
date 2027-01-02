@@ -5,7 +5,7 @@ import type { Credential } from "../state.js";
 import { BOOT_UUID_RE } from "./host-launcher/records.js";
 import { type Delivery, decodeDelivery } from "./restart-delivery.js";
 import { type RestartCandidate, validateRestartCandidate } from "./restart-evidence.js";
-export const format = "local-restart-journal-v1";
+export const format = "local-restart-placement-v1";
 const limit = 600_000;
 export const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -33,18 +33,13 @@ export interface Base {
 export type Journal = Base &
   (
     | { phase: "cancelled" }
-    | { phase: "prepared"; candidate: RestartCandidate; preparedAt: number }
     | {
         phase: "captured";
         candidate: RestartCandidate;
-        preparedAt: number;
         capturedAt: number;
         observedBootId: string;
-        staged?: string;
-        exitIdentity?: string;
-        exitedAt?: number;
         delivery?: Delivery;
-        /** The before projection is already pinned by candidate.exitDigest and exitIdentity. */
+        /** The before projection is already pinned by candidate.exitDigest and candidate.exitIdentity. */
         finish?: { afterDigest: string; startedAt: number; staged: string; identity?: string };
       }
   );
@@ -82,21 +77,11 @@ export function encode(row: Journal) {
 type Captured = Extract<Journal, { phase: "captured" }>;
 
 function decodeExit(row: Captured, canonical: Captured): Captured {
-  const { capturedAt, candidate, scope } = canonical;
-  check(row.staged);
-  const { exitIdentity, exitedAt } = row;
-  check(typeof exitIdentity === "string" && digest.test(exitIdentity));
-  check(
-    typeof exitedAt === "number" &&
-      positive(exitedAt) &&
-      exitedAt >= capturedAt &&
-      exitedAt < scope.expiresAt,
-  );
-  canonical = { ...canonical, exitIdentity, exitedAt };
+  const { capturedAt, candidate } = canonical;
   if (row.delivery !== undefined)
     canonical = {
       ...canonical,
-      delivery: decodeDelivery(row.delivery, exitedAt, candidate.treeIds.length),
+      delivery: decodeDelivery(row.delivery, capturedAt, candidate.treeIds.length),
     };
   if (row.finish !== undefined) {
     const { afterDigest, startedAt, staged, identity } = row.finish;
@@ -129,28 +114,23 @@ function decode(bytes: Buffer, cred: Credential): Journal {
   let canonical: Journal;
   if (row.phase === "cancelled") canonical = { ...base, phase: "cancelled" };
   else {
-    const { candidate, preparedAt } = row;
-    check(positive(preparedAt) && preparedAt < base.scope.expiresAt);
+    check(row.phase === "captured");
+    const { candidate, observedBootId, capturedAt } = row;
     validateRestartCandidate(candidate);
-    const prepared = { ...base, candidate, preparedAt };
-    if (row.phase === "prepared") canonical = { ...prepared, phase: "prepared" };
-    else {
-      check(row.phase === "captured");
-      const { observedBootId, capturedAt } = row;
-      check(positive(capturedAt) && capturedAt >= preparedAt && capturedAt < base.scope.expiresAt);
-      check(
-        typeof observedBootId === "string" &&
-          BOOT_UUID_RE.test(observedBootId) &&
-          observedBootId === observedBootId.toLowerCase() &&
-          observedBootId !== candidate.bootId,
-      );
-      canonical = { ...prepared, phase: "captured", observedBootId, capturedAt };
-      if (row.staged !== undefined) {
-        check(typeof row.staged === "string" && digest.test(row.staged));
-        canonical = { ...canonical, staged: row.staged };
-      }
-      if (row.exitIdentity !== undefined) canonical = decodeExit(row, canonical);
-    }
+    check(positive(capturedAt) && capturedAt < base.scope.expiresAt);
+    check(
+      typeof observedBootId === "string" &&
+        BOOT_UUID_RE.test(observedBootId) &&
+        observedBootId === observedBootId.toLowerCase() &&
+        observedBootId !== candidate.bootId,
+    );
+    canonical = decodeExit(row, {
+      ...base,
+      candidate,
+      phase: "captured",
+      observedBootId,
+      capturedAt,
+    });
   }
   check(bytes.equals(Buffer.from(encode(canonical))));
   return canonical;

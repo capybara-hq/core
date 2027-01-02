@@ -299,6 +299,7 @@ export interface ServiceSupervisorOptions {
    */
   verifyHostExit?: (service?: string) => boolean | Promise<boolean>;
   enrollment?: { orgId: string; deviceId: string };
+  restartReady?: Promise<boolean>;
   restartInitialized?: () => boolean;
   /** The device directory (`<dir>/svc/<name>` holds each service's state). */
   deviceDir: string;

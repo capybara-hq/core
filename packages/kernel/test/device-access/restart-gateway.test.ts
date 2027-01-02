@@ -21,12 +21,12 @@ import { restartSocket } from "../dial-in/restart-binding-fixture.js";
 import { asOwner, principal } from "./restart-review-fixture.js";
 import {
   gatewayHost,
+  hint,
   host,
   limit,
   mustReserve,
   owner,
   read,
-  reboot,
   run,
   withVisibleCursor,
 } from "./restart-snapshot-fixture.js";
@@ -53,7 +53,7 @@ it("sends only committed work to the captured socket and checks the enrollment a
     const { conn, hello } = s;
     conn.identity.machineId = first.machineId;
     conn.programRunId = hello.programRunId = machine.program_run_id ?? "";
-    hello.program.bootId = first.bootId;
+    hello.program.bootId = first.currentBootId;
     hello.program.debtCommitment = pin;
     conn.socket.send = (text) => {
       expect(currentStore()).toBeUndefined();
@@ -65,6 +65,7 @@ it("sends only committed work to the captured socket and checks the enrollment a
         hello,
       )?.({ ...s.start(), machineId: first.machineId });
       if (!binding) throw Error("no binding");
+      binding.offer(hint);
       return binding;
     };
     return { ...s, bind };
@@ -175,6 +176,7 @@ it("sends only committed work to the captured socket and checks the enrollment a
     gw: {
       ...initial.conn.gw,
       redis: { eval: async () => 1 },
+      resumeRestart: vi.fn(),
       receiveRestart: (channel: typeof binding, bytes: Uint8Array) => channel.receive(g, bytes),
     },
   }) as unknown as ConnectionContext;
@@ -185,13 +187,13 @@ it("sends only committed work to the captured socket and checks the enrollment a
   expect((await run(() => read(id)))?.phase).toBe("prepared");
 
   expect(await notify(payload)).toBe(false);
-  expect(await resumeRestart(g, binding)).toBe(false);
+  initial.lease.abort();
   const next = socket();
-  const newBoot = randomUUID();
+  const newBoot = first.currentBootId;
   next.hello.program.bootId = newBoot;
   const nextRun = randomUUID();
   next.hello.programRunId = next.conn.programRunId = nextRun;
-  await run(() => reboot(newBoot));
+
   await changeRun(nextRun);
   const connected = next.bind();
   expect(await binding.send(g, id, "observe")).toBe(false);

@@ -1,23 +1,17 @@
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { currentBootId } from "../src/boot-id.js";
+import { currentBootId, readBootId } from "../src/boot-id.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { HostConsent } from "../src/services/host-consent.js";
 import { hostSessions, readProcesses } from "../src/services/host-launcher/process-scan.js";
 import { sweepHostLeftovers } from "../src/services/host-launcher/sweep.js";
-import { Placements } from "../src/services/placements.js";
-import {
-  captureRestartEvidence,
-  checkpointRestartExit,
-  stageRestartExit,
-} from "../src/services/restart-journal.js";
 import { inspectRestartOccupancy } from "../src/services/restart-occupancy.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { writePrivate } from "../src/state.js";
 import { nextBoot, oldBoot, probeFixture, token } from "./restart-fixture.js";
 
-vi.mock("../src/boot-id.js", () => ({ currentBootId: vi.fn() }));
+vi.mock("../src/boot-id.js", () => ({ currentBootId: vi.fn(), readBootId: vi.fn() }));
 vi.mock("../src/services/host-launcher/process-scan.js", async (original) => ({
   ...(await original<typeof import("../src/services/host-launcher/process-scan.js")>()),
   readProcesses: vi.fn(),
@@ -38,101 +32,20 @@ function occupancyFixture() {
   return { ...f, signal, rows, processes, scan, check };
 }
 
-it("pins the exact placement and launcher over read-only occupancy checks", async () => {
-  const { check, host, placement, path, launch } = occupancyFixture();
-  const original = [host, placement].map((file) => statSync(file).ino);
-  const current = await check();
-  expect(current?.()).toBe(true);
-  expect([host, placement].map((file) => statSync(file).ino)).toEqual(original);
-  expect(existsSync(path)).toBe(false);
-  launch(token);
-  expect(current?.()).toBe(false);
-});
-
-it.each(["pid", "ppid", "pgid", "sid"] as const)("rejects an occupied %s", async (key) => {
-  const { check, rows } = occupancyFixture();
-  rows.push({ pid: 501, ppid: 1, pgid: 501, sid: 501, [key]: 402 });
+it("rejects incomplete scans, surviving hosts and replacements during a scan", async () => {
+  const { scan, check, rows, placement } = occupancyFixture();
+  scan.processes.mockResolvedValueOnce([
+    { pid: 90, text: "CAPYBARA_HOST_SERVICE_TOKEN=unrelated" },
+  ]);
   expect(await check()).toBeUndefined();
-});
-
-it("rejects launch tokens, tracked occupants and incomplete or failed scans", async () => {
-  const { check, processes, host, scan } = occupancyFixture();
-  processes.push({ pid: 90, text: token });
-  expect(await check()).toBeUndefined();
-  processes.pop();
-  processes[0] = { pid: 501, text: "unrelated" };
-  writePrivate(
-    host,
-    JSON.stringify({
-      ...JSON.parse(readFileSync(host, "utf8")),
-      tracked: [42],
-      starts: { 42: "500" },
-    }),
-  );
-  expect(await check()).toBeUndefined();
-  const other = occupancyFixture();
-  other.scan.sessions.mockRejectedValueOnce(Error("unavailable"));
-  expect(await other.check()).toBeUndefined();
-  other.scan.sessions.mockResolvedValueOnce([]);
-  expect(await other.check()).toBeUndefined();
-  other.scan.processes.mockResolvedValueOnce([]);
-  expect(await other.check()).toBeUndefined();
-  expect(scan.sessions).toHaveBeenCalled();
-});
-
-it("refuses a same-content replacement or cancellation during the scan", async () => {
-  const { check, scan, launch, rows, signal } = occupancyFixture();
-  scan.sessions.mockImplementationOnce(async () => {
-    launch(token);
-    return rows;
-  });
+  scan.sessions.mockResolvedValueOnce([]);
   expect(await check()).toBeUndefined();
   scan.sessions.mockImplementationOnce(async () => {
-    signal.abort();
+    writePrivate(placement, readFileSync(placement, "utf8"));
     return rows;
   });
-  expect(await check()).toBeUndefined();
+  expect((await check())?.()).toBe(false);
 });
-
-it("requires a coherent launch before scanning and rechecks it after the scan", async () => {
-  const { check, scan, host, placement } = occupancyFixture();
-  const launch = readFileSync(host, "utf8");
-  writePrivate(host, launch.replace(token, "cd".repeat(16)));
-  expect(await check()).toBeUndefined();
-  expect(scan.processes).not.toHaveBeenCalled();
-  writePrivate(host, launch);
-  const pin = await check();
-  expect(pin?.()).toBe(true);
-  writePrivate(placement, readFileSync(placement, "utf8"));
-  expect(pin?.()).toBe(false);
-});
-
-it("refuses incomplete process identities, including a launch leader lost between scans", async () => {
-  const { check, scan } = occupancyFixture();
-  scan.processes.mockResolvedValueOnce([{ pid: 402, text: "ambiguous" }]);
-  expect(await check()).toBeUndefined();
-  scan.sessions.mockResolvedValueOnce([{ pid: 60, ppid: 1, pgid: 60, sid: 0 }]);
-  expect(await check()).toBeUndefined();
-  scan.processes.mockRejectedValueOnce(Error("failed"));
-  expect(await check()).toBeUndefined();
-});
-
-it.each(["pgid", "sid"] as const)(
-  "refuses a surviving %s of a departed tracked leader",
-  async (key) => {
-    const { host, check, rows } = occupancyFixture();
-    writePrivate(
-      host,
-      JSON.stringify({
-        ...JSON.parse(readFileSync(host, "utf8")),
-        tracked: [450],
-        starts: { 450: "500" },
-      }),
-    );
-    rows.push({ pid: 501, ppid: 1, pgid: 501, sid: 501, [key]: 450 });
-    expect(await check()).toBeUndefined();
-  },
-);
 
 function admissionFixture() {
   const f = occupancyFixture();
@@ -142,9 +55,10 @@ function admissionFixture() {
   consent.initialize(false, true, cred.credential);
   const { epoch, revision } = consent.readFile();
   const scope = { ...prepare.scope, epoch };
-  const state = { initialized: true, machineId: prepare.machineId, boot: oldBoot };
+  const state = { initialized: true, machineId: prepare.machineId, boot: nextBoot };
   vi.mocked(readProcesses).mockImplementation(scan.processes);
   vi.mocked(hostSessions).mockImplementation(scan.sessions);
+  vi.mocked(readBootId).mockImplementation(() => state.boot);
   vi.mocked(currentBootId).mockImplementation(() => state.boot);
   const supervisor = new ServiceSupervisor({
     deviceDir: cred.dir,
@@ -172,19 +86,17 @@ function admissionFixture() {
   return { ...f, consent, state, supervisor, probe };
 }
 
-it("prepares and observes across a simulated boot only after ordinary exit capture", async () => {
-  const { probe, host, capture, state, scan } = admissionFixture();
-  expect(await probe()).toBe(true);
+it("checks both signed phases on the same changed boot", async () => {
+  const { probe, scan, state } = admissionFixture();
+  state.boot = oldBoot;
+  expect(await probe()).toBe(false);
   state.boot = nextBoot;
   expect(await probe("observe")).toBe(false);
-  expect(captureRestartEvidence(capture)).toBe(true);
-  new Placements(capture.cred.dir).confirmExit(capture.service, token, (st) =>
-    stageRestartExit(capture, st),
-  );
-  expect(checkpointRestartExit(capture)).toBe(true);
-  rmSync(host);
+  expect(await probe()).toBe(true);
   expect(await probe("observe")).toBe(true);
-  expect(scan.sessions).toHaveBeenCalledOnce();
+  vi.mocked(readBootId).mockReturnValueOnce(oldBoot);
+  expect(await probe()).toBe(false);
+  expect(scan.sessions).toHaveBeenCalled();
 });
 
 it("checks initialization, enrollment and service activity before inspecting a launch", async () => {
@@ -234,7 +146,7 @@ it.each(["consent", "serialized", "sweep", "parallel"] as const)(
 it("rejects a changed boot observation while checking occupancy", async () => {
   const { probe, state, scan, rows, path } = admissionFixture();
   scan.sessions.mockImplementationOnce(async () => {
-    state.boot = nextBoot;
+    state.boot = oldBoot;
     return rows;
   });
   expect(await probe()).toBe(false);

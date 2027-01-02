@@ -34,7 +34,10 @@ export class StagedRestart {
     if (!this.services || !this.debt?.restartMachine || this.platform !== "darwin") return frame;
     const offer = {
       ...frame,
-      body: { ...frame.body, features: [...(frame.body.features ?? []), "localRestartV1"] },
+      body: {
+        ...frame.body,
+        features: [...(frame.body.features ?? []), "localRestartV1Placement"],
+      },
     };
     if (
       !offersLocalRestartV1("device-local", offer) ||
@@ -69,6 +72,15 @@ export class StagedRestart {
       services,
       platform,
       negotiated: true,
+      sendHint: (hint) => {
+        const text = JSON.stringify({ type: "restart.hint", ...hint });
+        if (
+          this.active() &&
+          Buffer.byteLength(text) <= Math.min(this.cap, 512) &&
+          this.socket.bufferedAmount < this.cap
+        )
+          this.socket.send(text);
+      },
       signal: this.signal,
       maxBytes: this.cap,
       connectionId: frame.connectionId,

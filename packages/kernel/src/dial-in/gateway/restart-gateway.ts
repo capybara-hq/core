@@ -1,4 +1,4 @@
-import type { LocalRestartKernelFrame } from "@capybara-hq/plugin-sdk";
+import type { LocalRestartHint, LocalRestartKernelFrame } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { readRestartCancellation } from "../../device-access/restart/cancellation.js";
 import { issueRestartDelivery, readRestartDelivery } from "../../device-access/restart/delivery.js";
@@ -115,8 +115,21 @@ async function receiveRestartProof(
 // Keep the transport private. Callers can request a specific committed
 // snapshot but cannot supply a challenge or its wire representation.
 export function restartChannel(binding: RestartSocketBinding) {
+  let hint: LocalRestartHint | undefined;
+  const link = Object.freeze({
+    ...binding.link,
+    get hint() {
+      return hint;
+    },
+  });
+  binding = { ...binding, link };
   return Object.freeze({
-    link: binding.link,
+    link,
+    offer(value: LocalRestartHint) {
+      if (hint || !binding.live()) return false;
+      hint = Object.freeze({ ...value });
+      return true;
+    },
     live: binding.live,
     cancel: async (host: RestartGatewayHost, snapshotId: string) => {
       if (!admitted(binding) || !binding.publishCancel) return false;

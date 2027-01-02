@@ -3,13 +3,7 @@ import { fsyncSync, openSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { Placements } from "../src/services/placements.js";
-import {
-  cancelRestartEvidence,
-  captureRestartEvidence,
-  checkpointRestartExit,
-  recordRestartProbe,
-  stageRestartExit,
-} from "../src/services/restart-journal.js";
+import { cancelRestartEvidence, recordRestartProbe } from "../src/services/restart-journal.js";
 import { ServiceSupervisor } from "../src/services/supervisor.js";
 import { setFsForTest, writePrivate } from "../src/state.js";
 import { nextBoot, probeFixture, token } from "./restart-fixture.js";
@@ -22,15 +16,8 @@ afterEach(() => {
 
 function delivery(at = 7200100) {
   const f = probeFixture();
-  const { source, prepare, capture, host, observe, placement } = f;
+  const { source, prepare, observe, placement } = f;
   expect(recordRestartProbe(source, prepare)).toBe(true);
-  expect(captureRestartEvidence(capture)).toBe(true);
-  new Placements(source.cred.dir).confirmExit(capture.service, token, (st) =>
-    stageRestartExit(capture, st),
-  );
-  expect(checkpointRestartExit(capture)).toBe(true);
-  rmSync(host);
-
   const input = { ...source, currentBootId: nextBoot, now: () => at };
   const frame = {
     ...observe,
@@ -366,24 +353,12 @@ it("requires a durable retirement before acknowledging a retry", async () => {
 });
 
 it("permits a fresh preparation for an installed successor before the old preflight expires", () => {
-  const { store, service, deviceDir, replace, f, successor } = originalHost();
+  const { store, service, replace, f, successor } = originalHost();
   replace();
   store.begin(service, successor.placementId, token);
   store.reserve({ service, placementId: successor.placementId, treeId: "new" });
   store.fence({ service, placementId: successor.placementId, treeId: "new" });
-  writePrivate(
-    f.host,
-    JSON.stringify({
-      containment: "process-group",
-      pid: 402,
-      pgid: 402,
-      startMs: 100,
-      entry: join(deviceDir, "svc-files", service, f.frame.work.entry),
-      token,
-      observation: "pending",
-      bootId: nextBoot,
-    }),
-  );
+  store.confirmExit(service, token);
   const next = {
     ...f.prepare,
     bootId: nextBoot,
@@ -392,6 +367,6 @@ it("permits a fresh preparation for an installed successor before the old prefli
     work: { ...f.prepare.work, ...successor, treeIds: ["new"] },
     scope: { ...f.frame.scope, sequence: 2, snapshotId: randomUUID() },
   };
-  expect(recordRestartProbe(f.input, next)).toBe(true);
+  expect(recordRestartProbe({ ...f.input, currentBootId: randomUUID() }, next)).toBe(true);
   expect(recordRestartProbe(f.input, f.finish())).toBe(false);
 });

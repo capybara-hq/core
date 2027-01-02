@@ -53,7 +53,7 @@ function digest(p: Projection, original: Original) {
   return createHash("sha256")
     .update(
       JSON.stringify([
-        "capybara/localRestartV1/kernel-snapshot/v1",
+        "capybara/localRestartV1/kernel-snapshot/placement-v1",
         snapshotId,
         sequence,
         createdAt,
@@ -69,6 +69,7 @@ function digest(p: Projection, original: Original) {
         p.deviceEpoch,
         e.ceilingRevision,
         bootId,
+        e.bootId,
         e.placementId,
         e.generation,
         e.digest,
@@ -160,9 +161,10 @@ type Attempt = Pick<
   | "journal_complete_at"
 >;
 function phaseForBoot(a: Attempt, current: string) {
-  if (a.phase === "preparing") return current === a.boot_id ? a.phase : undefined;
+  if (current === a.boot_id) return;
+  if (a.phase === "preparing" && a.observed_boot_id === null) return a.phase;
   if (a.phase === "prepared" && a.observed_boot_id === null) return a.phase;
-  if (a.observed_boot_id !== current || current === a.boot_id) return;
+  if (a.observed_boot_id !== current) return;
   if (
     a.phase === "prepared" ||
     a.phase === "observed" ||
@@ -172,8 +174,7 @@ function phaseForBoot(a: Attempt, current: string) {
     return a.phase;
 }
 
-/** A prepared snapshot without an observation can be viewed on either boot.
- * A later observe challenge still needs an actual change from the old boot. */
+/** Both preflight phases require the changed boot bound in the snapshot. */
 export function restartSnapshotPhase(a: Attempt, current: string, now: number) {
   const phase = phaseForBoot(a, current);
   if (!Number.isSafeInteger(now) || now < a.created_at.getTime()) return;

@@ -159,7 +159,9 @@ async function dispatchSaved(
       link.accountId === row.account_id &&
       link.machineId === row.machine_id &&
       (row.phase === "abandoned" ||
-        link.bootId === (confirm || deliver ? row.observed_boot_id : row.boot_id)) &&
+        (confirm || deliver
+          ? link.bootId === row.observed_boot_id
+          : link.bootId !== row.boot_id && link.hint?.bootId === row.boot_id)) &&
       live(),
   );
   const [channel] = matches;
@@ -208,7 +210,11 @@ export async function resumeRestart(host: RestartGatewayHost, channel: RestartCh
     await sendPredecessors(host, channel, row.sequence);
   if (row.phase === "abandoned") return channel.cancel(host, row.snapshot_id);
   if (row.phase === "preparing")
-    return row.boot_id === bootId && channel.send(host, row.snapshot_id, "prepare");
+    return (
+      row.boot_id !== bootId &&
+      channel.link.hint?.bootId === row.boot_id &&
+      channel.send(host, row.snapshot_id, "prepare")
+    );
   if (row.boot_id === bootId || (row.observed_boot_id !== null && row.observed_boot_id !== bootId))
     return false;
   if (row.phase === "delivering" || row.phase === "finishing")

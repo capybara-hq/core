@@ -1,7 +1,7 @@
 import { LOCAL_RESTART_MAX_FRAME_BYTES } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { abandonRestart } from "../device-access/restart/abandon.js";
-import { prepareRestartIntent } from "../device-access/restart/intent.js";
+import { ownerRestartEnabled, prepareRestartIntent } from "../device-access/restart/intent.js";
 import { checkRestartReadiness } from "../device-access/restart/readiness.js";
 import { requestRestartRecheck } from "../device-access/restart/recheck.js";
 import {
@@ -21,6 +21,11 @@ import { PermissionConfigPublication } from "../sandbox/permission-config-public
 import { staleDecision } from "./owner-consent.js";
 import { OwnerLock } from "./owner-lock.js";
 
+// Keep every owner operation closed until eligibility and confirmation ship together.
+function requireOwnerRestart() {
+  if (!ownerRestartEnabled()) throw staleDecision();
+}
+
 @Injectable()
 export class LocalRestartService {
   constructor(
@@ -34,27 +39,32 @@ export class LocalRestartService {
     @Inject(DeviceTargets) readonly targets: DeviceTargets,
   ) {}
 
-  status(p: Principal, deviceId: string) {
+  async status(p: Principal, deviceId: string) {
+    if (!ownerRestartEnabled()) return { state: "none" as const };
     return readRestartStatus(this, p, deviceId);
   }
 
   async prepare(p: Principal, deviceId: string) {
+    requireOwnerRestart();
     const intent = await prepareRestartIntent(this, p, deviceId);
     if (!intent) throw staleDecision();
     return intent;
   }
 
   async check(p: Principal, deviceId: string, snapshotId: string) {
+    requireOwnerRestart();
     const result = await checkRestartReadiness(this, p, deviceId, snapshotId);
     if (!result) throw staleDecision();
     return result;
   }
 
   async recheck(p: Principal, deviceId: string, snapshotId: string, phase: "prepare" | "observe") {
+    requireOwnerRestart();
     if (!(await requestRestartRecheck(this, p, deviceId, snapshotId, phase))) throw staleDecision();
   }
 
   async abandon(p: Principal, deviceId: string, snapshotId: string) {
+    requireOwnerRestart();
     // Cancellation owes delivery even when the device is disconnected. The
     // codec limit here sizes stored material; dispatch checks the actual link.
     const host = { ...this, maxBytes: LOCAL_RESTART_MAX_FRAME_BYTES };
@@ -64,15 +74,18 @@ export class LocalRestartService {
   // Each review operation starts its own transaction after checking the session
   // principal. Surface stale results only after invalidations have committed.
   async review(p: Principal, deviceId: string) {
+    requireOwnerRestart();
     const view = await openRestartReview(this, p, deviceId);
     if (!view) throw staleDecision();
     return view;
   }
   async confirm(p: Principal, deviceId: string, reviewId: string) {
+    requireOwnerRestart();
     if (!(await confirmRestartReview(this, p, deviceId, reviewId))) throw staleDecision();
     return { state: "confirming" as const };
   }
   async cancel(p: Principal, deviceId: string, reviewId: string) {
+    requireOwnerRestart();
     if (!(await cancelRestartReview(this, p, deviceId, reviewId))) throw staleDecision();
   }
 }

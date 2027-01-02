@@ -157,7 +157,7 @@ it("removes repeated reserved restart flags before fitting a legacy hello", () =
   const legacy = open({ disabled: true });
   const home = `/${"d".repeat(1024 - Buffer.byteLength(String(legacy.wire.sent[0])) - 11)}`;
   const report: DeviceHello = { ...body, home };
-  Reflect.set(report, "features", ["localRestartV1", "hostServices", "localRestartV1"]);
+  Reflect.set(report, "features", ["localRestartV1", "hostServices", "localRestartV1Placement"]);
   const { wire, hello } = open({ hello: report, maxFrameBytes: 1024 });
   expect(Buffer.byteLength(String(wire.sent[0]))).toBe(1024);
   expect(hello.body).toMatchObject({ features: ["hostServices"] });
@@ -575,3 +575,8 @@ it("round trips eight challenge fragments and a stop over a real loopback socket
     expect(session.pending.size).toBe(0);
   });
 });
+
+vi.mock("../src/boot-id.js", async (original) => ({
+  ...(await original<typeof import("../src/boot-id.js")>()),
+  currentBootId: () => "bafbdedc-3743-4eee-8000-4237be6f70ec",
+}));

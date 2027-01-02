@@ -14,6 +14,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { history } from "./restart-history-fixture.js";
 import {
   generation,
+  hint,
   host,
   isolated,
   limit,
@@ -40,10 +41,12 @@ it("requires an explicit transaction and matching owner and org", async () => {
   await expect(withOrgScope("o", reserve)).rejects.toThrow("need a transaction");
   await isolated(async () => {
     for (const override of [{ orgId: "other" }, { accountId: "other" }]) {
-      expect(await reserveRestartSnapshot(host, { ...owner, ...override }, limit)).toBeUndefined();
+      expect(
+        await reserveRestartSnapshot(host, { ...owner, ...override }, limit, hint),
+      ).toBeUndefined();
     }
     await expect(
-      reserveRestartSnapshot(host, { ...owner, deviceId: "other" }, limit),
+      reserveRestartSnapshot(host, { ...owner, deviceId: "other" }, limit, hint),
     ).rejects.toMatchObject({ code: "device.not_found" });
     expect(await attempts()).toEqual([]);
   });
@@ -79,7 +82,7 @@ it("stores all three trees and exact dispatch microseconds once, even across a r
 
 it("does not reserve oversized work or retain sequence or evidence after rollback", async () => {
   await isolated(async () => {
-    expect(await reserveRestartSnapshot(host, owner, 512)).toBeUndefined();
+    expect(await reserveRestartSnapshot(host, owner, 512, hint)).toBeUndefined();
     expect(await attempts()).toEqual([]);
     expect((await mustReserve()).scope.sequence).toBe(1);
   });
@@ -148,7 +151,7 @@ it("binds the device epoch independently of cursor generation", () =>
       },
     };
     expect(await readRestartSnapshot(other, owner, first.scope.snapshotId, limit)).toBeUndefined();
-    expect(await reserveRestartSnapshot(other, owner, limit)).toBeUndefined();
+    expect(await reserveRestartSnapshot(other, owner, limit, hint)).toBeUndefined();
     expect(await read(first.scope.snapshotId)).toEqual(first);
   }));
 
@@ -164,7 +167,7 @@ it("binds original identities, successor, revision and exact decimal generation 
     const fixed = {
       snapshotId: randomUUID(),
       sequence: "1",
-      bootId: p.enrollment.bootId,
+      bootId: hint.bootId,
       createdAt: 1800000000000,
     };
     const versions = [
@@ -212,8 +215,9 @@ it("expires exactly at the database deadline but retains committed obligations o
     const old = a.boot_id,
       next = randomUUID();
     expect(restartSnapshotPhase(a, old, a.created_at.getTime() - 1)).toBeUndefined();
-    expect(restartSnapshotPhase(a, old, expiresAt - 1)).toBe("preparing");
-    expect(restartSnapshotPhase(a, old, expiresAt)).toBeUndefined();
+    expect(restartSnapshotPhase(a, old, expiresAt - 1)).toBeUndefined();
+    expect(restartSnapshotPhase(a, next, expiresAt - 1)).toBe("preparing");
+    expect(restartSnapshotPhase(a, next, expiresAt)).toBeUndefined();
     for (const phase of ["delivering", "finishing"] as const) {
       const committed = {
         ...a,

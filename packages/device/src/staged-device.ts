@@ -49,7 +49,7 @@ import {
 import { LocalObservationBroker } from "./services/local-observation.js";
 import { macServiceLauncher } from "./services/mac-launcher.js";
 import { Placements } from "./services/placements.js";
-import { restartSweep } from "./services/restart-journal.js";
+
 import { LocalSessionReadBroker } from "./services/session-read-broker.js";
 import {
   ServiceSupervisor,
@@ -476,7 +476,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     const killed = await (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, {
       warn: log,
       containment,
-      ...restartSweep({ stateDir, cred, platform }, hostPlacements),
+      confirmExit: (name, token) => hostPlacements.confirmExit(name, token),
       ...(service && { service }),
     });
     if (killed === null) return false;
@@ -488,8 +488,8 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   // A pending launcher may itself be why the startup sweep could not finish cleanup.
   // Wait for its observation to end, then require a fresh independent occupancy check.
   let startupObserved = false;
-  void sweptAtStart.then(() => {
-    startupObserved = true;
+  void sweptAtStart.then((clean) => {
+    startupObserved = clean;
   });
   const hostLauncher = sweptHostLauncher(
     hostServiceLauncher({
@@ -513,6 +513,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     hostConsent: new HostConsent(consent),
     ...(localObservation && { localObservation }),
     ...(sessionReads && { localSessionRead: sessionReads.broker }),
+    restartReady: sweptAtStart,
     restartInitialized: () => startupObserved && platform === "darwin" && cred.protocol === 10,
     verifyHostExit: (service) => sweep(service).catch(() => false),
     installCache,

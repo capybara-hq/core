@@ -363,7 +363,7 @@ function readChallenge(value: LocalRestartChallenge) {
 }
 
 it("accepts only an opted-in local macOS hello", () => {
-  const features = ["hostServices", "localRestartV1"];
+  const features = ["hostServices", "localRestartV1Placement"];
   const consent = { epoch: "epoch", revision: 1, outsideSandbox: false, hostServices: true };
   const body = {
     roots: { workspace: "/w", skills: "/s", tmp: "/t" },
@@ -401,7 +401,9 @@ it("accepts only an opted-in local macOS hello", () => {
   ).toBe(false);
   for (const list of [
     ["hostServices"],
-    ["localRestartV1"],
+    ["localRestartV1Placement"],
+    ["hostServices", "localRestartV1"],
+    [...features, "localRestartV1"],
     [...features, false],
     [...features, "hostServices"],
     [...features, ""],

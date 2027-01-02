@@ -1,10 +1,10 @@
-import { type BigIntStats, lstatSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   isLocalRestartChallengeCurrent,
   type LocalRestartChallenge,
 } from "@capybara-hq/plugin-sdk";
-import { currentBootId } from "../boot-id.js";
+
 import { machineDirOfConnection } from "../connections.js";
 import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
 import {
@@ -16,15 +16,12 @@ import {
   withStateLock,
   writePrivate,
 } from "../state.js";
-import type { Placements } from "./placements.js";
+
 import { type DeliveryChallenge, matchesDelivery } from "./restart-delivery.js";
 import {
   inspectRestartEvidence,
-  inspectRestartExit,
   type RestartCandidate,
   type RestartWork,
-  stagedIdentity,
-  validateWork,
 } from "./restart-evidence.js";
 import { finishRestart } from "./restart-finish.js";
 import {
@@ -99,7 +96,7 @@ interface Update {
 }
 
 function update(
-  c: Connection,
+  c: Connection & { currentBootId?: string | undefined },
   change: (u: Update) => Journal,
   passive = false,
   deliver = false,
@@ -113,18 +110,17 @@ function update(
       () => {
         checkRoot(c);
         const existing = read(file, c.cred);
-        if (passive && existing?.phase !== "prepared" && existing?.phase !== "captured")
-          return false;
+        if (passive && existing?.phase !== "captured") return false;
         const enrollment = login(c);
         const now = c.now ?? Date.now;
         const time = now();
         check(positive(time));
-        const next = change({ existing, enrollment, time });
+        let next = change({ existing, enrollment, time });
         if (existing?.phase === "captured" && existing.delivery && !deliver) {
           // Only a fresh preparation on a verified successor can replace the terminal fence.
           check(
             existing.finish?.identity &&
-              next.phase === "prepared" &&
+              next.phase === "captured" &&
               next.enrollment === existing.enrollment &&
               next.candidate.machineId === existing.candidate.machineId &&
               next.candidate.generation > existing.candidate.generation &&
@@ -136,28 +132,34 @@ function update(
             if (c.current) check(c.current() === true);
             return;
           }
+          check(login(c) === next.enrollment);
+          check(c.currentBootId?.toLowerCase() === next.observedBootId);
+          const actual = inspectRestartEvidence({
+            ...c,
+            deviceDir: c.cred.dir,
+            expected: next.candidate,
+            currentBootId: c.currentBootId,
+          });
+          check(JSON.stringify(actual) === JSON.stringify(next.candidate));
           const at = now();
           check(positive(at) && at >= time && (deliver || at < next.scope.expiresAt));
         };
         valid();
         // Also sync on retry. A failed directory fsync can leave the rename visible.
         if (next === existing) syncDir(c.stateDir);
-        else
-          writePrivate(
-            file,
-            encode(next),
-            undefined,
-            next.phase === "cancelled" ? valid : undefined,
-          );
+        else writePrivate(file, encode(next), undefined, valid);
         valid();
         if (deliver) {
           check(next.phase === "captured" && next.delivery);
           if (!next.delivery.rows[0]) {
             const delivery = { ...next.delivery, rows: next.delivery.rows.map(() => true) };
-            writePrivate(file, encode({ ...next, delivery }));
+            next = { ...next, delivery };
+            writePrivate(file, encode(next));
             valid();
           }
         }
+        const saved = read(file, c.cred);
+        check(saved && encode(saved) === encode(next));
         c.recorded?.();
         return true;
       },
@@ -182,31 +184,33 @@ function successor(old: Journal, next: Base, time: number) {
   check(old.scope.sequence < next.scope.sequence && old.scope.snapshotId !== next.scope.snapshotId);
 }
 
-/** Call only after checking the enrollment, launch history and closed admission
- * under service serialization. No control frame can prepare a journal yet.
- */
+/** Prepare and capture in one durable write after the ordinary sweep. */
 export function prepareRestartEvidence(
   input: Source & { scope: RestartScope; expected: RestartWork },
 ) {
   return update(input, ({ existing, enrollment, time }) => {
     const base = { scope: scopeOf(input.scope, input.cred), enrollment };
-    check(time < base.scope.expiresAt);
     const candidate = inspectRestartEvidence({
       ...input,
       deviceDir: input.cred.dir,
-      phase: "prepare",
+      expected: input.expected,
     });
-    check(candidate);
+    const observedBootId = input.currentBootId?.toLowerCase();
+    check(candidate && observedBootId && observedBootId !== candidate.bootId);
+
     if (existing && same(existing, base)) {
       check(
-        existing.phase === "prepared" &&
-          time >= existing.preparedAt &&
+        existing.phase === "captured" &&
+          !existing.delivery &&
+          time >= existing.capturedAt &&
           JSON.stringify(candidate) === JSON.stringify(existing.candidate),
       );
       return existing;
     }
     if (existing) successor(existing, base, time);
-    return { ...base, candidate, preparedAt: time, phase: "prepared" };
+    syncDir(join(input.cred.dir, "placements"));
+    syncDir(join(input.stateDir, HOST_RECORD_DIR_NAME));
+    return { ...base, candidate, phase: "captured", observedBootId, capturedAt: time };
   });
 }
 
@@ -220,140 +224,13 @@ export function cancelRestartEvidence(input: Connection & { scope: RestartScope 
   });
 }
 
-/** Passive, immediately before ordinary reboot cleanup. No exit or stop decision. */
-export function captureRestartEvidence(
-  input: Source & { service: string; originalBootId: string | undefined },
-) {
-  return update(
-    input,
-    ({ existing, enrollment, time }) => {
-      check(existing && existing.phase !== "cancelled" && enrollment === existing.enrollment);
-      check(time >= existing.preparedAt && time < existing.scope.expiresAt);
-      const prepared = existing.candidate;
-      check(
-        input.service === prepared.service &&
-          input.originalBootId?.toLowerCase() === prepared.bootId,
-      );
-      const candidate = inspectRestartEvidence({
-        ...input,
-        deviceDir: input.cred.dir,
-        expected: prepared,
-        phase: "capture",
-        prepared,
-      });
-      check(candidate && JSON.stringify(candidate) === JSON.stringify(prepared));
-      const observedBootId = input.currentBootId?.toLowerCase();
-      check(observedBootId);
-      if (existing.phase === "captured") {
-        check(existing.exitIdentity === undefined);
-        check(observedBootId === existing.observedBootId && time >= existing.capturedAt);
-        return existing;
-      }
-      return {
-        scope: existing.scope,
-        enrollment,
-        candidate,
-        preparedAt: existing.preparedAt,
-        phase: "captured",
-        observedBootId,
-        capturedAt: time,
-      };
-    },
-    true,
-  );
-}
-
 function captured({ existing, enrollment, time }: Update, deliver = false) {
   check(existing?.phase === "captured" && existing.enrollment === enrollment);
   check(
-    time >= (existing.delivery?.recordedAt ?? existing.exitedAt ?? existing.capturedAt) &&
+    time >= (existing.delivery?.recordedAt ?? existing.capturedAt) &&
       (deliver || time < existing.scope.expiresAt),
   );
   return existing;
-}
-
-/** Record the future inode while the original placement and launcher still match.
- * An interrupted attempt may restage only while both originals are intact.
- */
-export function stageRestartExit(
-  input: Source & { service: string; originalBootId: string | undefined },
-  st: BigIntStats,
-) {
-  return update(
-    input,
-    (u) => {
-      const existing = captured(u);
-      const { candidate, observedBootId } = existing;
-      check(
-        !existing.exitIdentity &&
-          input.service === candidate.service &&
-          input.originalBootId?.toLowerCase() === candidate.bootId &&
-          input.currentBootId?.toLowerCase() === observedBootId,
-      );
-      check(
-        inspectRestartEvidence({
-          ...input,
-          deviceDir: input.cred.dir,
-          phase: "capture",
-          expected: candidate,
-          prepared: candidate,
-        }),
-      );
-      return { ...existing, staged: stagedIdentity(st) };
-    },
-    true,
-  );
-}
-
-/** Between ordinary confirmExit and launcher removal. A retry must still have the
- * exact launcher and the same captured successor. Never create a missing capture.
- */
-export function checkpointRestartExit(
-  input: Source & { service: string; originalBootId: string | undefined },
-) {
-  return update(
-    input,
-    (u) => {
-      const existing = captured(u);
-      const { candidate, observedBootId } = existing;
-      check(
-        input.service === candidate.service &&
-          input.originalBootId?.toLowerCase() === candidate.bootId,
-      );
-      check(existing.staged);
-      const exitIdentity = inspectRestartExit({
-        ...input,
-        staged: existing.staged,
-        deviceDir: input.cred.dir,
-        candidate,
-        observedBootId,
-        launcher: "original",
-      });
-      check(exitIdentity);
-      // A prior placement rename could have succeeded before its directory sync failed.
-      syncDir(join(input.cred.dir, "placements"));
-      if (existing.exitIdentity !== undefined) {
-        check(existing.exitIdentity === exitIdentity);
-        return existing;
-      }
-      return { ...existing, exitIdentity, exitedAt: u.time };
-    },
-    true,
-  );
-}
-
-/** Local observation only, after ordinary cleanup under service serialization.
- * No receipt, decision or authority to act. Require fresh independent occupancy.
- */
-export function verifyRestartExit(
-  input: Source & { scope: RestartScope; expected: RestartWork; unoccupied: boolean },
-) {
-  if (input.unoccupied !== true) return false;
-  return verifyCaptured(
-    input,
-    (candidate) =>
-      JSON.stringify(validateWork(input.expected)) === JSON.stringify(validateWork(candidate)),
-  );
 }
 
 function verifyCaptured(
@@ -365,22 +242,10 @@ function verifyCaptured(
     input,
     (u) => {
       const existing = captured(u, decisionId !== undefined);
-      check(existing.exitIdentity);
+
       check(same(existing, { scope: scopeOf(input.scope, input.cred), enrollment: u.enrollment }));
-      const { candidate, observedBootId } = existing;
+      const { candidate } = existing;
       check(matches(candidate));
-      check(existing.staged);
-      const identity = inspectRestartExit({
-        staged: existing.staged,
-        platform: input.platform,
-        stateDir: input.stateDir,
-        deviceDir: input.cred.dir,
-        currentBootId: input.currentBootId,
-        candidate,
-        observedBootId,
-      });
-      check(identity === existing.exitIdentity);
-      syncDir(join(input.stateDir, HOST_RECORD_DIR_NAME));
       if (decisionId !== undefined) {
         if (existing.delivery)
           check(!existing.finish && existing.delivery.decisionId === decisionId);
@@ -414,7 +279,7 @@ export function recordRestartProbe(
     // Occupancy checks can cross either deadline, including after the final sync.
     const at = (input.now ?? Date.now)();
     check(isLocalRestartChallengeCurrent(probe, at));
-    if (probe.phase === "prepare") check(probe.scope.expiresAt - at >= 3600000);
+
     return at;
   };
   const source = { ...input, scope: probe.scope, now, nonBlocking: true };
@@ -462,42 +327,4 @@ export function recordRestartProbe(
     source,
     (candidate) => candidate.machineId === probe.machineId && candidate.bootId === probe.bootId,
   );
-}
-
-/** One synchronous sweep per record directory. Only the eligible observed
- * launch can stage an exit. Ordinary cleanup still owns all exit decisions.
- */
-export function restartSweep(c: Connection, placements: Placements) {
-  let published: string | undefined;
-  let observation: (Source & { service: string; originalBootId: string }) | undefined;
-  return {
-    observeRestart(service: string, originalBootId: string) {
-      if (c.platform !== "darwin" || service !== "local-agents.agents") return;
-      const source = { ...c, service, originalBootId, currentBootId: currentBootId() };
-      captureRestartEvidence(source);
-      observation = source;
-    },
-    confirmExit(name: string, token: string) {
-      const input = observation?.service === name ? observation : undefined;
-      published = placements.confirmExit(
-        name,
-        token,
-        input ? (st) => stageRestartExit(input, st) : undefined,
-      )
-        ? name
-        : undefined;
-    },
-    beforeRemove(name: string) {
-      if (c.platform !== "darwin" || name !== "local-agents.agents") return;
-      const input = observation;
-      observation = undefined;
-      if (input && checkpointRestartExit(input)) return;
-      // A freshly published exit already invalidated every prior file identity.
-      if (published === name) return;
-      // An interrupted prior sweep may already have recorded an exit checkpoint.
-      // Losing the launcher after a conflicting retry must not validate that old exit.
-      if (lstatSync(join(c.stateDir, fileName), { throwIfNoEntry: false }))
-        placements.invalidateExitObservation(name);
-    },
-  };
 }

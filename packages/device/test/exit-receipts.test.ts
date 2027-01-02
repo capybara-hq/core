@@ -976,3 +976,8 @@ it("isolates rejections while another host refills from disk receipts", async ()
   expect(b.read()?.stopped).toHaveLength(7);
   expect(f.read()?.pending).toHaveLength(20);
 });
+
+vi.mock("../src/boot-id.js", async (original) => ({
+  ...(await original<typeof import("../src/boot-id.js")>()),
+  currentBootId: () => "bafbdedc-3743-4eee-8000-4237be6f70ec",
+}));

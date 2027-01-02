@@ -14,12 +14,12 @@ import { readRestartStatus } from "../../src/device-access/restart/status.js";
 import { waitFor } from "../helpers/runs.js";
 import { asOwner, principal } from "./restart-review-fixture.js";
 import {
+  hint,
   host,
   limit,
   mustReserve,
   owner,
   read,
-  reboot,
   run,
   secondReplica,
   withVisibleCursor,
@@ -67,7 +67,8 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
       ...owner,
       machineId: first.machineId,
       connectionId: randomUUID(),
-      bootId: first.bootId,
+      bootId: first.currentBootId,
+      hint,
       maxBytes: limit,
       negotiated: true,
       current: () => true,
@@ -91,7 +92,8 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
     if (!machine.program_run_id) throw Error("Missing fixture run");
     const route = {
       machineId: first.machineId,
-      bootId: first.bootId,
+      bootId: first.currentBootId,
+      hint,
       programRunId: machine.program_run_id,
       connectionId: active.connectionId,
       maxFrameBytes: limit,
@@ -192,36 +194,11 @@ it("rejects stale proof after a lock wait and consumes each valid response on on
     expect(race.sort()).toEqual([false, true]);
     expect(await phase()).toBe("prepared");
     const saved = { snapshotId: snapshot, expiresAt: first.scope.expiresAt };
-    expect(await progress()).toEqual({ state: "preparationRecorded", ...saved });
+    expect(await progress()).toEqual({ state: "awaitingObservation", ...saved });
     expect(await accept(wire)).toBe(false);
 
-    expect(await readiness()).toMatchObject({ state: "ready", ...saved });
-    expect(await readiness(async () => null)).toBeUndefined();
-    expect(await readiness(undefined, randomUUID())).toBeUndefined();
-    expect(await readiness(undefined, "not-a-snapshot")).toBeUndefined();
-    await expect(
-      readiness(undefined, snapshot, { ...user, sessionId: randomUUID() }),
-    ).rejects.toThrow();
-    for (const mismatch of [
-      { machineId: randomUUID() },
-      { bootId: randomUUID() },
-      { programRunId: randomUUID() },
-      { connectionId: randomUUID() },
-      { maxFrameBytes: 1 },
-    ]) {
-      expect(await readiness(async () => ({ ...route, ...mismatch }))).toBeUndefined();
-    }
-    let reads = 0;
-    expect(
-      await readiness(async () =>
-        ++reads === 1 ? route : { ...route, connectionId: randomUUID() },
-      ),
-    ).toBeUndefined();
-    expect(reads).toBe(2);
-    expect(await progress()).toEqual({ state: "preparationRecorded", ...saved });
-    const changed = { ...active, bootId: randomUUID(), connectionId: randomUUID() };
-    await run(() => reboot(changed.bootId));
     expect(await readiness()).toBeUndefined();
+    const changed = { ...active, connectionId: randomUUID() };
     const observation = await issue(changed, "observe");
     expect(await accept(response(observation), active)).toBe(false);
     expect(await accept(response(observation), changed)).toBe(true);
