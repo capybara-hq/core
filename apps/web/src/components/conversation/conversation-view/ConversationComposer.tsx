@@ -220,9 +220,9 @@ function StopNotice({
     conversation?.accountId === session.me.account.id ? conversation?.localStop : undefined;
   let notice = stopNotice;
   if (stopping) notice = t("stopRequested");
-  if (status)
+  if (status && stopping)
     notice = status === "offline" ? t("external.send.stopOffline") : t("external.send.stopOnline");
-  const showButton = !active && (uncertain || status);
+  const showButton = !active && (uncertain || (status && (stopping || stopNotice)));
   return (
     <>
       {notice && (

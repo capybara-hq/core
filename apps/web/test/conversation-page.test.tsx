@@ -4684,7 +4684,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
             },
           }),
         [`POST ${BASE}/abort`]: () => {
-          pending = phase === "success";
+          pending ||= phase === "success";
           return json(202, { runId: null });
         },
       });
@@ -4702,9 +4702,20 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
             await vi.advanceTimersByTimeAsync(15000);
           });
         }
-        await vi.waitFor(() =>
-          expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy(),
-        );
+        if (phase === "success") {
+          await vi.waitFor(() =>
+            expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy(),
+          );
+          await act(async () => vi.advanceTimersByTimeAsync(15000));
+        }
+        expect(screen.getByText(en.chat.external.stopUnconfirmed)).toBeTruthy();
+        expect(stop.hasAttribute("disabled")).toBe(false);
+        await act(async () => {
+          stop.click();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        expect(stop.hasAttribute("disabled")).toBe(true);
+        expect(screen.getByText(en.chat.external.send.stopOffline)).toBeTruthy();
       } finally {
         vi.useRealTimers();
       }

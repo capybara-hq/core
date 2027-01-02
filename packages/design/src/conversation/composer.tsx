@@ -95,7 +95,7 @@ function ComposerSendButton({
   onSendClick(): void;
 }): JSX.Element {
   const t = useDesignT();
-  const canStop = useStopGuard(send.mode === "stop");
+  const { sent, canStop } = useStopGuard(send.mode === "stop");
   if (send.mode === "stop") {
     return (
       <IconButton
@@ -134,7 +134,10 @@ function ComposerSendButton({
       }
       disabled={send.disabled || send.busy}
       aria-busy={send.busy ? true : undefined}
-      onClick={onSendClick}
+      onClick={(e) => {
+        sent(e.detail);
+        onSendClick();
+      }}
     />
   );
 }

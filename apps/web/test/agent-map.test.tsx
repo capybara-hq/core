@@ -1,14 +1,16 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { agentTreeNodes, liveStatus, logWord } from "../src/components/conversation/AgentMap";
+import { useSubtreeStops } from "../src/components/conversation/right-area/subtree-stops";
 import type { AgentTreeNode, ConversationEvent } from "../src/lib/conversations";
 import {
   agentTreeQuery,
   conversationFollowUps,
   conversationQuery,
 } from "../src/lib/query/conversation";
+import { keys } from "../src/lib/query/keys";
 import { TREE_PROGRESS_MS, TREE_TRAILING_READS } from "../src/lib/subagents";
 import { type Call, json, stubApi } from "./support/api";
 import {
@@ -22,6 +24,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
+import { pageElement, testQueryClient } from "./support/render";
 
 /**
  * Agent map spec §9.2 (Task C1): the agent map's level 1 opened from the conversation page, from
@@ -1310,7 +1313,54 @@ describe("stopping a sub-agent from the map (AC5)", () => {
     expect(headStatus(dialog)).toBe("aborted");
   });
 
-  it("a failed request shows one stop-specific toast, logs the browser's reason, and frees Stop", async () => {
+  function mountStops() {
+    const client = testQueryClient();
+    const hook = renderHook(() => useSubtreeStops("o1", "c1", []), {
+      wrapper: ({ children }) => pageElement(children, { client }),
+    });
+    return { ...hook, client };
+  }
+  it("releases a cold stop on the first terminal log without mistaking an earlier run for the current one", async () => {
+    api(parentEvents(), undefined, {
+      [`POST ${CHILD}/abort`]: () => json(202, { runId: "run-ch1" }),
+    });
+    const { result } = mountStops();
+    act(() => result.current.stop("ch1"));
+    const end = finishedAt(9);
+    act(() => result.current.observe("ch1", [end, runStarted(10, "next")]));
+    expect(result.current.ids.has("ch1")).toBe(true);
+    act(() =>
+      result.current.observe("ch1", [
+        end,
+        runStarted(10, "next"),
+        ev(11, "run_aborted", {}, "next"),
+      ]),
+    );
+    expect(result.current.ids.has("ch1")).toBe(false);
+    act(() => result.current.stop("ch1"));
+    act(() => result.current.observe("ch1", [end]));
+    expect(result.current.ids.has("ch1")).toBe(false);
+  });
+  it.each(["tree", "log"])("checks the grandchild's %s after run.not_active", async (source) => {
+    const snapshot = tree("running");
+    const gc = snapshot.root.children[0]?.children[0];
+    if (gc && source === "tree") gc.status = "aborted";
+    api(parentEvents(), () => json(200, snapshot), {
+      [`POST ${GRANDCHILD}/abort`]: () =>
+        json(409, { error: { code: "run.not_active", message: "ended" } }),
+      [`GET ${GRANDCHILD}/events`]: () => json(200, { events: [] }),
+    });
+    const { result, client } = mountStops();
+    client.setQueryData(keys.org("o1").conversation("c1").agentTree(), snapshot.root);
+    client.setQueryData(keys.org("o1").conversation("gc1").events(), {
+      events: source === "log" ? [ev(3, "run_aborted", {}, "g", "gc1")] : [runStarted(2)],
+      turnsBefore: 0,
+    });
+    act(() => result.current.stop("gc1"));
+    await waitFor(() => expect(result.current.ids.size).toBe(0));
+    expect(toasts()).toEqual([]);
+  });
+  it("rechecks a lost stop response before freeing Stop", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const calls = api(parentEvents(), undefined, {
       [`POST ${CHILD}/abort`]: () => {
@@ -1322,9 +1372,8 @@ describe("stopping a sub-agent from the map (AC5)", () => {
     const dialog = await detailDialog();
     await userEvent.setup().click(await within(dialog).findByRole("button", { name: "Stop" }));
     await waitFor(() => expect(toasts()).toHaveLength(1));
-    expect(toasts()[0]).toBe(
-      "Couldn't stop: Cannot reach the server. Check your network connection.",
-    );
+    expect(toasts()).toEqual([en.chat.external.stopUnconfirmed]);
+    expect(calls.some((c) => c.url.startsWith(`${CHILD}/events`) && afterOf(c) === 8)).toBe(true);
     expect(abortCalls(calls)).toBe(1);
     // the browser's own message goes to the console, not the UI
     expect(warn).toHaveBeenCalled();

@@ -42,6 +42,54 @@ describe("useStopUnderWay", () => {
     expect(result.current.requested).toBe(false);
   });
 
+  it("retires a stop after an optimistic interjection even if the end arrived out of order", () => {
+    const { result, rerender } = mount();
+    rerender({ events: [...running, userMsg(5, "again")] });
+    act(() => result.current.begin());
+    rerender({ events: [...running, aborted(4), userMsg(5, "again"), runStarted(6, "r2")] });
+    expect(result.current.requested).toBe(false);
+  });
+  it("clears an unconfirmed stop at the next external message", async () => {
+    const { result, rerender } = mount();
+    act(() => result.current.begin());
+    await act(async () => vi.advanceTimersByTimeAsync(STOP_FALLBACK_MS));
+    expect(result.current.unconfirmed).toBe(true);
+    rerender({
+      events: [...running, ev(3, "external_user_message", { messageId: "m2", text: "next" }, null)],
+    });
+    expect(result.current.unconfirmed).toBe(false);
+  });
+  it("bounds a stalled read and ignores its late response after retry", async () => {
+    let finish = () => {};
+    const { result } = mount(
+      () =>
+        new Promise<void>((r) => {
+          finish = r;
+        }),
+    );
+    act(() => result.current.begin());
+    await act(async () => vi.advanceTimersByTimeAsync(STOP_FALLBACK_MS * 2));
+    expect(result.current.unconfirmed).toBe(true);
+    act(() => result.current.begin());
+    await act(async () => finish());
+    expect(result.current.requested).toBe(true);
+  });
+
+  it("bounds a pending stop restored from detail and never adopts it twice on a new turn", async () => {
+    const first = [ev(1, "external_user_message", { messageId: "m1" }, null)];
+    const { result, rerender } = renderHook(
+      (events) => useStopUnderWay("c1", events, async () => {}, true),
+      { initialProps: first },
+    );
+    expect(result.current.requested).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(STOP_FALLBACK_MS));
+    expect(result.current.unconfirmed).toBe(true);
+    expect(result.current.requested).toBe(false);
+    rerender([...first, ev(2, "external_user_message", { messageId: "m2" }, null)]);
+    expect(result.current.unconfirmed).toBe(false);
+    expect(result.current.requested).toBe(false);
+  });
+
   it("never carries over to another conversation", async () => {
     const fallback = vi.fn(() => Promise.resolve());
     const { result, rerender } = mount(fallback);

@@ -1,66 +1,97 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Conversation, ConversationEvent } from "./conversations";
 
-/**
- * How long a stop may stay under way without the run's end reaching the log: then the page reads
- * the log (and what else the caller names) once more and lets Stop be pressed again (the kernel's
- * abort is idempotent). AC5 fix round 1.
- */
 export const STOP_FALLBACK_MS = 15_000;
+const READ_LIMIT_MS = 5_000;
 
-/**
- * The newest run end (or a local agent's turn end) of a log (its terminal event's seq; 0 without one). A seq, not a count, so
- * earlier pages of the log loaded meanwhile (history paging spec §5) never look like a new end.
- */
-export const runEnds = (events: readonly ConversationEvent[]): number =>
-  events.findLast(
+/** A lost response can also mean the re-read never settles. Never lock Stop indefinitely. */
+export async function boundedStopRead(read: () => Promise<unknown>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, READ_LIMIT_MS);
+    });
+    await Promise.race([read(), limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function stopBoundary(events: readonly ConversationEvent[]) {
+  // A cloud interjection can arrive before the preceding run's end. Its seq is not a boundary.
+  return events.findLast(
     (e) =>
+      e.type === "run_started" ||
+      e.type === "external_user_message" ||
       e.type === "run_finished" ||
       e.type === "run_failed" ||
       e.type === "run_aborted" ||
-      // a local agent's turn (external conversation) has no run: its end is its `external_turn`
       e.type === "external_turn",
-  )?.seq ?? 0;
+  );
+}
 
-/**
- * A stop under way (agent map §6.16.28 `stopping`, the composer's stop): `begin()` at the click; it
- * ends when the log gains a run's end after the click (so an end followed at once by a restart
- * does not carry it into the new run), when the caller calls `release()` (the request failed),
- * or after {@link STOP_FALLBACK_MS}, once `fallback` (a merged re-read) has settled. `scope` is the
- * conversation: a stop never carries over to another one (every caller is keyed per conversation
- * today; this holds without the key too).
- */
+type Attempt = {
+  scope: string;
+  seq: number;
+  token: symbol;
+  restored: boolean;
+  unconfirmed: boolean;
+};
+
+/** Only the owner sees a pending local stop after refresh. */
+export function pendingLocalStop(row: Conversation | undefined, accountId: string | undefined) {
+  return Boolean(accountId && row?.accountId === accountId && row.localStop);
+}
+
+/** Bind a request to its run. An end or another start retires the request, not the new run. */
 export function useStopUnderWay(
   scope: string,
   events: readonly ConversationEvent[],
   fallback: () => Promise<unknown>,
+  localPending = false,
 ) {
-  const ends = useMemo(() => runEnds(events), [events]);
-  const [attempt, setAttempt] = useState<{
-    scope: string;
-    seq: number;
-    token: symbol;
-    unconfirmed: boolean;
-  }>();
+  const boundary = useMemo(() => stopBoundary(events)?.seq ?? 0, [events]);
+  const [attempt, setAttempt] = useState<Attempt>();
   const current = useRef<symbol | undefined>(undefined);
-  const seq = useRef(0);
-  seq.current = events.at(-1)?.seq ?? 0;
+  const reading = useRef<symbol | undefined>(undefined);
   const fallbackRef = useRef(fallback);
-  fallbackRef.current = fallback;
-  const expired = attempt && (scope !== attempt.scope || ends > attempt.seq);
-  if (expired) {
-    current.current = undefined;
-    setAttempt(undefined);
-  }
+  const seq = useRef(0);
+  useLayoutEffect(() => {
+    seq.current = boundary || events.at(-1)?.seq || 0;
+    fallbackRef.current = fallback;
+  }, [boundary, events, fallback]);
   const release = useCallback(() => {
     current.current = undefined;
     setAttempt(undefined);
   }, []);
+  const expired =
+    attempt &&
+    (scope !== attempt.scope || boundary > attempt.seq || (attempt.restored && !localPending));
+  useLayoutEffect(() => {
+    if (expired) release();
+  }, [expired, release]);
+  const begin = useCallback(
+    (submit?: (token: symbol) => void, restored = false) => {
+      if (current.current) return;
+      const token = Symbol();
+      current.current = token;
+      setAttempt({ scope, seq: seq.current, token, restored, unconfirmed: false });
+      submit?.(token);
+    },
+    [scope],
+  );
+  // Adopt a server-side wait once. A stale detail must not renew the lock on timeout or restart.
+  const adopted = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (localPending && adopted.current !== scope && !attempt) begin(undefined, true);
+    adopted.current = localPending ? scope : undefined;
+  }, [scope, localPending, begin, attempt]);
   const check = useCallback(async (token: symbol) => {
-    if (current.current !== token) return;
-    await fallbackRef.current().catch(() => undefined);
+    if (current.current !== token || reading.current === token) return;
+    reading.current = token;
+    await boundedStopRead(fallbackRef.current).catch(() => undefined);
     if (current.current !== token) return;
     current.current = undefined;
     setAttempt((a) => (a?.token === token ? { ...a, unconfirmed: true } : a));
@@ -70,36 +101,13 @@ export function useStopUnderWay(
     const timer = setTimeout(() => void check(attempt.token), STOP_FALLBACK_MS);
     return () => clearTimeout(timer);
   }, [attempt, check]);
-  const begin = useCallback(
-    (submit?: (token: symbol) => void) => {
-      if (current.current) return;
-      const token = Symbol();
-      current.current = token;
-      setAttempt({ scope, seq: seq.current, token, unconfirmed: false });
-      submit?.(token);
-    },
-    [scope],
-  );
   const isCurrent = useCallback((token: symbol) => current.current === token, []);
   return {
-    requested: !!attempt && !attempt.unconfirmed,
-    unconfirmed: !!attempt?.unconfirmed,
+    requested: !!attempt && !expired && !attempt.unconfirmed,
+    unconfirmed: !!attempt?.unconfirmed && !expired,
     begin,
     release,
     check,
     isCurrent,
-  };
-}
-
-export function stopFeedback(
-  state: ReturnType<typeof useStopUnderWay>,
-  row: Conversation | undefined,
-  accountId: string | undefined,
-  unconfirmed: string,
-) {
-  return {
-    stopping:
-      state.requested || Boolean(accountId && row?.accountId === accountId && row.localStop),
-    stopNotice: state.unconfirmed ? unconfirmed : undefined,
   };
 }

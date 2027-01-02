@@ -37,7 +37,7 @@ import { refreshUiViews } from "../../lib/query/ui";
 import { HOME_PATH } from "../../lib/routes";
 import type { Me } from "../../lib/session";
 import { isVisibleReturn, onForeground } from "../../lib/sse";
-import { stopFeedback, useStopUnderWay } from "../../lib/stop";
+import { pendingLocalStop, useStopUnderWay } from "../../lib/stop";
 import {
   acceptCompaction,
   acceptSuggestion,
@@ -664,7 +664,12 @@ export function useConversation(
       refreshForEvent(qc, orgId, conversationId, e),
     );
   }, [qc, orgId, conversationId, localStop]);
-  const stopState = useStopUnderWay(conversationId, state.events, catchUp);
+  const stopState = useStopUnderWay(
+    conversationId,
+    state.events,
+    catchUp,
+    loaded && pendingLocalStop(row.data, accountId),
+  );
   const interrupted = archiveChange === conversationId || stopState.requested || log.isError;
   const blocked = interrupted || row.data?.localReadOnly || Object.keys(externalFrames).length;
   const input = blocked ? undefined : events;
@@ -788,7 +793,8 @@ export function useConversation(
     suggestion,
     running: state.running,
     waiting: state.waiting,
-    ...stopFeedback(stopState, row.data, accountId, t("external.stopUnconfirmed")),
+    stopping: stopState.requested,
+    stopNotice: stopState.unconfirmed ? t("external.stopUnconfirmed") : undefined,
     stop,
     send,
     merge,

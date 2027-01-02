@@ -459,6 +459,27 @@ describe("ComposerBox (§6.16.2)", () => {
     }
   });
 
+  it("accepts a first deliberate Stop immediately after keyboard send with a persistent listbox", () => {
+    const stop = vi.fn();
+    const box = (running: boolean) => (
+      <DesignProvider locale="en">
+        <div role="listbox" aria-label="Files" />
+        <ComposerBox
+          {...composer({
+            send: running ? { mode: "stop", onClick: stop } : { mode: "send", onClick: noop },
+          })}
+        />
+      </DesignProvider>
+    );
+    const view = render(box(false));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }), { detail: 0 });
+    view.rerender(box(true));
+    const button = screen.getByRole("button", { name: "Stop" });
+    fireEvent.pointerDown(button);
+    fireEvent.click(button, { detail: 1 });
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it("stop mode renders a Stop button", () => {
     wrap(<ComposerBox {...composer({ send: { mode: "stop", onClick: noop } })} />);
     expect(screen.getByRole("button", { name: "停止" })).toBeTruthy();
