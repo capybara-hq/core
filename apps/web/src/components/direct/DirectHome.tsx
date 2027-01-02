@@ -14,16 +14,17 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useRef } from "react";
+import { useContext, useRef } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { agentsQuery } from "../../lib/query/agents";
 import { drawerRecentQuery } from "../../lib/query/shell";
 import { newConversationPath } from "../../lib/routes";
 import { PendingBubbles } from "../conversation/PendingBubbles";
 import { useSession } from "../shell/session";
-import { item } from "./DirectFrame";
+import { item, RunningContext } from "./DirectFrame";
 import { useComputer } from "./use-computer";
 import { useDirectFirst } from "./use-direct-first";
+import { localTool } from "./use-direct-lists";
 import { useDirectOptions } from "./use-direct-options";
 
 function useGreeting() {
@@ -82,10 +83,14 @@ export function DirectHome({ orgId, id }: { orgId: string; id: string }) {
     item(a.id, a.definition.name, () => router.push(newConversationPath(a.id))),
   );
   const formatTime = workspaceTimeFormatter(locale, useNow(), zone);
+  const running = useContext(RunningContext);
   const recentItems = recent.data?.conversations.slice(0, 3).map((row) => ({
     id: row.id,
+    tool:
+      row.external?.extension === "local-agents" ? localTool(row.external.targetKey) : undefined,
     title: row.title || untitledLabel(new Date(row.createdAt), locale, zone),
-    meta: formatTime(new Date(row.updatedAt)),
+    colored: running.has(row.id) || !!row.unread,
+    meta: running.has(row.id) ? t("ws.status.working") : formatTime(new Date(row.updatedAt)),
     onSelect: () => router.push(`/chat/${encodeURIComponent(row.id)}`),
   }));
   const retry = recent.isError

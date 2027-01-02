@@ -1,4 +1,4 @@
-import { daysAgo, formatClockTime, formatRelative } from "../display/date-time";
+import { daysAgo, formatClockTime, formatListTime, formatRelative } from "../display/date-time";
 import { type Locale, messages } from "../i18n";
 
 /** Replace `{key}` placeholders in a design i18n message string. */
@@ -17,7 +17,10 @@ export function workspaceTimeFormatter(locale: Locale, now: number, timeZone?: s
   const copy = messages[locale];
   return (updatedAt: Date) => {
     if (!Number.isFinite(updatedAt.getTime())) return "—";
-    if (daysAgo(updatedAt, now, timeZone) !== 0) return date.format(updatedAt);
+    if (daysAgo(updatedAt, now, timeZone) !== 0) {
+      if (now - updatedAt.getTime() < 3600000) return date.format(updatedAt);
+      return formatListTime(updatedAt, locale, now, timeZone);
+    }
     const minutes = Math.floor((now - updatedAt.getTime()) / 60000);
     if (minutes < 1) return copy["sidebar.now"];
     if (minutes < 60) return formatRelative(new Date(now - minutes * 60_000), locale, now);

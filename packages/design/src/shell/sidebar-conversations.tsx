@@ -39,6 +39,7 @@ export type SidebarConversation = {
   href: string;
   activity: SidebarActivity;
   /** Keep the reported activity for filtering when execution is unconfirmed. */
+  localTarget?: string;
   suppressRunning?: boolean;
   /** The caller removes expired observations. Absence does not imply a stopped process. */
   localProcess?:
@@ -56,6 +57,7 @@ export type SidebarGroup = {
   key: string;
   title: string;
   /** Optional display parts. The full title still labels the toggle and the new chat action. */
+  shortTitle?: string;
   folderLabel?: { device: string; directory: string; qualifier?: string };
   kind: "folder" | "device" | "unbound";
   /** All matching conversations, including unloaded pages. */

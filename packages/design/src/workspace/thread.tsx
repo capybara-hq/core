@@ -42,7 +42,7 @@ export function WorkspaceHandoff({
       onKeyDownCapture={guardActivation}
       onClick={onComputer}
     >
-      <WorkspaceIcon name="monitor-smartphone" size={14} />
+      <WorkspaceIcon name={needsComputer ? "laptop" : "monitor-smartphone"} size={14} />
       {t("ws.thread.newWithComputer")}
       <HitArea />
     </button>

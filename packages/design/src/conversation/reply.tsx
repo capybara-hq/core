@@ -1,9 +1,12 @@
 import { type JSX, type ReactNode, useEffect, useState } from "react";
-import { useTimeZone } from "../clock";
+import { useNow, useTimeZone } from "../clock";
+import { guardActivation } from "../controls/activation";
 import { IconButton } from "../controls/button";
 import { formatClockTime, formatDateTime } from "../display/date-time";
 import { Icon } from "../icons/icon";
-import { useDesignT } from "../provider";
+import { useDesignLocale, useDesignT } from "../provider";
+import { workspaceTimeFormatter } from "../workspace/copy";
+import { HitArea, WorkspaceIcon } from "../workspace/glyphs";
 
 // An agent reply's actions (spec §6.16.4a): copy and the reply's time under an answer, shown on
 // hover or focus within, always on touch.
@@ -15,6 +18,7 @@ export type ReplyActionsProps = {
   at: Date | number | string;
   /** Pins the look of the catalog and reference blocks: drawn as on hover. */
   shown?: boolean;
+  workspace?: boolean;
   /** Pins the confirmation look (a check and "Copied"). */
   copied?: boolean;
 };
@@ -37,9 +41,25 @@ const COPY_ICON_NAME = {
   manual: "circle-alert",
 } as const;
 
+function WorkspaceTime({ date }: { date: Date }) {
+  const zone = useTimeZone();
+  const format = workspaceTimeFormatter(useDesignLocale(), useNow(), zone);
+  return (
+    <time
+      data-part="reply-time"
+      className="cb-ws-ma-time"
+      title={formatDateTime(date, "full", zone)}
+      dateTime={Number.isFinite(date.getTime()) ? date.toISOString() : undefined}
+    >
+      {format(date)}
+    </time>
+  );
+}
+
 export function ReplyActions({
   markdown,
   at,
+  workspace,
   shown,
   copied: pinned,
 }: ReplyActionsProps): JSX.Element {
@@ -66,6 +86,24 @@ export function ReplyActions({
   const date = new Date(at);
   const valid = !Number.isNaN(date.getTime());
   const label = t(COPY_LABEL_KEY[state]);
+  if (workspace)
+    return (
+      <div data-part="reply-actions" className="cb-ws-ma">
+        <button
+          data-part="reply-copy"
+          type="button"
+          className="cb-ws-ib"
+          aria-label={label}
+          title={label}
+          onKeyDownCapture={guardActivation}
+          onClick={() => void copy()}
+        >
+          <WorkspaceIcon name={COPY_ICON_NAME[state]} size={16} />
+          <HitArea />
+        </button>
+        <WorkspaceTime date={date} />
+      </div>
+    );
   return (
     <div
       className="cb-reply-actions"

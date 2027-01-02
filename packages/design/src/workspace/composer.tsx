@@ -24,6 +24,7 @@ function ExtrasChip({ chip }: { chip: WorkspaceComposerChip }) {
     <button
       type="button"
       data-part="chip"
+      data-connectors={chip.id === "connectors" || undefined}
       className={chip.hideOnCompact ? "cb-ws-chip cb-ws-hide" : "cb-ws-chip"}
       onKeyDownCapture={guardActivation}
       onClick={chip.menuItems ? undefined : chip.onClick}
@@ -34,7 +35,7 @@ function ExtrasChip({ chip }: { chip: WorkspaceComposerChip }) {
       ) : null}
       {chip.tool ? <ToolGlyph tool={chip.tool} colored /> : null}
       {chip.icon ? <WorkspaceIcon name={chip.icon} size={14} /> : null}
-      {chip.label}
+      {chip.id === "connectors" ? <span className="cb-ws-cut">{chip.label}</span> : chip.label}
     </button>
   );
 

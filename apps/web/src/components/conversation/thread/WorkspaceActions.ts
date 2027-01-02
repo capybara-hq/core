@@ -6,6 +6,7 @@ export const WorkspaceActions = createContext<{
   conversationId: string;
   blocked: boolean;
   pending: readonly PendingSend[];
+  afterReply(seq: number): ReactNode;
   afterUser(e: Extract<TimelineEntry, { kind: "user" }>): ReactNode;
   retry(run: FailedRun): void;
 } | null>(null);

@@ -7,7 +7,7 @@ import {
   type WorkspaceModelNotice,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import type { Effort } from "../../lib/agents";
@@ -15,7 +15,7 @@ import type { Conversation, MessageInput, ModelRef } from "../../lib/conversatio
 import type { PermissionSelection } from "../../lib/permissions";
 import { type PermissionProfile, setConversationPermissions } from "../../lib/permissions";
 import { modelsQuery } from "../../lib/query/conversation";
-import { directPreviewQuery, directQuery } from "../../lib/query/direct";
+import { type DirectAvailability, directPreviewQuery, directQuery } from "../../lib/query/direct";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { permissionsQuery } from "../../lib/query/permissions";
@@ -46,7 +46,10 @@ function useDirectMode(orgId: string, row?: Conversation) {
   const source = row ? current : preview;
   const allowed = source.data?.allowedProfiles ?? [];
   const profile = row ? current.data?.profile : (choice ?? "request-approval");
-  const modeLabel = profile ? t(PROFILE_KEY[profile]) : t("requestApproval");
+  const copy = useDesignT();
+  let modeLabel = profile ? t(PROFILE_KEY[profile]) : t("requestApproval");
+  if (profile === "approve-for-me") modeLabel = copy("ws.composer.mode.auto");
+  if (profile === "request-approval") modeLabel = copy("ws.composer.mode.ask");
   const modeMenu = allowed.map((p) =>
     item(
       p,
@@ -83,9 +86,13 @@ function useDirectModel(orgId: string, defaultModel: ModelRef | null, row?: Conv
   const efforts = declaredEfforts(found?.info);
   const current = choice ? choice.effort : row?.selection?.effort;
   const effort = efforts.find((e) => e === current);
+  const copy = useDesignT();
+  let effortLabel = effort ? t(`chat.effort.${effort}`) : undefined;
+  if (effort === "low" || effort === "medium" || effort === "high")
+    effortLabel = copy(`ws.composer.effort.${effort}`);
   const model: WorkspaceComposerProps["model"] = {
     label: found?.info.displayName || found?.ref.model || t("direct.model"),
-    effort: effort ? t(`chat.effort.${effort}`) : undefined,
+    effort: effortLabel,
     menuItems: choices.map(({ info, ref }) =>
       item(
         JSON.stringify(ref),
@@ -126,6 +133,29 @@ function deviceMode(picker: PickerProps) {
             .map((i) => item(i.id, i.label, () => picker.onPick(i.id), i.checked)),
         ),
   };
+}
+
+function useConnectorMenu(state: DirectAvailability | undefined) {
+  const labels = useTranslations();
+  const router = useRouter();
+  const connectors =
+    state?.connectors.filter(
+      (c) => c.state === "ready" && c.credential !== "missing" && (c.toolCount > 0 || c.resources),
+    ) ?? [];
+  const locale = useLocale();
+  const extras: WorkspaceComposerProps["extras"] = [];
+  if (connectors.length)
+    extras.push({
+      id: "connectors",
+      icon: "connector",
+      label:
+        connectors.map((c) => c.name).join(locale === "zh" ? "、" : ", ") ||
+        labels("direct.connectors"),
+      menuItems: connectors.map((c) =>
+        item(c.id, c.name, () => router.push(`/connectors/${encodeURIComponent(c.id)}`)),
+      ),
+    });
+  return extras;
 }
 
 export function useDirectOptions(orgId: string, row?: Conversation, placement: Placement = {}) {
@@ -171,19 +201,7 @@ export function useDirectOptions(orgId: string, row?: Conversation, placement: P
       };
   } else if (!found || mode.stale) notice = { message: labels("direct.changed"), ...retry };
   else if (mode.write.error) notice = { message: explain(mode.write.error), ...retry };
-  const connectors =
-    state?.connectors.filter(
-      (c) => c.state === "ready" && c.credential !== "missing" && (c.toolCount > 0 || c.resources),
-    ) ?? [];
-  const extras: WorkspaceComposerProps["extras"] = [];
-  if (connectors.length)
-    extras.push({
-      id: "connectors",
-      label: labels("direct.connectors"),
-      menuItems: connectors.map((c) =>
-        item(c.id, c.name, () => router.push(`/connectors/${encodeURIComponent(c.id)}`)),
-      ),
-    });
+  const extras = useConnectorMenu(state);
   return {
     notice,
     providers: models.data?.providers,

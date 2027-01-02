@@ -34,6 +34,12 @@ import { useSession } from "../shell/session";
 type Actions = { visit(path: string): void; newChat(): void; close(): void };
 type Translate = ReturnType<typeof useDesignT>;
 
+export function localTool(key?: string) {
+  if (key === "codex") return "codex" as const;
+  if (key === "claude-code") return "cc" as const;
+  return undefined;
+}
+
 function status(row: SidebarConversation) {
   if (row.pendingActions?.length || row.activity === "waiting") return "wait";
   if (row.localProcess?.state === "running" || (!row.suppressRunning && row.activity === "running"))
@@ -89,6 +95,7 @@ function useRows(all: SidebarConversations, actions: Actions) {
     return {
       id: item.id,
       title,
+      tool: localTool(item.localTarget),
       active: item.id === all.activeId,
       unread: item.unread,
       status: status(item),
@@ -112,8 +119,8 @@ function useRows(all: SidebarConversations, actions: Actions) {
       : undefined;
     return {
       id: entry + g.key,
-      label: direct ? t("ws.directChat") : g.title,
-      icon: direct ? "channel" : "folder-dashed",
+      label: direct ? t("ws.directChat") : (g.shortTitle ?? g.title),
+      icon: g.kind === "folder" ? "folder-git-2" : "folder-dashed",
       onNewSession: direct ? actions.newChat : onNewSession,
       items: g.conversations.map((i) => row(i, entry === "archived")),
       afterItems: moreRows(g, t),
@@ -269,7 +276,6 @@ export function useDirectLists(orgId: string, all: SidebarConversations, actions
     dialog,
     sidebar: {
       ...bots,
-      emptyBotSummary: t("ws.onboarding.botDesc"),
       groups,
       afterGroups,
       sessionCount: archived ? all.archived.count : total,

@@ -152,10 +152,15 @@ function waitingForLocalStart(conv: ReturnType<typeof useConversation>) {
 
 // Keep the optimistic row inside the same keyed list as its receipt. The
 // event log stays authoritative for read positions, prompts and process grouping.
-function withSendingRows(tl: ReturnType<typeof useConversationTimeline>) {
-  if (!tl.pending.shown.length) return tl.threadEntries;
+function workspaceRows(tl: ReturnType<typeof useConversationTimeline>) {
+  // The title's conversation details retain the full run ledger. Keep
+  // limits, compaction outcomes, errors and stops in the conversation.
+  const visible = tl.threadEntries.filter(
+    (e) => e.kind !== "run" || e.status !== "ok" || e.compact || e.limit !== undefined,
+  );
+  if (!tl.pending.shown.length) return visible;
   return [
-    ...tl.threadEntries,
+    ...visible,
     ...tl.pending.shown.map((p) => ({
       kind: "user" as const,
       key: `client:${p.clientMessageId}`,
@@ -234,7 +239,7 @@ function ConversationThread({
       <Thread
         orgId={orgId}
         conversationId={conversationId}
-        entries={workspace ? withSendingRows(tl) : tl.threadEntries}
+        entries={workspace ? workspaceRows(tl) : tl.threadEntries}
         read={tl.read}
         {...(tl.latestPrompt ? { latestPrompt: tl.latestPrompt } : {})}
         info={tl.info}

@@ -27,6 +27,7 @@ import { SidebarChoiceContext } from "../shell/frame-state";
 import { useSession } from "../shell/session";
 import { useDirectLists } from "./use-direct-lists";
 
+export const RunningContext = createContext<ReadonlySet<string>>(new Set());
 export const DirectContext = createContext<string | null>(null);
 type Props = {
   org: Membership;
@@ -156,6 +157,7 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
   const newChat = () => visit(`/?new=${newClientMessageId()}`);
   const { sidebar, menu, dialog } = useDirectLists(org.orgId, lists, { visit, newChat, close });
   const menus = useMenus(props, visit, newChat, !row);
+  const labels = useTranslations();
   const title = row?.title || t("ws.directChat");
   return (
     <DirectContext.Provider value={draft}>
@@ -166,7 +168,19 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
         onDrawerOpenChange={setDrawer}
         onToggleSidebar={toggle}
         onOpenSearch={search}
-        titleBar={row ? { title, menuItems: menu(row.id, title, !!row.archivedAt) } : undefined}
+        titleBar={
+          row
+            ? {
+                title,
+                menuItems: [
+                  item("details", labels("direct.details"), () =>
+                    visit(`/chat/${encodeURIComponent(row.id)}?classic=1`),
+                  ),
+                  ...menu(row.id, title, !!row.archivedAt),
+                ],
+              }
+            : undefined
+        }
         sidebar={{
           ...sidebar,
           ...menus,
@@ -176,7 +190,17 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
           onCollapse: toggle,
         }}
       >
-        {children}
+        <RunningContext.Provider
+          value={
+            new Set(
+              sidebar.groups.flatMap((group) =>
+                group.items.filter((item) => item.status === "run").map((item) => item.id),
+              ),
+            )
+          }
+        >
+          {children}
+        </RunningContext.Provider>
       </WorkspaceShell>
       {dialog}
     </DirectContext.Provider>

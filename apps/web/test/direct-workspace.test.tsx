@@ -279,7 +279,7 @@ it("switches mode, model and effort before the first turn without a dialog", asy
   home();
   await type("hello");
   const user = userEvent.setup();
-  await user.click(screen.getByText("Request approval"));
+  await user.click(screen.getByText("Ask me"));
   await user.click(await screen.findByText("Approve for me"));
   await user.click(screen.getByText("Fake 1"));
   await user.click(await screen.findByText("Fake 2"));
@@ -311,6 +311,46 @@ it("only offers attachments with storage and sends a picked library file by ID",
   fireEvent.click(send());
   await waitFor(() => expect(posts(calls)).toHaveLength(1));
   expect(bodyOf(posts(calls)[0])).toMatchObject({ message: { text: "discuss", files: ["f1"] } });
+});
+
+it("places a confirmed computer handoff between the final answer and its actions", async () => {
+  const { container } = thread(
+    history(
+      userMsg(1, "my request"),
+      runStarted(2),
+      ev(3, "model_call", {
+        step: 1,
+        provider: "model-fake",
+        model: "fake-1",
+        request: { absorbedUpToSeq: 1, tools: [] },
+      }),
+      ev(4, "assistant_message", {
+        step: 1,
+        stopReason: "tool_use",
+        content: [{ type: "tool_call", id: "call", name: "Bash", input: { command: "pwd" } }],
+      }),
+      ev(5, "tool_result", {
+        step: 1,
+        callId: "call",
+        toolKey: "Bash",
+        content: "Internal instruction",
+        isError: true,
+        deviceRefusal: { reason: "device_policy_none", action: "start_new_chat_with_device" },
+      }),
+      ev(6, "assistant_message", {
+        step: 2,
+        stopReason: "end_turn",
+        content: [{ type: "text", text: "Need the repository" }],
+      }),
+      ev(7, "run_finished", { reason: "end_turn", consumedUpToSeq: 1 }),
+    ),
+  );
+  await screen.findByText("Need the repository");
+  const actions = container.querySelectorAll("[data-part=handoff]");
+  expect(actions).toHaveLength(1);
+  expect(actions[0]?.previousElementSibling?.textContent).toBe("Need the repository");
+  expect(actions[0]?.nextElementSibling?.getAttribute("data-part")).toBe("reply-actions");
+  expect(container.querySelector("[data-part=tool-errors]")?.textContent).toMatch(/computer/i);
 });
 
 it("hands off the message consumed by the tool step, never a later interjection", async () => {
@@ -423,6 +463,9 @@ it("renders structured replies with the same semantic and safe Markdown as a con
   expect(screen.getByRole("link", { name: "docs" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "bad" })).toBeNull();
   expect(container.querySelector('[data-entry="process"]')).toBeTruthy();
+  expect(container.querySelector('[data-run-status="ok"]')).toBeNull();
+  expect(container.querySelector('[data-part="reply-copy"]')).toBeTruthy();
+  expect(container.querySelector('[data-part="reply-time"]')?.textContent).toBeTruthy();
 });
 
 it("retries the failed run from its inline error without visiting the classic page", async () => {

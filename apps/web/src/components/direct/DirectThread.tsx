@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 import { useRef } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { readDirectDraft, saveDirectDraft } from "../../lib/direct-draft";
+import type { ThreadEntry } from "../../lib/process";
 import type { TimelineEntry } from "../../lib/timeline";
 import { type ComposerControl, newClientMessageId } from "../conversation/ComposerBar";
 import { useConversationPage } from "../conversation/ConversationView";
@@ -16,12 +17,19 @@ import { useDirectReply } from "./use-direct-reply";
 
 function refusalMessages(events: ConversationState["events"]) {
   const refused = new Set<number>();
+  const origins = new Map<string, number>();
+  const replies = new Map<number, number>();
   // A message can arrive while the model is already calling a tool. Only
   // consider messages the corresponding step actually saw.
   const absorbed = new Map<string, number>();
   const messages: number[] = [];
   for (const event of events) {
     if (event.type === "user_message") messages.push(event.seq);
+    if (event.type === "assistant_message" && event.runId) {
+      const seq = origins.get(event.runId);
+      if (seq !== undefined && seq === messages.at(-1) && event.payload.stopReason === "end_turn")
+        replies.set(event.seq, seq);
+    }
     if (event.type === "model_call")
       absorbed.set(`${event.runId}/${event.payload.step}`, event.payload.request.absorbedUpToSeq);
     if (
@@ -32,16 +40,35 @@ function refusalMessages(events: ConversationState["events"]) {
     const upto = absorbed.get(`${event.runId}/${event.payload.step}`);
     if (upto === undefined) continue;
     const original = messages.findLast((seq) => seq <= upto);
-    if (original !== undefined) refused.add(original);
+    if (original !== undefined) {
+      refused.add(original);
+      if (event.runId) origins.set(event.runId, original);
+    }
   }
-  return refused;
+  return { refused, replies };
 }
-function useHandoff(orgId: string, conv: ConversationState) {
+function useHandoff(orgId: string, conv: ConversationState, entries: readonly ThreadEntry[]) {
   const labels = useTranslations();
   const toast = useToast();
   const account = useSession().me.account.id;
   const router = useRouter();
-  const refused = refusalMessages(conv.events);
+  const { refused, replies } = refusalMessages(conv.events);
+  const users = new Map<number, Extract<TimelineEntry, { kind: "user" }>>();
+  const placed = new Set<number>();
+  for (const e of entries) {
+    if (e.kind === "user") users.set(e.seq, e);
+    if (
+      e.kind !== "prose" ||
+      e.responseSeq === undefined ||
+      e.streaming ||
+      e.narration ||
+      e.at === undefined ||
+      !e.text.trim()
+    )
+      continue;
+    const original = replies.get(e.responseSeq);
+    if (original !== undefined) placed.add(original);
+  }
   function handoff(e: Extract<TimelineEntry, { kind: "user" }>) {
     const next = newClientMessageId();
     const draftKey = firstDraftKey(account, orgId, next);
@@ -61,10 +88,20 @@ function useHandoff(orgId: string, conv: ConversationState) {
     router.push(`/?new=${encodeURIComponent(next)}&computer=1${refs ? "&references=1" : ""}`);
   }
 
-  return (e: Extract<TimelineEntry, { kind: "user" }>) =>
-    conv.conversation?.devicePolicy === "none" && e.authorAccountId === account ? (
+  function button(e: Extract<TimelineEntry, { kind: "user" }>) {
+    return conv.conversation?.devicePolicy === "none" && e.authorAccountId === account ? (
       <WorkspaceHandoff needsComputer={refused.has(e.seq)} onComputer={() => handoff(e)} />
     ) : null;
+  }
+  return {
+    afterUser: (e: Extract<TimelineEntry, { kind: "user" }>) =>
+      placed.has(e.seq) ? null : button(e),
+    afterReply: (seq: number) => {
+      const original = replies.get(seq);
+      const e = original === undefined ? undefined : users.get(original);
+      return e ? button(e) : null;
+    },
+  };
 }
 
 function visibleMessage(e: Extract<TimelineEntry, { kind: "user" }>) {
@@ -76,7 +113,6 @@ function visibleMessage(e: Extract<TimelineEntry, { kind: "user" }>) {
 export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
   const t = useDesignT();
   const labels = useTranslations();
-  const router = useRouter();
   const composer = useRef<ComposerControl>(null);
   const { conv, tl, permission, deviceLabel, contextPct, page, dialogs, actions } =
     useConversationPage(orgId, id, composer);
@@ -84,19 +120,19 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
     picker: conv.conversation?.deviceId ? permission.picker : undefined,
   });
   const reply = useDirectReply(orgId, id, conv, options, tl);
-  const afterUser = useHandoff(orgId, conv);
-  const details = () => router.push(`/chat/${encodeURIComponent(id)}?classic=1`);
+  const handoff = useHandoff(orgId, conv, tl.threadEntries);
+  const noComputer = conv.conversation?.devicePolicy === "none";
 
   const extras = [
     {
       id: "computer",
+      icon: noComputer ? ("circle-dashed" as const) : ("laptop" as const),
       label:
         conv.conversation?.devicePolicy === "none"
           ? t("ws.computer.none")
           : (deviceLabel ?? labels("direct.computer")),
     },
     ...options.extras,
-    { id: "details", label: labels("direct.details"), onClick: details },
   ];
   return (
     <WorkspaceActions.Provider
@@ -104,7 +140,7 @@ export function DirectThread({ orgId, id }: { orgId: string; id: string }) {
         blocked: options.blocked,
         pending: tl.pending.shown,
         conversationId: id,
-        afterUser,
+        ...handoff,
         retry: (run) => actions.retry(run, options.pick),
       }}
     >

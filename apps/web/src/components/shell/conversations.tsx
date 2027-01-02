@@ -424,6 +424,7 @@ export function useConversationGroups(
       startedAt: new Date(c.createdAt),
       href: `/chat/${encodeURIComponent(c.id)}`,
       activity: displayActivity(c),
+      ...(c.external?.extension === "local-agents" && { localTarget: c.external.targetKey }),
       suppressRunning: c.kind === "external" && c.external?.extension === "local-agents",
       // a touch device's row warms its conversation when it first scrolls into view (mobile spec
       // §7.3); a pointer device warms on hover and press only, so a desktop reload reads nothing
@@ -431,6 +432,11 @@ export function useConversationGroups(
     };
   };
   const titles = useLocationTitles(page.groups);
+  const folders = new Map<string, number>();
+  for (const { location } of page.groups) {
+    if (location.kind === "project")
+      folders.set(location.project.name, (folders.get(location.project.name) ?? 0) + 1);
+  }
   const groups: SidebarGroup[] = page.groups.map((g, i) => {
     const actions = pendingActions(
       g.pendingActions,
@@ -443,6 +449,9 @@ export function useConversationGroups(
       key: g.key,
       ...(options.entry === "bot" && { botId: g.conversations[0]?.agentId ?? undefined }),
       ...(titles[i] ?? { title: "" }),
+      ...(g.location.kind === "project" &&
+        g.location.deviceAvailable &&
+        folders.get(g.location.project.name) === 1 && { shortTitle: g.location.project.name }),
       kind: g.location.kind === "project" ? "folder" : g.location.kind,
       count: g.total,
       ...(currentView && actions && { pendingActions: actions }),

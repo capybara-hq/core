@@ -98,7 +98,7 @@ function useDeviceChip(
   menu.push(item("connect", t("ws.onboarding.computerTitle"), () => router.push("/devices")));
   const chip: WorkspaceComposerChip = {
     id: "where",
-    icon: "monitor-smartphone",
+    icon: pick === "" ? "circle-dashed" : "laptop",
     label: name ?? (pick === "" ? none : choose),
     menuItems: menu,
   };
