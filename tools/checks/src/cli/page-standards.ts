@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { checkPageStandards, spec, v2Rules } from "../page-standards.js";
+import { acceptance, checkPageStandards, spec, tokens, v2Rules } from "../page-standards.js";
 import { report, root } from "./report.js";
 
 const {
@@ -22,7 +22,18 @@ const rulesChanged =
   files.includes(spec) &&
   v2Rules(git("show", `${mergeBase}:${spec}`)) !==
     v2Rules(existsSync(current) ? readFileSync(current, "utf8") : "");
+const list = join(root, acceptance);
+const changes = {
+  before:
+    files.includes(acceptance) && git("ls-tree", "--name-only", mergeBase, "--", acceptance)
+      ? git("show", `${mergeBase}:${acceptance}`)
+      : "",
+  after: existsSync(list) ? readFileSync(list, "utf8") : "",
+  tokenDeletions: Number(
+    git("diff", "--no-renames", "--numstat", mergeBase, "--", tokens).split("\t")[1] ?? 0,
+  ),
+};
 report(
   "Page standards",
-  checkPageStandards(files, rulesChanged).map((f) => ({ ...f, file: join(root, f.file) })),
+  checkPageStandards(files, rulesChanged, changes).map((f) => ({ ...f, file: join(root, f.file) })),
 );
