@@ -1185,3 +1185,25 @@ it("accepts a full 32 KiB observation with maximum IDs and rejects one extra byt
   await expect(invoke()).rejects.toMatchObject({ code: "invalid" });
   expect(reader).toHaveBeenCalledOnce();
 });
+
+it("preserves exact approval evidence across the isolated answer codec", async () => {
+  const answer = vi.fn();
+  const fields = {
+    orgId: "org",
+    accountId: "owner",
+    deviceId: "d",
+    conversationId: "c",
+    optionId: "one",
+    requestId: "r",
+    digest: "a".repeat(64),
+    expiresAt: Date.now() + 10000,
+  };
+  await new ChildTarget(vi.fn()).invoke(
+    { ...legacyProvider, answer },
+    "answer",
+    { person: "1".repeat(32), input: { fields } },
+    new AbortController().signal,
+    {},
+  );
+  expect(answer).toHaveBeenCalledWith(expect.objectContaining(fields));
+});

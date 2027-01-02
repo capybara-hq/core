@@ -14,7 +14,7 @@ import type { EventLog } from "../../event-log.js";
 import { type ExternalCallJobData, externalCallJob, TARGET_POINT } from "../external-calls.js";
 import {
   classifyLocalMessageError,
-  isLocalAnswerDecisionDeliverable,
+  localAnswerProof,
   localReceipt,
   precheckLocalMessage,
   stoppedTurnFinished,
@@ -50,6 +50,7 @@ export interface DeliveryConversationRow {
 }
 
 export interface DeliveryPlan {
+  proof?: import("../../../device-access/host-decisions.js").AnswerProof;
   conv: DeliveryConversationRow;
   ext: ExternalRef;
   fields: { orgId: string; conversationId: string; call: ExternalCallJobData["call"] };
@@ -242,12 +243,15 @@ export async function prepareDelivery(
     if (preflight.kind !== "proceed") return preflight;
     startedApproved = preflight.startedApproved;
   }
+  let proof: DeliveryPlan["proof"];
   if (ext.extension === "local-agents" && d.call === "answer") {
-    if (!(await isLocalAnswerDecisionDeliverable(db, d, conv))) return { kind: "done" };
+    proof = await localAnswerProof(db, d, conv);
+    if (!proof) return { kind: "done" };
   }
   return {
     kind: "call",
     plan: {
+      ...(proof && { proof }),
       conv,
       ext,
       fields,
@@ -389,6 +393,7 @@ export async function dispatchTargetCall(
         }
         case "answer":
           return provider.impl.answer({
+            ...plan.proof,
             ...a,
             ...at,
             requestId: d.requestId ?? "",

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { localAgentModePolicy, type TargetOption } from "@capybara-hq/plugin-sdk";
+import { localAgentModePolicy } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import {
   closed,
@@ -28,6 +28,7 @@ import {
   ownedExternal,
   requestItemKey,
 } from "../external-calls.js";
+import type { RequestPayload } from "../review.js";
 import { dropDeliveryTx } from "./delivery.js";
 import { clickedMessage, stoppedTurnFinishedAt } from "./delivery-local.js";
 import { refused } from "./send-result.js";
@@ -331,6 +332,7 @@ export async function answerInTx(
   requestId: string,
   optionId: string,
   route: "web" | "im",
+  digest?: string,
 ): Promise<ConversationEvent> {
   const conv = await lockLiveConversation(deps.db, orgId, conversationId);
   const req = await deps.db
@@ -344,7 +346,8 @@ export async function answerInTx(
     .executeTakeFirst();
   if (!req)
     throw new ApiError("conversation.request_not_found", "The conversation has no such request");
-  const options = (req.payload as { options: TargetOption[] }).options;
+  const saved = req.payload as RequestPayload;
+  const { options } = saved;
   if (!options.some((o) => o.id === optionId))
     throw new ApiError("validation_failed", "The request does not offer that option", [
       { path: ["optionId"], message: "not one of the request's options" },
@@ -369,6 +372,8 @@ export async function answerInTx(
       requestId,
       optionId,
       route,
+      saved,
+      digest,
     );
   }
   const r = await deps.eventLog.appendInReport(conversationId, [

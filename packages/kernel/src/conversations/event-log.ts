@@ -199,7 +199,14 @@ const EVENT_COLUMNS = [
   "seq",
   "type",
   "run_id",
-  "payload",
+  // All shared reads, append receipts and push inputs are summaries. Keep question detail.
+  sql<unknown>`CASE WHEN type='external_request' AND (
+    payload ? 'review' OR payload->>'purpose'='approval'
+    OR payload->'options' @> '[{"answer":{"decision":"allow"}}]'::jsonb
+    OR payload->'options' @> '[{"answer":{"decision":"allow-session"}}]'::jsonb
+    OR payload->'options' @> '[{"answer":{"decision":"deny"}}]'::jsonb
+    OR payload->'options' @> '[{"answer":{"decision":"cancel"}}]'::jsonb
+  ) THEN (payload - 'detail') #- '{review,text}' ELSE payload END`.as("payload"),
   "created_at",
 ] as const;
 

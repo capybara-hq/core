@@ -35,6 +35,7 @@ export const ExternalRequestParams = z.object({
 /** `POST …/conversations/:id/external-requests/:requestId`: the chosen option. */
 export const ExternalAnswerBody = z
   .object({
+    digest: z.string().optional(),
     optionId: z.string().regex(EXTERNAL_OPTION_ID_RE, "optionId is not an option id"),
   })
   .strict();

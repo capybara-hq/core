@@ -543,3 +543,38 @@ describe("external conversation events", () => {
     expect(plan(mixed)).toBe(plan(plain));
   });
 });
+
+it("validates stored review evidence against the bounded request options", () => {
+  const options = [
+    { id: "__proto__", label: { zh: "是", en: "Yes" }, answer: { decision: "allow" } },
+  ];
+  const review = {
+    text: "exact\r\n",
+    digest: externalReviewDigest("exact\r\n"),
+    complete: true,
+    missing: [],
+    reason: null,
+    scopes: { ["__proto__"]: "once" },
+  };
+  const event = (evidence: unknown) => ({
+    type: "external_request",
+    payload: {
+      requestId: "r",
+      treeId: "tree",
+      turnId: "turn",
+      options,
+      title: "Ask",
+      review: evidence,
+    },
+  });
+  expect(ConversationEventSchema.parse(event(review))).toStrictEqual(event(review));
+  for (const extra of [
+    { text: "exact\n" },
+    { scopes: {} },
+    { missing: null },
+    { complete: false },
+    { extra: true },
+  ]) {
+    expect(ConversationEventSchema.safeParse(event({ ...review, ...extra })).success).toBe(false);
+  }
+});

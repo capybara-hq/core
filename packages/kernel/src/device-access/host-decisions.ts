@@ -6,10 +6,12 @@ import {
   type TargetOption,
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
+import type { RequestPayload } from "../conversations/external/review.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { type DeviceOwner, readEnrollment, serverAllows } from "../devices/owner-consent.js";
 import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
+import { permittedApprovalOptions } from "./approval-options.js";
 
 export const LOCAL_SERVICE = "local-agents.agents";
 export const closed = () =>
@@ -197,6 +199,8 @@ export async function decideAnswer(
   requestId: string,
   optionId: string,
   route: "web" | "im",
+  saved?: RequestPayload,
+  digest?: string,
 ) {
   const row = await db
     .selectFrom("device_host_decisions")
@@ -209,17 +213,30 @@ export async function decideAnswer(
     .where("kind", "=", "request")
     .where("closed_at", "is", null)
     .where("decision", "is", null)
-    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
     .forUpdate()
     .executeTakeFirst();
+  if (!row?.tree_id || !row.turn_id) throw closed();
+  const decision = offeredDecision(row.scope as TargetOption[], optionId, route);
   if (
-    !row?.tree_id ||
-    !row.turn_id ||
-    row.placement_id !== (await currentTurn(db, who, row.tree_id, row.turn_id))
+    saved &&
+    (saved.treeId !== row.tree_id ||
+      saved.turnId !== row.turn_id ||
+      saved.requestId !== requestId ||
+      offeredDecision(saved.options as TargetOption[], optionId, route) !== decision)
   )
     throw closed();
-  const decision = offeredDecision(row.scope as TargetOption[], optionId, route);
+  const negative = decision === "deny" || decision === "cancel";
+  if (!negative && row.placement_id !== (await currentTurn(db, who, row.tree_id, row.turn_id)))
+    throw closed();
+  const grant = decision === "allow" || decision === "allow-session";
+  if (grant) {
+    if (!saved) throw closed();
+    const { review, options } = permittedApprovalOptions(saved.review, saved.options);
+    if (!review?.complete || review.digest !== digest || !options.some((o) => o.id === optionId))
+      throw closed();
+  }
   const evidence = {
+    ...(grant && { digest, expiresAt: row.expires_at?.getTime() }),
     actor: who.accountId,
     route,
     optionId,
@@ -229,12 +246,18 @@ export async function decideAnswer(
     turnId: row.turn_id,
     placementId: row.placement_id,
   };
-  await db
+  const update = db
     .updateTable("device_host_decisions")
     .set({ decision: JSON.stringify(evidence) })
     .where("org_id", "=", who.orgId)
-    .where("id", "=", row.id)
-    .execute();
+    .where("id", "=", row.id);
+  const written = await (negative
+    ? update
+    : update.where("expires_at", ">", sql<Date>`clock_timestamp()`)
+  )
+    .returning("id")
+    .executeTakeFirst();
+  if (!written) throw closed();
   await audit(db, {
     orgId: who.orgId,
     actorAccountId: who.accountId,
@@ -350,4 +373,30 @@ export async function recoverMessage(db: KernelSchemaDb, row: RefusedMessage) {
     return "pending";
   if (!relaunch && current.placement_id !== row.placement_id) return "uncertain";
   return { ...prior, relaunch, placementId: current.placement_id };
+}
+
+/** A denial consumes no grant, even if the review window elapsed in transit. */
+export const answerWindow = sql<boolean>`(decision->>'decision' IN ('deny','cancel') OR expires_at > clock_timestamp())`;
+
+export type AnswerProof = { digest?: string; expiresAt?: number };
+export function answerProof(decision: unknown, expiry: Date | null): AnswerProof | undefined {
+  const saved = decision as (AnswerProof & { decision?: string }) | null;
+  switch (saved?.decision) {
+    case "deny":
+    case "cancel":
+    case "choice":
+      return {};
+    case "allow":
+    case "allow-session":
+      if (
+        !expiry ||
+        saved.expiresAt !== expiry.getTime() ||
+        typeof saved.digest !== "string" ||
+        !/^[a-f0-9]{64}$/.test(saved.digest)
+      )
+        return;
+      return { digest: saved.digest, expiresAt: saved.expiresAt };
+    default:
+      return;
+  }
 }

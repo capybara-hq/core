@@ -1,6 +1,9 @@
 import { DeviceAccessError } from "@capybara-hq/plugin-sdk";
 import { type RawBuilder, sql } from "kysely";
 import {
+  type AnswerProof,
+  answerProof,
+  answerWindow,
   currentTurn,
   LOCAL_SERVICE,
   recoverMessage,
@@ -205,16 +208,17 @@ async function afterStopDelay(db: KernelDb, orgId: string, deviceId: string, sta
   if (closing) return Math.min(now + 100, deadline);
 }
 
-export async function isLocalAnswerDecisionDeliverable(
+export async function localAnswerProof(
   db: KernelDb,
   d: ExternalCallJobData,
   conv: LocalDeliveryConversation,
-): Promise<boolean> {
-  if (!conv.device_id || !d.decisionId) return false;
+): Promise<AnswerProof | undefined> {
+  if (!conv.device_id || !d.decisionId) return undefined;
   const decision = await db
     .selectFrom("device_host_decisions")
-    .select(["tree_id", "turn_id", "placement_id", "decision"])
+    .select(["tree_id", "turn_id", "placement_id", "decision", "expires_at"])
     .where("id", "=", d.decisionId)
+    .where("kind", "=", "request")
     .where("org_id", "=", d.orgId)
     .where("account_id", "=", conv.account_id)
     .where("device_id", "=", conv.device_id)
@@ -222,7 +226,7 @@ export async function isLocalAnswerDecisionDeliverable(
     .where("request_id", "=", d.requestId ?? "")
     .where("closed_at", "is", null)
     .where("dispatched_at", "is", null)
-    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+    .where(answerWindow)
     .executeTakeFirst();
   const evidence = decision?.decision as { actor?: string; optionId?: string } | null;
   if (
@@ -231,8 +235,8 @@ export async function isLocalAnswerDecisionDeliverable(
     evidence?.actor !== conv.account_id ||
     evidence.optionId !== d.optionId
   )
-    return false;
-  return (
+    return undefined;
+  if (
     (await currentTurn(
       db.db,
       {
@@ -243,8 +247,10 @@ export async function isLocalAnswerDecisionDeliverable(
       },
       decision.tree_id,
       decision.turn_id,
-    )) === decision.placement_id
-  );
+    )) !== decision.placement_id
+  )
+    return;
+  return answerProof(decision.decision, decision.expires_at);
 }
 
 /**

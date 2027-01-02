@@ -98,7 +98,14 @@ export default defineExtension({
       },
       async answer(a) {
         const { conversationId, requestId, optionId } = a;
-        await request(a, { op: "answer", conversationId, requestId, optionId });
+        await request(a, {
+          op: "answer",
+          conversationId,
+          requestId,
+          optionId,
+          digest: a.digest,
+          expiresAt: a.expiresAt,
+        });
       },
       async stop(a) {
         if (!a.deviceId) throw Error("Missing device");

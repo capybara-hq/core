@@ -7,6 +7,7 @@ import {
   DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
   DialInAnswerTimeoutError,
+  externalReviewDigest,
   type MachineConsent,
   parseServiceAdmission,
   type ServiceAdmission,
@@ -3400,6 +3401,14 @@ it("retains the answer claim when exact cancellation arrives after the host has 
               turnId: messageId,
               requestId,
               title: "Continue?",
+              review: {
+                complete: true,
+                text: "test action",
+                digest: externalReviewDigest("test action"),
+                missing: [],
+                reason: null,
+                scopes: { yes: "once" },
+              },
               options: [
                 { id: "yes", label: { en: "Yes", zh: "是" }, answer: { decision: "allow" } },
               ],
@@ -3442,7 +3451,7 @@ it("retains the answer claim when exact cancellation arrives after the host has 
     const r = await first({
       method: "POST",
       url: `${url}/${conversationId}/external-requests/${requestId}`,
-      payload: { optionId: "yes" },
+      payload: { optionId: "yes", digest: externalReviewDigest("test action") },
     });
     expect(r.statusCode, r.body).toBe(202);
     expect(r.json()).toMatchObject({ held: false });
@@ -3641,6 +3650,14 @@ it("delivers the owner's exact local launch and answer across replicas and fence
               turnId: turn.action.kind === "turn" ? turn.action.messageId : "",
               requestId,
               title: "Continue?",
+              review: {
+                complete: true,
+                text: "test action",
+                digest: externalReviewDigest("test action"),
+                missing: [],
+                reason: null,
+                scopes: { allow: "once" },
+              },
               options: [
                 { id: "allow", label: { en: "Allow", zh: "允许" }, answer: { decision: "allow" } },
               ],
@@ -3661,7 +3678,7 @@ it("delivers the owner's exact local launch and answer across replicas and fence
     via({
       method: "POST",
       url: `${url}/${conversationId}/external-requests/${requestId}`,
-      payload: { optionId: "allow" },
+      payload: { optionId: "allow", digest: externalReviewDigest("test action") },
     });
   const debt = randomUUID();
   await sql`insert into capybara.device_work_bindings

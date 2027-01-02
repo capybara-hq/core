@@ -94,7 +94,7 @@ function projectExternal(
       };
     }
     case "external_request": {
-      const { requestId, purpose, title, detail } = e.payload;
+      const { requestId, purpose, title, detail, review } = e.payload;
       const options = e.payload.options.map((o) => ({
         id: o.id,
         ...(o.answer && { answer: o.answer }),
@@ -109,6 +109,7 @@ function projectExternal(
           ...(purpose !== undefined && { purpose }),
           title,
           ...(detail !== undefined && { detail }),
+          ...(review && { review }),
           options,
         },
       };
@@ -428,7 +429,14 @@ async function syncMirroredRequestsAndEvidence(
         e as ExternalEvent,
       );
     if (e.type === "external_request")
-      await postRequestItem(deps, orgId, accountId, conversationId, e.payload);
+      await postRequestItem(
+        deps,
+        orgId,
+        accountId,
+        conversationId,
+        e.payload,
+        extension === "local-agents" || e.payload.review ? e.seq : undefined,
+      );
     else if (e.type === "external_request_closed")
       await deps.inbox.resolveKernelItem(
         orgId,
@@ -480,8 +488,8 @@ async function knownRequests(
 
 /**
  * The owner's personal inbox item for a target's request (local agents spec call 8): a kernel
- * item of kind `external_request` (title = the request's title, body = its detail, each cut to
- * the inbox limits) linking to the conversation, where the request is answered; its push is owed
+ * item of kind `external_request`. Local requests carry only a fixed title and an exact link.
+ * Generic targets keep their bounded title and detail. The inbox push is owed
  * with it. One per request (dedupe key), resolved when the request is answered or the conversation
  * is deleted (`ConversationsService.markDeleted`). An item the inbox refuses is posted again in
  * its shortest form (the fixed title, no body); only an owner who cannot take items at all (no
@@ -493,6 +501,7 @@ async function postRequestItem(
   accountId: string,
   conversationId: string,
   req: { requestId: string; title: string; detail?: string | undefined },
+  seq?: number,
 ): Promise<void> {
   const title = cutUtf16(req.title.trim(), INBOX_LIMITS.titleChars);
   const body = cutUtf16(req.detail ?? "", INBOX_LIMITS.bodyChars);
@@ -500,7 +509,9 @@ async function postRequestItem(
     orgId,
     accountId,
     kind: "external_request",
-    link: `/chat/${conversationId}`,
+    link: seq
+      ? `/chat/${conversationId}?seq=${seq}&requestId=${encodeURIComponent(req.requestId)}`
+      : `/chat/${conversationId}`,
     dedupeKey: requestItemKey(conversationId, req.requestId),
   };
   try {
@@ -508,8 +519,9 @@ async function postRequestItem(
       { kind: "kernel" },
       {
         ...base,
-        title: title === "" ? REQUEST_ITEM_TITLE : title,
-        ...(body.trim() !== "" && { body }),
+        ...(seq
+          ? { title: REQUEST_ITEM_TITLE }
+          : { title: title || REQUEST_ITEM_TITLE, ...(body.trim() !== "" && { body }) }),
       },
     );
     return;

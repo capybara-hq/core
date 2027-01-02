@@ -51,6 +51,7 @@ import {
   ownedExternal,
 } from "./external-calls.js";
 import type { ExternalFirstMessage } from "./external-first-message.js";
+import { openExternalReview } from "./review.js";
 import {
   type CreateConversationInput,
   createConversationTx,
@@ -130,19 +131,8 @@ export {
   projectTargetModes,
 };
 
-/**
- * External conversations (local agents spec Part 2, calls 6, 7, 10a, 11): conversations a person
- * holds with a `conversation-target@1` target (a local agent on their device) instead of an agent.
- * The kernel log mirrors them; the kernel never runs a model on them.
- *
- * Writes owe target calls through the outbox. Start and send advance in delivery order.
- * A local stop runs independently and holds later inputs until it settles.
- * - **Mirror** (`ctx.conversations.appendExternal` / `setExternalState` / `streamExternalText`):
- *   only the providing extension, on its own conversations, in their org.
- *
- * Every target call carries a person handle the kernel issued for the conversation's owner (bound
- * to the conversation's device), revoked when the call settles.
- */
+/** External targets own their conversations. The kernel mirrors events and delivers
+ * ordered writes through the outbox with a device-bound person handle per call. */
 @Injectable()
 export class ExternalConversationsService {
   constructor(
@@ -206,14 +196,7 @@ export class ExternalConversationsService {
 
   // ---- the person's writes ----
 
-  /**
-   * Creates an external conversation with its first message: the target must be listed by its
-   * provider serving the org now (`conversation.target_unavailable`), and the device is one the
-   * target lists. The project binds as for a chat conversation. Writes the row (`kind = 'external'`,
-   * the title from the prompt), the `external_user_message` (deliverySeq 1) and the owed `start`
-   * in one transaction; a retry with the same `clientMessageId` answers with the conversation it
-   * created (`created: false`).
-   */
+  /** Create the conversation, first message and owed start atomically, keyed by clientMessageId. */
   async createWithMessage(
     orgId: string,
     accountId: string,
@@ -308,22 +291,34 @@ export class ExternalConversationsService {
     );
   }
 
-  /**
-   * The person's answer to a target's `external_request`: `external_request_answered` written once
-   * (a second answer -> 409 `conversation.request_answered`; a request the target closed -> 409
-   * `conversation.request_closed`), `answer` owed. An unknown request -> 404
-   * `conversation.request_not_found`; an option it does not offer -> 400.
-   */
+  @Transactional()
+  async openReview(
+    orgId: string,
+    accountId: string,
+    event: Extract<ConversationEvent, { type: "external_request" }>,
+  ) {
+    await openExternalReview(this.db.db, orgId, accountId, event);
+  }
+
   async answer(
     orgId: string,
     conversationId: string,
     principal: Principal,
     requestId: string,
     optionId: string,
+    digest?: string,
   ): Promise<{ event: ConversationEvent; held: boolean }> {
     const accountId = decisionSessionAccountId(principal);
     const ext = await writableExternal(this.db, this.points, orgId, conversationId, accountId);
-    const event = await this.answerIn(orgId, conversationId, accountId, requestId, optionId, "web");
+    const event = await this.answerIn(
+      orgId,
+      conversationId,
+      accountId,
+      requestId,
+      optionId,
+      "web",
+      digest,
+    );
     await this.eventLog.notify(conversationId, event.seq);
     const held =
       ext.extension === "local-agents" &&
@@ -386,6 +381,7 @@ export class ExternalConversationsService {
     requestId: string,
     optionId: string,
     route: "web" | "im",
+    digest?: string,
   ): Promise<ConversationEvent> {
     return answerInTx(
       { db: this.db, eventLog: this.eventLog, inbox: this.inbox, outbox: this.outbox },
@@ -395,6 +391,7 @@ export class ExternalConversationsService {
       requestId,
       optionId,
       route,
+      digest,
     );
   }
 

@@ -8,6 +8,8 @@ import { type Selectable, sql } from "kysely";
 import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import type { TreeKey } from "../devices/grant-lifecycle.js";
 import {
+  answerProof,
+  answerWindow,
   closed,
   currentTurn,
   offeredDecision,
@@ -40,6 +42,8 @@ export interface LocalStartOrSendRequest {
 }
 
 export interface LocalAnswerRequest {
+  digest?: string | undefined;
+  expiresAt?: number | undefined;
   op: "answer";
   conversationId: string;
   requestId: string;
@@ -177,10 +181,13 @@ export async function prepareAnswerAction(
     .where("decision", "is not", null)
     .where("closed_at", "is", null)
     .where("dispatched_at", "is", null)
-    .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+    .where(answerWindow)
     .returningAll()
     .executeTakeFirst();
   if (!r?.turn_id || (await currentTurn(db, key, key.treeId, r.turn_id)) !== placementId)
+    throw closed();
+  const expected = answerProof(r.decision, r.expires_at);
+  if (!expected || req.digest !== expected.digest || req.expiresAt !== expected.expiresAt)
     throw closed();
   const evidence = r.decision as {
     actor: string;

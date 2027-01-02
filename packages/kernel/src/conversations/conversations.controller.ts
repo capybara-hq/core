@@ -93,6 +93,8 @@ import { SidebarObservations } from "./sidebar-observations.js";
 
 export { CreateBody, MessageTokenSchema };
 
+type ExternalReads = "targets" | "find" | "openReview";
+
 /**
  * Conversations (`/api/v1/orgs/:orgId/conversations`): `agents.use` (guest and above), human users
  * only; service tokens receive 403 `forbidden`. Visible only to the conversation owner; all others
@@ -114,7 +116,7 @@ export class ConversationsController {
     @Inject(ExternalConversationsService)
     private readonly external: Pick<
       ExternalConversationsService,
-      "targets" | "find" | "send" | "cancelSend" | "stop" | "answer" | "changeLocalMode"
+      ExternalReads | "send" | "cancelSend" | "stop" | "answer" | "changeLocalMode"
     >,
   ) {}
 
@@ -298,6 +300,7 @@ export class ConversationsController {
    * turn-aligned page before it, `{ events, turnsBefore }` (history paging spec §2).
    */
   @Get(":id/events")
+  @Header("cache-control", "private, no-store")
   @OrgAction("agents.use")
   async events(
     @CurrentPrincipal() principal: Principal,
@@ -310,7 +313,7 @@ export class ConversationsController {
     people: Record<string, PersonRef>;
   }> {
     const p = requireUser(principal);
-    return this.conversations.listEventsWithPeople(
+    const page = await this.conversations.listEventsWithPeople(
       org.orgId,
       id,
       p.account.id,
@@ -318,6 +321,17 @@ export class ConversationsController {
         ? { before: q.before === "end" ? null : q.before, limit: q.limit }
         : { after: q.after ?? 0, limit: q.limit },
     );
+    const event = page.events[0];
+    if (
+      p.via === "session" &&
+      q.after !== undefined &&
+      q.limit === 1 &&
+      event?.seq === q.after + 1 &&
+      event.type === "external_request"
+    ) {
+      await this.external.openReview(org.orgId, p.account.id, event);
+    }
+    return page;
   }
 
   /**
@@ -754,7 +768,8 @@ export class ConversationsController {
     @ZParam(ExternalRequestParamsDto) params: z.infer<typeof ExternalRequestParams>,
     @ZBody(ExternalAnswerBodyDto) body: z.infer<typeof ExternalAnswerBody>,
   ): Promise<{ event: ConversationEvent; held: boolean }> {
-    return this.external.answer(org.orgId, params.id, principal, params.requestId, body.optionId);
+    const { id, requestId } = params;
+    return this.external.answer(org.orgId, id, principal, requestId, body.optionId, body.digest);
   }
 
   /**

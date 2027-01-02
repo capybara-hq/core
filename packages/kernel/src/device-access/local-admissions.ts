@@ -28,6 +28,9 @@ import { type HintPublisher, publishConversationState } from "../invalidation/au
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import {
+  type AnswerProof,
+  answerProof,
+  answerWindow,
   closed,
   closeTreeRequests,
   currentTreeAuthority,
@@ -67,7 +70,17 @@ const protocol = z.discriminatedUnion("op", [
     effort: id.optional(),
   }),
   z.strictObject({ op: z.literal("send"), ...turn, interrupt: z.boolean() }),
-  z.strictObject({ op: z.literal("answer"), conversationId: id, requestId: id, optionId: id }),
+  z.strictObject({
+    op: z.literal("answer"),
+    conversationId: id,
+    requestId: id,
+    optionId: id,
+    digest: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    expiresAt: z.number().int().positive().optional(),
+  }),
   z.strictObject({ op: z.literal("stop"), conversationId: id }),
   z.strictObject({ op: z.literal("delete"), conversationId: id }),
 ]);
@@ -108,7 +121,13 @@ export function dispatchReceipt(raw?: Uint8Array) {
     .safeParse(reply);
   return refused.success ? refused.data.reason : "uncertain";
 }
-type Prepared = { admission: ServiceAdmission; id: string; bindingId: string; revision: number };
+type Prepared = {
+  proof?: AnswerProof;
+  admission: ServiceAdmission;
+  id: string;
+  bindingId: string;
+  revision: number;
+};
 type Owner = DeviceOwner & { call: ToolCallContext | null };
 type Owed = Pick<OutboxService, "add">;
 
@@ -419,7 +438,18 @@ export class LocalAdmissions {
       target: conversationId,
       detail: { bindingId, initiator, treeId: key.treeId, placementId, revision: b?.revision ?? 1 },
     });
-    const prepared = { id, bindingId, admission, revision: b?.revision ?? 1 };
+    const prepared = {
+      ...(req.op === "answer" && {
+        proof: {
+          ...(req.digest && { digest: req.digest }),
+          ...(req.expiresAt && { expiresAt: req.expiresAt }),
+        },
+      }),
+      id,
+      bindingId,
+      admission,
+      revision: b?.revision ?? 1,
+    };
     await bindTitleLaunch(this.db, conv.local_title_candidate, prepared, initialMode);
     if (held) publishConversationState(this.hints, accountId);
     return prepared;
@@ -483,17 +513,28 @@ export class LocalAdmissions {
       throw reject();
     const d = await this.db
       .selectFrom("device_host_decisions")
-      .select("id")
+      .select(["id", "expires_at", "decision"])
       .where("org_id", "=", w.orgId)
       .where("id", "=", p.id)
-      .where((eb) =>
-        eb.or([eb("expires_at", "is", null), eb("expires_at", ">", sql<Date>`clock_timestamp()`)]),
+      .where(
+        a.action.kind === "answer"
+          ? answerWindow
+          : sql<boolean>`(expires_at IS NULL OR expires_at>clock_timestamp())`,
       )
       .where("closed_at", "is", null)
       .forShare()
       .executeTakeFirst();
     if (!d) throw closed();
-    if (a.action.kind === "answer") await currentTurn(this.db, a, a.treeId, a.action.turnId);
+    if (a.action.kind === "answer") {
+      const expected = answerProof(d.decision, d.expires_at);
+      if (
+        !expected ||
+        expected.digest !== p.proof?.digest ||
+        expected.expiresAt !== p.proof?.expiresAt
+      )
+        throw closed();
+      await currentTurn(this.db, a, a.treeId, a.action.turnId);
+    }
   }
   @Transactional()
   async finish(p: Prepared, raw?: Uint8Array, unsent = false) {
