@@ -220,15 +220,25 @@ function OrgFrame({
   const errorMessage = useErrorMessage();
   const toast = useToast();
   const { orgId } = org;
+  const { connected: live } = useInvalidationStream(orgId);
   const readinessQ = readinessQuery(orgId);
   // A failed readiness read draws the shell (as the server's `null` did).
   const readiness =
-    useQuery({ ...readinessQ, retryOnMount: retryOnMountOf(readinessQ.queryKey) }).data ?? null;
+    useQuery({
+      ...readinessQ,
+      retryOnMount: retryOnMountOf(readinessQ.queryKey),
+      // An HTTP 503 during a restart can leave EventSource CLOSED until
+      // foreground. Keep a direct workspace current even without another open.
+      refetchInterval: (q) => {
+        if (live || !isChatSurface(pathname)) return false;
+        return q.state.data?.directChat || qc.getQueryState(keys.org(orgId).directChat())
+          ? 15_000
+          : false;
+      },
+    }).data ?? null;
   const onError = (e: unknown) =>
     toast.error(e instanceof NoCurrentOrgError ? t("shell.noCurrentOrg") : errorMessage(e));
   const { conversations, recent } = useSidebarLists(orgId, pathname, me.account.id, onError);
-  // inbox, request and capability hints of the account (one stream per browser per org)
-  const { connected: live } = useInvalidationStream(orgId);
   const pending = usePendingApprovals(orgId, live);
   const extensions = useExtensions(orgId, locale);
   // native notifications for new inbox items, in the desktop shell only

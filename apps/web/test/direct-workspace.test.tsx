@@ -960,3 +960,56 @@ it("restores an unsent home draft after the account stream reconnects through of
   await waitFor(() => expect(editor()?.value).toBe("unsent"));
   expect(posts(calls)).toHaveLength(0);
 });
+
+it.each(["home", "thread"])(
+  "recovers the %s draft when the browser gives up reconnecting during a restart",
+  async (surface) => {
+    let locked = false;
+    const path = `${base}/conversations/c1`;
+    const routes = {
+      [`GET ${base}/readiness`]: () =>
+        json(200, { ...NOT_READY, directChat: locked ? "history" : "enabled" }),
+      [`GET ${base}/direct-chat`]: () => json(200, { ...ready, enabled: !locked }),
+      [`GET ${path}`]: () =>
+        json(
+          200,
+          CONV("c1", {
+            entry: "direct",
+            agentId: null,
+            devicePolicy: "none",
+            lastSeq: 4,
+            ...(locked && { directReadOnly: true }),
+          }),
+        ),
+    };
+    function startHome() {
+      const calls = api(accepted, routes);
+      return { ...home(), calls };
+    }
+    const { container, calls } = surface === "home" ? startHome() : thread(routes);
+    await type("offline restart");
+    const stream = FakeEventSource.instances.findLast((s) => s.url.includes("/me/stream"));
+    expect(stream).toBeDefined();
+    act(() => stream?.emit("open"));
+    const editor = () =>
+      container.querySelector<HTMLTextAreaElement>('textarea[data-part="composer-input"]');
+    const poll = async (off: boolean) => {
+      locked = off;
+      await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    };
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      act(() => stream?.giveUp());
+      await poll(true);
+      await waitFor(() => expect(editor()).toBeNull());
+      if (surface === "thread") await screen.findByText(/Direct chat is off/);
+      await poll(false);
+      await waitFor(() => expect(editor()?.value).toBe("offline restart"));
+      expect(
+        calls.filter((c) => c.url.endsWith("/messages") || c.url.endsWith("/first-message")),
+      ).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

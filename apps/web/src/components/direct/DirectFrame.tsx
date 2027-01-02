@@ -185,29 +185,30 @@ function DirectFrame(props: Props & { row?: Conversation | undefined; draft: str
 
 // The direct and classic trees replace one another on rollback. Keep the
 // transition observer above them so a remount cannot swallow the change.
-function useDirectFrameRow(orgId: string, id: string | undefined) {
+function useDirectFrameRow(orgId: string, id: string | undefined, enabled: boolean) {
   const qc = useQueryClient();
   const row = useQuery({ ...conversationQuery(orgId, id ?? ""), enabled: false }).data;
   const readOnly = row?.entry === "direct" ? !!row.directReadOnly : undefined;
-  const previous = useRef({ orgId, id, readOnly });
+  const previous = useRef({ orgId, id, readOnly, enabled });
   useEffect(() => {
     const before = previous.current;
-    previous.current = { orgId, id, readOnly };
-    if (
-      !id ||
-      before.id !== id ||
-      before.orgId !== orgId ||
-      readOnly === undefined ||
-      before.readOnly === undefined ||
-      before.readOnly === readOnly
-    )
-      return;
+    previous.current = { orgId, id, readOnly, enabled };
+    if (before.id !== id || before.orgId !== orgId) return;
     const k = keys.org(orgId);
+    // Either stream can recover first. The readiness poll is also authoritative
+    // when both streams closed during the same restart.
+    const changed = before.enabled !== enabled;
+    const rowChanged =
+      readOnly !== undefined && before.readOnly !== undefined && before.readOnly !== readOnly;
+    if (!changed && !rowChanged) return;
     invalidateLive(qc, k.conversationGroupsAll());
-    invalidateLive(qc, k.conversation(id).queue());
-    invalidateLive(qc, k.readiness());
     invalidateLive(qc, k.directChat());
-  }, [qc, orgId, id, readOnly]);
+    if (!id || readOnly === undefined) return;
+    invalidateLive(qc, k.conversation(id).queue());
+    if (readOnly !== enabled) return;
+    if (changed) invalidateLive(qc, k.conversation(id).row());
+    else invalidateLive(qc, k.readiness());
+  }, [qc, orgId, id, readOnly, enabled]);
   return row;
 }
 
@@ -221,7 +222,7 @@ export function DirectGate({
   const path = usePathname();
   const search = useSearchParams();
   const id = activeIdFrom(path);
-  const row = useDirectFrameRow(props.org.orgId, id);
+  const row = useDirectFrameRow(props.org.orgId, id, enabled);
   const { me } = useSession();
   if (!enabled) return legacy;
   const key = JSON.stringify([me.account.id, props.org.orgId]);
