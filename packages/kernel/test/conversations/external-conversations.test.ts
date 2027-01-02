@@ -10,6 +10,7 @@ import {
   EXTERNAL_EVENT_LIMITS,
   ExtensionPermissionError,
   type ExternalEvent,
+  externalReviewDigest,
 } from "@capybara-hq/plugin-sdk";
 import {
   fakeExtensionEntry,
@@ -1102,6 +1103,83 @@ describe("later calls", () => {
     expect(resolved.groups).toMatchObject([{ conversations: [{ id }] }]);
     expect(JSON.stringify(resolved)).not.toContain("pendingActions");
   });
+
+  it.each([true, false])(
+    "keeps generic approval details, inbox and answers with review=%s",
+    async (hasReview) => {
+      const id = await startConversation();
+      const options = (["allow", "choice", "deny"] as const).map((decision) => ({
+        id: decision,
+        answer: { decision },
+        label: { zh: decision, en: decision },
+      }));
+      const detail = "Generic prompt";
+      const title = "Choose";
+      const requestId = randomUUID();
+      await withOrgScope(orgId, () =>
+        fakeTargetConversations().appendExternal({
+          orgId,
+          conversationId: id,
+          events: [
+            {
+              type: "external_request",
+              payload: {
+                treeId: "t",
+                turnId: "u",
+                purpose: "approval",
+                title,
+                detail,
+                options,
+                requestId,
+                ...(hasReview && {
+                  review: {
+                    complete: true,
+                    text: "private",
+                    digest: externalReviewDigest("private"),
+                    missing: [],
+                    reason: null,
+                    scopes: { allow: "once" },
+                  },
+                }),
+              },
+            },
+          ],
+        }),
+      );
+      const seq = Number((await eventsOf(id)).find((e) => e.type === "external_request")?.seq);
+      const base = `/api/v1/orgs/${orgId}/conversations/${id}`;
+      for (const suffix of ["", "&limit=1"]) {
+        const result = await owner({
+          method: "GET",
+          url: `${base}/events?after=${seq - 1}${suffix}`,
+        });
+        expect(result.json().events[0].payload).toMatchObject({ options, detail, title });
+        expect(result.body).not.toContain("private");
+      }
+      expect(
+        await db
+          .selectFrom("inbox_items")
+          .selectAll()
+          .where("link", "=", `/chat/${id}`)
+          .executeTakeFirst(),
+      ).toMatchObject({ title, body: detail });
+      expect(
+        (
+          await owner({
+            method: "POST",
+            url: `${base}/external-requests/${requestId}`,
+            payload: { optionId: "allow" },
+          })
+        ).statusCode,
+      ).toBe(202);
+      await waitFor(
+        async () => (await echoes(id)).includes("answered allow"),
+        30000,
+        "the generic answer",
+      );
+      expect(callsOf(id, "answer")).toHaveLength(1);
+    },
+  );
 
   it("answer is accepted once and reaches the target", async () => {
     const id = await startConversation("ask me");

@@ -3496,6 +3496,17 @@ it("retains the answer claim when exact cancellation arrives after the host has 
       ),
     );
     expect(attempts).toBe(1);
+    const notices = () =>
+      db
+        .selectFrom("conversation_events")
+        .select("payload")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("type", "=", "external_notice")
+        .where(sql<string>`payload->>'code'`, "=", "answer_uncertain")
+        .execute();
+    await waitFor(async () => (await notices()).length > 0, 5000, "uncertain answer notice");
+    expect(await notices()).toEqual([{ payload: expect.objectContaining({ requestId }) }]);
   } finally {
     dispatch.mockRestore();
     finish.mockRestore();
@@ -7273,8 +7284,34 @@ describe("local answers across offline delivery", () => {
       expect(await s.results()).toEqual([]);
       if (decision === "allow") {
         await expire();
-        await s.click();
+        await Promise.all([
+          s.click(s.second),
+          withOrgScope(orgId, () =>
+            a.app.get(ExternalConversationsService).deliver(
+              {
+                call: "answer",
+                orgId,
+                conversationId,
+                requestId,
+                decisionId,
+                optionId: decision,
+              },
+              true,
+              AbortSignal.timeout(10000),
+            ),
+          ),
+        ]);
         await waitFor(async () => (await s.stopState()) === "offline");
+        expect(
+          await db
+            .selectFrom("conversation_events")
+            .select("seq")
+            .where("org_id", "=", orgId)
+            .where("conversation_id", "=", conversationId)
+            .where("type", "=", "external_notice")
+            .where(sql<string>`payload->>'code'`, "=", "allow_declined")
+            .execute(),
+        ).toHaveLength(1);
       } else {
         expect(await s.cancel(waiting)).toBe("cancelled");
       }

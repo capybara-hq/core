@@ -12,6 +12,7 @@ import {
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { EventLog } from "../../src/conversations/event-log.js";
 import {
   EXTERNAL_CALLS_QUEUE,
   type ExternalCallJobData,
@@ -333,7 +334,9 @@ it("retains legacy denial and expired cancellation without accepting a grant or 
     await ask("expired");
     await expire("expired");
     expect((await page("after=2&limit=1")).body).not.toContain(marker);
-    expect((await answer("expired", "turn", { digest })).statusCode).toBe(409);
+    expect((await answer("expired", "turn", { digest })).json().error.code).toBe(
+      "conversation.allow_unavailable",
+    );
     expect((await answer("expired", "quit", { digest: "broken" })).statusCode).toBe(202);
     await ask("only-broad", {
       options: options.slice(1),
@@ -497,7 +500,7 @@ it.each(["turn", "no", "expired"])(
         if (deadline === undefined) throw Error("Missing deadline");
         const clock = vi.spyOn(Date, "now").mockReturnValue(deadline);
         try {
-          await expect(check()).rejects.toMatchObject({ code: "conversation.request_closed" });
+          await expect(check()).resolves.toBeUndefined();
         } finally {
           clock.mockRestore();
         }
@@ -507,7 +510,7 @@ it.each(["turn", "no", "expired"])(
     }),
 );
 
-it("keeps a grant expiring during offline delivery out of both the retry and message failure paths", () =>
+it("replaces a grant expiring during offline delivery with one denial", () =>
   withOrgScope(orgId, async () => {
     const { id, ask, answer, row } = await fixture();
     const requestId = randomUUID();
@@ -533,7 +536,9 @@ it("keeps a grant expiring during offline delivery out of both the retry and mes
     const markDelivered = vi.fn();
     const dropAndNotify = vi.fn();
     const holdUnsentAnswer = vi.fn(() =>
-      a.app.get(TransactionHost).run(() => holdUnsentAnswerTx(db, { add }, job)),
+      a.app
+        .get(TransactionHost)
+        .run(() => holdUnsentAnswerTx(db, { add }, job, a.app.get(EventLog))),
     );
     await handleDeliveryError(
       { db, log: logger, holdUnsentAnswer, markDelivered, dropAndNotify },
@@ -543,7 +548,9 @@ it("keeps a grant expiring during offline delivery out of both the retry and mes
       true,
     );
     expect(holdUnsentAnswer).toHaveBeenCalledWith(job);
-    expect(add).not.toHaveBeenCalled();
+    expect(add).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ data: expect.objectContaining({ optionId: "no" }) }),
+    );
     expect(markDelivered).not.toHaveBeenCalled();
     expect(dropAndNotify).not.toHaveBeenCalled();
     expect((await prepareDelivery(db, logger, job)).kind).toBe("done");
@@ -569,7 +576,10 @@ it("skips the target when the grant expires after preflight", () =>
     if (ready.kind !== "call" || !ready.plan.proof?.expiresAt)
       throw Error("Missing prepared grant");
     const send = vi.fn(async () => {});
-    const clock = vi.spyOn(Date, "now").mockReturnValue(ready.plan.proof.expiresAt);
+    await sql`UPDATE capybara.device_host_decisions SET expires_at=to_timestamp(1) WHERE id=${decisionId}`.execute(
+      db.db,
+    );
+    const clock = vi.spyOn(Date, "now").mockReturnValue(0);
     try {
       await dispatchTargetCall(
         db,
@@ -588,4 +598,192 @@ it("skips the target when the grant expires after preflight", () =>
     } finally {
       clock.mockRestore();
     }
+  }));
+
+it("keeps a mixed question readable and answerable", () =>
+  withOrgScope(orgId, async () => {
+    const { ask, page, answer } = await fixture();
+    const choices = [option("blue", "choice"), ...negative];
+    await ask("question", {
+      purpose: "question",
+      review: undefined,
+      options: choices,
+      detail: "Choose a colour",
+    });
+    for (const query of ["after=0", "after=0&limit=1"]) {
+      expect((await page(query)).json().events[0].payload).toMatchObject({
+        options: choices,
+        detail: "Choose a colour",
+      });
+    }
+    expect((await answer("question", "blue")).statusCode).toBe(202);
+  }));
+
+it.each([
+  '{"destination":"projectSettings"}',
+  "{}",
+  '{"destination":"user","destination":"session"}',
+])("refuses non-session changes %s", (change) =>
+  withOrgScope(orgId, async () => {
+    const { ask, page, answer } = await fixture();
+    const body = `{"input":{"appliedSessionPermissions":[${change}]}}`;
+    const proof = externalReviewDigest(body);
+    await ask("permission", { review: { ...review, text: body, digest: proof } });
+    expect((await answer("permission", "session", { digest: proof })).json().error?.code).toBe(
+      "conversation.allow_unavailable",
+    );
+    expect((await page("after=0&limit=1")).json().events[0].payload.options).toEqual(
+      options.filter((o) => o.id !== "session"),
+    );
+    expect((await answer("permission", "once", { digest: proof })).statusCode).toBe(202);
+  }),
+);
+
+it.each(["deny", "cancel", "none", "close", "claim"])(
+  "settles expired answers across replicas with %s",
+  (scenario) =>
+    withOrgScope(orgId, async () => {
+      const { id, ask, answer, row, page, append, expire, who, bindingId, placement_id } =
+        await fixture();
+      const requestId = randomUUID();
+      const offered = negative.slice(scenario === "none" ? 2 : Number(scenario === "cancel"));
+      await ask(requestId, {
+        options: [options[2], ...offered],
+        review: { ...review, scopes: { session: "session" } },
+      });
+      expect((await answer(requestId, "session", { digest })).statusCode).toBe(202);
+      const saved = await row(requestId);
+      const job: ExternalCallJobData = {
+        orgId,
+        conversationId: id,
+        call: "answer",
+        requestId,
+        optionId: "session",
+        decisionId: saved.id,
+      };
+      const deliver = (kernel: TestKernel) =>
+        kernel.app.get(ExternalConversationsService).deliver(job, true, AbortSignal.timeout(10000));
+      await expire(requestId);
+      if (scenario === "claim") {
+        await db
+          .updateTable("device_work_bindings")
+          .set({
+            required_scope: JSON.stringify({
+              initiator: "person",
+              agent: "claude",
+              mode: "manual",
+              root: `~/.capybara/workspace/${who.deviceId}`,
+            }),
+          })
+          .where("id", "=", bindingId)
+          .execute();
+        await Promise.all([
+          deliver(b),
+          expect(
+            a.app.get(LocalAdmissions).prepare(
+              { ...who, call: null },
+              "local-agents.agents",
+              placement_id,
+              who.deviceId,
+              Buffer.from(
+                JSON.stringify({
+                  op: "answer",
+                  conversationId: id,
+                  requestId,
+                  optionId: "session",
+                  digest,
+                  expiresAt: saved.expires_at?.getTime(),
+                }),
+              ),
+              { call: "answer", conversationId: id, decisionId: saved.id },
+            ),
+          ).rejects.toMatchObject({ code: "conversation.request_closed" }),
+        ]);
+      } else if (scenario === "close") {
+        await Promise.all([
+          deliver(b),
+          append([
+            { type: "external_request_closed", payload: { requestId, reason: "cancelled" } },
+          ]),
+        ]);
+      } else await Promise.all([deliver(a), deliver(b)]);
+      await deliver(a);
+      const final = await row(requestId);
+      expect(final.dispatched_at).toBeNull();
+      const events = (await page("after=0")).json().events;
+      const notices = events.filter((e: { type: string }) => e.type === "external_notice");
+      const jobs = await db
+        .selectFrom("outbox")
+        .selectAll()
+        .where("job_name", "=", "external-answer")
+        .where(sql<string>`data->>'conversationId'`, "=", id)
+        .execute();
+      if (scenario === "close") {
+        expect(final.closed_at).toBeTruthy();
+        expect(notices.length).toBeLessThanOrEqual(1);
+        expect(jobs).toHaveLength(1 + notices.length);
+        return;
+      }
+      expect(notices).toHaveLength(1);
+      expect(notices[0].payload).toMatchObject({
+        requestId,
+        code: scenario === "none" ? "allow_expired" : "allow_declined",
+      });
+      expect(final.decision).toMatchObject({
+        original: { optionId: "session", actor: accountId, decision: "allow-session" },
+        reason: "expired",
+      });
+      expect(jobs).toHaveLength(scenario === "none" ? 1 : 2);
+      if (scenario === "none") expect(final.closed_at).toBeTruthy();
+      else {
+        expect(final.decision).toMatchObject({
+          decision: offered[0]?.answer.decision,
+          optionId: offered[0]?.id,
+        });
+        expect(
+          (
+            await prepareDelivery(
+              db,
+              logger,
+              jobs.find((j) => j.job_id.endsWith("-expired"))
+                ?.data as unknown as ExternalCallJobData,
+            )
+          ).kind,
+        ).toBe("call");
+      }
+    }),
+);
+
+it("backs off expired denials without exhausting them and keeps a single retry after reconnect", () =>
+  withOrgScope(orgId, async () => {
+    const { id, ask, expire, answer, row } = await fixture();
+    await ask("retry");
+    await expire("retry");
+    expect((await answer("retry", "no")).statusCode).toBe(202);
+    const job: ExternalCallJobData = {
+      orgId,
+      conversationId: id,
+      call: "answer",
+      requestId: "retry",
+      optionId: "no",
+      decisionId: (await row("retry")).id,
+    };
+    const add = vi.fn();
+    const hold = (d: ExternalCallJobData) =>
+      a.app.get(TransactionHost).run(() => holdUnsentAnswerTx(db, { add }, d, a.app.get(EventLog)));
+    for (let i = 0; i < 12; i++) {
+      const now = async () =>
+        (
+          await sql<{ now: Date }>`select clock_timestamp() as now`.execute(db.db)
+        ).rows[0]?.now.getTime() ?? 0;
+      const before = await now();
+      expect(await hold({ ...job, answerAttempt: i })).toBe(true);
+      const delay = Math.min(1000 * 2 ** i, 300000);
+      const time = add.mock.lastCall?.[0].runAt.getTime();
+      expect(time).toBeGreaterThanOrEqual(before + delay);
+      expect(time).toBeLessThanOrEqual((await now()) + delay);
+    }
+    expect(await hold({ ...job, answerWake: true })).toBe(true);
+    expect(await hold({ ...job, answerAttempt: 12 })).toBe(false);
+    expect(add).toHaveBeenCalledTimes(13);
   }));

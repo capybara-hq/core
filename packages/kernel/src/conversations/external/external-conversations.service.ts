@@ -294,7 +294,6 @@ export class ExternalConversationsService {
     );
   }
 
-  @Transactional()
   async openReview(
     orgId: string,
     accountId: string,
@@ -535,12 +534,7 @@ export class ExternalConversationsService {
     await oweMessageTx(this.outbox, orgId, conversationId, seq, suffix);
   }
 
-  /**
-   * The stall sweep (`ExternalCallsSweepJob`): every live external conversation whose next
-   * undelivered message is older than {@link EXTERNAL_STALL_MS} (its job lost, or failed for good
-   * before the cursor moved) gets that delivery owed again, under one id per stall window. Returns
-   * how many were owed.
-   */
+  /** Re-owe stalled messages once per sweep window. */
   async resumeStalled(signal?: AbortSignal): Promise<number> {
     return resumeStalledDeliveries(
       this.db,
@@ -572,6 +566,10 @@ export class ExternalConversationsService {
     const prepared = await prepareDelivery(this.db, this.log, d, check);
     if (prepared.kind === "delay") return prepared;
     if (prepared.kind === "held") return "held";
+    if (prepared.kind === "expired") {
+      await this.holdUnsentAnswer(d);
+      return;
+    }
     if (prepared.kind === "done") return;
     if (prepared.kind === "mark_delivered") {
       await this.markDelivered(d, prepared.seq);
@@ -582,7 +580,7 @@ export class ExternalConversationsService {
       return;
     }
     const { plan } = prepared;
-    if (guard) plan.stopGuard = guard;
+    plan.stopGuard = guard;
     if (plan.startedApproved && plan.localMessage) {
       const result = await this.holdRotatingStart(d, plan.conv, plan.localMessage);
       if (result === "held") return "held";
@@ -637,7 +635,7 @@ export class ExternalConversationsService {
 
   @Transactional()
   private async holdUnsentAnswer(d: ExternalCallJobData): Promise<boolean> {
-    return holdUnsentAnswerTx(this.db, this.outbox, d);
+    return holdUnsentAnswerTx(this.db, this.outbox, d, this.eventLog);
   }
 
   @Transactional()
