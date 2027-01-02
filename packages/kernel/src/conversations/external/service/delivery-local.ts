@@ -6,6 +6,7 @@ import {
   answerProof,
   answerWindow,
   currentTurn,
+  fallbackWindow,
   LOCAL_SERVICE,
   recoverMessage,
 } from "../../../device-access/host-decisions.js";
@@ -460,7 +461,15 @@ export async function holdUnsentAnswerTx(
   if (!conv?.device_id) return false;
   const pending = await db
     .selectFrom("device_host_decisions")
-    .select(["id", "scope", "decision", answerWindow.as("live")])
+    .select([
+      "id",
+      "scope",
+      "decision",
+      answerWindow.as("live"),
+      fallbackWindow.as("canDecline"),
+      sql<number>`floor(extract(epoch from clock_timestamp()) * 1000)::float8`.as("now"),
+      "expires_at",
+    ])
     .where("org_id", "=", d.orgId)
     .where("id", "=", d.decisionId)
     .where("conversation_id", "=", d.conversationId)
@@ -474,36 +483,57 @@ export async function holdUnsentAnswerTx(
     .forUpdate()
     .executeTakeFirst();
   if (!pending) return false;
-  const original = pending.decision as { decision: string; reason?: string; retry?: number };
+  const original = pending.decision as {
+    decision: string;
+    reason?: string;
+    retry?: number;
+    retryAt?: number;
+  };
   const grant = original.decision === "allow" || original.decision === "allow-session";
   if (!pending.live)
     return (
-      grant && declineExpired(db, outbox, events, d, pending.scope as TargetOption[], original)
+      grant &&
+      declineExpired(
+        db,
+        outbox,
+        events,
+        d,
+        pending.canDecline ? (pending.scope as TargetOption[]) : [],
+        original,
+      )
     );
   // A socket wake can overlap a delayed job while holding a claim, then
   // release it as proven unsent. Advance one retry chain under the row lock.
   const { answerWake, ...job } = d;
   const previous = original.retry ?? 0;
+  if (answerWake && (original.retryAt ?? 0) > pending.now) return false;
   if (!answerWake && (job.answerAttempt ?? 0) < previous) return false;
   const answerAttempt = previous + 1;
   const delay = Math.min(1000 * 2 ** Math.min(answerAttempt - 1, 9), 300000);
-  const wake = await db
-    .updateTable("device_host_decisions")
-    .set({ decision: JSON.stringify({ ...original, retry: answerAttempt }) })
-    .returning(
-      sql<Date>`least(clock_timestamp() + ${delay} * interval '1 millisecond',
-      CASE WHEN ${grant} THEN expires_at END)`.as("due"),
-    )
-    .where("id", "=", pending.id)
-    .where("org_id", "=", d.orgId)
-    .executeTakeFirstOrThrow();
-  await outbox.add({
+  const due = Math.min(
+    pending.now + delay,
+    grant && pending.expires_at ? pending.expires_at.getTime() : Infinity,
+  );
+  const inserted = await outbox.add({
     ...externalCallJob(
       { ...job, answerAttempt },
       original.reason === "expired" ? `expired-held-${answerAttempt}` : `held-${answerAttempt}`,
     ),
-    runAt: wake.due,
+    runAt: new Date(Math.max(Date.now() + 100, due)),
   });
+  // Only a durable timer can suppress a reconnect retry.
+  await db
+    .updateTable("device_host_decisions")
+    .set({
+      decision: JSON.stringify({
+        ...original,
+        retry: answerAttempt,
+        retryAt: inserted ? due : undefined,
+      }),
+    })
+    .where("id", "=", pending.id)
+    .where("org_id", "=", d.orgId)
+    .execute();
   return true;
 }
 
@@ -565,6 +595,7 @@ async function declineExpired(
     d.requestId,
     d.decisionId,
     fallback ? "allow_declined" : "allow_expired",
+    Boolean(fallback),
   );
   return true;
 }

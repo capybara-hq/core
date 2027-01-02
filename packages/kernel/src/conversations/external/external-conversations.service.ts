@@ -43,6 +43,7 @@ import { PermissionAuthorityLock } from "../../sandbox/permission-authority-lock
 import { ConversationLocations, ConversationLocationsModule } from "../conversation-locations.js";
 import { EventLog, EventLogModule } from "../event-log.js";
 import type { ConversationEvent } from "../events.js";
+import { AnswerRecovery } from "./answer-recovery.js";
 import {
   conversationIdOf,
   EXTERNAL_CALLS_QUEUE,
@@ -137,6 +138,7 @@ export {
 @Injectable()
 export class ExternalConversationsService {
   constructor(
+    @Inject(AnswerRecovery) private readonly answers: AnswerRecovery,
     @Inject(TargetIcons) private readonly targetIcons: Pick<TargetIcons, "resolve">,
     @Inject(OrgLock) private readonly orgLock: OrgLock,
     @Inject(KernelDb) private readonly db: KernelDb,
@@ -172,11 +174,7 @@ export class ExternalConversationsService {
 
   // ---- targets ----
 
-  /**
-   * The targets `accountId` can start an external conversation with: every provider serving the
-   * point in the org, asked within `tools.timeoutMs`; a provider that fails, times out or answers
-   * nothing usable is left out (logged), a target that does not parse too.
-   */
+  /** List usable targets, skipping providers that fail or exceed tools.timeoutMs. */
   async targets(orgId: string, accountId: string): Promise<ConversationTargetItem[]> {
     // the targets route: this request's own person
     const authority = targetRouteAuthority({ accountId, conversationId: null });
@@ -250,19 +248,12 @@ export class ExternalConversationsService {
     );
   }
 
-  /**
-   * The person's external conversation, if `conversationId` is one (null: another kind, or not
-   * theirs: the caller treats it as any conversation).
-   */
+  /** Return only an external conversation belonging to this person. */
   find(orgId: string, conversationId: string, accountId: string): Promise<OwnedExternal | null> {
     return ownedExternal(this.db.db, this.points, orgId, conversationId, accountId);
   }
 
-  /**
-   * A later message (`POST …/messages` on an external conversation): written as an
-   * `external_user_message` with the next `deliverySeq`, `send` owed in the same transaction. A
-   * retry with the same `clientMessageId` answers with the message it wrote and owes nothing.
-   */
+  /** Commit the next delivery with its message. A repeated clientMessageId owes no new call. */
   async send(
     orgId: string,
     conversationId: string,
@@ -491,6 +482,10 @@ export class ExternalConversationsService {
     last: boolean,
     signal: AbortSignal,
   ): Promise<undefined | "busy" | { delayUntil: number }> {
+    if (d.call === "answer" && d.answerAttempt) {
+      const wait = await this.answers.delay(d);
+      if (wait) return wait;
+    }
     if (d.call === "stop") return this.runStop(d, last, signal);
     if (d.call !== "start" && d.call !== "send") {
       await this.deliverOne(d, last, signal);
@@ -534,8 +529,9 @@ export class ExternalConversationsService {
     await oweMessageTx(this.outbox, orgId, conversationId, seq, suffix);
   }
 
-  /** Re-owe stalled messages once per sweep window. */
+  /** Settle abandoned answers and re-owe stalled messages once per sweep window. */
   async resumeStalled(signal?: AbortSignal): Promise<number> {
+    await this.answers.sweep(signal);
     return resumeStalledDeliveries(
       this.db,
       this.log,
@@ -776,6 +772,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(
     EXTERNAL_CALLS_QUEUE_MODULE,
   ],
   providers: [
+    AnswerRecovery,
     TargetIcons,
     ExternalConversationsService,
     { provide: EXTERNAL_CONVERSATIONS_BACKEND, useExisting: ExternalConversationsService },

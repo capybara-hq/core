@@ -9,6 +9,7 @@ import { ApiError } from "../../errors.js";
 import {
   DeviceProgramRestartedError,
   DeviceRequestNotSentError,
+  OfflineBeforeEnqueue,
 } from "../../sandbox/request-not-sent.js";
 import { type DialInConnectionFence, hostStopOf, type QueuedRequest } from "../envelope.js";
 import { deviceResKey, deviceResTopic } from "../keys.js";
@@ -34,6 +35,7 @@ type HostStop = NonNullable<ReturnType<typeof hostStopOf>>;
 interface PreparedRequest {
   readonly signal: AbortSignal;
   readonly stop: HostStop | undefined;
+  readonly answer: boolean;
   readonly connection: DialInConnectionFence;
   readonly sentToRun: string | undefined;
   readonly fenced: boolean;
@@ -69,7 +71,7 @@ async function readConnectionOrOffline(
     return await host.connection(deviceId);
   } catch (e) {
     if (e instanceof ApiError && e.code === "device.offline")
-      throw new DeviceOfflineError(deviceId, { cause: e });
+      throw new OfflineBeforeEnqueue(deviceId, { cause: e });
     throw e;
   }
 }
@@ -118,9 +120,11 @@ async function prepareRelayRequest(
   const queued: QueuedRequest = { type: "req", id, deadlineMs, body, queuedAt, ...connection };
   const reqJson = JSON.stringify(queued);
   signal.throwIfAborted();
+  const request = body as { op?: unknown; admission?: { action?: { kind?: unknown } } };
   return {
     signal,
     stop,
+    answer: request?.op === "service.request" && request.admission?.action?.kind === "answer",
     connection,
     sentToRun,
     fenced,
@@ -184,6 +188,17 @@ function validateHostStopResponse(response: unknown, stop: HostStop): unknown {
   return response;
 }
 
+function isAnswerRefusal(body: unknown) {
+  if (!body || typeof body !== "object" || !("ok" in body) || body.ok !== false) return false;
+  try {
+    const reply = parseDeviceFrame(body, "res");
+    return !reply.ok && reply.error.kind === "denied";
+  } catch {
+    // The provider validates other replies, including answer_not_sent.
+    return false;
+  }
+}
+
 async function finishRequestOutcome(
   host: RelayHost,
   deviceId: string,
@@ -195,9 +210,18 @@ async function finishRequestOutcome(
   if ("res" in r) {
     // the result's connection tag was checked in parseRes: a later reconnect changes nothing
     await host.quietly("delete the result", deviceId, () => host.redis.del(deviceResKey(id)));
-    // only the gateway's marker says a request never reached the machine
+    // The gateway marker means the request never reached the machine.
     if (r.res.notSent !== undefined) throw new DeviceRequestNotSentError(r.res.notSent);
     if (stop) return validateHostStopResponse(r.res.body, stop);
+    // The machine can replay results after reconnect. Only the original
+    // connection can certify that this admission was refused before dispatch.
+    if (
+      prepared.answer &&
+      r.res.connection.connectionId === prepared.connection.connectionId &&
+      r.res.connection.maxFrameBytes === prepared.connection.maxFrameBytes &&
+      isAnswerRefusal(r.res.body)
+    )
+      throw new DeviceRequestNotSentError("The machine refused the answer before dispatch");
     return r.res.body;
   }
   if (r.error instanceof Error) {

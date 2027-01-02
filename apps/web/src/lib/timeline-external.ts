@@ -209,7 +209,8 @@ function applyExternalNotice(
       });
     return;
   }
-  const { noticeId, code } = e.payload;
+  const { noticeId } = e.payload;
+  const code = e.payload.pending ? "allow_pending" : e.payload.code;
   const existing = notices.get(noticeId);
   if (existing) existing.code = code;
   else {

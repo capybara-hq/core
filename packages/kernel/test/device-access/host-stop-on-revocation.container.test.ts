@@ -72,7 +72,7 @@ import { GrantWorker } from "../../src/devices/grant-worker.js";
 import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { deviceLeaseKey, deviceResKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
-import { DialInRelay } from "../../src/dial-in/relay.js";
+import { DialInRelay, deviceOffline } from "../../src/dial-in/relay.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionPointServing } from "../../src/extensions/point-serving.js";
@@ -7345,4 +7345,72 @@ describe("local answers across offline delivery", () => {
       expect(await s.windows()).toEqual([]);
     },
   );
+});
+
+it("retries a denial after offline preflight and a correlated machine refusal", async () => {
+  const s = await stopSession();
+  const { conversationId, deviceId, machineId, messageId } = s;
+  const requestId = randomUUID();
+  await s.firstTurn.append([
+    {
+      type: "external_request",
+      payload: {
+        treeId: s.firstTurn.launch.treeId,
+        turnId: messageId,
+        requestId,
+        title: "Continue?",
+        options: [{ id: "no", label: { en: "No", zh: "拒绝" }, answer: { decision: "deny" } }],
+      },
+    },
+  ]);
+  const relay = b.app.get(DialInRelay);
+  const request = relay.request.bind(relay);
+  let calls = 0,
+    received = 0;
+  const connection = vi.spyOn(relay, "connection");
+  const dispatch = vi.spyOn(relay, "request").mockImplementation((id, body, opts) => {
+    if (
+      id === deviceId &&
+      (body as { admission?: ServiceAdmission })?.admission?.action.kind === "answer" &&
+      ++calls === 1
+    )
+      connection.mockRejectedValueOnce(deviceOffline());
+    return request(id, body, opts);
+  });
+  const handle = hostMachine(deviceId, machineId, EXT);
+  s.machine.onRequest(async (raw) => {
+    if ((raw as { admission?: ServiceAdmission })?.admission?.action.kind !== "answer")
+      return handle(raw);
+    if (++received === 1)
+      return { ok: false, error: { kind: "denied", message: "Host permission denied" } };
+    return { ok: true, result: { body: Buffer.from('{"ok":true}').toString("base64") } };
+  });
+  try {
+    const r = await s.second({
+      method: "POST",
+      url: `${s.path}/external-requests/${requestId}`,
+      payload: { optionId: "no" },
+    });
+    expect(r.statusCode, r.body).toBe(202);
+    const decision = await waitFor(
+      async () => {
+        const row = await db
+          .selectFrom("device_host_decisions")
+          .select("decision")
+          .where("org_id", "=", orgId)
+          .where("request_id", "=", requestId)
+          .executeTakeFirst();
+        const value = row?.decision as { receipt?: string };
+        return value?.receipt === "accepted" || value?.receipt === "uncertain" ? value : null;
+      },
+      15000,
+      "final denial receipt",
+    );
+    expect(decision).toMatchObject({ receipt: "accepted", retry: 2 });
+    expect(calls).toBe(3);
+    expect(received).toBe(2);
+  } finally {
+    dispatch.mockRestore();
+    connection.mockRestore();
+  }
 });

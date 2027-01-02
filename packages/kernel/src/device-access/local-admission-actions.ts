@@ -162,14 +162,18 @@ export async function prepareAnswerAction(
     invocation: HostInvocation | undefined;
   },
   reject: () => Error,
-): Promise<{ id: string; action: ServiceAdmission["action"] }> {
+): Promise<{ id: string; dispatchId: string; action: ServiceAdmission["action"] }> {
   const { key, b, req, invocation } = params;
   const { orgId, accountId, deviceId, conversationId, placementId } = key;
   if (invocation?.call !== "answer" || !invocation.decisionId || !b) throw reject();
   const id = invocation.decisionId;
+  const dispatchId = randomUUID();
   const r = await db
     .updateTable("device_host_decisions")
-    .set({ dispatched_at: sql<Date>`clock_timestamp()` })
+    .set({
+      dispatched_at: sql<Date>`clock_timestamp()`,
+      decision: sql`decision || jsonb_build_object('receipt','pending','dispatchId',${dispatchId}::text)`,
+    })
     .where("org_id", "=", orgId)
     .where("account_id", "=", accountId)
     .where("device_id", "=", deviceId)
@@ -204,6 +208,7 @@ export async function prepareAnswerAction(
     throw closed();
   return {
     id,
+    dispatchId,
     action: {
       kind: "answer",
       decision,

@@ -110,6 +110,10 @@ export function machineFailure(
     case "fs_gone":
       return encodeDeviceBrokerError(new sdk.FileSystemGoneError(""));
     case "denied":
+      // Only the outer device refusal precedes exchangeMessage. A daemon
+      // failure inside a successful response cannot prove non-delivery.
+      if (c.method === "serviceRequest" && c.args.admission?.action.kind === "answer")
+        return encodeDeviceBrokerError(new sdk.DeviceRequestNotSentError(error.message));
       return encodeDeviceBrokerError(new sdk.SandboxScopeDeniedError(error.message));
     case "unsettled":
       return encodeDeviceBrokerError(new sdk.SandboxWorkUnsettledError(""));

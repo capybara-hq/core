@@ -25,6 +25,7 @@ import {
   prepareDelivery,
 } from "../../src/conversations/external/service/delivery.js";
 import { holdUnsentAnswerTx } from "../../src/conversations/external/service/delivery-local.js";
+import { wakeDeviceSends } from "../../src/conversations/external/service/send-wake.js";
 import { LocalAdmissions } from "../../src/device-access/local-admissions.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { ExtensionPointServing } from "../../src/extensions/point-serving.js";
@@ -35,6 +36,7 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { PUSH_QUEUE } from "../../src/push/jobs.js";
@@ -786,4 +788,276 @@ it("backs off expired denials without exhausting them and keeps a single retry a
     expect(await hold({ ...job, answerWake: true })).toBe(true);
     expect(await hold({ ...job, answerAttempt: 12 })).toBe(false);
     expect(add).toHaveBeenCalledTimes(13);
+  }));
+
+async function readyAnswer(optionId = "no") {
+  const f = await fixture();
+  const { who, turnId, id, placement_id } = f;
+  await db
+    .updateTable("device_work_bindings")
+    .set({
+      required_scope: JSON.stringify({
+        initiator: "person",
+        agent: "claude",
+        mode: "manual",
+        root: `~/.capybara/workspace/${who.deviceId}`,
+      }),
+    })
+    .where("id", "=", f.bindingId)
+    .execute();
+  const log = a.app.get(EventLog);
+  await log.append(id, [
+    {
+      type: "external_user_message",
+      payload: { messageId: turnId, text: "test", interrupt: false, deliverySeq: 1 },
+    },
+  ]);
+  const requestId = randomUUID();
+  await f.ask(requestId);
+  expect(
+    (await f.answer(requestId, optionId, optionId === "once" ? { digest } : {})).statusCode,
+  ).toBe(202);
+  const row = () => f.row(requestId);
+  const saved = await row();
+  const job: ExternalCallJobData = {
+    orgId,
+    conversationId: id,
+    decisionId: saved.id,
+    requestId,
+    optionId,
+    call: "answer",
+  };
+  const claim = async (option = optionId) => {
+    const p = await a.app.get(LocalAdmissions).prepare(
+      { ...who, call: null },
+      "local-agents.agents",
+      placement_id,
+      who.deviceId,
+      Buffer.from(
+        JSON.stringify({
+          op: "answer",
+          requestId,
+          conversationId: id,
+          optionId: option,
+          ...(option === "once" && { digest, expiresAt: saved.expires_at?.getTime() }),
+        }),
+      ),
+      { call: "answer", conversationId: id, decisionId: saved.id },
+    );
+    if (!p) throw Error("No admission");
+    return p;
+  };
+  const hold = (d = job, k = a) =>
+    k.app
+      .get(TransactionHost)
+      .run(() =>
+        holdUnsentAnswerTx(k.app.get(KernelDb), k.app.get(OutboxService), d, k.app.get(EventLog)),
+      );
+  const notices = async () =>
+    (await log.readAfter(id, 0)).filter((e) => e.type === "external_notice").map((e) => e.payload);
+  const stop = (click: number, pending = false) =>
+    db
+      .insertInto("local_stop_intents")
+      .values({
+        org_id: orgId,
+        conversation_id: id,
+        message_seq: "1",
+        click_seq: String(click),
+        pending_enrollment: pending ? "waiting" : null,
+        undispatched: false,
+      })
+      .execute();
+  const wake = async () => {
+    const add = vi.fn();
+    await wakeDeviceSends(db, { add }, orgId, who.deviceId, "ready");
+    return add.mock.calls.filter(([j]) => j.name === "external-answer");
+  };
+  const jobs = () =>
+    db
+      .selectFrom("outbox")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("job_name", "=", "external-answer")
+      .where(sql<string>`data->>'decisionId'`, "=", saved.id)
+      .execute();
+  const age = (minutes: number) =>
+    sql`UPDATE capybara.device_host_decisions SET dispatched_at=clock_timestamp()-${minutes}*interval '1 minute' WHERE id=${saved.id} AND org_id=${orgId}`.execute(
+      db.db,
+    );
+  return {
+    id,
+    row,
+    job,
+    claim,
+    hold,
+    notices,
+    stop,
+    wake,
+    jobs,
+    age,
+    expire: () => f.expire(requestId),
+  };
+}
+const sweep = (k: TestKernel) => k.app.get(ExternalConversationsService).resumeStalled();
+const bytes = (reply: unknown) => Buffer.from(JSON.stringify(reply));
+it.each([
+  ["accepted", { ok: true }, "accepted"],
+  ["duplicate", { ok: true, code: "already_handled" }, "already_handled"],
+  ["failed", { ok: false, error: "failed" }, "uncertain"],
+  ["unknown", { ok: false, code: "uncertain", error: "unknown" }, "uncertain"],
+  [
+    "sealed",
+    { ok: false, code: "service_restarting", reason: "placement_sealed", error: "sealed" },
+    "uncertain",
+  ],
+  [
+    "pending",
+    { ok: false, code: "service_restarting", reason: "reconciliation_pending", error: "busy" },
+    "uncertain",
+  ],
+  ["gone", { ok: false, code: "tree_gone", error: "gone" }, "tree_gone"],
+] as const)("records the answer receipt once for %s", (_label, reply, receipt) =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer();
+    const p = await f.claim();
+    await Promise.all([a, b].map((k) => k.app.get(LocalAdmissions).finish(p, bytes(reply))));
+    expect((await f.row()).decision).toMatchObject({ receipt });
+    expect((await f.row()).dispatched_at).toBeTruthy();
+    expect(await f.notices()).toEqual(
+      receipt === "uncertain" ? [expect.objectContaining({ code: "answer_uncertain" })] : [],
+    );
+    if (receipt === "tree_gone") expect((await f.row()).closed_at).toBeTruthy();
+    expect(await f.wake()).toHaveLength(0);
+  }),
+);
+
+it("sweeps a crashed grant once across replicas, preserving historical and in-flight claims", () =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer("once"),
+      legacy = await readyAnswer();
+    const p = await f.claim();
+    await legacy.claim();
+    await sql`UPDATE capybara.device_host_decisions SET decision=decision-'receipt' WHERE org_id=${orgId} AND id=${legacy.job.decisionId}`.execute(
+      db.db,
+    );
+    await legacy.age(60);
+    await f.age(11);
+    await sweep(a);
+    expect(await f.notices()).toEqual([]);
+    await f.age(16);
+    await Promise.all([sweep(a), sweep(b)]);
+    await a.app.get(LocalAdmissions).finish(p, bytes({ ok: true }));
+    await b.app.get(LocalAdmissions).finish(p, undefined, true);
+    expect(await f.notices()).toEqual([expect.objectContaining({ code: "answer_uncertain" })]);
+    expect((await f.row()).decision).toMatchObject({ receipt: "uncertain" });
+    expect((await f.row()).dispatched_at).toBeTruthy();
+    expect((await prepareDelivery(db, logger, f.job)).kind).toBe("done");
+    expect(await legacy.notices()).toEqual([]);
+  }));
+
+it("serializes a real confirmation racing the answer sweep", () =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer("once");
+    const p = await f.claim();
+    expect((await f.row()).decision).toMatchObject({ receipt: "pending" });
+    await f.age(16);
+    await Promise.all([sweep(b), a.app.get(LocalAdmissions).finish(p, bytes({ ok: true }))]);
+    const { receipt } = (await f.row()).decision as { receipt: string };
+    expect(["accepted", "uncertain"]).toContain(receipt);
+    expect(await f.notices()).toHaveLength(receipt === "accepted" ? 0 : 1);
+  }));
+
+it.each(["once", "no", "quit"])(
+  "releases only a proven unsent %s with a durable retry and fences stale settlement",
+  (option) =>
+    withOrgScope(orgId, async () => {
+      const f = await readyAnswer(option);
+      const p = await f.claim();
+      await a.app.get(LocalAdmissions).finish(p, undefined, true);
+      expect((await f.row()).dispatched_at).toBeNull();
+      expect(await f.jobs()).toHaveLength(2);
+      await f.hold();
+      const next = await f.claim();
+      await a.app.get(LocalAdmissions).finish(p, undefined, true);
+      expect((await f.row()).dispatched_at).toBeTruthy();
+      await b.app.get(LocalAdmissions).finish(next, bytes({ ok: true }));
+      expect(await f.notices()).toEqual([]);
+      expect(await f.jobs()).toHaveLength(2);
+    }),
+);
+
+it.each(["later", "pending", "earlier"])(
+  "compares expired grants with a %s stop in the same turn",
+  (scenario) =>
+    withOrgScope(orgId, async () => {
+      const f = await readyAnswer("once");
+      await f.stop(scenario === "later" ? 3 : 1, scenario === "pending");
+      await f.expire();
+      await f.hold();
+      expect((await f.row()).decision).toMatchObject({ original: { optionId: "once" } });
+      if (scenario !== "earlier") {
+        expect((await f.row()).closed_at).toBeTruthy();
+        expect(await f.jobs()).toHaveLength(1);
+        expect(await f.notices()).toEqual([expect.objectContaining({ code: "allow_expired" })]);
+        return;
+      }
+      expect(await f.wake()).toHaveLength(1);
+      expect((await prepareDelivery(db, logger, { ...f.job, optionId: "no" })).kind).toBe("call");
+      expect(await f.notices()).toEqual([
+        expect.objectContaining({ code: "allow_declined", pending: true }),
+      ]);
+      await b.app.get(LocalAdmissions).finish(await f.claim("no"), bytes({ ok: true }));
+      expect((await f.notices()).at(-1)).toEqual({
+        code: "allow_declined",
+        requestId: f.job.requestId,
+        noticeId: f.job.decisionId,
+      });
+    }),
+);
+
+it.each(["archived", "deleted", "stopped", "user"])(
+  "filters ready wakes for %s requests",
+  (scenario) =>
+    withOrgScope(orgId, async () => {
+      const f = await readyAnswer(scenario === "user" ? "no" : "once");
+      await f.expire();
+      if (scenario !== "user") await f.hold();
+      if (scenario === "archived" || scenario === "deleted")
+        await db
+          .updateTable("conversations")
+          .set(scenario === "archived" ? { archived_at: new Date() } : { deleted_at: new Date() })
+          .where("id", "=", f.id)
+          .execute();
+      else await f.stop(3);
+      expect(await f.wake()).toHaveLength(scenario === "user" ? 1 : 0);
+    }),
+);
+
+it("coalesces failed ready wakes until the scheduled retry is due", () =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer("quit");
+    await f.hold();
+    const wake = { ...f.job, answerWake: true as const };
+    await Promise.all([f.hold(wake), f.hold(wake, b)]);
+    expect(await f.jobs()).toHaveLength(2);
+    expect((await f.row()).decision).toMatchObject({ retry: 1 });
+    await sql`UPDATE capybara.device_host_decisions SET decision=jsonb_set(decision,'{retryAt}','0') WHERE org_id=${orgId} AND id=${f.job.decisionId}`.execute(
+      db.db,
+    );
+    await Promise.all([f.hold(wake, b), f.hold({ ...f.job, answerAttempt: 1 })]);
+    expect(await f.jobs()).toHaveLength(3);
+  }));
+
+it("keeps a minimum delay when the web worker clock is ahead of Postgres", () =>
+  withOrgScope(orgId, async () => {
+    const f = await readyAnswer("once");
+    const ahead = Date.now() + 100000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(ahead);
+    try {
+      await f.hold();
+    } finally {
+      clock.mockRestore();
+    }
+    const scheduled = (await f.jobs()).find((j) => j.job_id.endsWith("-held-1"));
+    expect(scheduled?.run_at?.getTime()).toBeGreaterThanOrEqual(ahead + 100);
   }));

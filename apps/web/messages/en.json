@@ -2085,6 +2085,7 @@
         "version_unknown": "The local agent did not report its version. Check the installation on your device.",
         "version_newer": "This agent version is newer than the tested range. Review permission requests carefully.",
         "no_usable_options": "No permission option is available. Check the permission mode before retrying.",
+        "allow_pending": "Approval did not arrive in time. The agent has not confirmed the denial.",
         "allow_declined": "Approval didn’t arrive in time and was treated as a denial. The agent can ask again.",
         "allow_expired": "Approval did not reach the agent. Stop this turn.",
         "answer_uncertain": "Could not confirm whether the agent received your answer. If it’s still waiting, stop this turn.",

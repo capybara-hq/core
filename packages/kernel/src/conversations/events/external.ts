@@ -67,6 +67,7 @@ export const externalNoticeEvent = ev(
     z.strictObject({
       noticeId: externalId,
       requestId: externalId,
+      pending: z.literal(true).optional(),
       code: z.enum(["allow_declined", "allow_expired", "answer_uncertain"]),
     }),
   ]),
@@ -94,8 +95,6 @@ export const externalRequestEvent = ev(
       treeId: externalId,
       turnId: externalId,
       requestId: externalId,
-      // Derived only by the event log projection.
-      localApproval: z.boolean().optional(),
       review: z.custom<ExternalReview>().optional(),
       purpose: z.enum(["question", "approval"]).optional(),
       title: externalTitle,
@@ -118,6 +117,7 @@ export const externalRequestEvent = ev(
         .min(1)
         .max(EXTERNAL_EVENT_LIMITS.options),
     })
+    .strict()
     .transform((request, ctx) => {
       if (request.review === undefined) return request;
       const { options } = request;

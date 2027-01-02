@@ -372,3 +372,62 @@ it("captures the price once per usage write across retries and replicas", async 
     await sql`DELETE FROM capybara.model_prices WHERE provider = 'snapshot-test'`.execute(rawB);
   }
 });
+
+it.each(["ordinary", "generic", "question", "approval"])(
+  "projects only registered local approvals on append, history and replay (%s)",
+  async (kind) => {
+    if (kind !== "ordinary")
+      await sql`UPDATE capybara.conversations SET agent_id=null,kind='external',external=${JSON.stringify({ extension: kind === "generic" ? "other" : "local-agents", targetKey: "test", label: "Test" })}::jsonb WHERE id=${conversationId}`.execute(
+        rawA,
+      );
+    const payload = {
+      requestId: "q",
+      treeId: "t",
+      turnId: "m",
+      title: "Question",
+      detail: "Keep this",
+      options: [
+        {
+          id: "yes",
+          label: { en: "Yes", zh: "是" },
+          answer: { decision: kind === "question" ? "choice" : "allow" },
+        },
+      ],
+    };
+    const request = { type: "external_request" as const, idemKey: "external-request:q", payload };
+    const expected =
+      kind === "approval" ? { ...payload, detail: undefined, localApproval: true } : payload;
+    const check = (events: Awaited<ReturnType<EventLog["readAfter"]>>) => {
+      expect(events[0]?.payload).toEqual(expected);
+    };
+    check(await logA.append(conversationId, [request]));
+    const stale = {
+      ...payload,
+      localApproval: kind !== "approval",
+      ...(["ordinary", "generic"].includes(kind) && { review: { text: "private" } }),
+    };
+    await sql`UPDATE capybara.conversation_events SET payload=${JSON.stringify(stale)}::jsonb WHERE conversation_id=${conversationId}`.execute(
+      rawA,
+    );
+    check(await logB.readAfter(conversationId, 0));
+    check(await logB.append(conversationId, [request]));
+  },
+);
+
+it("rejects a caller-supplied local approval marker", async () => {
+  await expect(
+    logA.append(conversationId, [
+      {
+        type: "external_request",
+        payload: {
+          requestId: "q",
+          treeId: "t",
+          turnId: "m",
+          title: "Question",
+          localApproval: true,
+          options: [{ id: "yes", label: { en: "Yes", zh: "是" } }],
+        },
+      },
+    ]),
+  ).rejects.toThrow("invalid conversation event");
+});

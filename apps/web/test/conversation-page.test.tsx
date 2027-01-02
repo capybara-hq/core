@@ -4366,6 +4366,20 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await renderChat(locale);
     expect(await screen.findByText(label)).toBeTruthy();
   });
+  it("does not announce a denial before confirmation", async () => {
+    apiExternal("waiting", [
+      log[0] as never,
+      x(2, "external_notice", {
+        noticeId: "expired",
+        requestId: "q",
+        code: "allow_declined",
+        pending: true,
+      }),
+    ]);
+    await renderChat("zh");
+    expect(await screen.findByText(/允许没有及时送到/)).toBeTruthy();
+    expect(screen.queryByText(/已按拒绝处理/)).toBeNull();
+  });
   it.each(["zh", "en"] as const)("explains each answer delivery failure in %s", async (locale) => {
     apiExternal("waiting", [
       log[0] as never,

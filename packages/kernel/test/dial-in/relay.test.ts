@@ -723,3 +723,46 @@ it("an ordinary caller cannot select the isolated queue or its wire id through b
   expect(queued).not.toHaveProperty("pin");
   await redis.del(deviceLeaseKey(env), deviceReqKey(env));
 });
+
+it("marks offline only before enqueue and keeps both offline errors public", async () => {
+  graceSeconds = 1;
+  const h = holder();
+  const request = () =>
+    rejection(relay.request(h.deviceId, execBody, { timeoutMs: 30000, signal: signal() }));
+  const before = await request();
+  await h.connect();
+  const waiting = request();
+  await h.next();
+  await h.disconnect();
+  const after = await waiting;
+  expect(isOffline(before)).toBe(true);
+  expect(isOffline(after)).toBe(true);
+  expect((before as Error).message).toBe((after as Error).message);
+  expect(after).not.toHaveProperty("beforeEnqueue");
+  expect(before).toHaveProperty("beforeEnqueue", true);
+});
+
+it("does not certify a denial replayed through a replacement connection", async () => {
+  const h = holder();
+  await h.connect();
+  try {
+    const pending = relay.request(
+      h.deviceId,
+      { op: "service.request", admission: { action: { kind: "answer" } } },
+      { timeoutMs: 5000, signal: signal() },
+    );
+    const req = await h.next();
+    const body = {
+      ok: false,
+      error: { kind: "denied", message: "The answer was cancelled before dispatch." },
+    };
+    const frame = storedResult(
+      { id: req.id, body },
+      { ...TEST_HOLDER_CONNECTION, connectionId: randomUUID() },
+    );
+    await bus.publish(deviceResTopic(req.id), frame);
+    await expect(pending).resolves.toEqual(body);
+  } finally {
+    await h.disconnect();
+  }
+});
