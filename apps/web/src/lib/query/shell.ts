@@ -15,6 +15,14 @@ import { keys } from "./keys";
 import { mountedClock } from "./observations";
 import { readGroupPage } from "./read-refresh";
 
+export function entryTotalQuery(orgId: string, entry: "direct" | "target") {
+  return defineQuery({
+    key: keys.org(orgId).conversationList(JSON.stringify(["entryTotal", entry])),
+    fn: ({ signal }) => listConversations(orgId, { entry, limit: 1, withTotal: true }, signal),
+    freshness: "live",
+  });
+}
+
 /** The pending count the sidebar's inbox entry shows. */
 export interface PendingCount {
   count: number;
@@ -58,6 +66,7 @@ export function groupsViewKey(s: ConversationSearch = {}): string {
   const archived = s.archived === true;
   const q = (s.q ?? "").trim();
   const state = s.state ?? "all";
+  if (s.entry) return JSON.stringify([archived, q, state, s.entry]);
   return !archived && q === "" && state === "all"
     ? "default"
     : JSON.stringify([archived, q, state]);

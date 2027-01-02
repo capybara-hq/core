@@ -60,6 +60,7 @@ export interface Conversation {
   titleSource: "generated" | "manual" | null;
   selection?: Selection;
   lastSeq: number;
+  archivedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   /** A sub-agent conversation's parent (null or absent for a chat conversation). */
@@ -121,6 +122,7 @@ export type ConversationListRow = Conversation & {
  * (the kernel rejects `?q=`); `q` is cut to the kernel's 100 characters.
  */
 export type ConversationSearch = {
+  entry?: "direct" | "bot" | "target";
   q?: string;
   state?: "all" | "running" | "waiting";
   archived?: boolean;

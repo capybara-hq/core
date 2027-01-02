@@ -1,4 +1,13 @@
 {
+  "direct": {
+    "noBots": "还没有 Bot",
+    "other": "其他会话方式",
+    "noComputers": "还没有连接电脑",
+    "all": "全部会话",
+    "back": "返回当前会话列表",
+    "computers": "管理电脑",
+    "usingComputer": "用电脑新开一段"
+  },
   "owner": {
     "identity": "你拥有设备 {device}",
     "personalDevice": "你的个人设备",

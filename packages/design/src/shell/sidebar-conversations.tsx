@@ -51,6 +51,7 @@ export type SidebarConversation = {
 };
 
 export type SidebarGroup = {
+  botId?: string | undefined;
   /** Opaque and scoped. Never use a display name or filesystem path. */
   key: string;
   title: string;

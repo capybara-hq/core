@@ -1680,3 +1680,10 @@
     transform: translateY(-4px);
   }
 }
+
+.cb-ws-list-control {
+  width: 100%;
+  min-height: 44px;
+  color: var(--cb-ink);
+  text-align: start;
+}

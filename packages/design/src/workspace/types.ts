@@ -55,6 +55,7 @@ export interface WorkspaceConversationGroup {
   icon: WorkspaceIconName;
   label: string;
   items: WorkspaceConversationItem[];
+  afterItems?: ReactNode;
   onNewSession?: (() => void) | undefined;
   menuItems?: WorkspaceMenuEntry[] | undefined;
 }
@@ -69,6 +70,8 @@ export interface WorkspaceBotItem {
   active?: boolean | undefined;
   expanded?: boolean | undefined;
   sessions?: WorkspaceConversationItem[] | undefined;
+  sessionTotal?: number | undefined;
+  afterSessions?: ReactNode;
   onSelect(): void;
   onToggleExpand?: (() => void) | undefined;
   onNewChat?: (() => void) | undefined;
@@ -90,6 +93,9 @@ export interface WorkspaceSidebarProps {
   pinnedItems?: WorkspaceConversationItem[] | undefined;
   pinnedBots?: WorkspaceBotItem[] | undefined;
   bots: WorkspaceBotItem[];
+  botTotal?: number | null | undefined;
+  afterBots?: ReactNode;
+  afterGroups?: ReactNode;
   botsEmpty?: boolean | undefined;
   onCreateBot?: (() => void) | undefined;
   sessionCount?: number | undefined;

@@ -58,8 +58,14 @@ import { useLocalActivity, useLocalStartReviews } from "./use-local-activity";
 export { activeIdFrom };
 
 /** The view the list shows: the live or the archived list, narrowed by the kernel's search. */
-type View = { archived: boolean; q: string; state: SidebarFilter["state"] };
+type View = {
+  entry?: ConversationSearch["entry"];
+  archived: boolean;
+  q: string;
+  state: SidebarFilter["state"];
+};
 const searchOf = (v: View): ConversationSearch => ({
+  ...(v.entry && { entry: v.entry }),
   q: v.q,
   state: v.state,
   ...(v.archived ? { archived: true } : {}),
@@ -122,6 +128,7 @@ function useLocationTitles(groups: ConversationGroup[]) {
 }
 
 export type ConversationGroupsOptions = {
+  entry?: ConversationSearch["entry"];
   /** The shared sidebar is on screen, including an open compact drawer. */
   visible?: boolean;
   /**
@@ -247,8 +254,8 @@ export function useConversationGroups(
     return () => clearTimeout(timer);
   }, [filter.q, settledQ]);
   const view = useMemo<View>(
-    () => ({ archived: archivedOpen, q: settledQ, state: filter.state }),
-    [archivedOpen, settledQ, filter.state],
+    () => ({ entry: options.entry, archived: archivedOpen, q: settledQ, state: filter.state }),
+    [options.entry, archivedOpen, settledQ, filter.state],
   );
   const key = viewKey(view);
   const search = useMemo(() => searchOf(view), [view]);
@@ -434,6 +441,7 @@ export function useConversationGroups(
       g.canNew && g.location.kind !== "unbound" && g.location.deviceAvailable && !view.archived;
     return {
       key: g.key,
+      ...(options.entry === "bot" && { botId: g.conversations[0]?.agentId ?? undefined }),
       ...(titles[i] ?? { title: "" }),
       kind: g.location.kind === "project" ? "folder" : g.location.kind,
       count: g.total,

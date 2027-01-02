@@ -1,4 +1,13 @@
 {
+  "direct": {
+    "noBots": "No Bots yet",
+    "other": "Other chat options",
+    "noComputers": "No computers connected",
+    "all": "All conversations",
+    "back": "Back to active conversations",
+    "computers": "Manage computers",
+    "usingComputer": "New chat with a computer"
+  },
   "owner": {
     "identity": "You own {device}",
     "personalDevice": "Your personal device",
