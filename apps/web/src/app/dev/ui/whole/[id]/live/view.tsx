@@ -1,19 +1,20 @@
 "use client";
 
 import { useEffect } from "react";
-import ChatView from "../../../src/app/(app)/chat/[conversationId]/view";
-import NewChatView from "../../../src/app/(app)/view";
-import { AppFrame } from "../../../src/components/shell/AppFrame";
-import { usePathname } from "../../../src/i18n/navigation";
+import { AppFrame } from "../../../../../../components/shell/AppFrame";
+import { usePathname } from "../../../../../../i18n/navigation";
+import { replaceAddress } from "../../../../../../lib/address";
+import ChatView from "../../../../../(app)/chat/[conversationId]/view";
+import NewChatView from "../../../../../(app)/view";
 
 // Only the document route is simulated. The actual shell and views read their
 // session, permissions, sidebar, model choices and event log over HTTP.
-export function LiveDirect({ id }: { id: string }) {
+export default function LiveDirect({ id }: { id: string }) {
   const current = usePathname();
   const chat = id === "page-direct-chat" || id === "page-direct-needs-computer";
   const path = chat ? "/chat/c1" : "/";
   useEffect(() => {
-    const frame = requestAnimationFrame(() => window.history.replaceState(null, "", path));
+    const frame = requestAnimationFrame(() => replaceAddress(path));
     return () => cancelAnimationFrame(frame);
   }, [path]);
   if (current !== path) return null;

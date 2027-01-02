@@ -1,8 +1,8 @@
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
-import { LiveDirect } from "../../../../../../../test/fixtures/whole/live-direct";
 import { WholePageRoot } from "../../../../../../../test/fixtures/whole/page-root";
 import { devUiEnabled } from "../../../../../../dev/catalog/routes";
+import LiveDirect from "./view";
 
 export default async function LivePage({ params }: { params: Promise<{ id: string }> }) {
   await connection();
