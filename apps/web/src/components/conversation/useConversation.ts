@@ -54,6 +54,14 @@ import {
   visibleSuggestion,
 } from "../../lib/stream";
 import { useErrorMessage } from "../../lib/use-error-message";
+import {
+  type ConversationFailure,
+  deliveryUnknown,
+  draftFailure,
+  failureText,
+  isDraftError,
+  refreshAfterRefusal,
+} from "./send-failure";
 import { useDetailReview } from "./use-detail-review";
 
 /** Consecutive reopen attempts after the browser gave up the stream (reset by any open). */
@@ -179,32 +187,6 @@ function refreshForEvent(
       );
     refreshPermissionViews(qc, orgId, conversationId);
   }
-}
-
-// A proxy can lose a committed response, and a notification can fail after commit.
-function deliveryUnknown(error: unknown) {
-  if (!(error instanceof ApiClientError)) return true;
-  return error.status === 0 || error.status === 408 || error.status >= 500;
-}
-
-type ConversationFailure = string | { revision: number } | { draftError: string } | undefined;
-
-function failureText(
-  failure: ConversationFailure,
-  revision: number | undefined,
-  reconfirm: string,
-) {
-  if (typeof failure !== "object") return failure;
-  if ("draftError" in failure) return failure.draftError;
-  return failure.revision === revision ? reconfirm : undefined;
-}
-
-function isDraftError(failure: ConversationFailure) {
-  return typeof failure === "object" && "draftError" in failure;
-}
-
-function draftFailure(fromDraft: boolean, reason: string) {
-  return fromDraft ? { draftError: reason } : reason;
 }
 
 /** `onSend`'s outcome: on failure the error (to mark the files it names). */
@@ -624,10 +606,7 @@ export function useConversation(
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
         const closed = e instanceof ApiClientError && e.code === "conversation.request_closed";
-        if (
-          (closed && external?.extension === "local-agents") ||
-          (e instanceof ApiClientError && e.code === "conversation.direct_disabled")
-        ) {
+        if (refreshAfterRefusal(e, external?.extension)) {
           void qc.invalidateQueries({
             queryKey: keys.org(orgId).conversation(conversationId).row(),
           });

@@ -58,7 +58,13 @@ import {
 } from "./useConversationActions";
 import { useConversationTimeline, useLastRunParts } from "./useConversationTimeline";
 
-function titlePathTail(agent: Agent | undefined, external: ExternalConversationView | null) {
+function titlePathTail(
+  agent: Agent | undefined,
+  external: ExternalConversationView | null,
+  direct: boolean,
+  label: string,
+) {
+  if (direct) return [{ label }];
   if (agent) return [{ label: agent.definition.name, href: `/agents/${agent.id}` }];
   if (external !== null) return [{ label: external.label }];
   return [];
@@ -120,6 +126,10 @@ function buildPageLoading(
     ...(slotLoading !== undefined ? { rightArea: slotLoading } : {}),
   };
   return Object.keys(loading).length > 0 ? loading : undefined;
+}
+
+function permissionRow(row: ReturnType<typeof useConversation>["conversation"]) {
+  return row?.kind === "external" || row?.directReadOnly ? undefined : row;
 }
 
 // The log can advance before the refreshed detail arrives. A legacy failure
@@ -354,10 +364,12 @@ export function useConversationPage(
   const externalState = reviewing
     ? "waiting"
     : (conv.conversation?.localTurn?.state ?? external?.state ?? "idle");
-  const tail =
-    conv.conversation?.entry === "direct"
-      ? [{ label: t("directChat") }]
-      : titlePathTail(agent, external);
+  const tail = titlePathTail(
+    agent,
+    external,
+    conv.conversation?.entry === "direct",
+    t("directChat"),
+  );
   const path = usePagePath("org", ...tail);
   // The agent's segment leads with its avatar (16, spec §6.30), from the cached agents.
   const avatar = titleAvatar(agent, external, orgId);
@@ -402,7 +414,7 @@ export function useConversationPage(
   const permission = useConversationPermission({
     orgId,
     conversationId,
-    row: isExternal || conv.conversation?.directReadOnly ? undefined : conv.conversation,
+    row: permissionRow(conv.conversation),
     events: conv.events,
     deviceLabel,
   });
