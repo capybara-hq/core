@@ -7,6 +7,7 @@ import { withTransactionFencePrelude } from "../../../infra/database/transaction
 import { SEND_MESSAGE } from "../../../tools/builtin-names.js";
 import { AGENT_REFUSALS, AGENT_TOOL, agentStartedText } from "../../../tools/builtins/agent.js";
 import { ACTIVE_RUN_STATUSES, runJobId } from "../../run-jobs.js";
+import { lockDirectTreeIn } from "../../run-queue/queries.js";
 import { childResult, type DispatchRow, finishedEvent } from "../child.js";
 import type { CheckedOrgAgent } from "../definition.js";
 import { limitRefusal, lockDispatchAgents, orgAgentGates } from "./gates.js";
@@ -238,6 +239,8 @@ export async function commitDispatchIn(
   const { ctx, callId } = a;
   const childRunId = randomUUID();
   const t = d.db;
+  const rootId = ctx.parent?.rootConversationId ?? ctx.conversationId;
+  const tree = await lockDirectTreeIn(t, rootId, d.config);
   // the documented order, conversation row then run row (run-finish.ts, abortWaiting): the
   // append to the parent below takes the conversation row, so it is taken first here, or a stop
   // racing this commit could deadlock (final review m2); the child's row comes last
@@ -270,7 +273,7 @@ export async function commitDispatchIn(
   if (existing) {
     return resolveExistingDispatch(d, a, existing);
   }
-  if (parent?.status !== "running") return { kind: "stopped" as const };
+  if (tree === "stopped" || parent?.status !== "running") return { kind: "stopped" as const };
   // the tree's budget run (agent map spec §6), locked after the parent run so the dispatches of
   // every run of one tree serialize on it; the parent run itself when it opened the window
   const budgetRunId = parent.budget_run_id ?? ctx.runId;

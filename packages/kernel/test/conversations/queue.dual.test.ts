@@ -1,12 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import type { Queue } from "bullmq";
+import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { directDefinition } from "../../src/agents/direct.js";
+import { BackgroundTaskFinisher } from "../../src/background/finish.js";
+import { newTaskId } from "../../src/background/launch.js";
+import { BackgroundTaskStore } from "../../src/background/store.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import {
+  PROMPT_SUGGESTION_QUEUE,
+  PromptSuggestionQueue,
+} from "../../src/conversations/prompt-suggestions.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
+import { SUBAGENT_RUN_QUEUE_NAME } from "../../src/runtime/run-jobs.js";
 import { RunQueue } from "../../src/runtime/run-queue.js";
+import { SubagentMessages } from "../../src/runtime/subagents/messages.js";
+import { SubagentsService } from "../../src/runtime/subagents/subagents.service.js";
+import { seedAcknowledgedTaskWithIntent } from "../helpers/background-reservation.js";
 import { seedQueued } from "../helpers/conversations.js";
 import { accountsFor } from "../helpers/identity.js";
 import {
@@ -27,6 +42,7 @@ import {
   waitForEvent,
   waitForTerminal,
 } from "../helpers/runs.js";
+import { webCaller } from "../helpers/step-context.js";
 
 /**
  * UI refresh B Task 9 on two replicas: the queue is PG state dispatched inside `ensureRun` under the
@@ -270,4 +286,222 @@ it("can stop a direct run on the other replica after rollback", async () => {
   });
   expect(stop.statusCode, stop.body).toBe(202);
   expect((await waitForTerminal(dbA, id))[0]?.type).toBe("run_aborted");
+});
+
+// Keep the child jobs in Redis. Move the first run across its last absorption
+// boundary explicitly so neither worker can consume a follow-up early.
+async function directTree() {
+  await a.app.get<Queue>(getQueueToken(SUBAGENT_RUN_QUEUE_NAME)).pause();
+  const disable = enableDirectChat();
+  const root = await openDirect("echo:hello").finally(disable);
+  await waitForTerminal(dbA, root);
+  const agent = await dbA
+    .selectFrom("agents")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("is_direct", "=", true)
+    .executeTakeFirstOrThrow();
+  const runId = randomUUID();
+  await dbA
+    .insertInto("runs")
+    .values({
+      id: runId,
+      conversation_id: root,
+      status: "running",
+      agent_version: 1,
+      trigger_account_id: ownerId,
+      trigger_seq: 0,
+    })
+    .execute();
+  const ctx = {
+    orgId,
+    conversationId: root,
+    runId,
+    step: 1,
+    agentId: agent.id,
+    agentVersion: 1,
+    agent: directDefinition({ provider: "model-fake", model: "fake-1" }),
+    accountId: ownerId,
+    ...webCaller(ownerId),
+    signal: new AbortController().signal,
+  };
+  const out = await withOrgScope(orgId, () =>
+    a.app.get(SubagentsService).dispatch({
+      ctx,
+      callId: "dispatch",
+      input: { description: "Helper", prompt: "do the task" },
+    }),
+  );
+  if (out.kind !== "dispatched") throw new Error(out.content);
+  const child = out.childConversationId;
+  await dbA
+    .updateTable("conversations")
+    .set((eb) => ({ consumed_seq: eb.ref("last_seq") }))
+    .where("id", "=", child)
+    .execute();
+  await dbA
+    .updateTable("runs")
+    .set({ status: "running" })
+    .where("id", "=", out.childRunId)
+    .execute();
+  const finish = () =>
+    dbA
+      .updateTable("runs")
+      .set({ status: "completed", finished_at: new Date() })
+      .where("id", "=", out.childRunId)
+      .execute();
+  const send = () =>
+    withOrgScope(orgId, () =>
+      b.app.get(SubagentMessages).toChild(ctx, randomUUID(), child, "follow-up"),
+    );
+  const wake = (replica: TestKernel) =>
+    withOrgScope(orgId, () => replica.app.get(RunQueue).ensureRun(child));
+  return { root, runId, child, childRunId: out.childRunId, send, finish, wake };
+}
+
+it.each(["running", "waiting", "queued"] as const)(
+  "wakes a child once while the disabled direct root is %s",
+  async (status) => {
+    const { root, runId, child, send, finish, wake } = await directTree();
+    expect((await send()).isError).toBe(false);
+    await finish();
+    await dbA.updateTable("runs").set({ status }).where("id", "=", runId).execute();
+    await dbA
+      .updateTable("conversations")
+      .set({ queue_paused: true, queue_pause_reason: "direct_disabled" })
+      .where("id", "=", root)
+      .execute();
+    expect((await Promise.all([wake(a), wake(b)])).filter(Boolean)).toHaveLength(1);
+    expect(await runsOf(dbA, child)).toHaveLength(2);
+  },
+);
+
+it("allows an idle follow-up and a child task result while holding the direct queue", async () => {
+  const { root, child, childRunId, send, finish, wake } = await directTree();
+  await finish();
+  const id = newTaskId();
+  await seedAcknowledgedTaskWithIntent(rawA, {
+    id,
+    orgId,
+    conversationId: child,
+    sandboxConversationId: root,
+    runId: childRunId,
+    triggerAccountId: ownerId,
+  });
+  await dbA
+    .updateTable("conversations")
+    .set({ queue_paused: true, queue_pause_reason: "direct_disabled" })
+    .where("id", "=", root)
+    .execute();
+  await withOrgScope(orgId, async () => {
+    const task = await a.app.get(BackgroundTaskStore).get(id);
+    if (!task) throw new Error("Missing task");
+    await a.app
+      .get(BackgroundTaskFinisher)
+      .finish(task, { status: "completed", exitCode: 0 }, "out", false);
+  });
+  await wake(b);
+  expect(await runsOf(dbA, child)).toHaveLength(2);
+  await dbA
+    .updateTable("runs")
+    .set({ status: "completed", finished_at: new Date() })
+    .where("conversation_id", "=", child)
+    .execute();
+  expect((await send()).isError).toBe(false);
+  expect(await runsOf(dbA, child)).toHaveLength(3);
+});
+
+it("refuses both active and idle follow-ups after a person stops a direct tree", async () => {
+  const { root, send, finish, child, wake } = await directTree();
+  await dbA
+    .updateTable("conversations")
+    .set({ tree_stopped_at: new Date() })
+    .where("id", "=", root)
+    .execute();
+  expect((await send()).isError).toBe(true);
+  await finish();
+  expect((await send()).isError).toBe(true);
+  expect(await wake(b)).toBeNull();
+  expect(await userTexts(child)).toHaveLength(1);
+});
+
+it("serializes a child wake with the direct root's terminal write", async () => {
+  const { root, runId, send, finish, wake, child } = await directTree();
+  expect((await send()).isError).toBe(false);
+  await finish();
+  let waking: Promise<string | null> | undefined;
+  await dbA.transaction().execute(async (trx) => {
+    const { pid } = await trx
+      .selectFrom("conversations")
+      .select(sql<number>`pg_backend_pid()`.as("pid"))
+      .where("id", "=", root)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+    await trx
+      .updateTable("runs")
+      .set({ status: "completed", finished_at: new Date() })
+      .where("id", "=", runId)
+      .execute();
+    waking = wake(b);
+    let done = false;
+    void waking.then(() => {
+      done = true;
+    });
+    await waitFor(
+      async () =>
+        done ||
+        (
+          await sql`select 1 from pg_stat_activity where datname=current_database() and ${pid}::int=any(pg_blocking_pids(pid))`.execute(
+            rawB,
+          )
+        ).rows.length > 0,
+    );
+    expect(done).toBe(false);
+  });
+  expect(await waking).toBeNull();
+  expect((await send()).isError).toBe(true);
+  expect(await runsOf(dbA, child)).toHaveLength(1);
+});
+
+it("skips suggestion jobs when a direct turn finishes after shutdown", async () => {
+  const { root, runId } = await directTree();
+  const adds = vi.spyOn(a.app.get<Queue>(getQueueToken(PROMPT_SUGGESTION_QUEUE)), "add");
+  try {
+    await withOrgScope(orgId, () =>
+      a.app.get(PromptSuggestionQueue).maybeEnqueue(root, runId, "completed"),
+    );
+    expect(adds.mock.calls.some(([, data]) => data.runId === runId)).toBe(false);
+  } finally {
+    adds.mockRestore();
+  }
+});
+
+it("holds direct queues in bounded transactions across concurrent worker starts", async () => {
+  const disable = enableDirectChat();
+  const root = await openDirect("echo:seed").finally(disable);
+  await waitForTerminal(dbA, root);
+  const ids = Array.from({ length: 205 }, () => randomUUID());
+  await sql`WITH chats AS (
+    INSERT INTO capybara.conversations(id,org_id,agent_id,account_id,source,device_policy)
+    SELECT unnest(${ids}::text[]),org_id,agent_id,account_id,source,device_policy
+    FROM capybara.conversations WHERE id=${root}
+    RETURNING id,account_id
+  )
+  INSERT INTO capybara.conversation_queue(id,conversation_id,account_id,position,text,content,client_message_id)
+  SELECT id,id,account_id,1,'held','[]',id FROM chats`.execute(rawA);
+  await Promise.all([a, b].map((replica) => replica.app.get(RunQueue).holdDirectQueues()));
+  const rows = await dbA
+    .selectFrom("conversations")
+    .select(sql<string>`xmin::text`.as("tx"))
+    .where("id", "in", ids)
+    .where("queue_paused", "=", true)
+    .where("queue_pause_reason", "=", "direct_disabled")
+    .orderBy("id")
+    .execute();
+  expect(rows).toHaveLength(ids.length);
+  // Each batch commits separately and takes a contiguous slice of the id order.
+  const txs = rows.map((r) => r.tx);
+  const batches = new Set(txs);
+  expect(batches.size).toBeGreaterThan(1);
+  expect(txs.filter((tx, i) => tx !== txs[i - 1])).toHaveLength(batches.size);
 });
