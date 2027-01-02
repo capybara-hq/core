@@ -31,7 +31,7 @@ export function toolMethods(
     "deviceAccess.request": async (args, org, scope, signal) => {
       if (args.length < 1 || args.length > 2) return refuse();
       const frame = parseServiceRequest(args[0]);
-      const { call, identity } = liveCall(scope, org, frame.call, "accept");
+      const { call, identity } = liveCall(scope, org, frame.call, "accept", ctx.log);
       // A watcher only reads a running service (the backend runs its requests so too).
       if (identity.watch && frame.ifRunning !== true) return refuse();
       let body: Uint8Array = new Uint8Array(0);
@@ -57,14 +57,19 @@ export function toolMethods(
         return refuse();
       }
       try {
-        const reply = await answer(scope, signal, () =>
-          api().request(call, {
-            service: frame.service,
-            body,
-            // never past the invocation's own deadline
-            timeoutMs: serviceRequestTimeout(frame.timeoutMs, remainingMs(scope)),
-            ...(frame.ifRunning !== undefined && { ifRunning: frame.ifRunning }),
-          }),
+        const reply = await answer(
+          scope,
+          signal,
+          () =>
+            api().request(call, {
+              service: frame.service,
+              body,
+              // never past the invocation's own deadline
+              timeoutMs: serviceRequestTimeout(frame.timeoutMs, remainingMs(scope, ctx.log)),
+              ...(frame.ifRunning !== undefined && { ifRunning: frame.ifRunning }),
+            }),
+          undefined,
+          ctx.log,
         );
         // the backend settled: its body is no longer held
         // frees the transfer's sink budget before the answer reserves its own (idempotent; the
@@ -79,7 +84,7 @@ export function toolMethods(
     "deviceAccess.ensureService": async (args, org, scope, signal) => {
       if (args.length !== 1) return refuse();
       const frame = parseEnsureService(args[0]);
-      const { call, identity } = liveCall(scope, org, frame.call);
+      const { call, identity } = liveCall(scope, org, frame.call, "refuse", ctx.log);
       // a watcher never starts a service (a second line: its scope carries no tool call)
       if (identity.watch) return refuse();
       const total = frame.spec.files.reduce((sum, [, size]) => sum + size, 0);
@@ -94,8 +99,12 @@ export function toolMethods(
           files[path] = (upload?.data ?? new Uint8Array(0)).subarray(offset, offset + size);
           offset += size;
         }
-        const reply = await answer(scope, signal, () =>
-          api().ensureService(call, { ...frame.spec, files }),
+        const reply = await answer(
+          scope,
+          signal,
+          () => api().ensureService(call, { ...frame.spec, files }),
+          undefined,
+          ctx.log,
         );
         if (!reply.ok) return reply;
         return { ok: true, value: parseServiceStatus(reply.value) } satisfies DeviceAccessReply;
@@ -119,14 +128,26 @@ export function toolMethods(
       taken.hosts += report.hosts.length;
       // A watcher's reports reach no call result, as in process.
       if (identity.watch) return { ok: true } satisfies DeviceAccessReply;
-      return answer(scope, signal, () => api().reportBlockedHosts(call, report.hosts, report.opts));
+      return answer(
+        scope,
+        signal,
+        () => api().reportBlockedHosts(call, report.hosts, report.opts),
+        undefined,
+        ctx.log,
+      );
     },
     "deviceAccess.requestSiteAccess": async (args, org, scope, signal) => {
       if (args.length !== 1) return refuse();
       const request = parseSiteAccessRequest(args[0]);
       const { call, identity } = liveCall(scope, org, request.call);
       if (identity.watch) return refuse();
-      return answer(scope, signal, () => api().requestSiteAccess(call, request.ask));
+      return answer(
+        scope,
+        signal,
+        () => api().requestSiteAccess(call, request.ask),
+        undefined,
+        ctx.log,
+      );
     },
     "deviceAccess.siteGrants": async (args, org, scope, signal) => {
       if (args.length !== 1) return refuse();
@@ -135,13 +156,18 @@ export function toolMethods(
       if (identity.watch) return refuse();
       // The acting account and the exact conversation of the live call, never the scheduling
       // owner and never a field the child sent.
-      const reply = await answer(scope, signal, () =>
-        api().siteGrants({
-          orgId: identity.orgId,
-          accountId: identity.accountId,
-          conversationId: identity.conversationId,
-          service: request.service,
-        }),
+      const reply = await answer(
+        scope,
+        signal,
+        () =>
+          api().siteGrants({
+            orgId: identity.orgId,
+            accountId: identity.accountId,
+            conversationId: identity.conversationId,
+            service: request.service,
+          }),
+        undefined,
+        ctx.log,
       );
       if (!reply.ok) return reply;
       return { ok: true, value: parseSiteGrantsResult(reply.value ?? null) };

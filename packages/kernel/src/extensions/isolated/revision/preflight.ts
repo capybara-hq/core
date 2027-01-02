@@ -3,6 +3,7 @@ import type { ToolCallContext } from "@capybara-hq/plugin-sdk";
 import { withoutSecrets } from "../../../config/fields.js";
 import type { KernelExtensionContext } from "../../../ctx/create-ctx.js";
 import { currentScope, withOrgScope } from "../../../infra/database/org-scope.js";
+import { currentExternalCallCorrelation } from "../../../infra/logging/refusal-diagnostics.js";
 import { linkSignals } from "../../../linked-signal.js";
 import { logContext } from "../../../log-context.js";
 import { platformHiddenPaths } from "../../../net/platform-routes.js";
@@ -418,10 +419,12 @@ export function buildInvocationScope(params: {
     connectorCall,
     method,
   } = params;
+  const refusalCorrelation = currentExternalCallCorrelation();
   return {
     admission,
     deadline,
     diagnosticCallId: stageId ?? dispatchCall?.callId,
+    ...(refusalCorrelation !== undefined && { refusalCorrelation }),
     ...(scopeAt !== undefined && { diagnosticScopeAt: scopeAt }),
     orgAdmissionPolicy,
     orgId,

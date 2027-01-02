@@ -57,73 +57,79 @@ export async function readListing(
   const { cleanup, signal: parent } = scope;
   if (cleanup === undefined || parent === undefined) return refuse();
   const role = scope.role;
-  return answer(scope, signal, async () => {
-    let entry = listings.get(scope);
-    if (entry === undefined) {
-      const live = await support.live({
-        orgId: binding.orgId,
-        conversationId: binding.conversationId,
-      });
-      const deviceId = live.root?.deviceId;
-      const root = binding.root ?? live.conversation?.rootConversationId;
-      if (typeof deviceId !== "string" || typeof root !== "string") return refuse();
-      entry = listings.get(scope);
+  return answer(
+    scope,
+    signal,
+    async () => {
+      let entry = listings.get(scope);
       if (entry === undefined) {
-        const id = randomUUID();
-        const facts: ListingFacts = {
-          entry: binding.entry,
-          origin: binding.origin,
-          invocation: id,
-          lane: id,
-          role,
-          mode: "org",
-          extension: support.extension,
-          revision: support.revision,
+        const live = await support.live({
           orgId: binding.orgId,
-          accountId: binding.accountId,
-          ownerAccountId: binding.accountId,
           conversationId: binding.conversationId,
-          rootConversationId: root,
-          deviceId,
-          service,
-          action: "loopbackPorts",
-          deadline: Date.now() + remainingMs(scope),
-          ...binding.embed,
-        };
-        const listing = new LoopbackListing(createListingHost(support, service), facts, parent);
-        cleanup.add(() => {
-          listing.seal();
-          return undefined;
         });
-        const reference = listing.bind(binding.source(root));
-        reference.catch(() => {});
-        entry = { listing, facts, reference };
-        listings.set(scope, entry);
+        const deviceId = live.root?.deviceId;
+        const root = binding.root ?? live.conversation?.rootConversationId;
+        if (typeof deviceId !== "string" || typeof root !== "string") return refuse();
+        entry = listings.get(scope);
+        if (entry === undefined) {
+          const id = randomUUID();
+          const facts: ListingFacts = {
+            entry: binding.entry,
+            origin: binding.origin,
+            invocation: id,
+            lane: id,
+            role,
+            mode: "org",
+            extension: support.extension,
+            revision: support.revision,
+            orgId: binding.orgId,
+            accountId: binding.accountId,
+            ownerAccountId: binding.accountId,
+            conversationId: binding.conversationId,
+            rootConversationId: root,
+            deviceId,
+            service,
+            action: "loopbackPorts",
+            deadline: Date.now() + remainingMs(scope),
+            ...binding.embed,
+          };
+          const listing = new LoopbackListing(createListingHost(support, service), facts, parent);
+          cleanup.add(() => {
+            listing.seal();
+            return undefined;
+          });
+          const reference = listing.bind(binding.source(root));
+          reference.catch(() => {});
+          entry = { listing, facts, reference };
+          listings.set(scope, entry);
+        }
       }
-    }
-    const { listing, facts } = entry;
-    const reference = await entry.reference;
-    const callFacts = Object.fromEntries(
-      LISTING_CALL_FIELDS.map((field) => [field, facts[field]]),
-    ) as unknown as ListingCall;
-    let outcome: ListingOutcome | undefined;
-    // the call's signal and its deadline, released when the read settles
-    const linked = linkSignals([signal]);
-    linked.deadline(remainingMs(scope));
-    try {
-      await listing.read(
-        { method: "loopbackPorts", reference, service },
-        callFacts,
-        linked.signal,
-        (published) => {
-          outcome = published;
-        },
-      );
-    } finally {
-      linked.dispose();
-    }
-    if (outcome === undefined) return refuse();
-    if (!outcome.ok) throw outcome.error;
-    return outcome.views;
-  });
+      const { listing, facts } = entry;
+      const reference = await entry.reference;
+      const callFacts = Object.fromEntries(
+        LISTING_CALL_FIELDS.map((field) => [field, facts[field]]),
+      ) as unknown as ListingCall;
+      let outcome: ListingOutcome | undefined;
+      // the call's signal and its deadline, released when the read settles
+      const linked = linkSignals([signal]);
+      linked.deadline(remainingMs(scope));
+      try {
+        await listing.read(
+          { method: "loopbackPorts", reference, service },
+          callFacts,
+          linked.signal,
+          (published) => {
+            outcome = published;
+          },
+        );
+      } finally {
+        linked.dispose();
+      }
+      if (outcome === undefined) return refuse();
+      if (!outcome.ok) throw outcome.error;
+      return outcome.views;
+    },
+    undefined,
+    ctx.log,
+  );
 }

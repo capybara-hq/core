@@ -1,6 +1,7 @@
-import { sql } from "kysely";
+import { type SqlBool, sql } from "kysely";
 import { sha256Hex } from "../../identity/hash.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
+import type { RefusalReason } from "../../infra/logging/refusal-diagnostics.js";
 import { type DispatchTarget, dispatchPair } from "../envelope.js";
 import { type ActiveMachine, CREDENTIAL_RE, type MachineIdentity } from "./types.js";
 
@@ -40,6 +41,54 @@ export function lockDeviceOfMachine(db: KernelDb, machineId: string) {
     .executeTakeFirst();
 }
 
+interface DispatchGateRow {
+  generation: number | null;
+  consent_revision: number | null;
+  has_legacy_fence: SqlBool;
+  has_enrollment_debt: SqlBool;
+  network_ok: SqlBool;
+  ceiling_ok: SqlBool;
+  has_withdrawal: SqlBool;
+  has_stopping_binding: SqlBool;
+  has_host_stop_owed: SqlBool;
+  has_revoked_private_host: SqlBool;
+  has_revoked_intent: SqlBool;
+}
+
+function classifyDispatchRefusal(
+  row: DispatchGateRow | undefined,
+  barrier: boolean,
+  target: DispatchTarget,
+): RefusalReason {
+  if (!row) return "IDENTITY_CHANGED";
+  if (row.has_legacy_fence || row.has_enrollment_debt) return "DRAIN_STOP_PENDING";
+  if (!row.network_ok) return "GRANT_STALE";
+  if (row.has_host_stop_owed) return "HOST_STOP_OWED";
+  if (row.has_stopping_binding) {
+    if (barrier) return "DRAIN_STOP_PENDING";
+    return !target.tag && (target.service || target.tree) ? "SERVICE_STOP_PENDING" : "CHECK_FAILED";
+  }
+  if (!row.ceiling_ok || row.has_withdrawal) return "GRANT_STALE";
+  if (row.has_revoked_private_host) return barrier ? "DRAIN_STOP_PENDING" : "GRANT_STALE";
+  if (row.has_revoked_intent && barrier) return "DRAIN_STOP_PENDING";
+  return "CHECK_FAILED";
+}
+
+function dispatchGateAdmits(row: DispatchGateRow | undefined): row is DispatchGateRow {
+  return Boolean(
+    row !== undefined &&
+      !row.has_legacy_fence &&
+      !row.has_enrollment_debt &&
+      row.network_ok &&
+      row.ceiling_ok &&
+      !row.has_withdrawal &&
+      !row.has_stopping_binding &&
+      !row.has_host_stop_owed &&
+      !row.has_revoked_private_host &&
+      !row.has_revoked_intent,
+  );
+}
+
 /** Read live at dispatch. Even a missed revocation hint cannot route to a replacement. */
 export async function queryDispatchGeneration(
   db: KernelDb,
@@ -48,62 +97,76 @@ export async function queryDispatchGeneration(
   cleanup: boolean,
   draining: boolean,
   target: DispatchTarget,
+  onRefused?: (reason: RefusalReason) => void,
 ): Promise<string | undefined> {
   const { network, service, tag, tree } = target;
   // A renewal keeps an existing service running. Never let another tree's stop
   // suppress it. Empty replacements only remove access.
   const barrier = draining && !network;
   const conversations = network?.scopes.map((s) => s.conversationId) ?? [];
+  const checkDrainDebt = barrier && !cleanup;
+  const checkNetwork = !!network && conversations.length > 0;
+  const checkDebt = !cleanup && !(network && !conversations.length);
   const row = await liveCredentialQuery(db, credential)
     .leftJoin("permission_authority_epochs as epoch", (j) =>
       j.on("epoch.kind", "=", "device").onRef("epoch.id", "=", "m.device_id"),
     )
-    .select(["epoch.revision as generation", "m.consent_revision"])
-    .where("m.account_id", "=", identity.accountId)
-    .where("m.org_id", "=", identity.orgId)
-    .where("m.device_id", "=", identity.deviceId)
-    // Detaching frees the placement, not the old enrollment's stop obligation.
-    // Keep recovery and cleanup reachable while the new connection drains.
-    .$if(barrier && !cleanup, (q) =>
-      q.where((eb) =>
-        eb.not(
-          eb.exists(
-            eb
-              .selectFrom("device_enrollment_debts as debt")
-              .select("debt.id")
-              .where("debt.org_id", "=", identity.orgId)
-              .where("debt.device_id", "=", identity.deviceId)
-              .where("debt.account_id", "=", identity.accountId),
-          ),
-        ),
-      ),
-    )
-    .$if(!!network && conversations.length > 0, (q) =>
-      q.where((eb) =>
-        eb.exists(
+    .select((eb) => [
+      "epoch.revision as generation",
+      "m.consent_revision",
+      eb
+        .exists(
           eb
-            .selectFrom("device_service_networks as n")
-            .select("n.generation")
-            .where("n.org_id", "=", identity.orgId)
-            .where("n.device_id", "=", identity.deviceId)
-            .where("n.machine_id", "=", identity.machineId)
-            .where("n.account_id", "=", identity.accountId)
-            .where("n.epoch", "=", network?.epoch ?? "")
-            .where("n.service", "=", service ?? "")
-            .where("n.revision", "=", String(network?.revision))
-            .where("n.expires_at", "=", new Date(network?.expiresAt ?? 0))
-            .where("n.expires_at", ">", sql<Date>`clock_timestamp()`)
-            .where(sql<boolean>`n.scopes @> ${JSON.stringify(network?.scopes)}::jsonb`),
-        ),
-      ),
-    )
-    .$if(!cleanup && !(network && !conversations.length), (q) =>
+            .selectFrom("device_machines as f")
+            .select("f.id")
+            .where("f.org_id", "=", identity.orgId)
+            .where("f.device_id", "=", identity.deviceId)
+            .where("f.legacy_settlement_fence", "is not", null),
+        )
+        .as("has_legacy_fence"),
+      checkDrainDebt
+        ? // Detaching frees the placement, not the old enrollment's stop obligation.
+          // Keep recovery and cleanup reachable while the new connection drains.
+          eb
+            .exists(
+              eb
+                .selectFrom("device_enrollment_debts as debt")
+                .select("debt.id")
+                .where("debt.org_id", "=", identity.orgId)
+                .where("debt.device_id", "=", identity.deviceId)
+                .where("debt.account_id", "=", identity.accountId),
+            )
+            .as("has_enrollment_debt")
+        : sql<boolean>`false`.as("has_enrollment_debt"),
+      checkNetwork
+        ? eb
+            .exists(
+              eb
+                .selectFrom("device_service_networks as n")
+                .select("n.generation")
+                .where("n.org_id", "=", identity.orgId)
+                .where("n.device_id", "=", identity.deviceId)
+                .where("n.machine_id", "=", identity.machineId)
+                .where("n.account_id", "=", identity.accountId)
+                .where("n.epoch", "=", network?.epoch ?? "")
+                .where("n.service", "=", service ?? "")
+                .where("n.revision", "=", String(network?.revision))
+                .where("n.expires_at", "=", new Date(network?.expiresAt ?? 0))
+                .where("n.expires_at", ">", sql<Date>`clock_timestamp()`)
+                .where(sql<boolean>`n.scopes @> ${JSON.stringify(network?.scopes)}::jsonb`),
+            )
+            .as("network_ok")
+        : sql<boolean>`true`.as("network_ok"),
       // Check committed debt at final dispatch on every replica, including the first request
       // after takeover. Cleanup itself must still reach the original machine.
-      q.where(sql<boolean>`jsonb_array_length(m.pending_ceiling_reductions) = 0`).where((eb) =>
-        eb.and([
-          eb.not(
-            eb.exists(
+      checkDebt
+        ? sql<boolean>`coalesce(jsonb_array_length(m.pending_ceiling_reductions) = 0, false)`.as(
+            "ceiling_ok",
+          )
+        : sql<boolean>`true`.as("ceiling_ok"),
+      checkDebt
+        ? eb
+            .exists(
               eb
                 .selectFrom("device_withdrawals as w")
                 .select("w.id")
@@ -112,10 +175,12 @@ export async function queryDispatchGeneration(
                 .where((x) =>
                   x.or([x("w.scope", "=", "org"), x("w.provider", "=", x.ref("e.provider"))]),
                 ),
-            ),
-          ),
-          eb.not(
-            eb.exists(
+            )
+            .as("has_withdrawal")
+        : sql<boolean>`false`.as("has_withdrawal"),
+      checkDebt
+        ? eb
+            .exists(
               eb
                 .selectFrom("device_work_bindings as b")
                 .select("b.id")
@@ -140,10 +205,12 @@ export async function queryDispatchGeneration(
                     ]),
                   ),
                 ),
-            ),
-          ),
-          eb.not(
-            eb.exists(
+            )
+            .as("has_stopping_binding")
+        : sql<boolean>`false`.as("has_stopping_binding"),
+      checkDebt
+        ? eb
+            .exists(
               eb
                 .selectFrom("device_host_services as h")
                 .select("h.service")
@@ -153,10 +220,12 @@ export async function queryDispatchGeneration(
                 .$if(!barrier, (h) =>
                   h.where(sql<boolean>`h.extension || '.' || h.service = ${service ?? ""}`),
                 ),
-            ),
-          ),
-          eb.not(
-            eb.exists(
+            )
+            .as("has_host_stop_owed")
+        : sql<boolean>`false`.as("has_host_stop_owed"),
+      checkDebt
+        ? eb
+            .exists(
               eb
                 .selectFrom("device_private_hosts as p")
                 .select("p.id")
@@ -165,10 +234,12 @@ export async function queryDispatchGeneration(
                 .where("p.revoked_at", "is not", null)
                 .where("p.kill_acked_at", "is", null)
                 .$if(!barrier, (p) => p.where(sql<boolean>`${tag ?? ""} = ANY(p.kill_tags)`)),
-            ),
-          ),
-          eb.not(
-            eb.exists(
+            )
+            .as("has_revoked_private_host")
+        : sql<boolean>`false`.as("has_revoked_private_host"),
+      checkDebt
+        ? eb
+            .exists(
               eb
                 .selectFrom("sandbox_operation_intents as i")
                 .select("i.operation_id")
@@ -180,26 +251,24 @@ export async function queryDispatchGeneration(
                 .where("i.owner_acknowledged_uncertain", "=", false)
                 .where("i.method", "in", ["exec", "background"])
                 .$if(!barrier, (i) => i.where("i.tag", "=", tag ?? "")),
-            ),
-          ),
-        ]),
-      ),
-    )
+            )
+            .as("has_revoked_intent")
+        : sql<boolean>`false`.as("has_revoked_intent"),
+    ])
+    .where("m.account_id", "=", identity.accountId)
+    .where("m.org_id", "=", identity.orgId)
+    .where("m.device_id", "=", identity.deviceId)
     .where("m.id", "=", identity.machineId)
-    .where((eb) =>
-      eb.not(
-        eb.exists(
-          eb
-            .selectFrom("device_machines as f")
-            .select("f.id")
-            .where("f.org_id", "=", identity.orgId)
-            .where("f.device_id", "=", identity.deviceId)
-            .where("f.legacy_settlement_fence", "is not", null),
-        ),
-      ),
-    )
     .executeTakeFirst();
-  return row ? dispatchPair(row.generation, row.consent_revision) : undefined;
+  if (dispatchGateAdmits(row)) return dispatchPair(row.generation, row.consent_revision);
+  if (onRefused) {
+    try {
+      onRefused(classifyDispatchRefusal(row, barrier, target));
+    } catch {
+      // Diagnostic callback failure must never alter admission results.
+    }
+  }
+  return undefined;
 }
 
 /** Whether the device is deleted (soft-deleted, or gone): why its credential stopped working. */
