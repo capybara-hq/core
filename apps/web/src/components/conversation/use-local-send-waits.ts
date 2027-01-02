@@ -2,7 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useState } from "react";
-import type { Conversation } from "../../lib/conversations";
+import type { Conversation, ConversationEvent } from "../../lib/conversations";
 import { invalidateLive } from "../../lib/query/client";
 import { catchUpEvents, sendTimeLeft } from "../../lib/query/conversation";
 import { keys } from "../../lib/query/keys";
@@ -15,6 +15,7 @@ export function useLocalSendWaits(
   id: string,
   accountId: string,
   data: Conversation | undefined,
+  events?: readonly ConversationEvent[],
 ) {
   const client = useQueryClient();
   const waits =
@@ -49,6 +50,14 @@ export function useLocalSendWaits(
   }, [client, orgId, id, accountId, expired]);
   useLayoutEffect(() => {
     if (!waits?.length) return;
+    // Use the persisted input time across detail refreshes, reconnects and
+    // remounts. Missing or future timestamps must never hide a cancellable wait.
+    const starts = new Map<string, number>();
+    if (data?.localStop !== "offline" && waits.some((w) => w.remainingMs === null)) {
+      for (const e of events ?? [])
+        if (e.type === "external_user_message")
+          starts.set(e.payload.messageId, Date.parse(e.createdAt));
+    }
     let shown: string[] | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const update = () => {
@@ -56,6 +65,12 @@ export function useLocalSendWaits(
       const ids: string[] = [];
       let next = Infinity;
       for (const wait of waits) {
+        if (wait.remainingMs === null) {
+          const age = Date.now() - (starts.get(wait.messageId) ?? NaN);
+          if (age >= 0 && age < 1500) next = Math.min(next, 1500 - age);
+          else ids.push(wait.messageId);
+          continue;
+        }
         const left = sendTimeLeft(wait);
         if (left > 0) {
           next = Math.min(next, left);
@@ -63,7 +78,7 @@ export function useLocalSendWaits(
         }
       }
       setVisible({ source: waits, ids });
-      if (shown && ids.length < shown.length)
+      if (shown?.some((id) => !ids.includes(id)))
         setExpired({
           orgId,
           id,
@@ -71,7 +86,7 @@ export function useLocalSendWaits(
           ids: shown.filter((messageId) => !ids.includes(messageId)),
         });
       shown = ids;
-      if (ids.length) timer = setTimeout(update, Math.ceil(next));
+      if (Number.isFinite(next)) timer = setTimeout(update, Math.ceil(next));
     };
     update();
     const disconnect = onForeground(update);
@@ -79,6 +94,6 @@ export function useLocalSendWaits(
       clearTimeout(timer);
       disconnect();
     };
-  }, [waits, orgId, id, accountId]);
+  }, [waits, orgId, id, accountId, events, data?.localStop]);
   return visible && visible.source === waits ? visible.ids : undefined;
 }

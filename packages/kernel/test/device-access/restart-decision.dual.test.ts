@@ -9,9 +9,9 @@ import { expect, it, vi } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { appendExternalTx } from "../../src/conversations/external/service/mirror.js";
-import { lockLiveConversation } from "../../src/conversations/external/service/shared.js";
 import type { StopWake } from "../../src/conversations/external/service/stop-wake.js";
 import { answerInTx, stopInTx } from "../../src/conversations/external/service/writes.js";
+import * as hostDecisions from "../../src/device-access/host-decisions.js";
 import { abandonRestart } from "../../src/device-access/restart/abandon.js";
 import * as clock from "../../src/device-access/restart/probe.js";
 import { acceptRestartProbe } from "../../src/device-access/restart/proof.js";
@@ -33,6 +33,7 @@ import { InboxItemsService } from "../../src/inbox/inbox-items.service.js";
 import { runOutsideTransaction } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../../src/infra/tokens.js";
+import { acctTopic } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { waitFor } from "../helpers/runs.js";
 import { asOwner, observed } from "./restart-review-fixture.js";
@@ -612,63 +613,170 @@ it("settles only the exact work after one authenticated finish across replicas",
       expect(await obligations()).toEqual(Array(3).fill(beforeFinish));
       // Run the authenticated finish while another replica holds the conversation.
       // Losing the lease rolls back each attempt, including its outbox write.
-      for (const writer of ["answer", "tree_ended"]) {
+      currentLease = true;
+      apply.mockImplementationOnce(async (...args) => {
+        await settle(...args);
+        currentLease = false;
+      });
+      await peer.run(async () => {
+        const db = two.db.db;
+        await sql`SAVEPOINT competing_writer`.execute(db);
+        // A fenced launch no longer accepts answers. The rejected answer
+        // still owns the conversation lock until this transaction exits.
+        await expect(
+          answerInTx(deps, orgId, conversationId, accountId, "stale", "deny", "web"),
+        ).rejects.toMatchObject({ code: "conversation.request_closed" });
+        let done = false;
+        const finish = runOutsideTransaction(() => last.receive(one, terminal))
+          .catch((e) => e)
+          .finally(() => {
+            done = true;
+          });
+        await waitFor(
+          async () =>
+            done ||
+            (
+              await sql`SELECT 1 FROM pg_stat_activity
+            WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`.execute(db)
+            ).rows.length > 0,
+        );
+        const blocked = !done;
+        await sql`ROLLBACK TO SAVEPOINT competing_writer`.execute(db);
+        expect.soft(blocked, "answer").toBe(false);
+        expect
+          .soft(await finish)
+          .toMatchObject({ message: "Restart receipt expired before commit" });
+      });
+      expect(await wakes()).toEqual([]);
+
+      // Pause tree_ended right after stopTreeBinding and before any trigger can
+      // acquire device_restart_cursors, while replica one holds the cursor and
+      // updates device_work_bindings in settleRestartWork.
+      const realCloseRequests = hostDecisions.closeTreeRequests;
+      const closeReqSpy = vi.spyOn(hostDecisions, "closeTreeRequests");
+      const hintSpy = vi.spyOn(deps.hints, "publishAfterCommit");
+      try {
         currentLease = true;
-        apply.mockImplementationOnce(async (...args) => {
-          await settle(...args);
-          currentLease = false;
-        });
         await peer.run(async () => {
           const db = two.db.db;
-          await sql`SAVEPOINT competing_writer`.execute(db);
-          if (writer === "answer") {
-            // A fenced launch no longer accepts answers. The rejected answer
-            // still owns the conversation lock until this transaction exits.
-            await expect(
-              answerInTx(deps, orgId, conversationId, accountId, "stale", "deny", "web"),
-            ).rejects.toMatchObject({ code: "conversation.request_closed" });
-          } else await lockLiveConversation(two.db, orgId, conversationId);
-          let done = false;
-          const finish = runOutsideTransaction(() => last.receive(one, terminal))
-            .catch((e) => e)
-            .finally(() => {
-              done = true;
-            });
-          await waitFor(
-            async () =>
-              done ||
-              (
-                await sql`SELECT 1 FROM pg_stat_activity
-            WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))`.execute(db)
-              ).rows.length > 0,
-          );
-          const blocked = !done;
-          if (writer === "tree_ended")
-            await appendExternalTx(
-              deps,
-              "local-agents",
-              orgId,
-              conversationId,
-              [
-                {
-                  type: "tree_ended",
-                  payload: {
-                    service: "local-agents.agents",
-                    placementId,
-                    treeId,
-                    reason: "exited",
-                  },
+          await sql`SAVEPOINT competing_tree_end`.execute(db);
+          const { rows: pidRows } = await sql<{ pid: number }>`
+            SELECT pg_backend_pid() AS pid`.execute(db);
+          const mirrorPid = pidRows[0]?.pid;
+          if (!mirrorPid) throw Error("Missing mirror backend pid");
+          let atBarrier = () => {};
+          const reachedBarrier = new Promise<void>((resolve) => {
+            atBarrier = resolve;
+          });
+          let releaseMirror = () => {};
+          const continueMirror = new Promise<void>((resolve) => {
+            releaseMirror = resolve;
+          });
+          closeReqSpy.mockImplementationOnce(async (...args) => {
+            atBarrier();
+            await continueMirror;
+            return realCloseRequests(...args);
+          });
+          let blockedOnBinding = false;
+          apply.mockImplementationOnce(async (...args) => {
+            try {
+              await reachedBarrier;
+              let settled = false;
+              const settling = settle(...args).finally(() => {
+                settled = true;
+              });
+              await waitFor(
+                async () =>
+                  settled ||
+                  (
+                    await sql`SELECT 1 FROM pg_stat_activity
+                      WHERE ${mirrorPid} = ANY(pg_blocking_pids(pid))`.execute(db)
+                  ).rows.length > 0,
+                5000,
+                "settleRestartWork to finish or block on tree_ended binding lock",
+              );
+              blockedOnBinding = !settled;
+              releaseMirror();
+              await settling;
+              currentLease = false;
+            } finally {
+              releaseMirror();
+            }
+          });
+          const finish = runOutsideTransaction(() => last.receive(one, terminal)).catch((e) => e);
+          const mirroring = appendExternalTx(
+            deps,
+            "local-agents",
+            orgId,
+            conversationId,
+            [
+              {
+                type: "tree_ended",
+                payload: {
+                  service: "local-agents.agents",
+                  placementId,
+                  treeId,
+                  reason: "exited",
+                  resume: "attempt",
                 },
-              ],
-              () => {},
-            );
-          await sql`ROLLBACK TO SAVEPOINT competing_writer`.execute(db);
-          expect.soft(blocked, writer).toBe(false);
-          expect
-            .soft(await finish)
-            .toMatchObject({ message: "Restart receipt expired before commit" });
+              },
+            ],
+            () => {},
+          );
+          const [finishOutcome] = await Promise.all([finish, mirroring]);
+          expect(finishOutcome).toMatchObject({
+            message: "Restart receipt expired before commit",
+          });
+          expect(blockedOnBinding).toBe(false);
+          const launch = await db
+            .selectFrom("device_local_launches")
+            .select(["death_reported", "resume"])
+            .where("org_id", "=", orgId)
+            .where("conversation_id", "=", conversationId)
+            .executeTakeFirstOrThrow();
+          expect(launch).toEqual({ death_reported: true, resume: "attempt" });
+          const dedup = await db
+            .selectFrom("device_host_decisions")
+            .select(["id", "decision", "closed_at"])
+            .where("org_id", "=", orgId)
+            .where("conversation_id", "=", conversationId)
+            .where("tree_id", "=", treeId)
+            .where("kind", "=", "request")
+            .where(sql<string>`decision->>'treeEnded'`, "=", "true")
+            .execute();
+          expect(dedup).toHaveLength(1);
+          expect(dedup[0]?.closed_at).toBeInstanceOf(Date);
+          expect(hintSpy).toHaveBeenCalledWith(expect.arrayContaining([acctTopic(accountId)]), {
+            kind: "conversation-state",
+          });
+          closeReqSpy.mockClear();
+          // A duplicate tree_ended deduplicates without repeating side effects.
+          await appendExternalTx(
+            deps,
+            "local-agents",
+            orgId,
+            conversationId,
+            [
+              {
+                type: "tree_ended",
+                payload: {
+                  service: "local-agents.agents",
+                  placementId,
+                  treeId,
+                  reason: "exited",
+                  resume: "attempt",
+                },
+              },
+            ],
+            () => {},
+          );
+          expect(closeReqSpy).not.toHaveBeenCalled();
+          await sql`ROLLBACK TO SAVEPOINT competing_tree_end`.execute(db);
         });
         expect(await wakes()).toEqual([]);
+      } finally {
+        closeReqSpy.mockRestore();
+        hintSpy.mockRestore();
       }
     } finally {
       currentLease = true;
@@ -704,6 +812,105 @@ it("settles only the exact work after one authenticated finish across replicas",
     await reoweRestartDeliveries(two);
     expect(retry).not.toHaveBeenCalled();
     expect(sent).toHaveLength(7);
+
+    // After the binding is already stopped, tree_ended skips locking it while
+    // still closing open requests, recording death_reported/resume, deduping
+    // and publishing conversation-state hints.
+    const postHints = vi.spyOn(deps.hints, "publishAfterCommit");
+    const postClose = vi.spyOn(hostDecisions, "closeTreeRequests");
+    try {
+      await peer.run(async () => {
+        const db = two.db.db;
+        const openReqId = `open-after-stop-${randomUUID()}`;
+        await db
+          .insertInto("device_host_decisions")
+          .values({
+            id: openReqId,
+            org_id: orgId,
+            device_id: owner.deviceId,
+            account_id: accountId,
+            conversation_id: conversationId,
+            placement_id: placementId,
+            tree_id: treeId,
+            kind: "request",
+            request_id: "late-approval",
+            scope: "[]",
+            closed_at: null,
+          })
+          .execute();
+        await appendExternalTx(
+          deps,
+          "local-agents",
+          orgId,
+          conversationId,
+          [
+            {
+              type: "tree_ended",
+              payload: {
+                service: "local-agents.agents",
+                placementId,
+                treeId,
+                reason: "exited",
+                resume: "new_conversation",
+              },
+            },
+          ],
+          () => {},
+        );
+        const closedReq = await db
+          .selectFrom("device_host_decisions")
+          .select("closed_at")
+          .where("org_id", "=", orgId)
+          .where("id", "=", openReqId)
+          .executeTakeFirstOrThrow();
+        expect(closedReq.closed_at).toBeInstanceOf(Date);
+        const launch = await db
+          .selectFrom("device_local_launches")
+          .select(["death_reported", "resume"])
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .executeTakeFirstOrThrow();
+        expect(launch).toEqual({ death_reported: true, resume: "new_conversation" });
+        const dedup = await db
+          .selectFrom("device_host_decisions")
+          .select("closed_at")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .where("tree_id", "=", treeId)
+          .where("kind", "=", "request")
+          .where(sql<string>`decision->>'treeEnded'`, "=", "true")
+          .execute();
+        expect(dedup).toHaveLength(1);
+        expect(dedup[0]?.closed_at).toBeInstanceOf(Date);
+        expect(postHints).toHaveBeenCalledWith(expect.arrayContaining([acctTopic(accountId)]), {
+          kind: "conversation-state",
+        });
+        postClose.mockClear();
+        await appendExternalTx(
+          deps,
+          "local-agents",
+          orgId,
+          conversationId,
+          [
+            {
+              type: "tree_ended",
+              payload: {
+                service: "local-agents.agents",
+                placementId,
+                treeId,
+                reason: "exited",
+                resume: "new_conversation",
+              },
+            },
+          ],
+          () => {},
+        );
+        expect(postClose).not.toHaveBeenCalled();
+      });
+    } finally {
+      postHints.mockRestore();
+      postClose.mockRestore();
+    }
   } finally {
     await peer.close();
   }

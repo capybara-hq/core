@@ -143,7 +143,8 @@ export async function resumeStalledDeliveries(
       WHERE c.kind = 'external' AND c.deleted_at IS NULL
         AND (c.archived_at IS NULL OR c.external->>'extension'<>'local-agents')
         AND NOT EXISTS (SELECT 1 FROM capybara.local_send_windows w WHERE w.org_id=c.org_id AND w.conversation_id=c.id
-           AND w.delivery_seq=c.external_delivered_seq+1 AND w.state='waiting' AND w.expires_at>clock_timestamp())
+           AND w.delivery_seq=c.external_delivered_seq+1 AND w.state='waiting' AND w.wake_at>clock_timestamp()-interval '5 minutes'
+           AND (NOT w.deadline_active OR w.expires_at>clock_timestamp()))
         AND c.external_delivered_seq <> ${START_DROPPED_SEQ}
         AND EXISTS (
           SELECT 1 FROM capybara.conversation_events e
@@ -189,6 +190,9 @@ async function localPreflight(
     if (state === "held") return { kind: "held" };
     if (state === "advanced") return { kind: "done" };
   }
+  // A pending stop blocks dispatch, but only the lease probe above can establish
+  // that a previously online input now needs an offline deadline.
+  if (message?.stopPending) return { kind: "held" };
   const result = await precheckLocalMessage(db, d, localMessage, message, conv.device_id);
   if (result.kind === "proceed" || result.kind === "delay") return result;
   if (result.kind === "done") return { kind: conv.held ? "held" : "done" };
@@ -231,7 +235,6 @@ export async function prepareDelivery(
   const seq = d.seq ?? 0;
   const loaded = await loadDeliveryMessage(db, log, d, fields, cursor, seq);
   if (!loaded.ok) return { kind: "done" };
-  if (loaded.message?.stopPending) return { kind: "held" };
   const ext = conv.external;
   const localStop = ext.extension === "local-agents" && d.call === "stop";
   if (localStop && (await stoppedTurnFinished(db, d))) return { kind: "done" };
@@ -437,6 +440,7 @@ export async function handleDeliveryError(
       startedApproved,
       skipped.start,
       err,
+      plan.message?.localEnrollment,
     );
     if (action === "done") return;
     if (action === "mark_delivered") {
@@ -468,25 +472,44 @@ export async function finalizeDeliverySuccess(
   d: ExternalCallJobData,
   plan: DeliveryPlan,
   last: boolean,
-): Promise<void> {
+  check: SendCheck,
+): Promise<"held" | undefined> {
   const { ext, seq, localMessage, startedApproved } = plan;
   if (ext.extension === "local-agents" && d.call === "answer" && d.decisionId)
     await deps.holdUnsentAnswer(d);
-  if (localMessage) {
-    // A target result is presentation, never proof of acceptance or a safe retry.
-    const receipt = await localReceipt(deps.db, d, localMessage);
-    if (receipt === "approved" && !startedApproved) return;
-    if (receipt === "pending") return;
-    if (receipt === "retry") {
-      if (d.call === "start") return;
-      if (!last) throw new Error("Local message refused before execution");
-    }
-    if (receipt !== "accepted" && receipt !== "already_handled") {
-      await deps.dropAndNotify(d, seq);
-      return;
-    }
+  if (d.call !== "start" && d.call !== "send") return;
+  if (!localMessage) {
+    await deps.markDelivered(d, seq);
+    return;
   }
-  if (d.call === "start" || d.call === "send") await deps.markDelivered(d, seq);
+  // The receipt, not the target's return value, proves acceptance.
+  const receipt = await localReceipt(deps.db, d, localMessage);
+  if (receipt === "accepted" || receipt === "already_handled") {
+    await deps.markDelivered(d, seq);
+    return;
+  }
+  if (receipt === "approved" && !startedApproved) return;
+
+  // A target may return before admission or after handling a refusal.
+  // The transaction rechecks for an absent claim or a closed negative receipt.
+  if (
+    plan.message?.localEnrollment &&
+    plan.conv.device_id &&
+    (receipt === undefined ||
+      receipt === "retry" ||
+      receipt === "pending" ||
+      receipt === "exhausted")
+  ) {
+    const state = await check(plan.conv.device_id, !!plan.conv.held);
+    if (state === "held") return "held";
+    if (state === "advanced") return;
+  }
+  if (receipt === "pending") return;
+  if (receipt === "retry") {
+    if (d.call === "start") return;
+    if (!last) throw new Error("Local message refused before execution");
+  }
+  await deps.dropAndNotify(d, seq);
 }
 
 /**
@@ -569,7 +592,10 @@ async function dropSend(
   if (!c || Number(c.external_delivered_seq) !== seq - 1) return null;
   const w = await db
     .selectFrom("local_send_windows")
-    .select(["message_id", sql<boolean>`expires_at<=clock_timestamp()`.as("expired")])
+    .select([
+      "message_id",
+      sql<boolean>`deadline_active AND expires_at<=clock_timestamp()`.as("expired"),
+    ])
     .where("org_id", "=", d.orgId)
     .where("conversation_id", "=", d.conversationId)
     .where("delivery_seq", "=", String(seq))
@@ -607,12 +633,17 @@ async function closeDroppedStart(
   const { rows } = await sql<{ message_id: string }>`
     WITH removed AS (
       DELETE FROM capybara.local_send_windows WHERE org_id=${orgId} AND conversation_id=${conversationId}
-      RETURNING message_id,delivery_seq,state)
-    SELECT w.message_id FROM removed w
-    LEFT JOIN capybara.device_host_decisions m ON m.org_id=${orgId} AND m.conversation_id=${conversationId}
-      AND m.kind='message' AND m.turn_id=w.message_id
-    WHERE (w.state='waiting' AND m.id IS NULL) OR (${refused})
-    ORDER BY w.delivery_seq`.execute(db.db);
+      RETURNING message_id,state)
+    SELECT e.payload->>'messageId' AS message_id FROM capybara.conversation_events e
+    LEFT JOIN removed w ON w.message_id=e.payload->>'messageId'
+    LEFT JOIN capybara.device_host_decisions m ON m.org_id=e.org_id AND m.conversation_id=e.conversation_id
+      AND m.kind='message' AND m.turn_id=e.payload->>'messageId'
+    WHERE e.org_id=${orgId} AND e.conversation_id=${conversationId} AND e.type='external_user_message'
+      AND (e.payload->>'deliverySeq')::bigint>1
+      AND NOT EXISTS (SELECT 1 FROM capybara.local_stop_intents s WHERE s.org_id=e.org_id
+        AND s.conversation_id=e.conversation_id AND s.message_seq=e.seq AND s.undispatched)
+      AND ((w.state IS DISTINCT FROM 'claimed' AND m.id IS NULL) OR (${refused}))
+    ORDER BY e.seq`.execute(db.db);
   for (const row of rows)
     await recordSendResult(eventLog, conversationId, row.message_id, "unavailable");
 }

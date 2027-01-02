@@ -13,6 +13,10 @@ export type StopWake = {
   attempt: number;
 };
 
+export function stopCheckId(conversationId: string, seq: number | string, last = false) {
+  return `stop-check-${conversationId}-${seq}${last ? "-last" : ""}`;
+}
+
 // A pending click, a repeated click and a blocked send share the same timer.
 // A socket wake is independent of any running or delayed delivery.
 export function oweStopCheck(
@@ -25,7 +29,7 @@ export function oweStopCheck(
     queue: LOCAL_SEND_QUEUE,
     name: "local-stop-wake",
     orgId,
-    jobId: `stop-check-${conversationId}-${seq}${attempt === 10 ? "-last" : ""}`,
+    jobId: stopCheckId(conversationId, seq, attempt === 10),
     data: { orgId, conversationId, deviceId, seq, reason: "retry", attempt },
     runAt: new Date(Date.now() + 60000),
   });

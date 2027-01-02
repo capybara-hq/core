@@ -423,9 +423,9 @@ export class ExternalConversationsService {
     );
   }
 
-  async wakeSend(wake: SendWake) {
-    const offline = wake.reason !== "expiry" && (await deviceOffline(this.relay, wake.deviceId));
-    await this.checkSend({ ...wake, kind: "wake", offline });
+  async wakeSend(wake: SendWake, slow = false) {
+    const offline = await deviceOffline(this.relay, wake.deviceId);
+    await this.checkSend({ ...wake, kind: "wake", offline, slow });
   }
 
   private async checkDelivery(
@@ -567,9 +567,9 @@ export class ExternalConversationsService {
     signal: AbortSignal,
     guard?: StopGuard,
   ): Promise<"held" | undefined | { delayUntil: number }> {
-    const prepared = await prepareDelivery(this.db, this.log, d, (deviceId, held) =>
-      this.checkDelivery(d, deviceId, held, signal),
-    );
+    const check = (deviceId: string, held: boolean) =>
+      this.checkDelivery(d, deviceId, held, signal);
+    const prepared = await prepareDelivery(this.db, this.log, d, check);
     if (prepared.kind === "delay") return prepared;
     if (prepared.kind === "held") return "held";
     if (prepared.kind === "done") return;
@@ -615,15 +615,15 @@ export class ExternalConversationsService {
     } catch (err) {
       signal.throwIfAborted();
       if (plan.localMessage && plan.message?.localEnrollment && plan.conv.device_id) {
-        const check = await this.checkDelivery(d, plan.conv.device_id, !!plan.conv.held, signal);
-        if (check === "held") return "held";
-        if (check === "advanced") return;
+        const state = await check(plan.conv.device_id, !!plan.conv.held);
+        if (state === "held") return "held";
+        if (state === "advanced") return;
       }
       await handleDeliveryError(this.deliveryOutcomeDeps(), d, plan, err, last);
       return;
     }
     signal.throwIfAborted();
-    await finalizeDeliverySuccess(this.deliveryOutcomeDeps(), d, plan, last);
+    return finalizeDeliverySuccess(this.deliveryOutcomeDeps(), d, plan, last, check);
   }
 
   @Transactional()
