@@ -9,6 +9,7 @@ export interface SendWake {
   conversationId: string;
   deviceId: string;
   seq: number;
+  initial?: boolean;
   reason: "hello" | "ready" | "check" | "expiry";
 }
 

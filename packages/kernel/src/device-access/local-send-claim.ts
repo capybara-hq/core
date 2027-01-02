@@ -16,7 +16,8 @@ export const withdrawn = sql<boolean>`EXISTS (
    AND (grant_row.kind='hostServices' OR
     (grant_row.kind='service' AND grant_row.service=${LOCAL_SERVICE}))
    AND grant_row.revoked_reason IN ('owner','ceiling')
-   AND grant_row.revoked_at>=w.expires_at-interval '10 minutes')`;
+   AND grant_row.revoked_at>=(SELECT e.created_at FROM capybara.conversation_events e
+      WHERE e.org_id=w.org_id AND e.conversation_id=w.conversation_id AND e.seq=w.message_seq))`;
 
 // LocalAdmissions already holds the device, authority and conversation locks
 // and validates this exact message's mode/binding and the current placement.
@@ -33,7 +34,7 @@ export async function claimHeldSend(
   WHERE w.org_id=${orgId} AND w.conversation_id=${conversationId}
     AND w.device_id=${deviceId} AND w.message_id=${messageId}
     AND w.enrollment=${enrollmentKey(placement.machine_id, placement.epoch)}
-    AND w.expires_at>clock_timestamp() AND NOT ${withdrawn}
+    AND (NOT w.deadline_active OR w.expires_at>clock_timestamp()) AND NOT ${withdrawn}
     AND EXISTS (SELECT 1 FROM capybara.conversations c WHERE c.org_id=${orgId}
       AND c.id=${conversationId} AND c.external_delivered_seq+1=w.delivery_seq)
   RETURNING w.message_id`.execute(db);

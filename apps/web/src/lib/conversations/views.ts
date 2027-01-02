@@ -47,7 +47,7 @@ export interface Conversation {
    */
   localSendResuming?: true;
   localStop?: "online" | "offline";
-  localSendWaits?: { messageId: string; remainingMs: number }[];
+  localSendWaits?: { messageId: string; remainingMs: number | null }[];
   localStartReview?: { remainingMs: number };
   /** Interactive owner display only. The target's stored session state stays unchanged. */
   localTurn?: { state: "idle" | "failed" | "stopped" | "unknown" | "waiting" };

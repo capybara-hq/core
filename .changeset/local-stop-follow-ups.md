@@ -3,6 +3,11 @@
 "@capybara-hq/capybara": patch
 ---
 
-Keep online follow-ups queued without an offline deadline while a stop is pending.
+Let people cancel follow-ups while a previous turn is stopping. Start a fresh ten-minute
+wait on each confirmed disconnect and clear the timer on reconnect.
 Wake them after repeated stops and restore offline waiting after a confirmed refusal.
-Reject stale device enrollments and report unsent follow-ups if startup fails.
+Reject stale device enrollments on the first attempt and report unsent follow-ups if startup fails.
+
+Apply migration 0328 before upgrading workers and API replicas. Older workers can still
+expire online waits using the legacy timestamp. Run erasure with upgraded workers.
+Refresh older clients to see Cancel.

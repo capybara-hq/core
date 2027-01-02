@@ -3007,13 +3007,21 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
               conversation: {
                 ...external("running").conversation,
                 localStop,
-                localSendWaits: waitingDetail().conversation.localSendWaits,
+                localSendWaits:
+                  localStop === "online"
+                    ? [{ messageId: "u2", remainingMs: null }]
+                    : waitingDetail().conversation.localSendWaits,
               },
             }),
         });
         await renderChat(locale);
         await screen.findByText(notice);
         expect(screen.getByText(label)).toBeTruthy();
+        expect(
+          screen.getByRole("button", {
+            name: locale === "zh" ? zh.chat.external.send.cancel : en.chat.external.send.cancel,
+          }),
+        ).toBeTruthy();
         expect(
           screen.getByRole("button", { name: locale === "zh" ? zh.chat.stop : en.chat.stop }),
         ).toBeTruthy();

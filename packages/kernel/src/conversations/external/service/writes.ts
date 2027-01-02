@@ -191,7 +191,7 @@ export async function sendInTx(
     .where("type", "=", "external_user_message")
     .executeTakeFirstOrThrow();
   const localEnrollment =
-    (pending || (input.interactive && Number(live.external_delivered_seq) > 0)) && enrollment
+    (pending || input.interactive) && enrollment
       ? enrollmentKey(enrollment.machineId, enrollment.ceiling.epoch)
       : undefined;
   const seq = Number(max ?? 0) + 1;
@@ -221,8 +221,8 @@ export async function sendInTx(
       deviceId: live.device_id,
       seq: Number(pending),
     });
-  if (fresh && waiting && localEnrollment && live.device_id) {
-    await openWindows(deps, { orgId, conversationId, deviceId: live.device_id }, seq - 1);
+  if (fresh && (pending || waiting) && localEnrollment && live.device_id) {
+    await openWindows(deps, { orgId, conversationId, deviceId: live.device_id }, seq - 1, false);
     afterCommit(() => deps.eventLog.publishChanged(conversationId, "external_state"));
   } else if (fresh)
     await deps.outbox.add(externalCallJob({ orgId, conversationId, call: "send", seq }));
@@ -556,6 +556,13 @@ export async function stopInTx(
     if (rows[0]?.pending_enrollment && live.device_id) {
       stopDeviceId = live.device_id;
       suffix = `wake-${boundary.tx}`;
+      if (seq < live.lastSeq)
+        await openWindows(
+          { db, outbox },
+          { orgId, conversationId, deviceId: live.device_id },
+          Number(live.external_delivered_seq),
+          false,
+        );
       await oweStopCheck(outbox, { orgId, conversationId, deviceId: live.device_id, seq });
       afterCommit(() => eventLog.publishChanged(conversationId, "external_state"));
     }

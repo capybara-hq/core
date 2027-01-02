@@ -56,6 +56,10 @@ export function useLocalSendWaits(
       const ids: string[] = [];
       let next = Infinity;
       for (const wait of waits) {
+        if (wait.remainingMs === null) {
+          ids.push(wait.messageId);
+          continue;
+        }
         const left = sendTimeLeft(wait);
         if (left > 0) {
           next = Math.min(next, left);
@@ -71,7 +75,7 @@ export function useLocalSendWaits(
           ids: shown.filter((messageId) => !ids.includes(messageId)),
         });
       shown = ids;
-      if (ids.length) timer = setTimeout(update, Math.ceil(next));
+      if (Number.isFinite(next)) timer = setTimeout(update, Math.ceil(next));
     };
     update();
     const disconnect = onForeground(update);

@@ -256,7 +256,12 @@ differently on mobile, makes `@` mentions and search reach into the device).
 For an interactive owner's follow-up to the official local target, preserve the original
 message, enrollment, authority and order. Before calling the target, an offline device puts
 the message on hold. Show one cancellable wait under that input across refreshes and clients.
-Bound wakes by the database creation time plus ten minutes. Never extend this deadline.
+A pending Stop immediately holds later inputs, even before the first launch advances its
+cursor. Record the enrollment at ingress. Show the wait and Cancel with `remainingMs: null`
+while online. Start a ten-minute interval at confirmed offline detection. Repeated offline
+observations never extend it. Confirmed connectivity clears a live deadline, so a later
+disconnect starts a fresh interval. Check the waiting head every 50–70 seconds independently
+of stop attempts and the stall sweep. Measure withdrawals from the input event throughout.
 On recovery recheck all authority and binding rules. Sign-out, replacement, revocation,
 archive and deletion close the wait permanently. First starts and unattended calls are unchanged.
 
@@ -268,11 +273,12 @@ one message leaves other turns untouched. After claim, report that delivery star
 leave Stop available. Never replay uncertain dispatches or report them as undelivered.
 Recovery on the client only refreshes reads. Keep the device protocol unchanged.
 
-A failed or slow lease lookup preserves normal delivery. Only confirmed offline delivery opens
-waits for the outstanding interactive inputs. New inputs join an existing wait at write time.
+An inconclusive lease lookup preserves the current clock and normal online delivery.
+A target that returns before admission can still leave the message waiting on disconnect.
+Check for an absent claim or a closed negative receipt under lock before allowing a retry. New inputs join an existing wait at write time.
 Ordinary online messages keep the existing retry policy and have no deadline. Reconnect and transport
 readiness wake the conversation through the outbox. A separate queue runs staggered checks
-and expiration. A closed refusal can return to waiting under the original deadline. Stop targets
+and expiration. A closed refusal can return to waiting on confirmed disconnect. Stop targets
 the turn preceding waiting inputs. The display-only `external_send_result` event never ends it.
 
 A Stop on a claimed, unfinished local turn freezes the click position and enrollment
@@ -290,6 +296,14 @@ worker, which runs at most two automatic stop recoveries concurrently per replic
 Check at one-minute intervals up to ten times. A new click, reconnect or blocked input can restart recovery. Recheck the
 enrollment, authority and absence of later claims under lock before dispatch. Only the owner
 sees the pending state. Keep archive cleanup independent of turn delivery.
+
+Apply migration 0328 before deploying workers. Old inserts and existing rows default to
+`deadline_active=true`. For an untimed wait the new code ignores `expires_at`. Its finite
+compatibility value lets old replicas read, cancel and claim the row using their existing
+ten-minute policy. They may still expire it while online. Old clients hide Cancel for a
+null remaining time. Old erasure workers reject the changed catalog and must yield to
+upgraded workers for erasure. Drain old workers, upgrade API replicas and refresh clients before
+relying on the new behavior. No change to the device protocol is required.
 
 ### Part 3: peers (core + plugin)
 

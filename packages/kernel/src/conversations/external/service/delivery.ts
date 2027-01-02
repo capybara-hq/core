@@ -143,7 +143,7 @@ export async function resumeStalledDeliveries(
       WHERE c.kind = 'external' AND c.deleted_at IS NULL
         AND (c.archived_at IS NULL OR c.external->>'extension'<>'local-agents')
         AND NOT EXISTS (SELECT 1 FROM capybara.local_send_windows w WHERE w.org_id=c.org_id AND w.conversation_id=c.id
-           AND w.delivery_seq=c.external_delivered_seq+1 AND w.state='waiting' AND w.expires_at>clock_timestamp())
+           AND w.delivery_seq=c.external_delivered_seq+1 AND w.state='waiting' AND (NOT w.deadline_active OR w.expires_at>clock_timestamp()))
         AND c.external_delivered_seq <> ${START_DROPPED_SEQ}
         AND EXISTS (
           SELECT 1 FROM capybara.conversation_events e
@@ -439,6 +439,7 @@ export async function handleDeliveryError(
       startedApproved,
       skipped.start,
       err,
+      plan.message?.localEnrollment,
     );
     if (action === "done") return;
     if (action === "mark_delivered") {
@@ -488,12 +489,15 @@ export async function finalizeDeliverySuccess(
   }
   if (receipt === "approved" && !startedApproved) return;
 
-  // A target can handle a refusal and return normally. Only a closed negative
-  // receipt can reopen a claim. The same transaction checks it on both paths.
+  // A target may return before admission or after handling a refusal.
+  // The transaction rechecks for an absent claim or a closed negative receipt.
   if (
     plan.message?.localEnrollment &&
     plan.conv.device_id &&
-    (receipt === "retry" || receipt === "pending" || receipt === "exhausted")
+    (receipt === undefined ||
+      receipt === "retry" ||
+      receipt === "pending" ||
+      receipt === "exhausted")
   ) {
     const state = await check(plan.conv.device_id, !!plan.conv.held);
     if (state === "held") return "held";
@@ -587,7 +591,10 @@ async function dropSend(
   if (!c || Number(c.external_delivered_seq) !== seq - 1) return null;
   const w = await db
     .selectFrom("local_send_windows")
-    .select(["message_id", sql<boolean>`expires_at<=clock_timestamp()`.as("expired")])
+    .select([
+      "message_id",
+      sql<boolean>`deadline_active AND expires_at<=clock_timestamp()`.as("expired"),
+    ])
     .where("org_id", "=", d.orgId)
     .where("conversation_id", "=", d.conversationId)
     .where("delivery_seq", "=", String(seq))

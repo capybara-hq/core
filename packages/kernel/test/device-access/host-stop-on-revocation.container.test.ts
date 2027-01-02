@@ -743,6 +743,7 @@ async function beginLocalStart(
     await m.machine.close();
     const machine = await connectToB(m, undefined, programRunId);
     machine.onRequest(respond);
+    return machine;
   };
   const first = await session(a, m.login),
     second = await session(b, m.login);
@@ -4289,7 +4290,9 @@ async function sendSession() {
   const waiting = async (count = 1) =>
     waitFor(async () => {
       const rows = (await detail()).localSendWaits;
-      return rows?.length === count ? (rows as { messageId: string; remainingMs: number }[]) : null;
+      return rows?.length === count
+        ? (rows as { messageId: string; remainingMs: number | null }[])
+        : null;
     });
   const results = async () =>
     (
@@ -4308,7 +4311,7 @@ async function sendSession() {
       .where("conversation_id", "=", s.conversationId)
       .execute();
   const remaining = async (ms: number) => {
-    await sql`UPDATE capybara.local_send_windows SET expires_at=clock_timestamp()+make_interval(secs=>${ms / 1000})
+    await sql`UPDATE capybara.local_send_windows SET deadline_active=true,expires_at=clock_timestamp()+make_interval(secs=>${ms / 1000})
     WHERE org_id=${orgId} AND conversation_id=${s.conversationId}`.execute(db);
   };
   const wake = async (reason: "expiry" | "check") =>
@@ -4467,6 +4470,7 @@ describe("offline follow-ups", () => {
         expect(await s.delivered(1)).toBe(true);
         expect(await queue.getJob(`ext-send-${s.conversationId}-2-tail`)).toBeUndefined();
         if (mode === "resumed") {
+          expect((await s.windows())[0]?.deadline_active).toBe(false);
           await s.remaining(-1);
           await s.wake("expiry");
           await job.promote();
@@ -4711,9 +4715,12 @@ describe("offline follow-ups", () => {
     await resumeCalls();
     const rows = await s.waiting(2);
     expect(rows.map((w) => w.messageId)).toEqual([one, two]);
-    expect(rows[0]?.remainingMs).toBeLessThanOrEqual(35000);
+    expect(rows[0]?.remainingMs).toBeGreaterThan(590000);
+    await s.remaining(35000);
+    const before = (await s.waiting(2))[0]?.remainingMs;
+    expect(before).toBeLessThanOrEqual(35000);
     expect(await s.send("head", key)).toBe(one);
-    expect((await s.waiting(2))[0]?.remainingMs).toBeLessThanOrEqual(rows[0]?.remainingMs ?? 0);
+    expect((await s.waiting(2))[0]?.remainingMs).toBeLessThanOrEqual(before ?? 0);
     await replaceFiles(s.deviceId, "replaced");
     expect(await s.cancel(two)).toBe("cancelled");
     await s.reconnect();
@@ -4855,9 +4862,35 @@ describe("offline follow-ups", () => {
       WHERE org_id=${orgId} AND conversation_id=${s.conversationId} AND type='external_user_message'
       AND payload->>'messageId'=${id}`.execute(db);
     expect(await s.windows()).toEqual([]);
-    await s.redeliver(2, true);
+    const next = await s.send("current enrollment");
+    await s.redeliver(2, false);
     expect(s.received).toHaveLength(1);
     expect(await s.delivered(2)).toBe(true);
+    await resumeCalls();
+    await waitFor(() => s.delivered(3));
+    expect(s.received[1]?.action).toMatchObject({ messageId: next });
+    expect(s.received).toHaveLength(2);
+  });
+
+  it("waits when the target returns offline before admission", async () => {
+    const s = await sendSession();
+    const provider = await withOrgScope(orgId, () =>
+      b.app
+        .get(ExtensionPointDefaults)
+        .providerOf<ConversationTarget>(orgId, "conversation-target", "local-agents"),
+    );
+    if (!provider) throw Error("missing local target");
+    const target = vi.spyOn(provider.impl, "send").mockImplementationOnce(async () => {
+      await s.offline();
+    });
+    onTestFinished(() => {
+      target.mockRestore();
+    });
+    const id = await s.send("not admitted");
+    await waitFor(async () => (await s.delivered(2)) || (await s.windows()).length > 0);
+    expect(await s.delivered(1)).toBe(true);
+    expect(await s.cancel(id)).toBe("cancelled");
+    expect(s.received).toHaveLength(1);
   });
 
   it("detects a real change of enrollment before the first offline check", async () => {
@@ -5228,23 +5261,128 @@ async function stopSession() {
 }
 
 describe("pending local stops", () => {
-  it("keeps an online follow-up outside the offline deadline while a stop is pending", async () => {
+  async function pendingStop() {
     const s = await stopSession();
     s.stop.mockResolvedValue(undefined);
     await s.click();
     await s.call();
     await s.finished();
-    const hints = stateHints();
+    return s;
+  }
+
+  it("releases an old online stop wait in order without expiring it", async () => {
+    const s = await pendingStop();
+    const first = await s.send("one");
+    const next = await s.send("two");
+    await backdate(s.conversationId, 700);
+    await sql`UPDATE capybara.local_send_windows SET expires_at=clock_timestamp()-interval '1 minute'
+      WHERE org_id=${orgId} AND conversation_id=${s.conversationId}`.execute(db);
+    await s.wake("expiry");
+    expect(await s.waiting(2)).toEqual(
+      [first, next].map((messageId) => ({ messageId, remainingMs: null })),
+    );
+    expect(s.received).toHaveLength(1);
+    await s.firstTurn.append([s.firstTurn.terminal]);
+    await waitFor(() => s.delivered(3));
+    expect(s.received.slice(1).map((r) => "messageId" in r.action && r.action.messageId)).toEqual([
+      first,
+      next,
+    ]);
+    expect(await s.results()).toEqual([]);
+  });
+
+  it("preserves owner withdrawal before an offline deadline starts", async () => {
+    const s = await pendingStop();
+    await pauseCalls();
+    const id = await s.send("old grant");
+    await replaceFiles(s.deviceId, "owner");
+    await s.offline();
+    await s.wake("check");
+    expect(await s.results()).toEqual([{ messageId: id, outcome: "unavailable" }]);
+    expect(s.received).toHaveLength(1);
+  });
+
+  it("starts a fresh offline interval after a long online stop", async () => {
+    const s = await pendingStop();
+    await pauseCalls();
+    const id = await s.send("behind stop");
+    await backdate(s.conversationId, 700);
+    await s.offline();
+    await s.redeliver(2);
+    expect(await s.results()).toEqual([]);
+    expect((await s.waiting())[0]?.remainingMs).toBeGreaterThan(590000);
+    await s.remaining(30000);
+    await s.wake("check");
+    const lease = vi
+      .spyOn(a.app.get(DialInRelay), "online")
+      .mockRejectedValueOnce(new Error("probe unavailable"));
+    try {
+      await s.wake("check");
+      expect((await s.waiting())[0]?.remainingMs).toBeLessThanOrEqual(30000);
+    } finally {
+      lease.mockRestore();
+    }
+    const connected = await s.reconnect();
+    await s.wake("check");
+    expect((await s.detail()).localSendWaits).toEqual([{ messageId: id, remainingMs: null }]);
+    await s.wake("expiry");
+    expect(await s.results()).toEqual([]);
+    await connected.close();
+    await s.offline();
+    await s.wake("check");
+    expect((await s.waiting())[0]?.remainingMs).toBeGreaterThan(590000);
+    expect(await s.cancel(id)).toBe("cancelled");
+  });
+
+  it("keeps stop waits cancellable and off the stall sweep", async () => {
+    const s = await pendingStop();
     const id = await s.send("online behind a stop");
     await backdate(s.conversationId, 700);
     await s.redeliver(2);
-    expect(await s.windows()).toEqual([]);
-    expect(hints()).toHaveLength(0);
+    const added = vi.spyOn(a.app.get(OutboxService), "add");
+    onTestFinished(() => {
+      added.mockRestore();
+    });
+    await a.app.get(ExternalConversationsService).resumeStalled();
+    expect(
+      added.mock.calls.some(([j]) => j.jobId.startsWith(`ext-send-${s.conversationId}-2-stall`)),
+    ).toBe(false);
+    expect((await s.detail()).localSendWaits).toEqual([{ messageId: id, remainingMs: null }]);
+    const queue = b.app.get<Queue>(getQueueToken("cap-local-send-wakes"));
+    const check = await waitFor(async () =>
+      (await queue.getDelayed()).find(
+        (j) =>
+          j.data.conversationId === s.conversationId &&
+          j.name === "local-send-wake" &&
+          j.data.reason === "check" &&
+          j.delay >= 49000,
+      ),
+    );
+    expect(check.delay).toBeLessThanOrEqual(70001);
+    await s.offline();
+    await check.promote();
+    await waitFor(async () => (await s.detail()).localSendWaits?.[0]?.remainingMs > 590000);
+    expect(await s.cancel(id)).toBe("cancelled");
     expect(s.received).toHaveLength(1);
-    await s.firstTurn.append([s.firstTurn.terminal]);
-    await waitFor(() => s.delivered(2));
-    expect(s.received[1]?.action).toMatchObject({ messageId: id });
-    expect(await s.results()).toEqual([]);
+  });
+
+  it("cancels and archives untimed stop waits immediately", async () => {
+    const s = await pendingStop();
+    await pauseCalls();
+    const first = await s.send("cancel");
+    const next = await s.send("archive");
+    expect((await s.detail()).localSendWaits).toEqual(
+      [first, next].map((messageId) => ({ messageId, remainingMs: null })),
+    );
+    expect(await s.cancel(first)).toBe("cancelled");
+    expect(
+      (await s.first({ method: "PATCH", url: s.path, payload: { archived: true } })).statusCode,
+    ).toBeLessThan(300);
+    expect(await s.results()).toEqual([
+      { messageId: first, outcome: "cancelled" },
+      { messageId: next, outcome: "archived" },
+    ]);
+    expect(s.received).toHaveLength(1);
   });
 
   it("keeps the second stop settlement when the previous wake is still active", async () => {
@@ -5334,7 +5472,7 @@ describe("pending local stops", () => {
       ),
     ).rejects.toMatchObject({ code: "invalid_request" });
     expect(await s.stopState()).toBe("online");
-    expect(await s.windows()).toEqual([]);
+    expect(await s.waiting()).toEqual([{ messageId, remainingMs: null }]);
     expect(s.received).toHaveLength(1);
     const wake = {
       orgId,
@@ -5398,9 +5536,7 @@ describe("pending local stops", () => {
     await s.call();
     await s.finished();
     const id = await s.send("next");
-    // Model a previously offline input without racing an actual reconnect wake.
-    await seedOfflineWait(s);
-    await s.waiting();
+    expect(await s.waiting()).toEqual([{ messageId: id, remainingMs: null }]);
     const key = `ext-send-${s.conversationId}-2-after-stop-`;
     const delayed = (starts = 1) =>
       waitFor(async () => {
@@ -6248,7 +6384,7 @@ describe("stop recovery regression", () => {
     },
   );
   it.each([true, false])(
-    "freezes before unclaimed inputs without windows (offline %s)",
+    "creates stop waits for unclaimed inputs (offline %s)",
     async (offline) => {
       const s = await stopSession();
       if (offline) await s.offline();
@@ -6259,13 +6395,16 @@ describe("stop recovery regression", () => {
       await s.click();
       expect(await s.stopState()).toBe(offline ? "offline" : "online");
       expect((await stopIntents(db, s.conversationId))[0]?.click_seq).toBe("2");
-      expect(await s.windows()).toEqual([]);
+      expect(await s.windows()).toHaveLength(2);
       await s.redeliver(2);
       expect(s.received).toHaveLength(1);
       if (offline) {
         expect((await s.waiting(2)).map((w) => w.messageId)).toEqual([first, second]);
         expect(await s.cancel(second)).toBe("cancelled");
-      } else expect(await s.windows()).toEqual([]);
+      } else
+        expect(await s.waiting(2)).toEqual(
+          [first, second].map((messageId) => ({ messageId, remainingMs: null })),
+        );
       await resumeCalls();
       if (offline) await s.reconnect();
       await waitFor(() => s.delivered(3));
@@ -6346,8 +6485,24 @@ describe("stop recovery regression", () => {
         expect(sent.statusCode).toBe(202);
         ids.push(sent.json().event.payload.messageId);
       }
-      if (offline) await seedOfflineWait(s);
-      expect((await detail()).localSendWaits ?? []).toHaveLength(offline ? 2 : 0);
+      if (offline) {
+        // Keep the in-flight launch connected while the send worker sees an offline lease.
+        const probe = vi.spyOn(a.app.get(DialInRelay), "online").mockResolvedValueOnce(false);
+        try {
+          await withOrgScope(orgId, () =>
+            a.app.get(ExternalConversationsService).wakeSend({
+              orgId,
+              conversationId: s.conversationId,
+              deviceId: s.deviceId,
+              seq: 2,
+              reason: "check",
+            }),
+          );
+        } finally {
+          probe.mockRestore();
+        }
+      }
+      expect((await detail()).localSendWaits ?? []).toHaveLength(mode === "no stop" ? 0 : 2);
       const windows = () =>
         db
           .selectFrom("local_send_windows")
@@ -6455,7 +6610,7 @@ describe("stop recovery regression", () => {
     await waitFor(() => s.delivered(2));
     expect(s.stopTimes).toHaveLength(1);
   });
-  it("marks a claimed launch before its delivery cursor advances", async () => {
+  it("binds follow-ups during a claimed launch before its delivery cursor advances", async () => {
     const reply = gate();
     onTestFinished(() => reply.open());
     const s = await localStart(async () => {
@@ -6471,13 +6626,34 @@ describe("stop recovery regression", () => {
     expect(await s.delivered(0)).toBe(true);
     const path = `${s.url}/${s.conversationId}`;
     await pauseCalls();
+    const sent = await s.first({
+      method: "POST",
+      url: `${path}/messages`,
+      payload: { text: "queued", clientMessageId: randomUUID(), interrupt: true },
+    });
+    expect(sent.statusCode).toBe(202);
+    const id = sent.json().event.payload.messageId;
+    const row = await db
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", s.conversationId)
+      .where(sql<string>`payload->>'messageId'`, "=", id)
+      .executeTakeFirstOrThrow();
+    expect(row.payload).toHaveProperty("localEnrollment", expect.any(String));
     expect((await s.second({ method: "POST", url: `${path}/abort` })).statusCode).toBe(202);
     expect((await s.first({ method: "GET", url: path })).json().conversation.localStop).toBe(
       "online",
     );
     reply.open();
-    await resumeCalls();
     await waitFor(() => s.delivered(1));
+    await s.machine.close();
+    await waitFor(async () => !(await b.app.get(DialInRelay).online(s.deviceId)));
+    await s.redeliver(2);
+    const detail = (await s.first({ method: "GET", url: path })).json().conversation;
+    expect(detail.localSendWaits[0].remainingMs).toBeGreaterThan(590000);
+    expect(
+      (await s.first({ method: "POST", url: `${path}/local-sends/${id}/cancel` })).json().result,
+    ).toBe("cancelled");
   });
   it.each(["unsent", "uncertain"] as const)(
     "places the click relative to a claimed %s follow-up",
@@ -6576,8 +6752,8 @@ describe("stop recovery regression", () => {
     s.stop.mockImplementation(async () => held.promise);
     await tenth.promote();
     await waitFor(async () => s.stop.mock.calls.length === 3);
-    await s.send("next");
-    expect(await s.windows()).toEqual([]);
+    const messageId = await s.send("next");
+    expect(await s.waiting()).toEqual([{ messageId, remainingMs: null }]);
     await waitFor(
       async () => {
         const j = await queue.getJob(id);

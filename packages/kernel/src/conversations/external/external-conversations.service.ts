@@ -424,7 +424,7 @@ export class ExternalConversationsService {
   }
 
   async wakeSend(wake: SendWake) {
-    const offline = wake.reason !== "expiry" && (await deviceOffline(this.relay, wake.deviceId));
+    const offline = await deviceOffline(this.relay, wake.deviceId);
     await this.checkSend({ ...wake, kind: "wake", offline });
   }
 

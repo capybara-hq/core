@@ -33,16 +33,15 @@ export async function deviceOffline(relay: Runtime["relay"], deviceId: string) {
   try {
     const check = relay.online(deviceId);
     check.catch(() => {});
-    return (
-      (await Promise.race([
-        check,
-        new Promise<undefined>((resolve) => {
-          timer = setTimeout(() => resolve(undefined), 250);
-        }),
-      ])) === false
-    );
+    const online = await Promise.race([
+      check,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), 250);
+      }),
+    ]);
+    return online === undefined ? undefined : !online;
   } catch {
-    return false;
+    return undefined;
   } finally {
     clearTimeout(timer);
   }

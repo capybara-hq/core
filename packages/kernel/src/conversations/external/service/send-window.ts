@@ -23,14 +23,20 @@ type Services = {
 type Check = Destination &
   (
     | { kind: "cancel"; accountId: string; messageId: string }
-    | { kind: "delivery"; seq: number; offline: boolean }
-    | { kind: "wake"; seq: number; reason: SendWake["reason"]; offline: boolean }
+    | { kind: "delivery"; seq: number; offline: boolean | undefined }
+    | {
+        kind: "wake";
+        seq: number;
+        reason: SendWake["reason"];
+        initial?: boolean;
+        offline: boolean | undefined;
+      }
   );
 type Wait = {
   delivery_seq: string;
   message_seq: string;
   message_id: string;
-  remaining: number;
+  remaining: number | null;
   generation: string;
   invalid: boolean;
   signed_out: boolean;
@@ -40,36 +46,51 @@ type Wait = {
   refused: boolean;
 };
 
-// Conversation lock held. Every new row has its own expiration even behind a slow head.
+// A stop creates a cancellable wait before the first connectivity probe.
 export async function openWindows(
   { db, outbox }: Pick<Services, "db" | "outbox">,
   d: Destination,
   cursor: number,
+  offline = true,
 ) {
   const { orgId, conversationId, deviceId } = d;
   const { rows } = await sql<{ delivery_seq: string; remaining: number }>`
  WITH added AS (
- INSERT INTO capybara.local_send_windows(org_id,conversation_id,device_id,delivery_seq,message_seq,message_id,enrollment,expires_at)
+ INSERT INTO capybara.local_send_windows(org_id,conversation_id,device_id,delivery_seq,message_seq,message_id,enrollment,expires_at,deadline_active)
  SELECT e.org_id,e.conversation_id,${deviceId},(e.payload->>'deliverySeq')::bigint,e.seq,
-        e.payload->>'messageId',e.payload->>'localEnrollment',e.created_at+interval '10 minutes'
+        e.payload->>'messageId',e.payload->>'localEnrollment',clock_timestamp()+interval '10 minutes',${offline}
  FROM capybara.conversation_events e
  LEFT JOIN capybara.device_host_decisions m ON m.org_id=e.org_id AND m.conversation_id=e.conversation_id
     AND m.kind='message' AND m.turn_id=e.payload->>'messageId'
  WHERE e.org_id=${orgId} AND e.conversation_id=${conversationId} AND e.type='external_user_message'
-    AND (e.payload->>'deliverySeq')::bigint>${cursor} AND e.payload->>'localEnrollment' IS NOT NULL
+    AND (e.payload->>'deliverySeq')::bigint>greatest(1,${cursor}::bigint) AND e.payload->>'localEnrollment' IS NOT NULL
     AND (m.id IS NULL OR (${refused}))
     AND NOT EXISTS(SELECT 1 FROM capybara.local_stop_intents s WHERE s.org_id=e.org_id
       AND s.conversation_id=e.conversation_id AND s.message_seq=e.seq AND s.undispatched)
  ON CONFLICT DO NOTHING RETURNING delivery_seq,expires_at)
- SELECT delivery_seq,greatest(0,ceil(extract(epoch FROM expires_at-clock_timestamp())*1000))::int AS remaining FROM added
+ SELECT delivery_seq,greatest(0,ceil(extract(epoch FROM expires_at-clock_timestamp())*1000))::int AS remaining FROM added ORDER BY delivery_seq
  `.execute(db.db);
-  for (const row of rows)
+  if (!offline && rows[0]) {
     await oweWake(
       outbox,
-      { orgId, conversationId, deviceId, seq: Number(row.delivery_seq), reason: "expiry" },
+      {
+        orgId,
+        conversationId,
+        deviceId,
+        seq: Number(rows[0].delivery_seq),
+        reason: "check",
+        initial: true,
+      },
       "initial",
-      row.remaining,
     );
+  } else
+    for (const row of rows)
+      await oweWake(
+        outbox,
+        { orgId, conversationId, deviceId, seq: Number(row.delivery_seq), reason: "expiry" },
+        "initial",
+        row.remaining,
+      );
   return rows.length;
 }
 
@@ -78,7 +99,7 @@ async function waits(db: KernelDb, { orgId, conversationId }: Scope) {
     await sql<Wait>`
  SELECT w.delivery_seq,w.message_seq,w.message_id,
    CASE WHEN m.id IS NOT NULL AND (${refused}) IS NOT TRUE THEN 'claimed' ELSE w.state END AS state,e.payload,
-   greatest(0,ceil(extract(epoch FROM w.expires_at-clock_timestamp())*1000))::int AS remaining,
+   CASE WHEN w.deadline_active THEN greatest(0,ceil(extract(epoch FROM w.expires_at-clock_timestamp())*1000))::int END AS remaining,
    pg_current_xact_id_if_assigned()::text AS generation,
    d.logged_out_at IS NOT NULL AS signed_out,
    d.id IS NULL OR d.deleted_at IS NOT NULL OR c.device_id IS DISTINCT FROM w.device_id
@@ -101,7 +122,7 @@ async function waits(db: KernelDb, { orgId, conversationId }: Scope) {
 }
 
 async function invalid(db: KernelDb, d: Scope, w: Wait): Promise<SendResult | undefined> {
-  if (w.remaining <= 0) return "expired";
+  if (w.remaining === 0) return "expired";
   if (w.signed_out) return "signed_out";
   if (
     w.invalid ||
@@ -201,19 +222,46 @@ async function scheduleCheck({ db, outbox }: Services, d: Destination, w: Wait) 
   // the wait became visible. Thereafter only one staggered fallback per head.
   const next = await sql<{ delay: number; generation: string }>`
  UPDATE capybara.local_send_windows SET wake_at=clock_timestamp()+
-   (CASE WHEN wake_at IS NULL THEN 0.5+random() ELSE 50+random()*20 END)*interval '1 second'
+   (CASE WHEN wake_at IS NULL AND deadline_active THEN 0.5+random() ELSE 50+random()*20 END)*interval '1 second'
  WHERE org_id=${orgId} AND conversation_id=${conversationId} AND message_id=${w.message_id}
    AND (wake_at IS NULL OR wake_at<=clock_timestamp()+interval '50 milliseconds')
  RETURNING ceil(extract(epoch FROM wake_at-clock_timestamp())*1000)::int AS delay,
  pg_current_xact_id()::text AS generation`.execute(db.db);
   const row = next.rows[0];
-  if (row && row.delay < w.remaining)
+  if (row)
     await oweWake(
       outbox,
       { orgId, conversationId, deviceId, seq: Number(w.delivery_seq), reason: "check" },
       row.generation,
       row.delay,
     );
+}
+
+// The conversation lock serializes clock changes with admission and cancellation.
+// Unknown connectivity preserves both a running deadline and an untimed wait.
+async function updateDeadline(deps: Services, d: Exclude<Check, { kind: "cancel" }>, w: Wait) {
+  if (d.offline === undefined || d.offline === (w.remaining !== null)) return;
+  const { orgId, conversationId, deviceId } = d;
+  const {
+    rows: [row],
+  } = await sql<{ generation: string; remaining: number }>`
+    UPDATE capybara.local_send_windows SET deadline_active=${d.offline},
+      expires_at=clock_timestamp()+interval '10 minutes'
+    WHERE org_id=${orgId} AND conversation_id=${conversationId} AND message_id=${w.message_id}
+    RETURNING pg_current_xact_id()::text AS generation,
+      ceil(extract(epoch FROM expires_at-clock_timestamp())*1000)::int AS remaining`.execute(
+    deps.db.db,
+  );
+  if (!row) return;
+  w.remaining = d.offline ? row.remaining : null;
+  if (d.offline)
+    await oweWake(
+      deps.outbox,
+      { orgId, conversationId, deviceId, seq: Number(w.delivery_seq), reason: "expiry" },
+      row.generation,
+      row.remaining,
+    );
+  afterCommit(() => deps.eventLog.publishChanged(conversationId, "external_state"));
 }
 
 async function review(deps: Services, d: Exclude<Check, { kind: "cancel" }>, w: Wait) {
@@ -224,7 +272,15 @@ async function review(deps: Services, d: Exclude<Check, { kind: "cancel" }>, w: 
     await close(deps, d, w, reason);
     return "advanced";
   }
-  if (d.kind === "wake" && d.reason === "expiry" && Number(w.delivery_seq) === d.seq) {
+  const timed = w.remaining !== null;
+  await updateDeadline(deps, d, w);
+  if (
+    timed &&
+    w.remaining !== null &&
+    d.kind === "wake" &&
+    d.reason === "expiry" &&
+    Number(w.delivery_seq) === d.seq
+  ) {
     await oweWake(
       deps.outbox,
       { orgId, conversationId, deviceId, seq: d.seq, reason: "expiry" },
@@ -242,6 +298,7 @@ async function review(deps: Services, d: Exclude<Check, { kind: "cancel" }>, w: 
       .execute();
     afterCommit(() => deps.eventLog.publishChanged(conversationId, "external_state"));
   }
+  if (d.offline === undefined && w.remaining !== null) return "held";
   return d.offline || w.blocked ? "held" : "proceed";
 }
 
@@ -302,11 +359,20 @@ async function reviewQueue(
   let result: "held" | "proceed" | "advanced" = d.seq === head ? "proceed" : "advanced";
   for (const w of rows) {
     const decision = await review(deps, d, w);
-    if (Number(w.delivery_seq) !== head) continue;
+    if (Number(w.delivery_seq) !== head) {
+      if (w === rows[0] && decision === "held") await scheduleCheck(deps, d, w);
+      continue;
+    }
     result = decision;
     if (decision === "held" || (d.kind === "wake" && decision === "proceed"))
       await scheduleCheck(deps, d, w);
-    if (d.kind === "wake" && decision === "proceed" && d.reason !== "expiry" && !d.offline)
+    if (
+      d.kind === "wake" &&
+      decision === "proceed" &&
+      d.reason !== "expiry" &&
+      !d.initial &&
+      !d.offline
+    )
       await deps.outbox.add(
         externalCallJob({ orgId, conversationId, seq: head, call: "send" }, "resume"),
       );
