@@ -6132,7 +6132,7 @@ describe("refusal reason diagnostics", () => {
   );
 });
 
-it.each(["offline", "publication", "malformed", "ordinary", "unknown"])(
+it.each(["offline", "publication", "recheck", "malformed", "ordinary", "unknown"])(
   "certifies only an isolated answer with offline preflight proof (%s)",
   async (scenario) => {
     const s = await seam();
@@ -6140,10 +6140,17 @@ it.each(["offline", "publication", "malformed", "ordinary", "unknown"])(
     const conversationId = randomUUID();
     const lease = deviceLeaseKey(deviceId);
     const publication = deviceTransportKey(deviceId, required(await cache.get(lease)));
+    const capture = s.x.caller.capture.bind(s.x.caller);
     const captureSpy = vi.spyOn(s.x.caller, "capture");
     if (scenario === "malformed") await cache.set(publication, "{}", "PX", 60000);
     else if (scenario === "unknown")
       captureSpy.mockRejectedValueOnce(new Error("Isolated dispatch refused"));
+    else if (scenario === "recheck")
+      captureSpy.mockImplementationOnce(async (...args) => {
+        const handle = await capture(...args);
+        await cache.del(lease);
+        return handle;
+      });
     else await cache.del(scenario === "publication" ? publication : lease);
     const admission = {
       orgId,
@@ -6184,8 +6191,36 @@ it.each(["offline", "publication", "malformed", "ordinary", "unknown"])(
     expect(result).toBeInstanceOf(Error);
     expect(requests(s.x.socket)).toHaveLength(before);
     expect(captureSpy).toHaveBeenCalledTimes(1);
-    expect(isDeviceRequestNotSent(result)).toBe(["offline", "publication"].includes(scenario));
+    expect(isDeviceRequestNotSent(result)).toBe(
+      ["offline", "publication", "recheck"].includes(scenario),
+    );
     if (isDeviceRequestNotSent(result))
       expect(result).toMatchObject({ cause: { code: "device.offline" } });
   },
 );
+
+it("does not certify an offline recheck once the isolated answer has left the queue", async () => {
+  const x = await workSetup();
+  const service = { op: "service.request", timeoutMs: 5000, answer: true } as const;
+  const capture = await scoped(() =>
+    x.caller.capture(x.deviceId, "work", 60000, undefined, service),
+  );
+  releases.add(capture.dispose);
+  const id = capture.gateway.requestId();
+  const body = {
+    op: service.op,
+    name: "local-agents.agents",
+    body: "aGk=",
+    timeoutMs: service.timeoutMs,
+  };
+  const sent = transmit(capture, 60000, { frame: { type: "req", id, deadlineMs: 60000, body } });
+  await waitFor(async () => requests(x.socket).find((r) => r.id === id));
+  await x.cache.del(deviceLeaseKey(x.deviceId));
+  await expect(scoped(() => capture.check())).rejects.toThrow();
+  expect(capture.offlineBeforeEnqueue).toBeTypeOf("function");
+  expect(capture.offlineBeforeEnqueue?.()).toBeUndefined();
+  capture.dispose();
+  const result = await sent;
+  expect(isDeviceRequestNotSent(result)).toBe(false);
+  expect(result).toSatisfy(isSandboxOperationOutcomeUnknownError);
+});

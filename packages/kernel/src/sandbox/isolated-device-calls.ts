@@ -462,6 +462,13 @@ export function isolatedDeviceFacade(
             ...(method === "lowerCeiling" && c.ceiling && { ceiling: c.ceiling }),
           },
     );
+    // The broker preserves notSent but strips its cause. Restore only the
+    // offline diagnosis witnessed by this exact host capture.
+    if (service?.answer)
+      return invoked.catch((error: unknown) => {
+        if (isDeviceRequestNotSent(error)) throw c.offlineBeforeEnqueue?.() ?? error;
+        throw error;
+      });
     if (!work) return invoked;
     // a one-time approval spent without the command running: the owner approves it again
     return invoked.catch((error: unknown) => {
