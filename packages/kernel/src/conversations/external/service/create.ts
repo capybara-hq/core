@@ -134,7 +134,14 @@ export async function createExternalWithMessage(
     );
     const target = listed.find((t) => t.key === req.targetKey);
     if (!target) throw targetUnavailable("its extension does not list it");
-    const deviceId = await resolveTargetDevice(deps.devices, orgId, accountId, target, chosen);
+    const deviceId = await resolveTargetDevice(
+      deps.devices,
+      orgId,
+      accountId,
+      target,
+      chosen,
+      req.extension === "local-agents",
+    );
     assertOptionsFit(target, deviceId, req);
     const label = target.label[req.locale ?? "en"] || target.label.en || req.targetKey;
     const choice = resolveTargetChoice(target, deviceId, req);
@@ -444,6 +451,11 @@ async function checkServiceForStart(db: KernelDb, conv: CreateConversationInput)
       "conversation.local_service_restarting",
       "Wait for the local agent service to restart.",
     );
+  if (state === "stop_unconfirmed" || state === "retiring")
+    throw new ApiError(
+      "conversation.local_service_stop_unconfirmed",
+      "The computer has not confirmed that the previous service stopped.",
+    );
   if (state === "pending")
     throw new ApiError(
       "conversation.local_service_pending",
@@ -451,12 +463,17 @@ async function checkServiceForStart(db: KernelDb, conv: CreateConversationInput)
     );
   if (!(await serverAllows(db.db, conv, "hostServices")))
     throw new ApiError(
-      "conversation.target_device",
+      "conversation.local_service_unauthorized",
       "Check the host service permission for this device.",
     );
-  if (state === "not_started" || conv.targetReady === false)
+  if (state === "not_started")
     throw new ApiError(
       "conversation.local_service_not_started",
       "Start the local agent service in settings first.",
+    );
+  if (conv.targetReady === false)
+    throw new ApiError(
+      "conversation.local_target_not_ready",
+      "The local tool is not ready. Check its sign-in, version and detection status.",
     );
 }

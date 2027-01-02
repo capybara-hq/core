@@ -148,6 +148,18 @@ export async function stopOriginTx(
     };
   const unsent = p.install_dispatched_at === null;
   if (ack && ack.mark !== mark) throw restarting();
+  // Owner retirement can also produce "retired". Only a matching device reply
+  // permits a changed ordinary installation to continue automatically.
+  if (ack && p.status === "retiring" && mark === null)
+    await host.db
+      .updateTable("device_service_placements")
+      .set({
+        next_spec: sql`jsonb_set(next_spec,'{recovery,stoppedPlacement}',to_jsonb(placement_id))`,
+      })
+      .where("org_id", "=", k.orgId)
+      .where("placement_id", "=", k.placementId)
+      .where(sql<boolean>`next_spec ? 'recovery'`)
+      .execute();
   if ((ack || unsent) && row) {
     await host.db
       .deleteFrom("device_host_services")

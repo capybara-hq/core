@@ -295,7 +295,8 @@ export interface DeviceAccessCtx {
    * run device services), `not_owner`, `not_personal_device`, `no_device`,
    * `provider_unavailable`, `host_consent_missing` or `invalid_request` (a
    * scope the kernel did not issue). A rotation that blocks dispatch throws
-   * `host_service_restarting`. Refresh status without replaying a turn or asking for consent.
+   * `host_service_restarting`. A changed local installation awaiting a verified stop throws
+   * `host_service_stop_unconfirmed`. Refresh status without replaying a turn or asking for consent.
    */
   ensureHostService(
     at: DeviceToolScope | DevicePersonScope,
@@ -484,6 +485,8 @@ export type DeviceAccessErrorCode =
   | "host_consent_missing"
   /** Rotation alone blocked `ensureHostService` or `hostRequest` before dispatch. */
   | "host_service_restarting"
+  /** An earlier installation still needs its computer's exact stop receipt. */
+  | "host_service_stop_unconfirmed"
   /** A host service call for a device that is not the person's own personal device. */
   | "not_personal_device";
 

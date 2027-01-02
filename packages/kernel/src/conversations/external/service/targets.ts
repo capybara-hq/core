@@ -8,6 +8,7 @@ import {
 import { agentServiceStates, type HostState } from "../../../device-access/host-services/state.js";
 import type { ConversationDevices } from "../../../devices/conversation-devices.js";
 import { serverAllows } from "../../../devices/owner-consent.js";
+import type { DialInRelay } from "../../../dial-in/relay.js";
 import type { CapabilityAvailability } from "../../../extensions/capability-availability.js";
 import type { ExtensionDisplayNames } from "../../../extensions/display-name.js";
 import type { NamedIcon } from "../../../extensions/plugin-icons.js";
@@ -95,6 +96,7 @@ export function projectTargetModes(
 }
 
 export interface TargetListDeps {
+  relay: Pick<DialInRelay, "online">;
   db: KernelDb;
   points: Pick<ExtensionPointDefaults, "providersFor">;
   availability: Pick<CapabilityAvailability, "platformAllows">;
@@ -136,6 +138,9 @@ export async function listTargetsForAccount(
         );
         const targets = validTargets(deps.log, p.extension, raw);
         const states = await findServiceStates(deps.db, orgId, accountId, p.extension, targets);
+        for (const [id, state] of states)
+          if (state === "retiring" && !(await deps.relay.online(id)))
+            states.set(id, "retiring_offline");
         return { p, targets, states };
       } catch (err) {
         deps.log.warn("conversation target provider left out of the list", {
@@ -182,9 +187,14 @@ async function findServiceStates(
   if (!hasLaunchModes) return new Map();
   const states = await agentServiceStates(db.db, orgId, accountId, extension);
   if (extension === "local-agents") {
-    for (const [deviceId, state] of states) {
+    const ids = new Set(targets.flatMap((t) => t.devices.map((d) => d.deviceId)));
+    for (const deviceId of ids) {
+      const state = states.get(deviceId);
       if (
-        state === "not_started" &&
+        (!state ||
+          state === "not_started" ||
+          state === "pending" ||
+          state === "stop_unconfirmed") &&
         !(await serverAllows(db.db, { orgId, accountId, deviceId }, "hostServices"))
       )
         states.set(deviceId, "unauthorized");
@@ -206,11 +216,12 @@ export async function resolveTargetDevice(
   accountId: string,
   target: ConversationTargetInfo,
   chosen: string | null | undefined,
+  local = false,
 ): Promise<string> {
   const listed = (id: string | null) => target.devices.some((d) => d.deviceId === id);
   if (chosen !== undefined) {
     const offered = target.devices.find((d) => d.deviceId === chosen);
-    if (chosen && offered && offered.ready !== false) return chosen;
+    if (chosen && offered && (local || offered.ready !== false)) return chosen;
     if (offered?.ready === false) throw targetDevice("the selected computer is not ready");
     throw targetDevice("the target is not added on that device");
   }

@@ -2241,6 +2241,43 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       json(200, permissionPreview({ deviceId: "e2" })),
   });
 
+  it("refreshes host permission after a first-send refusal without resending", async () => {
+    const target = managed(elevated, false);
+    const calls = stubApi({
+      ...locationRoutes(),
+      [`GET ${ORG}/conversation-targets`]: () =>
+        json(200, {
+          targets: [
+            {
+              ...target,
+              target: {
+                ...target.target,
+                devices: [
+                  deviceOptions("e2", false, { serviceState: "unauthorized", modes: [elevated] }),
+                ],
+              },
+            },
+          ],
+        }),
+      [FIRST]: () =>
+        json(409, {
+          error: { code: "conversation.local_service_unauthorized", message: "Denied" },
+        }),
+    });
+    await renderRouteWithCache(locationPath, locationRoutes());
+    const user = userEvent.setup();
+    await user.click(_chip("Codex CLI"));
+    sendComposer("keep");
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: en.owner.confirm }),
+    );
+    expect(
+      (await screen.findByRole("link", { name: en.chat.localDeviceSettings })).getAttribute("href"),
+    ).toContain("/devices/e2");
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    expect(draftText()).toBe("keep");
+  });
+
   it("inherits a location across agents and reviews its exact root on each local launch", async () => {
     const calls = stubApi({ [FIRST]: created });
     const { calls: reads } = await renderRouteWithCache(locationPath, locationRoutes());

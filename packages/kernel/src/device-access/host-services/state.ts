@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
 
 export function isHostRotation(p: { status: string; rotation_from: string | null }) {
@@ -10,6 +11,9 @@ export function isHostRotation(p: { status: string; rotation_from: string | null
 }
 
 export type HostState =
+  | "retiring"
+  | "retiring_offline"
+  | "stop_unconfirmed"
   | "restarting"
   | "stopping"
   | "service_stopping"
@@ -47,6 +51,9 @@ export async function agentServiceStates(
       "p.rotation_from",
       "p.install_dispatched_at",
       "h.stop_owed_at",
+      "h.placement_id",
+      sql<boolean>`p.next_spec ? 'recovery'`.as("recovering"),
+      sql<boolean>`p.next_spec #>> '{recovery,stoppedPlacement}' = p.placement_id`.as("confirmed"),
       "s.state",
     ])
     .select((eb) =>
@@ -70,14 +77,25 @@ export async function agentServiceStates(
     .execute();
   const states = new Map<string, HostState>();
   for (const row of rows) {
-    if (isHostRotation(row)) states.set(row.device_id, "restarting");
+    if (row.recovering && (row.status === "sealed" || row.status === "retiring"))
+      states.set(row.device_id, "retiring");
+    else if (row.recovering && row.status === "retired")
+      states.set(row.device_id, row.confirmed ? "not_started" : "stop_unconfirmed");
+    else if (isHostRotation(row)) states.set(row.device_id, "restarting");
     else if (row.stopping) states.set(row.device_id, "stopping");
     else if (row.stop_owed_at) states.set(row.device_id, "service_stopping");
+    else if (
+      extension === "local-agents" &&
+      row.status === "installing" &&
+      row.install_dispatched_at &&
+      !row.placement_id
+    )
+      states.set(row.device_id, "stop_unconfirmed");
     else if (
       row.status === "installing" &&
       (row.state === "waiting" ||
         row.state === "running" ||
-        (row.install_dispatched_at && row.state !== "denied"))
+        (row.install_dispatched_at && (extension === "local-agents" || row.state !== "denied")))
     )
       states.set(row.device_id, "pending");
     else if (row.status !== "ready") states.set(row.device_id, "not_started");

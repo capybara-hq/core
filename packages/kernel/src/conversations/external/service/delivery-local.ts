@@ -300,7 +300,7 @@ export async function holdRotatingStartTx(
       OR (p.status = 'stopped' AND p.next_spec IS NOT NULL)
       OR (p.status = 'installing' AND p.generation > 1))`)
     .where(sql<boolean>`(
-      p.next_spec - 'revisions' = c.scope - 'revisions'
+      p.next_spec - 'revisions' - 'recovery' = c.scope - 'revisions'
       OR (p.next_spec IS NULL AND p.digest = ${consent.digest}
           AND p.spec = c.scope - 'revisions' - 'machineId' - 'epoch' - 'ceilingRevision')
     )`)

@@ -41,7 +41,7 @@ export interface Admitted {
   gate: boolean;
   digest?: string;
   validate?: () => Promise<void>;
-  install?: PlacementKey;
+  install?: PlacementKey & { requireUnsent: boolean };
   attempt?: InstallAttempt;
 }
 
@@ -118,7 +118,7 @@ export interface HostServiceHost {
     service: string,
     fn: () => Promise<T>,
   ): Promise<T>;
-  beginInstall(k: PlacementKey): Promise<InstallAttempt>;
+  beginInstall(k: PlacementKey & { requireUnsent: boolean }): Promise<InstallAttempt>;
   skipFirstInstall(k: PlacementKey, first: InstallAttempt): Promise<void>;
   changeStatus(k: PlacementKey, status: "retired" | "retiring"): Promise<boolean>;
   stopOrigin(

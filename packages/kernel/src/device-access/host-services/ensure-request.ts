@@ -28,6 +28,7 @@ import {
   requireCurrentAttempt,
   requireIntent,
 } from "./placements.js";
+import { checkRecovery, stopUnconfirmed } from "./recovery.js";
 import { agentServiceStates } from "./state.js";
 import type { Admitted, HostAt, HostServiceHost } from "./types.js";
 
@@ -72,6 +73,13 @@ export async function ensureHostService(
   let stage: "host.prepare" | "host.probe" | "host.intent" | "host.install" | "host.complete" =
     "host.prepare";
   const localSetup = id === LOCAL_SERVICE && !r.invocation && !rotation && !r.call;
+  const explicitSetup =
+    localSetup &&
+    setup?.extension === caller.extension &&
+    setup.deviceId === r.deviceId &&
+    setup.attempts === 1;
+  const requireUnsent = (ready: boolean) =>
+    id === LOCAL_SERVICE && !rotation && !explicitSetup && (localSetup || !ready);
   const start = async (): Promise<DeviceServiceStatus> => {
     const a = await admitCall(host, caller, r, { gate: true });
     const digest = deviceServiceFilesDigest(spec.files);
@@ -88,10 +96,12 @@ export async function ensureHostService(
           !r.call && !rotation,
           rotation,
           r.invocation,
+          explicitSetup,
         ),
       );
       // Only the committed prepare result can report a new first-message review.
       if (placement === "startReviewRequested") throw missing(placement);
+      if (placement === "retiring") throw stopUnconfirmed();
       if (placement === "rotating") throw restarting();
       if ("intentId" in placement) {
         // An outer transaction may still roll back. A late commit may outlive the UI action.
@@ -108,15 +118,7 @@ export async function ensureHostService(
         throw missing();
       }
       if (id === LOCAL_SERVICE && !rotation && !placement.sealed)
-        await checkLocalInstallation(
-          host,
-          a,
-          caller.extension,
-          localSetup &&
-            setup?.extension === caller.extension &&
-            setup.deviceId === a.deviceId &&
-            setup.attempts === 1,
-        );
+        await checkLocalInstallation(host, a, caller.extension, explicitSetup);
       a.validate = async () => {
         const current = await readPlacement(
           host,
@@ -143,6 +145,12 @@ export async function ensureHostService(
           !statusOk
         )
           throw restarting();
+        if ("recovery" in placement && placement.recovery)
+          await checkRecovery(host.db, a, placement.recovery, {
+            machineId: enrollment.machineId,
+            epoch: enrollment.ceiling.epoch,
+            ceilingRevision: enrollment.ceiling.revision,
+          });
         if (a.install) {
           await requireCurrentAttempt(host, a, placement.placementId);
           await requireIntent(host, a, caller.extension, name, placement.placementId);
@@ -170,6 +178,14 @@ export async function ensureHostService(
         (await reuseHostStart(host, a, placement, found, digest))
       )
         return { ...found, name };
+      a.install = {
+        requireUnsent: requireUnsent(placement.ready),
+        orgId: a.orgId,
+        deviceId: a.deviceId,
+        extension: caller.extension,
+        service: name,
+        placementId: placement.placementId,
+      };
       // intent first: the row exists before the machine is asked to start anything, so a
       // switch-off, revocation or promotion committing from here on marks it owed; one
       // committed before is seen below
@@ -186,13 +202,6 @@ export async function ensureHostService(
         else await host.oweStop(a.orgId, a.deviceId, caller.extension, name);
         throw refused;
       }
-      a.install = {
-        orgId: a.orgId,
-        deviceId: a.deviceId,
-        extension: caller.extension,
-        service: name,
-        placementId: placement.placementId,
-      };
       stage = "host.install";
       let dispatched = false;
       const started = await runOnDevice(host, caller, name, a, (h, p, sig) => {
@@ -207,8 +216,7 @@ export async function ensureHostService(
           sig,
         );
       }).catch(async (e: unknown) => {
-        // The owner denied this start on the machine: nothing runs for this placement, so the
-        // row written as its intent goes (a row of a service already running stays)
+        // A machine refusal covers only this dispatch. Preserve earlier uncertainty.
         if (dispatched && e instanceof DeviceAccessError && e.code === "host_consent_missing")
           await host.orderedHostWrite(a, () =>
             host.unplaceUnstarted(a, caller.extension, name, placement.placementId),
@@ -260,6 +268,7 @@ async function checkLocalInstallation(
     await agentServiceStates(host.db, a.orgId, a.accountId, extension, a.deviceId)
   ).get(a.deviceId);
   if (state === "restarting") throw restarting();
+  if (state === "stop_unconfirmed" && !explicitSetup) throw stopUnconfirmed();
   // Only a fresh setup action may send the very same installation again. A
   // name-only probe never proves which placement an unconfirmed process uses.
   if (

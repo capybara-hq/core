@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "../../../i18n/navigation";
 import type { Agent } from "../../../lib/agents";
+import { ApiClientError } from "../../../lib/api";
 import type {
   ConversationTargetItem,
   TargetDeviceOptions,
@@ -246,6 +247,8 @@ export function useFirstSend(opts: {
       put(settled);
       setError(errorMessage(e));
       if (settled.state === "rejected") location.refresh(refusedProject(settled, e));
+      if (e instanceof ApiClientError && e.code.startsWith("conversation.local_"))
+        void qc.invalidateQueries({ queryKey: keys.org(attempt.orgId).conversationTargets() });
       refreshStaleScope(settled, e);
       restoreDraftOnFailure(attempt, e, m);
       return { ok: false, error: e };

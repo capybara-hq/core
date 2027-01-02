@@ -31,6 +31,12 @@ import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js
 import type { DeviceAccessCaller } from "./device-access.service.js";
 import { LOCAL_SERVICE } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
+import {
+  checkReviewHistory,
+  handlesRecovery,
+  prepareRecovery,
+  workerRecovery,
+} from "./host-services/recovery.js";
 import type { HostInvocation } from "./person-handles.js";
 
 export function hostPlan(caller: DeviceAccessCaller, spec: DeviceServiceSpec) {
@@ -261,10 +267,26 @@ export class HostIntents {
     first: { conversationId: string; messageId: string } | undefined,
     prior: Awaited<ReturnType<typeof firstConsent>>,
     invocation: HostInvocation | undefined,
+    action: "setup" | "passive",
   ): Promise<
-    "installing" | "rotating" | { placementId: string; generation: number; sealed: boolean }
+    | "installing"
+    | "retiring"
+    | "rotating"
+    | { placementId: string; generation: number; sealed: boolean; ready: boolean }
   > {
     const { machineId, epoch, ceilingRevision } = enrollment;
+    if (handlesRecovery(old, plan, rotation, !!first)) {
+      const result = await prepareRecovery(
+        this.db.db,
+        this.outbox,
+        w,
+        old,
+        plan,
+        enrollment,
+        action,
+      );
+      if (result) return result;
+    }
     if (
       ["sealed", "retiring", "retired"].includes(old.status) &&
       !rotation &&
@@ -302,14 +324,6 @@ export class HostIntents {
     if (old.status === "retired" && !rotation) throw restarting();
     if (old.status === "stopped" || old.status === "retired") return "installing";
     if (old.status === "retiring") throw restarting();
-    if (
-      plan.service === LOCAL_SERVICE &&
-      old.status === "installing" &&
-      old.rotation_from === null &&
-      old.install_dispatched_at !== null &&
-      !isDeepStrictEqual(old.spec, JSON.parse(JSON.stringify(plan)))
-    )
-      throw staleDecision();
     const priorPlan = old.spec as HostPlan;
     const changed =
       old.machine_id !== machineId ||
@@ -348,6 +362,7 @@ export class HostIntents {
       placementId: old.placement_id,
       generation: old.generation,
       sealed: old.status === "sealed",
+      ready: old.status === "ready",
     };
   }
 
@@ -393,6 +408,7 @@ export class HostIntents {
     interactive: boolean,
     rotation?: string,
     invocation?: HostInvocation,
+    explicitSetup = false,
   ) {
     await lockHostDevice(this.db.db, this.authority, w);
     const current = await readEnrollment(this.db.db, w);
@@ -423,10 +439,6 @@ export class HostIntents {
         prior.epoch !== epoch)
     )
       throw missing();
-    if (!allowed) {
-      if (prior || !interactive) throw missing();
-      return this.requestStartConsent(w, plan, machineId, epoch, ceilingRevision, first);
-    }
     const old = await this.db
       .selectFrom("device_service_placements")
       .selectAll()
@@ -436,14 +448,19 @@ export class HostIntents {
       .where("service", "=", spec.name)
       .forUpdate()
       .executeTakeFirst();
-    if (
-      rotation &&
-      !(
-        (old?.placement_id === rotation && old.status === "retired") ||
-        (old?.rotation_from === rotation && old.status === "installing")
-      )
-    )
-      throw staleDecision();
+    if (!allowed) {
+      if (prior || !interactive) throw missing();
+      await checkReviewHistory(this.db.db, w, old, plan);
+      return this.requestStartConsent(w, plan, machineId, epoch, ceilingRevision, first);
+    }
+    const recovery = await workerRecovery(
+      this.db.db,
+      w,
+      old,
+      plan,
+      { machineId, epoch, ceilingRevision },
+      rotation,
+    );
     if (old) {
       const result = await this.prepareExistingPlacement(
         w,
@@ -454,6 +471,7 @@ export class HostIntents {
         first,
         prior,
         invocation,
+        explicitSetup ? "setup" : "passive",
       );
       if (result !== "installing") return result;
     }
@@ -467,7 +485,8 @@ export class HostIntents {
       digest,
       placement_id: placementId,
       generation,
-      rotation_from: rotation ?? null,
+      // The click authorizes one successor. A lost result on it needs another click.
+      rotation_from: recovery ? null : (rotation ?? null),
       next_spec: null,
       spec: JSON.stringify(plan),
       install_dispatched_at: null,
@@ -493,7 +512,7 @@ export class HostIntents {
           service: spec.name,
         })
         .execute();
-    return { placementId, generation, sealed: false };
+    return { placementId, generation, sealed: false, ready: false, recovery };
   }
 
   async list(w: DeviceOwner) {
@@ -589,6 +608,19 @@ export class HostIntents {
       old.status !== "stopped" &&
       (old.digest !== digest || old.machine_id !== machineId || old.epoch !== epoch)
     ) {
+      if (handlesRecovery(old, scope, undefined, false)) {
+        const { caller, spec, service, digest, ceilingRevision } = scope;
+        const result = await prepareRecovery(
+          this.db.db,
+          this.outbox,
+          w,
+          old,
+          { caller, spec, service, digest },
+          { machineId, epoch, ceilingRevision },
+          "review",
+        );
+        if (result === "retiring") return;
+      }
       await this.db
         .updateTable("device_service_placements")
         .set({ next_spec: JSON.stringify(scope) })

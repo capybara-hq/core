@@ -327,6 +327,7 @@ export async function listPersonalDevices(
         await host.db
           .selectFrom("device_service_placements")
           .select(["service", "rotation_from", "status"])
+          .where(sql<boolean>`NOT (status='retired' AND coalesce(next_spec ? 'recovery',false))`)
           .where("org_id", "=", args.orgId)
           .where("device_id", "=", d.id)
           .where("extension", "=", caller.extension)

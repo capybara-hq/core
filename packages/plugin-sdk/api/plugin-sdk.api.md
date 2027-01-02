@@ -1817,6 +1817,8 @@ export type DeviceAccessErrorCode = "no_device" | "provider_unavailable" | "capa
 | "host_consent_missing"
 /** Rotation alone blocked `ensureHostService` or `hostRequest` before dispatch. */
 | "host_service_restarting"
+/** An earlier installation still needs its computer's exact stop receipt. */
+| "host_service_stop_unconfirmed"
 /** A host service call for a device that is not the person's own personal device. */
 | "not_personal_device";
 

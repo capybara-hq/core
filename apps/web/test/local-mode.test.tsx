@@ -669,3 +669,17 @@ it("links an unconfirmed start to setup without enabling mode changes", async ()
   ).toBe(true);
   expect(writes()).toHaveLength(0);
 });
+
+it.each(["unauthorized", "stop_unconfirmed", "retiring", "retiring_offline"])(
+  "explains %s and links to device settings",
+  async (serviceState) => {
+    const { writes } = await setup({ serviceState, revoked: "before" });
+    const link = await screen.findByRole("link", { name: en.chat.localDeviceSettings });
+    expect(link.getAttribute("href")).toBe(
+      serviceState === "unauthorized" ? `/devices/${deviceId}` : "/devices",
+    );
+    if (serviceState === "retiring_offline") await screen.findByText(en.chat.localRetiringOffline);
+    if (serviceState === "retiring") await screen.findByText(en.chat.localRetiring);
+    expect(writes()).toHaveLength(0);
+  },
+);

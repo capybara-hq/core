@@ -23,6 +23,9 @@ export interface TargetDeviceOptions {
   efforts: string[];
   restarting?: boolean;
   serviceState?:
+    | "retiring"
+    | "retiring_offline"
+    | "stop_unconfirmed"
     | "restarting"
     | "stopping"
     | "service_stopping"

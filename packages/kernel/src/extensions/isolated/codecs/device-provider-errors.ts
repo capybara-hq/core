@@ -30,6 +30,7 @@ const codes = {
   host_not_declared: true,
   host_consent_missing: true,
   host_service_restarting: true,
+  host_service_stop_unconfirmed: true,
   not_personal_device: true,
 } satisfies Record<sdk.DeviceAccessErrorCode, true>;
 

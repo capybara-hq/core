@@ -192,6 +192,7 @@ export class ExternalConversationsService {
     const authority = targetRouteAuthority({ accountId, conversationId: null });
     return listTargetsForAccount(
       {
+        relay: this.relay,
         db: this.db,
         points: this.points,
         availability: this.availability,

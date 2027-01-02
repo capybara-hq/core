@@ -67,7 +67,7 @@ export async function readOwedMark(
 
 export async function requireIntent(
   host: HostServiceHost,
-  a: Admitted,
+  a: Pick<Admitted, "orgId" | "deviceId">,
   extension: string,
   service: string,
   placementId: string,
@@ -117,11 +117,18 @@ export async function requireCurrentAttempt(
 /** Commit the possible-send fence before any non-probe provider call. */
 export async function beginInstallTx(
   host: HostServiceHost,
-  k: PlacementKey,
+  k: PlacementKey & { requireUnsent: boolean },
 ): Promise<InstallAttempt> {
   await lockHostDevice(host.db, host.authority, k);
   const p = await readPlacement(host, k, true);
   if (!p || p.placement_id !== k.placementId) throw restarting();
+  const ordinaryLocal =
+    deviceServiceId(k.extension, k.service) === LOCAL_SERVICE && p.rotation_from === null;
+  if (k.requireUnsent) {
+    if (p.install_dispatched_at !== null) throw superseded();
+    // A concurrent first refusal can clear the marker and remove our intent.
+    await requireIntent(host, k, k.extension, k.service, k.placementId);
+  }
   // Publish waiting together with the possible-send marker. A failed acquisition of
   // the device before this point must leave an ordinary installation retryable.
   await recordHostStart(host.db, k, k.placementId, "waiting");
@@ -142,8 +149,7 @@ export async function beginInstallTx(
   if (!row) throw restarting();
   return {
     first: p.install_dispatched_at === null && p.status === "installing",
-    ordinaryLocal:
-      deviceServiceId(k.extension, k.service) === LOCAL_SERVICE && p.rotation_from === null,
+    ordinaryLocal,
     dispatchedAt: row.attempt,
     generation: p.generation,
   };
@@ -254,6 +260,19 @@ export async function placeTx(
   )
     throw restarting();
   if (!started) {
+    // Clearing the marker after a proven refusal permits replacement, not a passive retry.
+    if (
+      a.install?.requireUnsent &&
+      (await host.db
+        .selectFrom("device_host_service_starts")
+        .select("placement_id")
+        .where("org_id", "=", a.orgId)
+        .where("device_id", "=", a.deviceId)
+        .where("placement_id", "=", placementId)
+        .where("state", "=", "denied")
+        .executeTakeFirst())
+    )
+      throw superseded();
     await host.db
       .insertInto("device_host_services")
       .values({
@@ -449,10 +468,15 @@ export async function unplaceUnstartedTx(
 ): Promise<void> {
   await lockHostDevice(host.db, host.authority, a);
   await requireCurrentAttempt(host, a, placementId);
-  // A refusal only describes this request. An older installation may still
-  // complete, so retain both the stop intent and uncertain start.
-  if (a.attempt?.ordinaryLocal && !a.attempt.first) return;
-  await host.db
+  const key = { orgId: a.orgId, deviceId: a.deviceId, extension, service };
+  if (a.attempt?.ordinaryLocal) {
+    const p = await readPlacement(host, key, true);
+    if (p?.status !== "installing") return;
+    // A retry refusal says nothing about earlier sends. Preserve the intent and
+    // marker, but report the actual result of the latest attempt.
+    if (!a.attempt.first) return recordHostStart(host.db, key, placementId, "denied");
+  }
+  const deleted = await host.db
     .deleteFrom("device_host_services")
     .where("org_id", "=", a.orgId)
     .where("device_id", "=", a.deviceId)
@@ -462,7 +486,16 @@ export async function unplaceUnstartedTx(
     .where("digest", "is", null)
     .where("started_at", "is", null)
     .where("stop_owed_at", "is", null)
-    .execute();
+    .executeTakeFirst();
+  if (a.attempt?.ordinaryLocal && deleted.numDeletedRows > 0n) {
+    // requireCurrentAttempt already locked this generation and exact microsecond.
+    await host.db
+      .updateTable("device_service_placements")
+      .set({ install_dispatched_at: null })
+      .where("org_id", "=", a.orgId)
+      .where("placement_id", "=", placementId)
+      .execute();
+  }
   await recordHostStart(
     host.db,
     { orgId: a.orgId, deviceId: a.deviceId, extension, service },

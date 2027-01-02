@@ -285,7 +285,9 @@ export class HostServiceAccess {
 
   /** Commit the possible-send fence before any non-probe provider call. */
   @Transactional({ propagation: "requires_new" })
-  private async beginInstall(k: PlacementKey): Promise<InstallAttempt> {
+  private async beginInstall(
+    k: PlacementKey & { requireUnsent: boolean },
+  ): Promise<InstallAttempt> {
     return placementOps.beginInstallTx(this.host(), k);
   }
 

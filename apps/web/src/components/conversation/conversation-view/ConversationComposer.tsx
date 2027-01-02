@@ -131,8 +131,7 @@ export function ConversationComposer({
       ) : (
         permissionNotice
       )}
-      {(local.device?.serviceState === "not_started" ||
-        local.device?.serviceState === "pending") && <LocalServiceNotice device={local.device} />}
+      <LocalServiceNotice device={local.device} inConversation />
       <StopNotice
         conversation={conversation}
         uncertain={uncertain}
