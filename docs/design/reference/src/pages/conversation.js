@@ -104,6 +104,26 @@ const TI = () =>
     : S.ti === "done"
       ? P("已发给阿叶，也在群聊#pay-release 说了一声。有结论我告诉你。")
       : "";
+const askCard = () => {
+  const lost = S.ask === "lost";
+  const body = lost ? "" : `<pre data-part="code-block">~/code/${SES.codex.p}/reports</pre>`;
+  const note = lost
+    ? "改动太长，没有收全，不能允许。拒绝后可以让它分几次改。"
+    : "Codex 没给出改动内容，所以只能允许这一次。";
+  const allow = lost
+    ? ""
+    : `<button data-part="button" class="btn pri" data-a="allow">允许一次 <kbd class="hide">⌘↵</kbd></button>`;
+  return `<div data-part="inline-card" class="card"><div class="hd">${g("codex", 1)}<b data-part="card-title" class="sp cut">${lost ? "想修改一批文件" : "想修改文件"}</b></div><div class="bd">${body}<div data-part="approval-note" class="why${lost ? " solo" : ""}">${i("triangle-alert", "s")}<span>${note}</span></div></div><div class="ft"><span data-part="command-location" class="t3 cut">${computer} · ${SES.codex.p}</span><span class="sp"></span><button data-part="button" class="btn" data-a="deny">拒绝 <kbd class="hide">Esc</kbd></button>${allow}</div></div>`;
+};
+const codexToolLabel = () => {
+  if (S.code === "run") {
+    if (S.ask) return "正在修改文件";
+    return S.direct ? "正在运行命令" : "正在运行测试，清空测试库";
+  }
+  if (S.code === "no") return S.ask ? "没有修改：你拒绝了" : "没有运行：你拒绝了这条命令";
+  if (S.ask) return "修改了文件";
+  return S.direct ? "运行了命令" : "运行了测试，42 项通过";
+};
 const V = {
   xiaoli() {
     const allDone = S.code === "done";
@@ -144,6 +164,15 @@ const V = {
         "/pay_test \\\n  --env REFUND_TIMEOUT_MS=3000 --env REFUND_RETRY=5 \\\n  --coverage --coverage.include='src/refund/**' \\\n  --coverage.thresholds.lines=90 \\\n  --outputFile=reports/refund.xml \\",
       A3 = "  && node scripts/reset-test-db.mjs --db pay_test";
     const w = S.code === "wait";
+    const commandCard = () =>
+      `<div data-part="inline-card" class="card"><div class="hd">${g("codex", 1)}<b data-part="card-title" class="sp cut">想运行一条命令</b>${S.direct ? "" : `<span class="risk">${i("triangle-alert", "s")}会清空测试库</span>`}</div><div class="bd"><pre data-part="code-block">${A1}${S.full ? "\n" + A2 : `<button data-part="code-expand" class="fold-l" data-a="full">中间还有 5 行</button>`}${S.full ? "\n" : ""}${A3}</pre></div><div class="ft"><span data-part="command-location" class="t3 cut ${S.direct ? "" : "hide"}">${computer} · ${SES.codex.p}</span><span class="sp"></span><button data-part="button" class="btn" data-a="deny">拒绝 <kbd class="hide">Esc</kbd></button>${S.full ? `<button data-part="button" class="btn pri" data-a="allow">允许一次 <kbd class="hide">⌘↵</kbd></button>` : `<button data-part="button" class="btn pri" data-a="full">看完整命令</button>`}</div></div>`;
+    const approval = (() => {
+      if (w) return S.ask ? askCard() : commandCard();
+      return tool("c2", codexToolLabel(), S.code === "run" ? "你刚才允许的" : "51 秒", [
+        ["terminal", "pnpm --filter pay-core test", "42 项"],
+        ["terminal", "node scripts/reset-test-db.mjs", "测试库"],
+      ]);
+    })();
     return [
       U("给退款接口加幂等：同一个退款单只成功一次，超时重试返回第一次的结果。加测试。") +
         tool("c1", S.direct ? "做了 9 步" : "读了 6 个文件，改了 3 个", "2 分 31 秒", [
@@ -155,25 +184,7 @@ const V = {
         P(
           "改好了：退款前先写一条幂等记录，写不进去就说明退过，直接返回上次的结果。接下来跑测试。",
         ) +
-        (w
-          ? `<div data-part="inline-card" class="card"><div class="hd">${g("codex", 1)}<b data-part="card-title" class="sp cut">想运行一条命令</b>${S.direct ? "" : `<span class="risk">${i("triangle-alert", "s")}会清空测试库</span>`}</div><div class="bd"><pre data-part="code-block">${A1}${S.full ? "\n" + A2 : `<button data-part="code-expand" class="fold-l" data-a="full">中间还有 5 行</button>`}${S.full ? "\n" : ""}${A3}</pre></div><div class="ft"><span data-part="command-location" class="t3 cut ${S.direct ? "" : "hide"}">${computer} · ${SES.codex.p}</span><span class="sp"></span><button data-part="button" class="btn" data-a="deny">拒绝 <kbd class="hide">Esc</kbd></button>${S.full ? `<button data-part="button" class="btn pri" data-a="allow">允许一次 <kbd class="hide">⌘↵</kbd></button>` : `<button data-part="button" class="btn pri" data-a="full">看完整命令</button>`}</div></div>`
-          : tool(
-              "c2",
-              S.code === "run"
-                ? S.direct
-                  ? "正在运行命令"
-                  : "正在运行测试，清空测试库"
-                : S.code === "no"
-                  ? "没有运行：你拒绝了这条命令"
-                  : S.direct
-                    ? "运行了命令"
-                    : "运行了测试，42 项通过",
-              S.code === "run" ? "你刚才允许的" : "51 秒",
-              [
-                ["terminal", "pnpm --filter pay-core test", "42 项"],
-                ["terminal", "node scripts/reset-test-db.mjs", "测试库"],
-              ],
-            )) +
+        approval +
         (S.code === "done"
           ? P(
               "全部通过。改动在 `feat/refund-idem`，" +
