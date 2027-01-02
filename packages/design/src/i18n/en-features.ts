@@ -13,6 +13,8 @@ export const enFeatures = {
   "local.title.permissions": "{agent} wants additional permissions",
   "local.title.ask": "{agent} wants to perform an action",
   "local.viewFull": "View full text",
+  "local.lineOmitted": "{count} line omitted",
+  "local.linesOmitted": "{count} lines omitted",
   "local.other": "Other information · {name}",
   "local.emptyList": "Empty list",
   "local.emptyObject": "Empty object",

@@ -1,4 +1,4 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ClipboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../../controls/button";
 import { CodeBlock } from "../../display/chat";
 import { useDesignT } from "../../provider";
@@ -71,6 +71,57 @@ function previewOf(text: string, keepTabs = false) {
   };
 }
 
+// Only the displayed rows count. A pretty-printed transport envelope must
+// never require a disclosure click that reveals nothing.
+type Preview = {
+  head: string | ReviewRow[];
+  tail: string | ReviewRow[];
+  omitted: number;
+  lines?: boolean;
+};
+
+function localPreview(text: string, rows?: ReviewRow[]): Preview | undefined {
+  const source = rows ?? [{ offset: 0, label: "", value: text, depth: 0 }];
+  const lines: ReviewRow[] = [];
+  let length = 0;
+  for (const row of source) {
+    for (const key of ["label", "value"] as const) {
+      const part = row[key];
+      if (!part) continue;
+      if (lines.length) length++;
+      length += Array.from(part).length;
+      for (const line of part.split(/\r\n|[\r\n\u2028\u2029]/u)) {
+        lines.push({ ...row, label: "", value: "", offset: lines.length, [key]: line });
+      }
+    }
+  }
+  if (lines.length <= 2 * LINES && length <= 2 * HALF) return;
+  const single = lines[0];
+  if (single && lines.length === 1) {
+    const key = single.label ? "label" : "value";
+    const chars = Array.from(single[key]);
+    const { head, tail } = ends(
+      single[key],
+      chars.slice(0, HALF).join(""),
+      chars.slice(-HALF).join(""),
+    );
+    return {
+      omitted: chars.length - Array.from(head).length - Array.from(tail).length,
+      head: [{ ...single, [key]: head }],
+      tail: [{ ...single, [key]: tail }],
+    };
+  }
+  const count = Math.min(LINES * 2, lines.length - 1);
+  const start = Math.ceil(count / 2);
+  const end = lines.length - Math.floor(count / 2);
+  return {
+    lines: true,
+    head: lines.slice(0, start),
+    tail: lines.slice(end),
+    omitted: end - start,
+  };
+}
+
 /** The preview and its only positive action share one identity and one source string. */
 export function useApprovalText(
   text: string,
@@ -83,13 +134,8 @@ export function useApprovalText(
   const focus = useRef(false);
   const expanded = local?.expanded ?? (opened?.id === id && opened.text === text);
   if (opened && !expanded) setOpened(undefined);
-  // The original threshold still gates the action. Never use a raw JSON slice
-  // for the visible preview, and count decoded newlines in edits as well.
-  const preview = previewOf(
-    rows ? rows.map((r) => [r.label, r.value].filter(Boolean).join("\n")).join("\n") : text,
-    !!local || !!rows,
-  );
-  const long = preview !== undefined || (!!rows && !!previewOf(text));
+  const preview: Preview | undefined = local || rows ? localPreview(text, rows) : previewOf(text);
+  const long = preview !== undefined;
   const collapsed = long && !expanded;
   return {
     text,
@@ -112,24 +158,50 @@ export function useApprovalText(
 
 export type ApprovalText = ReturnType<typeof useApprovalText>;
 
+// Map DOM offsets back through generated markers. Literal strings such as
+// "⟦U+200B⟧" are ordinary text. Treat a partially selected marker as one token.
+function originalOffset(value: string, offset: number, end: boolean) {
+  let extra = 0;
+  for (const match of value.matchAll(tokens)) {
+    const start = match.index + extra;
+    if (offset <= start) break;
+    const token = match[0];
+    const width = visibleCommand(token, true).length;
+    if (width === token.length) continue;
+    if (offset < start + width) return match.index + (end ? token.length : 0);
+    extra += width - token.length;
+  }
+  return offset - extra;
+}
+
+function copySelection(event: ClipboardEvent<HTMLElement>, value: string) {
+  const selection = event.currentTarget.ownerDocument.getSelection();
+  if (selection?.rangeCount !== 1 || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  const pre = event.target instanceof Element ? event.target.closest("pre") : null;
+  if (!pre?.contains(range.startContainer) || !pre.contains(range.endContainer)) return;
+  const prefix = range.cloneRange();
+  prefix.selectNodeContents(pre);
+  prefix.setEnd(range.startContainer, range.startOffset);
+  const start = prefix.toString().length;
+  const end = start + range.toString().length;
+  const original = value.slice(
+    originalOffset(value, start, false),
+    originalOffset(value, end, true),
+  );
+  event.clipboardData.setData("text/plain", original);
+  event.preventDefault();
+}
+
 function ExternalText({ rows }: { rows: ReviewRow[] }) {
-  return rows.map(({ offset, label, value, depth }) => (
+  return rows.map(({ offset, label, value, depth, prose }) => (
     <div data-part="review-field" key={offset} data-depth={depth}>
       {label && <span className="cb-muted">{visibleCommand(label)}</span>}
       {value && (
         <pre
           dir="ltr"
-          onCopy={(event) => {
-            // Keep visible control markers for review, but copy a fully selected value verbatim.
-            const selection = window.getSelection();
-            if (
-              selection?.rangeCount !== 1 ||
-              selection.getRangeAt(0).toString() !== event.currentTarget.textContent
-            )
-              return;
-            event.clipboardData.setData("text/plain", value);
-            event.preventDefault();
-          }}
+          data-prose={prose || undefined}
+          onCopy={(event) => copySelection(event, value)}
         >
           {visibleCommand(value, true)}
         </pre>
@@ -152,8 +224,13 @@ export function ApprovalCode({
   const t = useDesignT();
   const root = useRef<HTMLDivElement>(null);
   const preview = incomplete ? undefined : review.preview;
+  const content = preview?.head ?? external;
   const expanded = review.long && (incomplete || !review.collapsed);
   const focus = review.focus;
+  function omission(p: Preview) {
+    if (p.lines) return t(p.omitted === 1 ? "local.lineOmitted" : "local.linesOmitted");
+    return t(p.omitted === 1 ? "hitl.omittedOne" : "hitl.omitted");
+  }
   useLayoutEffect(() => {
     if (expanded && focus.current) {
       focus.current = false;
@@ -163,6 +240,11 @@ export function ApprovalCode({
   return (
     <div
       ref={root}
+      onCopy={
+        review.keepTabs && !external && !preview
+          ? (event) => copySelection(event, review.text)
+          : undefined
+      }
       className="cb-hcard-command"
       data-part="command-text"
       data-expanded={expanded || undefined}
@@ -179,13 +261,13 @@ export function ApprovalCode({
           {t("hitl.incompleteCommand")}
         </div>
       )}
-      {external && !preview && <ExternalText rows={external} />}
-      {(!external || preview) &&
+      {Array.isArray(content) && <ExternalText rows={content} />}
+      {!Array.isArray(content) &&
         (review.text === "" ? (
           <span className="cb-muted cb-small">{t("hitl.emptyCommand")}</span>
         ) : (
           <CodeBlock
-            text={preview?.head ?? visibleCommand(review.text, review.keepTabs)}
+            text={content ?? visibleCommand(review.text, review.keepTabs)}
             framed={false}
             {...(expanded && !incomplete ? { copyable: true, copyText: review.text } : {})}
             {...(title ? { title } : {})}
@@ -194,11 +276,15 @@ export function ApprovalCode({
       {preview && (
         <>
           <div className="cb-small cb-approval-omission" data-part="command-omission">
-            {fillCopy(t(preview.omitted === 1 ? "hitl.omittedOne" : "hitl.omitted"), {
+            {fillCopy(omission(preview), {
               count: preview.omitted,
             })}
           </div>
-          <CodeBlock text={preview.tail} framed={false} />
+          {Array.isArray(preview.tail) ? (
+            <ExternalText rows={preview.tail} />
+          ) : (
+            <CodeBlock text={preview.tail} framed={false} />
+          )}
         </>
       )}
     </div>

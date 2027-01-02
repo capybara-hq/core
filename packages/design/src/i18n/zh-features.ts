@@ -11,6 +11,8 @@ export const zhFeatures = {
   "local.title.permissions": "{agent} 想申请更多权限",
   "local.title.ask": "{agent} 想执行操作",
   "local.viewFull": "看完整内容",
+  "local.lineOmitted": "中间还有 {count} 行",
+  "local.linesOmitted": "中间还有 {count} 行",
   "local.other": "其他信息 · {name}",
   "local.emptyList": "空列表",
   "local.emptyObject": "空对象",

@@ -16,6 +16,7 @@
   flex-wrap: nowrap;
 }
 .cb-local-approval .cb-hcard-command {
+  font-family: var(--cb-font-prose);
   margin: 0 var(--local-padding) var(--local-padding);
   padding: var(--local-gap) var(--cb-space-3);
   background: var(--cb-bg);
@@ -44,10 +45,17 @@
   padding: 0;
   white-space: break-spaces;
   font: inherit;
+  font-family: var(--cb-font-code);
   min-width: 0;
   max-height: none;
   overflow-wrap: anywhere;
   overflow: visible;
+}
+.cb-local-approval pre[data-prose] {
+  font-family: var(--cb-font-prose);
+}
+.cb-local-approval [data-part="review-field"]:empty {
+  min-height: var(--cb-type-body-line);
 }
 .cb-local-warning {
   display: flex;

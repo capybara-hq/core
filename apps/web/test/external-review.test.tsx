@@ -534,8 +534,8 @@ for (const locale of ["en", "zh"] as const) {
     event.payload.options = [...options.slice(2), ...options.slice(1, 2)];
     stubApi({ [read]: () => json(200, { events: [event] }) });
     renderPage(local("Codex", item), { locale });
+    fireEvent.click(await waitButton(full));
     await waitButton(turn);
-    expect(button(full)).toBeNull();
     const text = document.body.textContent;
     expect(text).not.toMatch(/threadId|private|networkApproval/);
     expect(text).toContain("item/commandExecution/requestApproval");

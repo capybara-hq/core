@@ -398,7 +398,21 @@ function metadata(
         if (representedOption(doc, option, actions)) hidden.add(option);
     }
   }
-  const note = unique(object(unique(doc, "networkApproval")), "note");
+  const network = object(unique(doc, "networkApproval"));
+  const context = object(unique(unique(doc, "input"), "networkApprovalContext"));
+  if (
+    tool &&
+    envelopes.has(tool.value) &&
+    context &&
+    context.children?.length === 2 &&
+    ["host", "protocol"].every((name) => {
+      const supplied = unique(context, name);
+      const shown = unique(network, name);
+      return supplied?.quoted && shown?.quoted && supplied.value === shown.value;
+    })
+  )
+    hidden.add(context);
+  const note = unique(network, "note");
   if (note?.value === networkNote) translated.set(note, t("local.batch"));
   const launch = unique(unique(doc, "launchCwd"), "note");
   if (launch?.value === "Launch working directory (not the execution working directory)")
@@ -406,7 +420,13 @@ function metadata(
   return { hidden, translated };
 }
 
-export type ReviewRow = { offset: number; label: string; value: string; depth: number };
+export type ReviewRow = {
+  offset: number;
+  label: string;
+  value: string;
+  depth: number;
+  prose?: boolean;
+};
 
 const bodyFields = new Set(["command", "path", "diff", "content"]);
 
@@ -483,9 +503,11 @@ function rowsOf(
     const { children, offset } = field;
     const wrapper = field === doc || isWrapper(doc, field, parent);
     if (!wrapper) {
+      const value = translated.get(field) ?? fieldValue(field, t);
       rows.push({
         label: field === main ? "" : labelOf(field, parent, t),
-        value: translated.get(field) ?? fieldValue(field, t),
+        value,
+        prose: !!children || value !== literalValue(field),
         offset,
         depth,
       });
@@ -534,6 +556,12 @@ export function reviewFields(
   }
   const network = networkOf(doc);
   if (network && !child(network, "port"))
-    rows.push({ offset: -1, label: t("local.field.port"), value: t("local.noPort"), depth: 1 });
+    rows.push({
+      offset: -1,
+      label: t("local.field.port"),
+      value: t("local.noPort"),
+      depth: 1,
+      prose: true,
+    });
   return { title, rows, actions };
 }
