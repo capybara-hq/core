@@ -55,11 +55,13 @@ function home(me = ME) {
   );
 }
 beforeEach(() => {
+  window.history.replaceState(null, "", "/");
   resetNavigation("/");
   vi.stubGlobal("EventSource", FakeEventSource);
 });
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/");
   clearDirectDrafts();
   vi.unstubAllGlobals();
   FakeEventSource.instances = [];
@@ -166,5 +168,116 @@ it("shows the conversation log and sends the selected model on the next turn", a
   expect(bodyOf(calls.find((c) => c.url.endsWith("/messages")) as Call)).toMatchObject({
     text: "follow-up",
     model: { ...model, model: "fake-2" },
+  });
+});
+
+it("keeps new drafts separate across accounts and organizations", async () => {
+  api();
+  const first = home();
+  await type("private");
+  first.unmount();
+  const other = home({ ...ME, account: { ...ME.account, id: "someoneElse" } });
+  expect(input().value).toBe("");
+  other.unmount();
+  const org = home({
+    ...ME,
+    currentOrgId: "other",
+    memberships: [{ orgId: "other", slug: "other", name: "Second", role: "member" }],
+  });
+  expect(input().value).toBe("");
+  org.unmount();
+  home();
+  expect(input().value).toBe("private");
+});
+
+it("uses server totals even with no rows loaded and hides Bot creation from guests", async () => {
+  api(accepted, {
+    [`GET ${base}/conversations`]: (c) =>
+      json(200, { conversations: [], next: null, total: c.url.includes("entry=direct") ? 71 : 5 }),
+  });
+  home({
+    ...ME,
+    account: { ...ME.account, isSuperAdmin: false },
+    memberships: ME.memberships.map((m) => ({ ...m, role: "guest" })),
+  });
+  await screen.findByText("76");
+  expect(screen.queryByText("New Bot")).toBeNull();
+});
+
+it.each(["/capabilities/models", "/admin/capabilities/models"])(
+  "sends administrators to the indicated repair page %s",
+  async (repair) => {
+    const calls = api(accepted, {
+      [`GET ${base}/direct-chat`]: () =>
+        json(200, { ...ready, available: false, model: null, reason: "no_model", repair }),
+    });
+    home();
+    const fix = await screen.findByText("Add model");
+    fireEvent.change(input(), { target: { value: "not yet" } });
+    expect(send().disabled).toBe(true);
+    fireEvent.click(fix);
+    expect(router.push).toHaveBeenCalledWith(repair);
+    expect(posts(calls)).toHaveLength(0);
+  },
+);
+it("shows member guidance without hiding the log or enabling replies", async () => {
+  thread({
+    [`GET ${base}/direct-chat`]: () =>
+      json(200, {
+        ...ready,
+        available: false,
+        model: null,
+        reason: "no_model",
+        repair: "contact_org_admin",
+      }),
+  });
+  await screen.findByText(/Contact an organization admin/);
+  await screen.findByText("answer");
+  fireEvent.change(input(), { target: { value: "not yet" } });
+  expect(send().disabled).toBe(true);
+  expect(screen.queryByText("Add model")).toBeNull();
+});
+it("copies only the user's utterance, leaves other drafts alone and requires a fresh choice", async () => {
+  api();
+  const other = home();
+  await type("keep me");
+  other.unmount();
+  const { calls, unmount } = thread();
+  fireEvent.click(await screen.findByText("Start a new chat with a computer"));
+  const href = router.push.mock.calls.at(-1)?.[0];
+  expect(href).toMatch(/^\/\?new=.+&computer=1$/);
+  expect(href).not.toContain("original");
+  expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+  unmount();
+  resetNavigation("/");
+  window.history.replaceState(null, "", href);
+  api();
+  const next = home();
+  await screen.findByText("Choose a computer");
+  expect(input().value).toBe("original");
+  expect(send().disabled).toBe(true);
+  next.unmount();
+  window.history.replaceState(null, "", "/");
+  home();
+  expect(input().value).toBe("keep me");
+});
+
+it("switches mode, model and effort before the first turn without a dialog", async () => {
+  const calls = api();
+  home();
+  await type("hello");
+  const user = userEvent.setup();
+  await user.click(screen.getByText("Request approval"));
+  await user.click(await screen.findByText("Approve for me"));
+  await user.click(screen.getByText("Fake 1"));
+  await user.click(await screen.findByText("Fake 2"));
+  await user.click(await screen.findByText("Fake 2"));
+  await user.click(await screen.findByText("High"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.click(send());
+  await waitFor(() => expect(posts(calls)).toHaveLength(1));
+  expect(bodyOf(posts(calls)[0])).toMatchObject({
+    permission: { profile: "approve-for-me" },
+    message: { model: { ...model, model: "fake-2" }, effort: "high" },
   });
 });
