@@ -307,8 +307,13 @@ export class ApprovalsService {
   }
 
   /** Approval detail; throws `approval.not_found` when the current user cannot handle it. */
-  get(orgId: string, id: string, accountId: string): Promise<ApprovalView> {
-    return getApproval(this.deps(), orgId, id, accountId);
+  get(orgId: string, id: string, accountId: string, principal?: Principal): Promise<ApprovalView> {
+    const session =
+      principal?.kind === "user" &&
+      principal.via === "session" &&
+      !!principal.sessionId &&
+      principal.account.id === accountId;
+    return getApproval(this.deps(), orgId, id, accountId, session);
   }
 
   /** Human decisions only. Panel grant settlement and automated review have separate entry points

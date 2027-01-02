@@ -50,6 +50,43 @@ describe("registrableDomain (a display aid)", () => {
 });
 
 describe("ApprovalBlock, network variant (network ask spec §6.5)", () => {
+  it("supplements a single private command title only with a distinct domain", () => {
+    const host = "files.example.com";
+    const { container } = wrap(
+      <ApprovalBlock
+        {...ask({
+          network: {
+            variant: "private-command",
+            hosts: [host],
+            title: `Allow ${host}?`,
+            command: "pwd",
+          },
+        })}
+      />,
+    );
+    expect(container.querySelector('[data-part="registrable"]')?.textContent).toBe("example.com");
+    expect(container.textContent?.split(host)).toHaveLength(2);
+  });
+
+  it("keeps every destination in a multi-host private command review", () => {
+    const { container } = wrap(
+      <ApprovalBlock
+        {...ask({
+          network: {
+            ...many,
+            variant: "private-command",
+          },
+          scopes: [],
+        })}
+      />,
+    );
+    expect(
+      [...container.querySelectorAll('[data-part="network-host"] code')].map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(many.hosts);
+  });
+
   it("one host: the title names it, the body the description, the command in code, the registrable domain prominent", () => {
     const { container } = wrap(<ApprovalBlock {...ask()} />);
     const group = screen.getByRole("group", { name: "智能体想访问 files.slack.com，允许吗？" });

@@ -1,4 +1,4 @@
-import { Controller, Delete, Get, HttpCode, Inject, Param, Post } from "@nestjs/common";
+import { Controller, Delete, Get, Header, HttpCode, Inject, Param, Post } from "@nestjs/common";
 import { z } from "zod";
 import { NETWORK_ASK_MAX_HOSTS, NETWORK_HOST_MAX_CHARS } from "../conversations/events.js";
 import {
@@ -27,10 +27,14 @@ const ListQuery = ApprovalsListQuerySchema;
 /** The longest input path: the person field paths' own limit (`askPerson`). */
 const INPUT_PATH_MAX_CHARS = 200;
 
-const DecisionBody = z
+const DecisionFields = z
   .object({
     decision: z.enum(["approve", "deny"]),
     scope: z.enum(["once", "session", "always"]).optional(),
+    digest: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     note: z.string().max(1000).optional(),
     /** Only with `deny`: passed to the model with the denied call's result. */
     // no control characters but newline and tab, and no format characters (bidi, invisible; ZWNJ
@@ -81,6 +85,14 @@ const DecisionBody = z
     message: "Hosts can only be given with approve",
   });
 
+// Denying grants nothing, even if the client sent stale or malformed review evidence.
+const DecisionBody = z.preprocess((body) => {
+  if (body && typeof body === "object" && "decision" in body && body.decision === "deny") {
+    return { ...body, digest: undefined };
+  }
+  return body;
+}, DecisionFields);
+
 class ApprovalsListQuery extends createZodDto(ListQuery, "ApprovalsListQuery") {}
 class ApprovalDecisionBody extends createZodDto(DecisionBody, "ApprovalDecisionBody") {}
 
@@ -104,6 +116,7 @@ export class ApprovalsController {
   }
 
   @Get(":id")
+  @Header("Cache-Control", "private, no-store")
   @OrgAction("approvals.decide")
   async get(
     @CurrentPrincipal() principal: Principal,
@@ -111,7 +124,7 @@ export class ApprovalsController {
     @Param("id") id: string,
   ): Promise<{ approval: ApprovalView }> {
     const p = requireUser(principal);
-    return { approval: await this.approvals.get(org.orgId, id, p.account.id) };
+    return { approval: await this.approvals.get(org.orgId, id, p.account.id, p) };
   }
 
   @SessionOnly()
