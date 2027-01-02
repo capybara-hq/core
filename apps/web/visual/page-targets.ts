@@ -28,14 +28,20 @@ export async function checkTargets(page: Page, id: string) {
       const failures = new Set<string>();
       const controls =
         'button, a[href], textarea, input, select, [role="button"], [role="switch"], [role="tab"], [data-a]';
-      const drawer = id === "page-chat-narrow-drawer";
-      const scope = document.querySelector(drawer ? '[data-part="sidebar"]' : "[data-ref-block]");
+      const drawer = id === "page-chat-narrow-drawer" || id === "page-direct-narrow-drawer";
+      const dialog = id === "page-direct-narrow-connect";
+      let selector = "[data-ref-block]";
+      if (drawer) selector = '[data-part="sidebar"]';
+      if (dialog) selector = '[data-part="dialog"]';
+      const scope = document.querySelector(selector);
       if (!scope) throw new Error(`${id} missing touch scope`);
       if (
         drawer &&
         !document.elementFromPoint(370, 422)?.closest('[data-part="sidebar-drawer-scrim"]')
       )
         failures.add("scrim: expected drawer dismissal, actual background");
+      if (dialog && !document.elementFromPoint(195, 780)?.closest('[data-part="backdrop"]'))
+        failures.add("backdrop: expected dialog dismissal, actual background");
       for (const input of document.querySelectorAll(
         'input, textarea, select, [contenteditable]:not([contenteditable="false"])',
       )) {
@@ -74,7 +80,9 @@ export async function checkTargets(page: Page, id: string) {
         .map((el, i) => ({ el, name: `${group(el)}#${i}`, box: region(el) }));
       if (!targets.length) throw new Error(`${id} has no touch targets`);
       function checkSize(el: Element, name: string, box: DOMRect) {
-        const [w, h] = dense[`${id}/${group(el)}`] ?? [44, 44];
+        // Both approved drawers use the same row pitch and inline actions (§9.10).
+        const layout = drawer ? "page-chat-narrow-drawer" : id;
+        const [w, h] = dense[`${layout}/${group(el)}`] ?? [44, 44];
         if (box.width < Math.max(w, 24) || box.height < Math.max(h, 24))
           failures.add(
             `${name} size: expected at least ${w}x${h}, actual ${box.width}x${box.height}`,

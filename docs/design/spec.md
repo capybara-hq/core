@@ -5210,12 +5210,18 @@ The sizes below are minimums for the corresponding page and part, including inte
 |---|---|---|
 | `page-chat-narrow` | Task list `task-row` | 344 × 38 |
 | `page-chat-narrow-new` | Recent conversation `item-row` | 358 × 34 |
-| `page-chat-narrow-drawer` | `nav-item`, `conversation-row`, `group-label` | 303 × 32 before carving out inline actions |
-| Same drawer | Conversation menu | 44 × 32 |
-| Same drawer | Group menu and new conversation | 44 × 32 and 34 × 32 |
-| Same drawer | Bot new conversation without a count | 34 × 54 beside a 44 × 54 menu |
-| Same drawer | Bot menu and new conversation above a count | 44 × 27 and 34 × 27 |
-| Same drawer | Bot count `agent-toggle` | 78 × 27 |
+| `page-chat-narrow-drawer` and `page-direct-narrow-drawer` | `nav-item`, `conversation-row`, `group-label` | 303 × 32 before carving out inline actions |
+| Both drawers | Conversation menu | 44 × 32 |
+| Both drawers | Group menu and new conversation | 44 × 32 and 34 × 32 |
+| Both drawers | Bot new conversation without a count | 34 × 54 beside a 44 × 54 menu |
+| Both drawers | Bot menu and new conversation above a count | 44 × 27 and 34 × 27 |
+| Both drawers | Bot count `agent-toggle` | 78 × 27 |
+
+Both drawers use the same 32 px row pitch, so navigation, conversations and group labels
+take the full pitch. Their menus and new actions share that height to avoid adjacent rows.
+The new action has 34 px of width left beside the menu. On Bot rows with a count, the menu
+and new action take the upper 27 px and the count takes the lower 27 px so neither covers
+the other. The phone connection dialog owns input above its dismissal backdrop.
 
 [Phone checks](../../apps/web/visual/page-targets.ts) measure each target, including scrolled
 items, and check browser hit ownership and intersections. Outside this list the 44 × 44 rule

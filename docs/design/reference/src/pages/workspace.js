@@ -1,4 +1,21 @@
-import { S, BOT, SES, ART, AUTO, PLUG, SETS, members, i, av, ib, mark, waits } from "./shared.js";
+import {
+  computer,
+  direct,
+  g,
+  S,
+  BOT,
+  SES,
+  ART,
+  AUTO,
+  PLUG,
+  SETS,
+  members,
+  i,
+  av,
+  ib,
+  mark,
+  waits,
+} from "./shared.js";
 // Workspace views
 const sw = (k, l) =>
   `<button data-part="switch" class="sw" role="switch" aria-checked="${!!S.on[k]}" aria-label="${l}" data-a="tog:${k}"><i></i></button>`;
@@ -26,7 +43,7 @@ const PC = () =>
   box(
     lr(
       tile("laptop"),
-      "MacBook Pro",
+      computer,
       "3 个项目 · Codex、Claude Code",
       `<span class="t3">在线</span>${ib("ellipsis", "menu:pc", "更多")}`,
     ) +
@@ -153,6 +170,21 @@ const tabsOf = (v) =>
   })[v];
 const tab = (v) => S.f["t" + v] ?? tabsOf(v)?.[0];
 const PG = {
+  arch: () =>
+    sec(
+      "已归档",
+      direct.archived
+        .map(([tool, title, project, date], n) => {
+          if (S.un?.includes(n)) return "";
+          return lr(
+            `<span class="st">${g(tool)}</span>`,
+            title,
+            project,
+            `<span data-part="date" class="t3">${date}</span><button data-part="button" class="btn" data-a="unarch:${n}">放回列表</button>`,
+          );
+        })
+        .join(""),
+    ),
   over() {
     const t = tab("over"),
       w = waits(),
@@ -356,11 +388,12 @@ const PG = {
   botf() {
     const e = BOT[S.id],
       a = S.f.bav ?? e?.a ?? "capybara";
-    return `<div data-part="page-header" class="ph"><button data-part="avatar-button" class="avb" data-a="menu:avs" aria-label="换头像">${av(a, 64)}</button><div class="sp"><input data-part="input" class="nmi" data-f="bn" aria-label="名字" placeholder="给它起个名字" value="${S.f.bn ?? e?.n ?? ""}"><p class="t3">点头像可以换</p></div></div>${sec("负责什么", box(`<textarea data-part="textarea" class="ta" data-f="br" aria-label="负责什么" placeholder="它管什么、不管什么、做完怎么交给你">${S.f.br ?? e?.role ?? ""}</textarea>`))}${sec("能用什么", box(["local", "mem", "collab", "chat", "gh"].map((k) => fr(PLUG[k][1], PLUG[k][2], sw("b_" + k, PLUG[k][1]))).join("")))}${sec("在哪干活", box(fr("电脑", "不选也能聊天和用连接器", sel("bpc", "MacBook Pro")) + fr("项目", "", sel("bpj", "pay-core"))))}${sec("谁能用", box(fr("范围", "每个人和它的对话、记忆互相看不到", sel("bwho", "只有我")) + fr("主动找我", "有结果或要决定时才说话", sw("bpro", "主动找我"))))}<div class="fa"><button data-part="button" class="btn" data-a="go:${e ? S.id : "new"}">取消</button><button data-part="button" class="btn pri" data-a="mkbot">${e ? "保存" : "创建"}</button></div>`;
+    return `<div data-part="page-header" class="ph"><button data-part="avatar-button" class="avb" data-a="menu:avs" aria-label="换头像">${av(a, 64)}</button><div class="sp"><input data-part="input" class="nmi" data-f="bn" aria-label="名字" placeholder="给它起个名字" value="${S.f.bn ?? e?.n ?? ""}"><p class="t3">点头像可以换</p></div></div>${sec("负责什么", box(`<textarea data-part="textarea" class="ta" data-f="br" aria-label="负责什么" placeholder="它管什么、不管什么、做完怎么交给你">${S.f.br ?? e?.role ?? ""}</textarea>`))}${sec("能用什么", box(["local", "mem", "collab", "chat", "gh"].map((k) => fr(PLUG[k][1], PLUG[k][2], sw("b_" + k, PLUG[k][1]))).join("")))}${sec("在哪干活", box(fr("电脑", "不选也能聊天和用连接器", sel("bpc", computer)) + fr("项目", "", sel("bpj", "pay-core"))))}${sec("谁能用", box(fr("范围", "每个人和它的对话、记忆互相看不到", sel("bwho", "只有我")) + fr("主动找我", "有结果或要决定时才说话", sw("bpro", "主动找我"))))}<div class="fa"><button data-part="button" class="btn" data-a="go:${e ? S.id : "new"}">取消</button><button data-part="button" class="btn pri" data-a="mkbot">${e ? "保存" : "创建"}</button></div>`;
   },
 };
 const pgt = {
-  over: ["总览"],
+  arch: ["已归档"],
+  over: [S.direct ? "收件箱" : "总览"],
   art: ["产物"],
   artd: [() => ART[S.id][0], "art", "产物"],
   auto: ["自动化"],

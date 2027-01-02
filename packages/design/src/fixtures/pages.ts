@@ -1,5 +1,45 @@
 /** Fictional data shared by the interactive page references and the development catalog. */
 export const PAGE_FIXTURE = {
+  computer: "MacBook Pro",
+  direct: {
+    organization: "远山支付",
+    member: "林澈",
+    admin: "宋一",
+    account: "linche",
+    tools: [
+      ["Codex", "codex"],
+      ["Claude Code", "cc"],
+    ],
+    database: "localhost:54329",
+    assistant: { l: "支付后端：接需求、答疑", t: "昨天" },
+    limits: [
+      "线下退款要不要走同一套幂等？先看看 Slack 里怎么说的。",
+      "要。#pay-release 上周定过：线下单没有请求号，用退款单号当幂等键，不用另做一套。",
+    ],
+    note: [
+      "这周的发布说明怎么写？先看看 Slack 里大家在等什么。",
+      "大家主要在等退款超时的修复，问了 2 次。建议这样写：先说退款不会再重复，再说商家要做什么，技术细节放最后。要我起草吗？",
+    ],
+    n1: {
+      t: "写迁移方案",
+      i: "message-square",
+      time: "刚刚",
+      m: [
+        "把订单表拆分的迁移方案写出来。",
+        "先按三步写：双写、回填、切读。双写部分写完了，正在写回填。",
+      ],
+    },
+    n2: {
+      t: "首屏为什么变慢",
+      i: "message-square",
+      time: "刚刚",
+      m: ["帮我看看 pay-web 的首屏为什么变慢。", "这得看代码，而这段对话没有用电脑。"],
+    },
+    archived: [
+      ["codex", "压测脚本重写", "pay-core", "上周四"],
+      ["cc", "删掉旧的导出", "pay-web", "12 月 20 日"],
+    ],
+  },
   bots: {
     xiaoli: { n: "小栗", a: "owl", role: "支付后端：接需求、派活、提测" },
     recon: {

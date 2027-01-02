@@ -234,6 +234,20 @@ test.describe("mobile hit testing", () => {
   for (const [name, id, selector, rule, diagnostic] of [
     ["small send", "page-chat-narrow", ".send", "width:42px;height:42px", "actual 42x42"],
     ["short switch", "page-plugins-narrow", ".sw", "height:40px", "actual 52x40"],
+    [
+      "short connection link",
+      "page-direct-narrow-connect",
+      ".why .lk",
+      "height:42px",
+      "actual 44x42",
+    ],
+    [
+      "short archive row",
+      "page-direct-narrow-drawer",
+      '[data-a="open:arch"]',
+      "height:31px",
+      "actual 303x31",
+    ],
     ["short drawer row", drawer, ".row.sub", "height:31px", "actual 303x31"],
     ["short inline menu", drawer, ".sub .ib", "height:23px", "actual 44x23"],
     [
@@ -257,6 +271,15 @@ test.describe("mobile hit testing", () => {
       await expect(checkTargets(page, id)).rejects.toThrow(diagnostic);
     });
   }
+  test("the backdrop dismisses the phone connection dialog", async ({ page }) => {
+    const id = "page-direct-narrow-connect";
+    await openScreen(page, id, "dark", "design");
+    const style = await page.addStyleTag({ content: ".veil{pointer-events:none}" });
+    await expect(checkTargets(page, id)).rejects.toThrow("backdrop: expected dialog dismissal");
+    await style.evaluate((el) => el.parentNode?.removeChild(el));
+    await page.touchscreen.tap(195, 780);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
   test("the scrim owns the exposed strip and dismisses the drawer", async ({ page }) => {
     await openScreen(page, drawer, "dark", "design");
     const style = await page.addStyleTag({ content: ".scrim{pointer-events:none}" });
