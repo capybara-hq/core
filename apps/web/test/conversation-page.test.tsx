@@ -4499,6 +4499,38 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await renderChat(locale);
     expect(await screen.findByText(label)).toBeTruthy();
   });
+  it.each([
+    ["en", "Delivery unconfirmed", "Could not confirm whether the agent received your answer"],
+    ["zh", "送达情况不明", "无法确认智能体是否收到回答"],
+  ] as const)(
+    "shows an uncertain question answer once with guidance in %s",
+    async (locale, label, explanation) => {
+      apiExternal("waiting", [
+        ...log,
+        x(7, "external_request_answered", { requestId: "q1", optionId: "yes", byAccountId: "a1" }),
+        x(8, "external_notice", { noticeId: "a", requestId: "q1", code: "answer_uncertain" }),
+      ]);
+      await renderChat(locale);
+      expect(await screen.findByText(explanation, { exact: false })).toBeTruthy();
+      expect(screen.getAllByText(explanation, { exact: false })).toHaveLength(1);
+      const card = document.querySelector('[data-part="question-done"]');
+      expect(card?.getAttribute("data-state")).toBe("unconfirmed");
+      expect(card?.textContent).toContain(label);
+      expect(card?.textContent).not.toMatch(/已取消|Cancelled|Canceled/);
+    },
+  );
+  it("replaces the pending explanation on confirmed denial", async () => {
+    const payload = { noticeId: "expired", requestId: "q", code: "allow_declined" };
+    apiExternal("waiting", [
+      log[0] as never,
+      x(2, "external_notice", { ...payload, pending: true }),
+      x(3, "external_notice", payload),
+    ]);
+    await renderChat("zh");
+    expect(await screen.findByText(/已按拒绝处理/)).toBeTruthy();
+    expect(screen.getAllByText(/允许没有及时送到/)).toHaveLength(1);
+    expect(screen.queryByText(/尚未确认智能体收到拒绝/)).toBeNull();
+  });
   it("does not announce a denial before confirmation", async () => {
     apiExternal("waiting", [
       log[0] as never,

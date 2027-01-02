@@ -55,7 +55,8 @@ function resolveQuestionState(args: {
   labelOf(id: string): string;
   t: ExternalTranslator;
 }): QuestionState {
-  if (args.item.delivery === "answer_uncertain") return { kind: "cancelled" };
+  if (args.item.delivery === "answer_uncertain")
+    return { kind: "unconfirmed", label: args.t("review.uncertain") };
   if (args.item.delivery) return { kind: "expired" };
   if (args.item.answered !== null) {
     return {

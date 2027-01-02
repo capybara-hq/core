@@ -52,6 +52,8 @@ export type QuestionState =
   | { kind: "skipped"; who?: string | PersonLike }
   /** The run ended (stopped, failed) before an answer. */
   | { kind: "cancelled"; label?: string }
+  /** A recorded answer whose delivery could not be confirmed. */
+  | { kind: "unconfirmed"; label: string }
   /** `wait`: a watched wait (the agent waited for a condition) that reached its deadline. */
   | { kind: "expired"; wait?: boolean }
   /** A watched wait its watcher ended (the condition held, or it could no longer be watched). */

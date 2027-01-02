@@ -135,10 +135,12 @@ function useShortcuts(review: ApprovalBlockProps["externalReview"]) {
 
 export function LocalApproval({
   approval,
+  local,
   actions: offered,
   busy,
 }: {
-  approval: ApprovalBlockProps;
+  approval: Pick<ApprovalBlockProps, "externalReview" | "summary" | "tool">;
+  local: NonNullable<ApprovalBlockProps["local"]>;
   actions: NonNullable<ApprovalBlockProps["actions"]>;
   busy: boolean;
 }) {
@@ -146,7 +148,7 @@ export function LocalApproval({
   const root = useShortcuts(approval.externalReview);
   const wide = useClassForm() === "wide";
   const haptics = useHaptics();
-  const { local, externalReview, tool, summary } = approval;
+  const { externalReview, tool, summary } = approval;
   const text = externalReview?.text ?? "";
   const { title, rows, actions } = reviewFields(text, tool, t, offered, local);
   const review = useApprovalText(text, externalReview?.id, local, rows);
@@ -190,13 +192,13 @@ export function LocalApproval({
       aria-label={title}
     >
       <div className="cb-hcard-head">
-        {local?.avatar && <Avatar value={local.avatar} size={16} name={tool} />}
+        {local.avatar && <Avatar value={local.avatar} size={16} name={tool} />}
         <strong className="cb-hcard-strong" data-part="card-title">
           {title}
         </strong>
       </div>
       {externalReview && <ApprovalCode review={review} external={rows} />}
-      {local?.status && <div className="cb-local-warning">{local.status}</div>}
+      {local.status && <div className="cb-local-warning">{local.status}</div>}
       {summary && (
         <div className="cb-local-warning cb-muted" data-part="summary">
           <Icon name="triangle-alert" size={14} /> <span>{summary}</span>
@@ -204,7 +206,7 @@ export function LocalApproval({
       )}
       <ApprovalFooter subject={title} hideSingleContext>
         <div className="cb-local-bar">
-          {local?.place && (
+          {local.place && (
             <span data-part="command-location" className="cb-small cb-faint">
               {visibleCommand(local.place)}
             </span>

@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApprovalBlock,
@@ -993,6 +994,16 @@ describe("a decider as a person (§6.16.11, §6.16.12)", () => {
   });
 });
 
+function LocalEvidence(props: ApprovalBlockProps) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <ApprovalBlock
+      {...props}
+      local={{ title: "Review", expanded, onExpand: () => setExpanded(true) }}
+    />
+  );
+}
+
 describe("external approval evidence", () => {
   const show = (text: string) =>
     wrap(
@@ -1095,7 +1106,7 @@ describe("local approval disclosure", () => {
   function show(text: string) {
     const onSelect = vi.fn();
     wrap(
-      <ApprovalBlock
+      <LocalEvidence
         {...pending({
           externalReview: { id: "review", text },
           actions: [

@@ -894,3 +894,36 @@ it("keeps a local question's detail and sends a choice alongside negative action
   fireEvent.click(await waitButton("Local test"));
   await waitFor(() => expect(calls.map(bodyOf)).toEqual([{ optionId: "test" }]));
 });
+
+it.each(["generic", "mixed"])(
+  "keeps the standard explicit approval card for a %s request",
+  (kind) => {
+    const { review, ...item } = fixture().item;
+    const choice = {
+      id: "pick",
+      label: { en: "Choose", zh: "选择" },
+      answer: { decision: "choice" as const },
+    };
+    const calls = stubApi({ [post]: conflict });
+    const { container } = renderPage(
+      card({
+        ...item,
+        localApproval: kind === "mixed",
+        title: "Deployment",
+        detail: "Check environment",
+        options: kind === "mixed" ? [choice, ...options.slice(3)] : options,
+      }),
+    );
+    const block = screen.getByRole("group", { name: "Approval needed" });
+    expect(screen.getByText("Deployment")).toBeTruthy();
+    expect(block.querySelector('[data-part="summary"]')?.textContent).toBe("Check environment");
+    expect(block.querySelector('[data-part="summary"] svg')).toBeNull();
+    expect(
+      container.querySelector(".cb-local-approval,[aria-keyshortcuts],[data-local-key]"),
+    ).toBeNull();
+    expect(block.textContent).not.toContain("⌘↵");
+    fireEvent.keyDown(document.body, { key: "Enter", metaKey: true });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(calls).toHaveLength(0);
+  },
+);

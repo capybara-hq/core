@@ -467,3 +467,32 @@ it("makes nonbreaking spaces and decoded top-level line breaks visible", () => {
   expect(body()).toContain("⟦U+2028⟧");
   expect(body()).toContain("⟦U+2029⟧");
 });
+
+it("keeps explicit actions without local context free of global shortcuts and warnings", () => {
+  const click = vi.fn();
+  const { container } = render(
+    <DesignProvider locale="zh">
+      <ApprovalBlock
+        tool="部署"
+        toolKey=""
+        input={{}}
+        scopes={[]}
+        state={{ kind: "pending" }}
+        summary="选择环境"
+        actions={[
+          { id: "yes", label: "继续", kind: "once", onSelect: click },
+          { id: "no", label: "拒绝", kind: "reject", onSelect: click },
+        ]}
+      />
+    </DesignProvider>,
+  );
+  keys();
+  expect(click).not.toHaveBeenCalled();
+  expect(screen.getByRole("group", { name: "需要你批准" })).toBeTruthy();
+  expect(screen.getByText("部署")).toBeTruthy();
+  expect(
+    container.querySelector('[data-part="summary"] svg, [aria-keyshortcuts], [data-local-key]'),
+  ).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "继续" }));
+  expect(click).toHaveBeenCalledOnce();
+});
