@@ -1,5 +1,34 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.248
+
+### Patch Changes
+
+- 9246855: Keep direct chat off by default during mixed-version upgrades. Enable it with
+  `CAPYBARA_DIRECT_CHAT=true` after draining older replicas. Disabling it preserves history and lets
+  the current turn finish its sub-agent work. Queued messages wait for the owner to resume sending.
+- c058f91: Start a direct conversation without creating a public agent and filter history by entry.
+- 43a0e40: Let people cancel follow-ups while a previous turn is stopping. Start a fresh ten-minute
+  wait on each confirmed disconnect and clear the timer on reconnect.
+  Wake them after repeated stops and restore offline waiting after a confirmed refusal.
+  Reject stale device enrollments on the first attempt and report unsent follow-ups if startup fails.
+  
+  Hide brief stop waits and remove Cancel as soon as the waiting message is claimed.
+  Recover early or lost connectivity checks and poll less often after stop retries run out.
+  Settle withdrawn messages before older workers can claim them during a rolling upgrade.
+  
+  Apply migration 0328 before upgrading workers and API replicas. Older workers can still
+  expire online waits using the legacy timestamp. Run erasure with upgraded workers.
+  Refresh older clients to see Cancel.
+- 15dc6c2: Show the complete command to the signed-in device owner before granting private network access.
+  Verify the saved command at decision time and leave incomplete or older requests open for denial.
+- b0add29: Keep computer access tied to the root conversation and support starting a chat without a computer.
+- d19ea62: Record fixed-enum internal refusal reasons and correlation/relay IDs at gateway take/write/reply checks and before isolated device-access broker error compression, keeping wire frames, admission decisions, and user/plugin errors unchanged.
+- 7706ae2: Exclude already `stopping` or `stopped` bindings before taking `FOR UPDATE` in `stopTreeBinding`, preventing a lock-order deadlock (`40P01`) when `tree_ended` mirroring runs concurrently with restart settlement.
+- Updated dependencies [34f815f]
+- Updated dependencies [54ef9b8]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.167
+
 ## 0.1.0-rc.247
 
 ### Patch Changes
